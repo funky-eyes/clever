@@ -1,10 +1,8 @@
 {
-  "reflection": [
-    {
-      "condition": {
-        "typeReached": "ch.qos.logback.core.joran.util.StringToObjectConverter"
-      },
-      "type": "ch.qos.logback.core.encoder.Encoder"
-    }
-  ]
+  "reflection" : [ {
+    "condition" : {
+      "typeReached" : "ch.qos.logback.core.joran.util.StringToObjectConverter"
+    },
+    "type" : "ch.qos.logback.core.encoder.Encoder"
+  } ]
 }

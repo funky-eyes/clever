@@ -2,6 +2,7 @@ package icu.funkye.clever.a2a;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.registry.Visibility;
+
 import java.util.List;
 
 /** First-class A2A agent configuration. Authentication material is plaintext only in memory. */

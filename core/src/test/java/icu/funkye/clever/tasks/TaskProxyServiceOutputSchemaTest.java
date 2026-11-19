@@ -1,9 +1,5 @@
 package icu.funkye.clever.tasks;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -11,16 +7,22 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Proxy;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TaskProxyServiceOutputSchemaTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
     void completedToolTaskEnforcesSupportedOutputSchema() throws Exception {
-        JsonNode outputSchema = JSON.readTree("""
+        JsonNode outputSchema = JSON.readTree(
+                """
                 {"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}}
                 """);
         ToolRecord tool = tool(outputSchema);
@@ -34,21 +36,34 @@ class TaskProxyServiceOutputSchemaTest {
         ObjectNode invalid = completed(JSON.createObjectNode().put("id", 0), false);
         assertThatThrownBy(() -> service.validateCompletedToolOutput(binding, invalid))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
                 .hasMessageContaining("outputSchema")
                 .hasMessageContaining("minimum");
     }
 
     @Test
     void refreshedToolSchemaDoesNotRetroactivelyInvalidateOlderTaskContract() throws Exception {
-        JsonNode currentSchema = JSON.readTree("""
+        JsonNode currentSchema = JSON.readTree(
+                """
                 {"type":"object","required":["newField"],"properties":{"newField":{"type":"string"}}}
                 """);
         ToolRecord refreshed = new ToolRecord(
-                "tool-1", "g1", "tool", null,
-                JSON.createObjectNode().put("type", "object"), currentSchema,
-                null, null, true, Visibility.PUBLIC, null, null,
-                1L, 2L, 2L);
+                "tool-1",
+                "g1",
+                "tool",
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                currentSchema,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                2L,
+                2L);
         TaskProxyService service = new TaskProxyService(registry(refreshed), null, null);
         ObjectNode oldTaskResult = completed(JSON.createObjectNode().put("id", 7), false);
 
@@ -87,7 +102,8 @@ class TaskProxyServiceOutputSchemaTest {
 
     @Test
     void unsupportedButProtocolValidOutputSchemaDoesNotBreakUntouchedUpstreamTask() throws Exception {
-        JsonNode outputSchema = JSON.readTree("""
+        JsonNode outputSchema = JSON.readTree(
+                """
                 {"type":"object","patternProperties":{"^x-":{"type":"string"}}}
                 """);
         ToolRecord tool = tool(outputSchema);
@@ -109,9 +125,7 @@ class TaskProxyServiceOutputSchemaTest {
 
     private static RegistryStore registry(ToolRecord tool) {
         return (RegistryStore) Proxy.newProxyInstance(
-                RegistryStore.class.getClassLoader(),
-                new Class<?>[] {RegistryStore.class},
-                (proxy, method, args) -> {
+                RegistryStore.class.getClassLoader(), new Class<?>[] {RegistryStore.class}, (proxy, method, args) -> {
                     if ("getTool".equals(method.getName())) {
                         return tool.id().equals(args[0]) ? Optional.of(tool) : Optional.empty();
                     }
@@ -121,10 +135,21 @@ class TaskProxyServiceOutputSchemaTest {
 
     private static ToolRecord tool(JsonNode outputSchema) {
         return new ToolRecord(
-                "tool-1", "g1", "tool", null,
-                JSON.createObjectNode().put("type", "object"), outputSchema,
-                null, null, true, Visibility.PUBLIC, null, null,
-                1L, 1L, 0L);
+                "tool-1",
+                "g1",
+                "tool",
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                outputSchema,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
     }
 
     private static TaskBinding binding() {
@@ -133,9 +158,28 @@ class TaskProxyServiceOutputSchemaTest {
 
     private static TaskBinding binding(Long sourceVersion) {
         return new TaskBinding(
-                "task-1", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-1",
-                "alice", null, "tools/call", "tool", "tool-1", sourceVersion, "tools.execute",
-                Visibility.PUBLIC, null, null, null,
-                1L, null, 1L, null, null, null, null, null);
+                "task-1",
+                TaskBinding.PROVIDER_MCP_GATEWAY,
+                "g1",
+                "upstream-1",
+                "alice",
+                null,
+                "tools/call",
+                "tool",
+                "tool-1",
+                sourceVersion,
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                1L,
+                null,
+                1L,
+                null,
+                null,
+                null,
+                null,
+                null);
     }
 }

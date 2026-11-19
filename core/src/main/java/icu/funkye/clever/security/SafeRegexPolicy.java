@@ -9,7 +9,7 @@ public final class SafeRegexPolicy {
     private static final int MAX_VARIABLE_QUANTIFIERS = 1;
     private static final int MAX_EXACT_REPETITION = 16_384;
 
-    private SafeRegexPolicy() { }
+    private SafeRegexPolicy() {}
 
     public static boolean isSafe(String expression) {
         if (expression == null || expression.isEmpty()) return false;
@@ -35,7 +35,8 @@ public final class SafeRegexPolicy {
             if (escaped) {
                 if ((ch >= '1' && ch <= '9') || ch == 'k') return false;
                 if ((ch == 'p' || ch == 'P' || ch == 'x' || ch == 'N')
-                        && i + 1 < expression.length() && expression.charAt(i + 1) == '{') {
+                        && i + 1 < expression.length()
+                        && expression.charAt(i + 1) == '{') {
                     int closing = expression.indexOf('}', i + 2);
                     if (closing < 0) return false;
                     i = closing;
@@ -163,6 +164,7 @@ public final class SafeRegexPolicy {
         return true;
     }
 
-    private record Group(boolean hasQuantifier) { }
-    private record BraceQuantifier(boolean variable, long max, int endIndex) { }
+    private record Group(boolean hasQuantifier) {}
+
+    private record BraceQuantifier(boolean variable, long max, int endIndex) {}
 }

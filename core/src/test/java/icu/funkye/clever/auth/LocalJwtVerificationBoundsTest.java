@@ -1,11 +1,12 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Reject unbounded untrusted bearer input before base64 decoding or JSON/HMAC work. */
 class LocalJwtVerificationBoundsTest {

@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -12,6 +10,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -19,7 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeUpstreamErrorMappingTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -55,17 +56,48 @@ class AppBridgeUpstreamErrorMappingTest {
     private static AppBridgeApi api(RecordingStore store, int code) {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         AppBridgeSessionService sessions = new AppBridgeSessionService(policy, store, Duration.ofMinutes(15));
-        ServerRecord server = new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of(), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of(),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
         ServerStore servers = new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
         AppBridgeScopedMcpService scoped = new AppBridgeScopedMcpService() {
             @Override
@@ -88,9 +120,14 @@ class AppBridgeUpstreamErrorMappingTest {
 
     private static GatewayRequest createRequest() {
         String body = "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}";
-        return new GatewayRequest("POST", "/appbridge/sessions", null,
-                Map.of("Mcp-Session-Id", List.of("host-1")), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(Principal.bootstrap());
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions",
+                        null,
+                        Map.of("Mcp-Session-Id", List.of("host-1")),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234))
+                .withPrincipal(Principal.bootstrap());
     }
 
     private static final class RecordingStore implements AppBridgeSessionStore {
@@ -103,17 +140,30 @@ class AppBridgeUpstreamErrorMappingTest {
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             return Optional.empty();
         }
 
         @Override
-        public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                           AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now) {
+        public boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             return false;
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

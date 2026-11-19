@@ -6,7 +6,7 @@ package icu.funkye.clever.routing;
  * Used at A2A ingress and at the MCP projection's outbound reply boundary.
  */
 public final class JsonContentType {
-    private JsonContentType() { }
+    private JsonContentType() {}
 
     private static final String JSON_MEDIA_TYPE = "application/json";
 
@@ -34,8 +34,7 @@ public final class JsonContentType {
             while (offset < value.length() && ows(value.charAt(offset))) offset++;
             int nameStart = offset;
             while (offset < value.length() && token(value.charAt(offset))) offset++;
-            if (offset == nameStart || offset >= value.length()
-                    || value.charAt(offset++) != '=') return false;
+            if (offset == nameStart || offset >= value.length() || value.charAt(offset++) != '=') return false;
             if (offset >= value.length()) return false;
             if (value.charAt(offset) == '"') {
                 offset++;
@@ -72,6 +71,7 @@ public final class JsonContentType {
         return value >= 'a' && value <= 'z'
                 || value >= 'A' && value <= 'Z'
                 || value >= '0' && value <= '9'
-                || value == 0x60 || "!#$%&'*+-.^_|~".indexOf(value) >= 0;
+                || value == 0x60
+                || "!#$%&'*+-.^_|~".indexOf(value) >= 0;
     }
 }

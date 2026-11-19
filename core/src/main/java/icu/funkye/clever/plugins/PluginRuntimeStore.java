@@ -11,7 +11,10 @@ public interface PluginRuntimeStore {
     }
 
     Snapshot snapshot() throws Exception;
+
     Snapshot setGloballyEnabled(boolean enabled, String actor) throws Exception;
+
     Snapshot setPluginMode(String pluginName, PluginMode mode, String actor) throws Exception;
+
     Snapshot clearPluginMode(String pluginName, String actor) throws Exception;
 }

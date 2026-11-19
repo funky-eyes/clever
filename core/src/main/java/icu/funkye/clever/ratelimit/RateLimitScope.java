@@ -1,6 +1,7 @@
 package icu.funkye.clever.ratelimit;
 
 import icu.funkye.clever.plugins.McpPreRequestContext;
+
 import java.util.Locale;
 
 /** Stable dimensions available to the built-in distributed MCP rate limiter. */
@@ -14,9 +15,13 @@ public enum RateLimitScope {
 
     private final String wireName;
 
-    RateLimitScope(String wireName) { this.wireName = wireName; }
+    RateLimitScope(String wireName) {
+        this.wireName = wireName;
+    }
 
-    public String wireName() { return wireName; }
+    public String wireName() {
+        return wireName;
+    }
 
     public String key(McpPreRequestContext context) {
         String user = value(context.subject(), "anonymous");

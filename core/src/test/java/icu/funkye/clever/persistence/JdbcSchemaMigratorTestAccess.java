@@ -7,9 +7,7 @@ public final class JdbcSchemaMigratorTestAccess {
     private JdbcSchemaMigratorTestAccess() {}
 
     public static JdbcSchemaMigrator create(
-            DataSource dataSource,
-            DatabaseDialect dialect,
-            Iterable<JdbcMigrationModule> extensionModules) {
+            DataSource dataSource, DatabaseDialect dialect, Iterable<JdbcMigrationModule> extensionModules) {
         return new JdbcSchemaMigrator(dataSource, dialect, extensionModules);
     }
 }

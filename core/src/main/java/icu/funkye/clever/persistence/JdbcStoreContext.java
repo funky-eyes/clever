@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.security.SecretCipher;
+
 import javax.sql.DataSource;
 
 /** JDBC adapter context shared with store modules. */

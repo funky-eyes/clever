@@ -207,9 +207,11 @@ The release archive contains **an empty `libs/`**; the older
 normal installation procedure. Real MySQL CI resolves its own driver outside
 the generated JAR and verifies actual installed-launcher `libs/` startup,
 while failing if `com/mysql/cj/` or Connector/J Maven metadata survives the shaded
-output. Neither the JVM release archive nor Clever-owned licensing may
+output. The Native build excludes both Connector/J and H2 and supports PostgreSQL only;
+verify the actual Native build classpath and executable as well as the JVM archive.
+Neither the JVM release archive nor Clever-owned licensing may
 redistribute that test driver, and no presumed Universal FOSS Exception
-coverage is asserted. AOT/Native licensing remains out of JVM-first GA scope.
+coverage is asserted. Native's other third-party components still require their own review.
 
 **Still required:** maintainers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any

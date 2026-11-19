@@ -1,8 +1,8 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcNotificationPoisonRetryPolicyTest {
     @Test
@@ -20,8 +20,7 @@ class JdbcNotificationPoisonRetryPolicyTest {
 
     @Test
     void persistedFailureSummaryNeverIncludesExceptionMessage() {
-        String summary = JdbcNotificationJournal.summarizeFailure(
-                new IllegalStateException("super-secret-payload"));
+        String summary = JdbcNotificationJournal.summarizeFailure(new IllegalStateException("super-secret-payload"));
 
         assertThat(summary).isEqualTo("IllegalStateException");
         assertThat(summary).doesNotContain("super-secret-payload");

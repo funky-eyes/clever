@@ -1,0 +1,6 @@
+{
+  "reflection" : [ {
+    "type" : "io.netty.handler.codec.quic.QuicheQuicServerCodec",
+    "allPublicMethods" : true
+  } ]
+}

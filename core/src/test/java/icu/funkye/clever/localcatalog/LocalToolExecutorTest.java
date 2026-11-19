@@ -1,15 +1,14 @@
 package icu.funkye.clever.localcatalog;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
@@ -18,10 +17,12 @@ import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPOutputStream;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+import java.util.zip.GZIPOutputStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LocalToolExecutorTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -47,21 +48,28 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/ignored/{id}",
-                    "http://127.0.0.1:" + port, "/v1/users/{id}",
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/ignored/{id}",
+                    "http://127.0.0.1:" + port,
+                    "/v1/users/{id}",
                     JSON.createObjectNode().put("searchTerm", "q"),
                     JSON.createObjectNode().put("requestId", "X-Request-Id"),
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode());
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
             var arguments = JSON.createObjectNode();
-            arguments.put("id", "a b"); arguments.put("searchTerm", "hello world");
-            arguments.put("requestId", "req-1"); arguments.put("payload", "kept-in-body");
+            arguments.put("id", "a b");
+            arguments.put("searchTerm", "hello world");
+            arguments.put("requestId", "req-1");
+            arguments.put("payload", "kept-in-body");
 
             var result = executor().execute(tool, arguments);
 
             assertThat(rawPath.get()).isEqualTo("/v1/users/a%20b");
             assertThat(rawQuery.get()).isEqualTo("q=hello+world");
             assertThat(requestId.get()).isEqualTo("req-1");
-            assertThat(JSON.readTree(body.get())).isEqualTo(JSON.createObjectNode().put("payload", "kept-in-body"));
+            assertThat(JSON.readTree(body.get()))
+                    .isEqualTo(JSON.createObjectNode().put("payload", "kept-in-body"));
             assertThat(result.path("isError").asBoolean()).isFalse();
             assertThat(result.path("structuredContent").path("ok").asBoolean()).isTrue();
         } finally {
@@ -75,14 +83,22 @@ class LocalToolExecutorTest {
         schema.putArray("required").add("id");
         schema.putObject("properties").putObject("id").put("type", "integer").put("minimum", 1);
         LocalToolRecord tool = withInputSchema(
-                tool("https://example.com/tool", null, null,
-                        JSON.createObjectNode(), JSON.createObjectNode(), JSON.createArrayNode(),
-                        JSON.createArrayNode(), JSON.createArrayNode()),
+                tool(
+                        "https://example.com/tool",
+                        null,
+                        null,
+                        JSON.createObjectNode(),
+                        JSON.createObjectNode(),
+                        JSON.createArrayNode(),
+                        JSON.createArrayNode(),
+                        JSON.createArrayNode()),
                 schema);
 
-        assertThatThrownBy(() -> executor().execute(tool, JSON.createObjectNode().put("id", 0)))
+        assertThatThrownBy(
+                        () -> executor().execute(tool, JSON.createObjectNode().put("id", 0)))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
                 .hasMessageContaining("inputSchema")
                 .hasMessageContaining("minimum");
     }
@@ -90,13 +106,21 @@ class LocalToolExecutorTest {
     @Test
     void rejectsTargetOutsideToolAllowlist() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> { throw new AssertionError("request must not reach upstream"); });
+        server.createContext("/", exchange -> {
+            throw new AssertionError("request must not reach upstream");
+        });
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/tool", null, null,
-                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createArrayNode().add("example.com"),
-                    JSON.createArrayNode(), JSON.createArrayNode());
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/tool",
+                    null,
+                    null,
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createArrayNode().add("example.com"),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
             assertThatThrownBy(() -> executor().execute(tool, JSON.createObjectNode()))
                     .isInstanceOf(McpServiceException.class)
                     .hasMessageContaining("allowlist");
@@ -107,9 +131,15 @@ class LocalToolExecutorTest {
 
     @Test
     void rejectsConfiguredPluginChainUntilCpexExecutionExists() {
-        LocalToolRecord tool = tool("https://example.com/tool", null, null,
-                JSON.createObjectNode(), JSON.createObjectNode(), JSON.createArrayNode(),
-                JSON.createArrayNode().add("rate_limit"), JSON.createArrayNode());
+        LocalToolRecord tool = tool(
+                "https://example.com/tool",
+                null,
+                null,
+                JSON.createObjectNode(),
+                JSON.createObjectNode(),
+                JSON.createArrayNode(),
+                JSON.createArrayNode().add("rate_limit"),
+                JSON.createArrayNode());
         assertThatThrownBy(() -> executor().execute(tool, JSON.createObjectNode()))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("CPEX execution is not implemented");
@@ -136,17 +166,50 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            var auth = JSON.createObjectNode().put("in", "query").put("name", "api_key").put("value", "s e c");
-            LocalToolRecord tool = new LocalToolRecord("tool-openapi", "create", null,
-                    "http://127.0.0.1:" + port + "/pets/{id}", "POST", null, null,
-                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
-                    "api_key", auth, null, 5_000L, "http://127.0.0.1:" + port, "/pets/{id}",
-                    JSON.createObjectNode().put("filter", "q"), JSON.createObjectNode(),
-                    JSON.createObjectNode().put("session", "sid"), "json", "body", "application/json",
-                    true, JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
-                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            var auth = JSON.createObjectNode()
+                    .put("in", "query")
+                    .put("name", "api_key")
+                    .put("value", "s e c");
+            LocalToolRecord tool = new LocalToolRecord(
+                    "tool-openapi",
+                    "create",
+                    null,
+                    "http://127.0.0.1:" + port + "/pets/{id}",
+                    "POST",
+                    null,
+                    null,
+                    JSON.createObjectNode().put("type", "object"),
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    "api_key",
+                    auth,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/pets/{id}",
+                    JSON.createObjectNode().put("filter", "q"),
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode().put("session", "sid"),
+                    "json",
+                    "body",
+                    "application/json",
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
             var arguments = JSON.createObjectNode();
-            arguments.put("id", "p 1"); arguments.put("filter", "new"); arguments.put("session", "a;b");
+            arguments.put("id", "p 1");
+            arguments.put("filter", "new");
+            arguments.put("session", "a;b");
             arguments.set("body", JSON.createObjectNode().put("name", "Milo"));
 
             var result = executor().execute(tool, arguments);
@@ -175,16 +238,46 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord tool = new LocalToolRecord("tool-form", "submit", null,
-                    "http://127.0.0.1:" + port + "/submit", "POST", null, null,
-                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
-                    null, null, null, 5_000L, "http://127.0.0.1:" + port, "/submit",
-                    JSON.createObjectNode(), JSON.createObjectNode().put("requestId", "X-Request-Id"),
-                    JSON.createObjectNode(), "form", "body", "application/x-www-form-urlencoded",
-                    true, JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
-                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
-            var arguments = JSON.createObjectNode(); arguments.put("requestId", "r1");
-            var formBody = JSON.createObjectNode().put("name", "a b"); formBody.putArray("tag").add("x").add("y");
+            LocalToolRecord tool = new LocalToolRecord(
+                    "tool-form",
+                    "submit",
+                    null,
+                    "http://127.0.0.1:" + port + "/submit",
+                    "POST",
+                    null,
+                    null,
+                    JSON.createObjectNode().put("type", "object"),
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    null,
+                    null,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/submit",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode().put("requestId", "X-Request-Id"),
+                    JSON.createObjectNode(),
+                    "form",
+                    "body",
+                    "application/x-www-form-urlencoded",
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
+            var arguments = JSON.createObjectNode();
+            arguments.put("requestId", "r1");
+            var formBody = JSON.createObjectNode().put("name", "a b");
+            formBody.putArray("tag").add("x").add("y");
             arguments.set("body", formBody);
 
             executor().execute(tool, arguments);
@@ -215,26 +308,67 @@ class LocalToolExecutorTest {
         try {
             int port = server.getAddress().getPort();
             var input = JSON.createObjectNode().put("type", "object");
-            input.putObject("properties").putObject("coords")
+            input.putObject("properties")
+                    .putObject("coords")
                     .put("type", "object")
                     .put("x-clever-openapi-style", "matrix")
                     .put("x-clever-openapi-explode", true);
             var query = JSON.createObjectNode();
-            query.putObject("filter").put("name", "filter").put("style", "deepObject").put("explode", true);
-            query.putObject("ids").put("name", "ids").put("style", "pipeDelimited").put("explode", false);
+            query.putObject("filter")
+                    .put("name", "filter")
+                    .put("style", "deepObject")
+                    .put("explode", true);
+            query.putObject("ids")
+                    .put("name", "ids")
+                    .put("style", "pipeDelimited")
+                    .put("explode", false);
             var headers = JSON.createObjectNode();
-            headers.putObject("headerIds").put("name", "X-Ids").put("style", "simple").put("explode", false);
+            headers.putObject("headerIds")
+                    .put("name", "X-Ids")
+                    .put("style", "simple")
+                    .put("explode", false);
             var cookies = JSON.createObjectNode();
             cookies.putObject("prefs").put("name", "prefs").put("style", "form").put("explode", true);
-            LocalToolRecord tool = new LocalToolRecord("tool-styles", "styles", null,
-                    "http://127.0.0.1:" + port + "/items/{coords}", "POST", null, null,
-                    input, null, null, null, JSON.createArrayNode(), null, null, null, 5_000L,
-                    "http://127.0.0.1:" + port, "/items/{coords}", query, headers, cookies,
-                    "none", null, null, true, JSON.createArrayNode().add("127.0.0.1:" + port),
-                    JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            LocalToolRecord tool = new LocalToolRecord(
+                    "tool-styles",
+                    "styles",
+                    null,
+                    "http://127.0.0.1:" + port + "/items/{coords}",
+                    "POST",
+                    null,
+                    null,
+                    input,
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    null,
+                    null,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/items/{coords}",
+                    query,
+                    headers,
+                    cookies,
+                    "none",
+                    null,
+                    null,
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
             var arguments = JSON.createObjectNode();
             arguments.set("coords", JSON.createObjectNode().put("x", "1").put("y", "2"));
-            arguments.set("filter", JSON.createObjectNode().put("color", "red blue").put("size", "L"));
+            arguments.set(
+                    "filter", JSON.createObjectNode().put("color", "red blue").put("size", "L"));
             arguments.putArray("ids").add("a").add("b c");
             arguments.putArray("headerIds").add("h1").add("h2");
             arguments.set("prefs", JSON.createObjectNode().put("theme", "dark").put("lang", "en"));
@@ -242,7 +376,8 @@ class LocalToolExecutorTest {
             executor().execute(tool, arguments);
 
             assertThat(rawPath.get()).isEqualTo("/items/;x=1;y=2");
-            assertThat(rawQuery.get()).contains("filter%5Bcolor%5D=red%20blue")
+            assertThat(rawQuery.get())
+                    .contains("filter%5Bcolor%5D=red%20blue")
                     .contains("filter%5Bsize%5D=L")
                     .contains("ids=a%7Cb%20c");
             assertThat(header.get()).isEqualTo("h1,h2");
@@ -268,17 +403,53 @@ class LocalToolExecutorTest {
             int port = server.getAddress().getPort();
             var input = JSON.createObjectNode().put("type", "object");
             var bodySchema = input.putObject("properties").putObject("body").put("type", "object");
-            bodySchema.putObject("x-clever-openapi-encoding").putObject("tags")
-                    .put("name", "tags").put("style", "pipeDelimited").put("explode", false);
-            LocalToolRecord tool = new LocalToolRecord("tool-form-encoding", "submit", null,
-                    "http://127.0.0.1:" + port + "/submit", "POST", null, null, input, null, null, null,
-                    JSON.createArrayNode(), null, null, null, 5_000L, "http://127.0.0.1:" + port, "/submit",
-                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createObjectNode(),
-                    "form", "body", "application/x-www-form-urlencoded", true,
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
-                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            bodySchema
+                    .putObject("x-clever-openapi-encoding")
+                    .putObject("tags")
+                    .put("name", "tags")
+                    .put("style", "pipeDelimited")
+                    .put("explode", false);
+            LocalToolRecord tool = new LocalToolRecord(
+                    "tool-form-encoding",
+                    "submit",
+                    null,
+                    "http://127.0.0.1:" + port + "/submit",
+                    "POST",
+                    null,
+                    null,
+                    input,
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    null,
+                    null,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/submit",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    "form",
+                    "body",
+                    "application/x-www-form-urlencoded",
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
             var arguments = JSON.createObjectNode();
-            arguments.set("body", JSON.createObjectNode().set("tags", JSON.createArrayNode().add("a").add("b c")));
+            arguments.set(
+                    "body",
+                    JSON.createObjectNode()
+                            .set("tags", JSON.createArrayNode().add("a").add("b c")));
 
             executor().execute(tool, arguments);
             assertThat(body.get()).isEqualTo("tags=a%7Cb%20c");
@@ -305,17 +476,54 @@ class LocalToolExecutorTest {
             int port = server.getAddress().getPort();
             var auth = JSON.createObjectNode();
             var schemes = auth.putArray("schemes");
-            schemes.addObject().put("scheme", "key").put("auth_type", "api_key").putObject("auth_config")
-                    .put("in", "query").put("name", "api_key").put("value", "secret key");
-            schemes.addObject().put("scheme", "bearer").put("auth_type", "bearer").putObject("auth_config")
+            schemes.addObject()
+                    .put("scheme", "key")
+                    .put("auth_type", "api_key")
+                    .putObject("auth_config")
+                    .put("in", "query")
+                    .put("name", "api_key")
+                    .put("value", "secret key");
+            schemes.addObject()
+                    .put("scheme", "bearer")
+                    .put("auth_type", "bearer")
+                    .putObject("auth_config")
                     .put("token", "access-token");
-            LocalToolRecord tool = new LocalToolRecord("tool-composite", "composite", null,
-                    "http://127.0.0.1:" + port + "/x", "GET", null, null,
-                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
-                    "composite", auth, null, 5_000L, "http://127.0.0.1:" + port, "/x",
-                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createObjectNode(),
-                    "none", null, null, true, JSON.createArrayNode().add("127.0.0.1:" + port),
-                    JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            LocalToolRecord tool = new LocalToolRecord(
+                    "tool-composite",
+                    "composite",
+                    null,
+                    "http://127.0.0.1:" + port + "/x",
+                    "GET",
+                    null,
+                    null,
+                    JSON.createObjectNode().put("type", "object"),
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    "composite",
+                    auth,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/x",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    "none",
+                    null,
+                    null,
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
 
             executor().execute(tool, JSON.createObjectNode());
 
@@ -358,13 +566,15 @@ class LocalToolExecutorTest {
         try {
             int port = server.getAddress().getPort();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-                    .followRedirects(HttpClient.Redirect.NEVER).build();
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(2))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build();
             var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
                     client, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             var tokenProvider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
-            LocalToolExecutor executor = new LocalToolExecutor(client, Duration.ofSeconds(2),
-                    1024 * 1024, 1024 * 1024, policy, tokenProvider);
+            LocalToolExecutor executor = new LocalToolExecutor(
+                    client, Duration.ofSeconds(2), 1024 * 1024, 1024 * 1024, policy, tokenProvider);
 
             var auth = JSON.createObjectNode()
                     .put("token_url", "http://127.0.0.1:" + port + "/token")
@@ -372,23 +582,59 @@ class LocalToolExecutorTest {
                     .put("client_secret", "secret")
                     .put("token_endpoint_auth_method", "client_secret_basic");
             auth.putArray("scopes").add("read");
-            LocalToolRecord tool = new LocalToolRecord("oauth-tool", "oauth-tool", null,
-                    "http://127.0.0.1:" + port + "/oauth-tool", "GET", null, null,
-                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
-                    "oauth_client_credentials", auth, null, 5_000L,
-                    "http://127.0.0.1:" + port, "/oauth-tool", JSON.createObjectNode(),
-                    JSON.createObjectNode(), JSON.createObjectNode(), "none", null, null, true,
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
-                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            LocalToolRecord tool = new LocalToolRecord(
+                    "oauth-tool",
+                    "oauth-tool",
+                    null,
+                    "http://127.0.0.1:" + port + "/oauth-tool",
+                    "GET",
+                    null,
+                    null,
+                    JSON.createObjectNode().put("type", "object"),
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    "oauth_client_credentials",
+                    auth,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/oauth-tool",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    "none",
+                    null,
+                    null,
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
 
-            assertThat(executor.execute(tool, JSON.createObjectNode()).path("isError").asBoolean()).isFalse();
-            assertThat(executor.execute(tool, JSON.createObjectNode()).path("isError").asBoolean()).isFalse();
+            assertThat(executor.execute(tool, JSON.createObjectNode())
+                            .path("isError")
+                            .asBoolean())
+                    .isFalse();
+            assertThat(executor.execute(tool, JSON.createObjectNode())
+                            .path("isError")
+                            .asBoolean())
+                    .isFalse();
 
             assertThat(tokenRequests.get()).isEqualTo(1);
             assertThat(toolRequests.get()).isEqualTo(2);
-            assertThat(tokenAuthorization.get()).isEqualTo(
-                    icu.funkye.clever.upstream.OAuthTokenEndpointClient.basic("client", "secret"));
-            assertThat(tokenForm.get()).contains("grant_type=client_credentials").contains("scope=read");
+            assertThat(tokenAuthorization.get())
+                    .isEqualTo(icu.funkye.clever.upstream.OAuthTokenEndpointClient.basic("client", "secret"));
+            assertThat(tokenForm.get())
+                    .contains("grant_type=client_credentials")
+                    .contains("scope=read");
             assertThat(toolAuthorization.get()).isEqualTo("Bearer machine-token");
         } finally {
             server.stop(0);
@@ -404,8 +650,8 @@ class LocalToolExecutorTest {
         server.createContext("/retry-token", exchange -> {
             int request = tokenRequests.incrementAndGet();
             String token = request == 1 ? "stale-token" : "fresh-token";
-            byte[] response = ("{\"access_token\":\"" + token
-                    + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}").getBytes(StandardCharsets.UTF_8);
+            byte[] response = ("{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}")
+                    .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, response.length);
             exchange.getResponseBody().write(response);
@@ -430,13 +676,15 @@ class LocalToolExecutorTest {
         try {
             int port = server.getAddress().getPort();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-                    .followRedirects(HttpClient.Redirect.NEVER).build();
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(2))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build();
             var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
                     client, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             var tokenProvider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
-            LocalToolExecutor executor = new LocalToolExecutor(client, Duration.ofSeconds(2),
-                    1024 * 1024, 1024 * 1024, policy, tokenProvider);
+            LocalToolExecutor executor = new LocalToolExecutor(
+                    client, Duration.ofSeconds(2), 1024 * 1024, 1024 * 1024, policy, tokenProvider);
 
             var oauth = JSON.createObjectNode()
                     .put("token_url", "http://127.0.0.1:" + port + "/retry-token")
@@ -445,15 +693,48 @@ class LocalToolExecutorTest {
             var auth = JSON.createObjectNode();
             var schemes = auth.putArray("schemes");
             schemes.addObject().put("auth_type", "oauth_client_credentials").set("auth_config", oauth);
-            schemes.addObject().put("auth_type", "api_key").putObject("auth_config")
-                    .put("in", "query").put("name", "api_key").put("value", "k");
-            LocalToolRecord tool = new LocalToolRecord("retry-tool", "retry-tool", null,
-                    "http://127.0.0.1:" + port + "/retry-tool", "GET", null, null,
-                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
-                    "composite", auth, null, 5_000L, "http://127.0.0.1:" + port, "/retry-tool",
-                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createObjectNode(),
-                    "none", null, null, true, JSON.createArrayNode().add("127.0.0.1:" + port),
-                    JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            schemes.addObject()
+                    .put("auth_type", "api_key")
+                    .putObject("auth_config")
+                    .put("in", "query")
+                    .put("name", "api_key")
+                    .put("value", "k");
+            LocalToolRecord tool = new LocalToolRecord(
+                    "retry-tool",
+                    "retry-tool",
+                    null,
+                    "http://127.0.0.1:" + port + "/retry-tool",
+                    "GET",
+                    null,
+                    null,
+                    JSON.createObjectNode().put("type", "object"),
+                    null,
+                    null,
+                    null,
+                    JSON.createArrayNode(),
+                    "composite",
+                    auth,
+                    null,
+                    5_000L,
+                    "http://127.0.0.1:" + port,
+                    "/retry-tool",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    "none",
+                    null,
+                    null,
+                    true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1,
+                    1,
+                    0);
 
             var result = executor.execute(tool, JSON.createObjectNode());
 
@@ -483,7 +764,6 @@ class LocalToolExecutorTest {
                 .hasMessageContaining("explicit operator trust");
     }
 
-
     @Test
     void convertsSuccessfulOutputSchemaViolationIntoToolError() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -500,18 +780,29 @@ class LocalToolExecutorTest {
             var schema = JSON.createObjectNode().put("type", "object");
             schema.putArray("required").add("id");
             schema.putObject("properties").putObject("id").put("type", "integer");
-            LocalToolRecord tool = withOutputSchema(tool("http://127.0.0.1:" + port + "/schema",
-                    "http://127.0.0.1:" + port, "/schema", JSON.createObjectNode(), JSON.createObjectNode(),
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode()), schema);
+            LocalToolRecord tool = withOutputSchema(
+                    tool(
+                            "http://127.0.0.1:" + port + "/schema",
+                            "http://127.0.0.1:" + port,
+                            "/schema",
+                            JSON.createObjectNode(),
+                            JSON.createObjectNode(),
+                            JSON.createArrayNode().add("127.0.0.1:" + port),
+                            JSON.createArrayNode(),
+                            JSON.createArrayNode()),
+                    schema);
 
             var result = executor().execute(tool, JSON.createObjectNode());
 
             assertThat(result.path("isError").asBoolean()).isTrue();
             assertThat(result.has("structuredContent")).isFalse();
             assertThat(result.path("content").get(0).path("text").asText())
-                    .contains("outputSchema validation").contains("$.id").contains("type");
+                    .contains("outputSchema validation")
+                    .contains("$.id")
+                    .contains("type");
             assertThat(result.path("_meta").path("httpStatus").asInt()).isEqualTo(200);
-            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean()).isFalse();
+            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean())
+                    .isFalse();
         } finally {
             server.stop(0);
         }
@@ -533,9 +824,17 @@ class LocalToolExecutorTest {
             var schema = JSON.createObjectNode().put("type", "object");
             schema.putArray("required").add("id");
             schema.putObject("properties").putObject("id").put("type", "integer");
-            LocalToolRecord tool = withOutputSchema(tool("http://127.0.0.1:" + port + "/schema-error",
-                    "http://127.0.0.1:" + port, "/schema-error", JSON.createObjectNode(), JSON.createObjectNode(),
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode()), schema);
+            LocalToolRecord tool = withOutputSchema(
+                    tool(
+                            "http://127.0.0.1:" + port + "/schema-error",
+                            "http://127.0.0.1:" + port,
+                            "/schema-error",
+                            JSON.createObjectNode(),
+                            JSON.createObjectNode(),
+                            JSON.createArrayNode().add("127.0.0.1:" + port),
+                            JSON.createArrayNode(),
+                            JSON.createArrayNode()),
+                    schema);
 
             var result = executor().execute(tool, JSON.createObjectNode());
 
@@ -565,20 +864,28 @@ class LocalToolExecutorTest {
             var schema = JSON.createObjectNode().put("type", "object");
             schema.putArray("required").add("id");
             schema.putObject("properties").putObject("id").put("type", "integer");
-            LocalToolRecord tool = withOutputSchema(tool("http://127.0.0.1:" + port + "/schema-ok",
-                    "http://127.0.0.1:" + port, "/schema-ok", JSON.createObjectNode(), JSON.createObjectNode(),
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode()), schema);
+            LocalToolRecord tool = withOutputSchema(
+                    tool(
+                            "http://127.0.0.1:" + port + "/schema-ok",
+                            "http://127.0.0.1:" + port,
+                            "/schema-ok",
+                            JSON.createObjectNode(),
+                            JSON.createObjectNode(),
+                            JSON.createArrayNode().add("127.0.0.1:" + port),
+                            JSON.createArrayNode(),
+                            JSON.createArrayNode()),
+                    schema);
 
             var result = executor().execute(tool, JSON.createObjectNode());
 
             assertThat(result.path("isError").asBoolean()).isFalse();
             assertThat(result.path("structuredContent").path("id").asInt()).isEqualTo(9);
-            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean()).isTrue();
+            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean())
+                    .isTrue();
         } finally {
             server.stop(0);
         }
     }
-
 
     @Test
     void emitsExplicitNullStructuredContentWhenOutputSchemaAcceptsNull() throws Exception {
@@ -594,19 +901,25 @@ class LocalToolExecutorTest {
         try {
             int port = server.getAddress().getPort();
             var schema = JSON.createObjectNode().put("type", "null");
-            LocalToolRecord tool = withOutputSchema(tool(
-                    "http://127.0.0.1:" + port + "/schema-null",
-                    "http://127.0.0.1:" + port, "/schema-null",
-                    JSON.createObjectNode(), JSON.createObjectNode(),
-                    JSON.createArrayNode().add("127.0.0.1:" + port),
-                    JSON.createArrayNode(), JSON.createArrayNode()), schema);
+            LocalToolRecord tool = withOutputSchema(
+                    tool(
+                            "http://127.0.0.1:" + port + "/schema-null",
+                            "http://127.0.0.1:" + port,
+                            "/schema-null",
+                            JSON.createObjectNode(),
+                            JSON.createObjectNode(),
+                            JSON.createArrayNode().add("127.0.0.1:" + port),
+                            JSON.createArrayNode(),
+                            JSON.createArrayNode()),
+                    schema);
 
             var result = executor().execute(tool, JSON.createObjectNode());
 
             assertThat(result.path("isError").asBoolean()).isFalse();
             assertThat(result.has("structuredContent")).isTrue();
             assertThat(result.get("structuredContent").isNull()).isTrue();
-            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean()).isTrue();
+            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean())
+                    .isTrue();
         } finally {
             server.stop(0);
         }
@@ -625,9 +938,15 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord base = tool("http://127.0.0.1:" + port + "/jq",
-                    "http://127.0.0.1:" + port, "/jq", JSON.createObjectNode(), JSON.createObjectNode(),
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode());
+            LocalToolRecord base = tool(
+                    "http://127.0.0.1:" + port + "/jq",
+                    "http://127.0.0.1:" + port,
+                    "/jq",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
             LocalToolRecord filtered = withJsonPathFilter(base, ".items[].id");
             try (LocalToolExecutor executor = executor()) {
                 var result = executor.execute(filtered, JSON.createObjectNode());
@@ -636,7 +955,8 @@ class LocalToolExecutorTest {
             }
             try (LocalToolExecutor executor = executor()) {
                 var legacy = executor.execute(withJsonPathFilter(base, "$"), JSON.createObjectNode());
-                assertThat(legacy.path("structuredContent").path("items").size()).isEqualTo(2);
+                assertThat(legacy.path("structuredContent").path("items").size())
+                        .isEqualTo(2);
             }
         } finally {
             server.stop(0);
@@ -644,61 +964,175 @@ class LocalToolExecutorTest {
     }
 
     private static LocalToolExecutor executor() {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-                .followRedirects(HttpClient.Redirect.NEVER).build();
-        return new LocalToolExecutor(client, Duration.ofSeconds(5), 1024 * 1024,
-                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        return new LocalToolExecutor(
+                client, Duration.ofSeconds(5), 1024 * 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
     }
-
-
 
     private static LocalToolRecord withJsonPathFilter(LocalToolRecord tool, String filter) {
-        return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
-                tool.description(), tool.headers(), tool.inputSchema(), tool.outputSchema(), tool.annotations(),
-                filter, tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
-                tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
-                tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
-                tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
-                tool.enabled(), tool.visibility(), tool.teamId(), tool.ownerId(), tool.createdAt(),
-                tool.updatedAt(), tool.version());
+        return new LocalToolRecord(
+                tool.id(),
+                tool.name(),
+                tool.displayName(),
+                tool.url(),
+                tool.requestType(),
+                tool.description(),
+                tool.headers(),
+                tool.inputSchema(),
+                tool.outputSchema(),
+                tool.annotations(),
+                filter,
+                tool.tags(),
+                tool.authType(),
+                tool.authConfig(),
+                tool.rateLimit(),
+                tool.timeoutMs(),
+                tool.baseUrl(),
+                tool.pathTemplate(),
+                tool.queryMapping(),
+                tool.headerMapping(),
+                tool.cookieMapping(),
+                tool.bodyMode(),
+                tool.bodyArgument(),
+                tool.bodyContentType(),
+                tool.exposePassthrough(),
+                tool.allowlist(),
+                tool.pluginChainPre(),
+                tool.pluginChainPost(),
+                tool.enabled(),
+                tool.visibility(),
+                tool.teamId(),
+                tool.ownerId(),
+                tool.createdAt(),
+                tool.updatedAt(),
+                tool.version());
     }
 
-    private static LocalToolRecord withInputSchema(LocalToolRecord tool,
-                                                    com.fasterxml.jackson.databind.JsonNode inputSchema) {
-        return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
-                tool.description(), tool.headers(), inputSchema, tool.outputSchema(), tool.annotations(),
-                tool.jsonPathFilter(), tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
-                tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
-                tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
-                tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
-                tool.enabled(), tool.visibility(), tool.teamId(), tool.ownerId(), tool.createdAt(),
-                tool.updatedAt(), tool.version());
+    private static LocalToolRecord withInputSchema(
+            LocalToolRecord tool, com.fasterxml.jackson.databind.JsonNode inputSchema) {
+        return new LocalToolRecord(
+                tool.id(),
+                tool.name(),
+                tool.displayName(),
+                tool.url(),
+                tool.requestType(),
+                tool.description(),
+                tool.headers(),
+                inputSchema,
+                tool.outputSchema(),
+                tool.annotations(),
+                tool.jsonPathFilter(),
+                tool.tags(),
+                tool.authType(),
+                tool.authConfig(),
+                tool.rateLimit(),
+                tool.timeoutMs(),
+                tool.baseUrl(),
+                tool.pathTemplate(),
+                tool.queryMapping(),
+                tool.headerMapping(),
+                tool.cookieMapping(),
+                tool.bodyMode(),
+                tool.bodyArgument(),
+                tool.bodyContentType(),
+                tool.exposePassthrough(),
+                tool.allowlist(),
+                tool.pluginChainPre(),
+                tool.pluginChainPost(),
+                tool.enabled(),
+                tool.visibility(),
+                tool.teamId(),
+                tool.ownerId(),
+                tool.createdAt(),
+                tool.updatedAt(),
+                tool.version());
     }
 
-    private static LocalToolRecord withOutputSchema(LocalToolRecord tool,
-                                                    com.fasterxml.jackson.databind.JsonNode outputSchema) {
-        return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
-                tool.description(), tool.headers(), tool.inputSchema(), outputSchema, tool.annotations(),
-                tool.jsonPathFilter(), tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
-                tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
-                tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
-                tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
-                tool.enabled(), tool.visibility(), tool.teamId(), tool.ownerId(), tool.createdAt(),
-                tool.updatedAt(), tool.version());
+    private static LocalToolRecord withOutputSchema(
+            LocalToolRecord tool, com.fasterxml.jackson.databind.JsonNode outputSchema) {
+        return new LocalToolRecord(
+                tool.id(),
+                tool.name(),
+                tool.displayName(),
+                tool.url(),
+                tool.requestType(),
+                tool.description(),
+                tool.headers(),
+                tool.inputSchema(),
+                outputSchema,
+                tool.annotations(),
+                tool.jsonPathFilter(),
+                tool.tags(),
+                tool.authType(),
+                tool.authConfig(),
+                tool.rateLimit(),
+                tool.timeoutMs(),
+                tool.baseUrl(),
+                tool.pathTemplate(),
+                tool.queryMapping(),
+                tool.headerMapping(),
+                tool.cookieMapping(),
+                tool.bodyMode(),
+                tool.bodyArgument(),
+                tool.bodyContentType(),
+                tool.exposePassthrough(),
+                tool.allowlist(),
+                tool.pluginChainPre(),
+                tool.pluginChainPost(),
+                tool.enabled(),
+                tool.visibility(),
+                tool.teamId(),
+                tool.ownerId(),
+                tool.createdAt(),
+                tool.updatedAt(),
+                tool.version());
     }
 
-    private static LocalToolRecord tool(String url, String baseUrl, String pathTemplate,
-                                        com.fasterxml.jackson.databind.JsonNode queryMapping,
-                                        com.fasterxml.jackson.databind.JsonNode headerMapping,
-                                        com.fasterxml.jackson.databind.JsonNode allowlist,
-                                        com.fasterxml.jackson.databind.JsonNode pluginPre,
-                                        com.fasterxml.jackson.databind.JsonNode pluginPost) {
-        return new LocalToolRecord("tool-1", "tool", null, url, "POST", null, null,
-                JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
-                null, null, null, 5_000L, baseUrl, pathTemplate, queryMapping, headerMapping, true,
-                allowlist, pluginPre, pluginPost, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+    private static LocalToolRecord tool(
+            String url,
+            String baseUrl,
+            String pathTemplate,
+            com.fasterxml.jackson.databind.JsonNode queryMapping,
+            com.fasterxml.jackson.databind.JsonNode headerMapping,
+            com.fasterxml.jackson.databind.JsonNode allowlist,
+            com.fasterxml.jackson.databind.JsonNode pluginPre,
+            com.fasterxml.jackson.databind.JsonNode pluginPost) {
+        return new LocalToolRecord(
+                "tool-1",
+                "tool",
+                null,
+                url,
+                "POST",
+                null,
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                null,
+                JSON.createArrayNode(),
+                null,
+                null,
+                null,
+                5_000L,
+                baseUrl,
+                pathTemplate,
+                queryMapping,
+                headerMapping,
+                true,
+                allowlist,
+                pluginPre,
+                pluginPost,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0);
     }
-
 
     @Test
     void responseBodyStallAfterHeadersRespectsLocalToolDeadline() throws Exception {
@@ -729,13 +1163,19 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/stalled-body",
-                    "http://127.0.0.1:" + port, "/stalled-body",
-                    JSON.createObjectNode(), JSON.createObjectNode(),
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/stalled-body",
+                    "http://127.0.0.1:" + port,
+                    "/stalled-body",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
                     JSON.createArrayNode().add("127.0.0.1:" + port),
-                    JSON.createArrayNode(), JSON.createArrayNode());
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
             try (LocalToolExecutor executor = new LocalToolExecutor(
-                    HttpClient.newHttpClient(), Duration.ofMillis(900), 1024,
+                    HttpClient.newHttpClient(),
+                    Duration.ofMillis(900),
+                    1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {
                 assertThatThrownBy(() -> executor.execute(tool, JSON.createObjectNode()))
                         .isInstanceOf(HttpTimeoutException.class);
@@ -767,18 +1207,26 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/large-body",
-                    "http://127.0.0.1:" + port, "/large-body",
-                    JSON.createObjectNode(), JSON.createObjectNode(),
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/large-body",
+                    "http://127.0.0.1:" + port,
+                    "/large-body",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
                     JSON.createArrayNode().add("127.0.0.1:" + port),
-                    JSON.createArrayNode(), JSON.createArrayNode());
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
             try (LocalToolExecutor executor = new LocalToolExecutor(
-                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 1024, 256,
+                    HttpClient.newHttpClient(),
+                    Duration.ofSeconds(2),
+                    1024,
+                    256,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {
                 assertThatThrownBy(() -> executor.execute(tool, JSON.createObjectNode()))
                         .isInstanceOf(McpServiceException.class)
                         .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES")
-                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32001));
+                        .satisfies(error ->
+                                assertThat(((McpServiceException) error).code()).isEqualTo(-32001));
             }
         } finally {
             server.stop(0);
@@ -790,7 +1238,9 @@ class LocalToolExecutorTest {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         byte[] plain = "{\"ok\":true,\"payload\":\"abcdefghijklmnopqrstuvwxyz\"}".getBytes(StandardCharsets.UTF_8);
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
-        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) { gzip.write(plain); }
+        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
+            gzip.write(plain);
+        }
         server.createContext("/gzip", exchange -> {
             assertThat(exchange.getRequestHeaders().getFirst("Accept-Encoding")).contains("gzip");
             byte[] body = compressed.toByteArray();
@@ -803,15 +1253,33 @@ class LocalToolExecutorTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/gzip",
-                    "http://127.0.0.1:" + port, "/gzip", JSON.createObjectNode(), JSON.createObjectNode(),
-                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode());
-            LocalToolExecutor ok = new LocalToolExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2),
-                    1024, 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
-            assertThat(ok.execute(tool, JSON.createObjectNode()).path("structuredContent").path("ok").asBoolean()).isTrue();
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/gzip",
+                    "http://127.0.0.1:" + port,
+                    "/gzip",
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
+            LocalToolExecutor ok = new LocalToolExecutor(
+                    HttpClient.newHttpClient(),
+                    Duration.ofSeconds(2),
+                    1024,
+                    1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            assertThat(ok.execute(tool, JSON.createObjectNode())
+                            .path("structuredContent")
+                            .path("ok")
+                            .asBoolean())
+                    .isTrue();
 
-            LocalToolExecutor bounded = new LocalToolExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2),
-                    1024, 16, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            LocalToolExecutor bounded = new LocalToolExecutor(
+                    HttpClient.newHttpClient(),
+                    Duration.ofSeconds(2),
+                    1024,
+                    16,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
             assertThatThrownBy(() -> bounded.execute(tool, JSON.createObjectNode()))
                     .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
                     .hasMessageContaining("exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
@@ -819,5 +1287,4 @@ class LocalToolExecutorTest {
             server.stop(0);
         }
     }
-
 }

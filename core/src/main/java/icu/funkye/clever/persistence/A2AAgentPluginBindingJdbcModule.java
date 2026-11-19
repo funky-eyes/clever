@@ -2,13 +2,17 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
 /** Durable ContextForge-compatible per-team/per-A2A-agent plugin binding storage. */
 public final class A2AAgentPluginBindingJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "a2a-agent-plugin-binding"; }
+    @Override
+    public String id() {
+        return "a2a-agent-plugin-binding";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
@@ -17,12 +21,14 @@ public final class A2AAgentPluginBindingJdbcModule implements JdbcStoreModule, J
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "a2a agent plugin bindings", A2AAgentPluginBindingJdbcModule::createSchema));
+        return List.of(
+                new JdbcMigration(1, "a2a agent plugin bindings", A2AAgentPluginBindingJdbcModule::createSchema));
     }
 
     private static void createSchema(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_a2a_agent_plugin_binding (
                       id VARCHAR(64) NOT NULL PRIMARY KEY,
                       team_id VARCHAR(128) NOT NULL,
@@ -41,9 +47,19 @@ public final class A2AAgentPluginBindingJdbcModule implements JdbcStoreModule, J
                     )
                     """);
         }
-        JdbcSchemaMigrator.ensureIndex(connection, "clever_a2a_agent_plugin_binding_ref_idx",
-                "clever_a2a_agent_plugin_binding", false, "binding_reference_id");
-        JdbcSchemaMigrator.ensureIndex(connection, "clever_a2a_agent_plugin_binding_resolve_idx",
-                "clever_a2a_agent_plugin_binding", false, "team_id", "agent_name", "priority");
+        JdbcSchemaMigrator.ensureIndex(
+                connection,
+                "clever_a2a_agent_plugin_binding_ref_idx",
+                "clever_a2a_agent_plugin_binding",
+                false,
+                "binding_reference_id");
+        JdbcSchemaMigrator.ensureIndex(
+                connection,
+                "clever_a2a_agent_plugin_binding_resolve_idx",
+                "clever_a2a_agent_plugin_binding",
+                false,
+                "team_id",
+                "agent_name",
+                "priority");
     }
 }

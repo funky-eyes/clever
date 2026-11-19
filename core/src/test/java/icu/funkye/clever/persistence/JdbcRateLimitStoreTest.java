@@ -1,10 +1,11 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.persistence.jdbc.JdbcRateLimitStore;
 import icu.funkye.clever.ratelimit.RateLimitAlgorithm;
 import icu.funkye.clever.ratelimit.RateLimitResult;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -19,8 +20,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcRateLimitStoreTest {
     private static final long T0 = 1_700_000_000_000L;
@@ -32,23 +33,21 @@ class JdbcRateLimitStoreTest {
         JdbcRateLimitStore store = new JdbcRateLimitStore(ds);
         String hash = StableKeyHash.sha256("user-1|workload-1");
 
-        assertThat(store.acquire("policy-1", hash, 120, 180, 3))
-                .isEqualTo(new RateLimitResult(true, 2, 180));
-        assertThat(store.acquire("policy-1", hash, 120, 180, 3))
-                .isEqualTo(new RateLimitResult(true, 1, 180));
-        assertThat(store.acquire("policy-1", hash, 120, 180, 3))
-                .isEqualTo(new RateLimitResult(true, 0, 180));
-        assertThat(store.acquire("policy-1", hash, 120, 180, 3))
-                .isEqualTo(new RateLimitResult(false, 0, 180));
+        assertThat(store.acquire("policy-1", hash, 120, 180, 3)).isEqualTo(new RateLimitResult(true, 2, 180));
+        assertThat(store.acquire("policy-1", hash, 120, 180, 3)).isEqualTo(new RateLimitResult(true, 1, 180));
+        assertThat(store.acquire("policy-1", hash, 120, 180, 3)).isEqualTo(new RateLimitResult(true, 0, 180));
+        assertThat(store.acquire("policy-1", hash, 120, 180, 3)).isEqualTo(new RateLimitResult(false, 0, 180));
 
-        assertThat(store.acquire("policy-1", hash, 180, 240, 3))
-                .isEqualTo(new RateLimitResult(true, 2, 240));
-        assertThat(store.acquire("policy-1", StableKeyHash.sha256("other"), 120, 180, 3).allowed()).isTrue();
+        assertThat(store.acquire("policy-1", hash, 180, 240, 3)).isEqualTo(new RateLimitResult(true, 2, 240));
+        assertThat(store.acquire("policy-1", StableKeyHash.sha256("other"), 120, 180, 3)
+                        .allowed())
+                .isTrue();
 
-        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery(
-                     "SELECT request_count FROM clever_rate_limit_window WHERE policy_id='policy-1' "
-                             + "AND scope_hash='" + hash + "' AND window_start=120")) {
+        try (Connection connection = ds.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(
+                        "SELECT request_count FROM clever_rate_limit_window WHERE policy_id='policy-1' "
+                                + "AND scope_hash='" + hash + "' AND window_start=120")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getLong(1)).isEqualTo(3L);
         }
@@ -64,14 +63,18 @@ class JdbcRateLimitStoreTest {
         JdbcRateLimitStore store = new JdbcRateLimitStore(ds);
         String hash = StableKeyHash.sha256("sliding-user");
 
-        assertThat(store.acquire("policy-sliding", hash, T0, 2, 1_000,
-                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isTrue();
-        assertThat(store.acquire("policy-sliding", hash, T0 + 100, 2, 1_000,
-                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isTrue();
-        assertThat(store.acquire("policy-sliding", hash, T0 + 999, 2, 1_000,
-                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isFalse();
-        assertThat(store.acquire("policy-sliding", hash, T0 + 1_001, 2, 1_000,
-                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isTrue();
+        assertThat(store.acquire("policy-sliding", hash, T0, 2, 1_000, RateLimitAlgorithm.SLIDING_WINDOW)
+                        .allowed())
+                .isTrue();
+        assertThat(store.acquire("policy-sliding", hash, T0 + 100, 2, 1_000, RateLimitAlgorithm.SLIDING_WINDOW)
+                        .allowed())
+                .isTrue();
+        assertThat(store.acquire("policy-sliding", hash, T0 + 999, 2, 1_000, RateLimitAlgorithm.SLIDING_WINDOW)
+                        .allowed())
+                .isFalse();
+        assertThat(store.acquire("policy-sliding", hash, T0 + 1_001, 2, 1_000, RateLimitAlgorithm.SLIDING_WINDOW)
+                        .allowed())
+                .isTrue();
     }
 
     @Test
@@ -82,17 +85,21 @@ class JdbcRateLimitStoreTest {
         String hash = StableKeyHash.sha256("token-user");
 
         for (int i = 0; i < 4; i++) {
-            assertThat(store.acquire("policy-token", hash, T0, 2, 1_000, 4,
-                    RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isTrue();
+            assertThat(store.acquire("policy-token", hash, T0, 2, 1_000, 4, RateLimitAlgorithm.TOKEN_BUCKET)
+                            .allowed())
+                    .isTrue();
         }
-        assertThat(store.acquire("policy-token", hash, T0, 2, 1_000, 4,
-                RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isFalse();
+        assertThat(store.acquire("policy-token", hash, T0, 2, 1_000, 4, RateLimitAlgorithm.TOKEN_BUCKET)
+                        .allowed())
+                .isFalse();
 
         // Rate is 2/s, so 500ms restores one token. Burst=4 only controls capacity, never refill speed.
-        assertThat(store.acquire("policy-token", hash, T0 + 500, 2, 1_000, 4,
-                RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isTrue();
-        assertThat(store.acquire("policy-token", hash, T0 + 500, 2, 1_000, 4,
-                RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isFalse();
+        assertThat(store.acquire("policy-token", hash, T0 + 500, 2, 1_000, 4, RateLimitAlgorithm.TOKEN_BUCKET)
+                        .allowed())
+                .isTrue();
+        assertThat(store.acquire("policy-token", hash, T0 + 500, 2, 1_000, 4, RateLimitAlgorithm.TOKEN_BUCKET)
+                        .allowed())
+                .isFalse();
     }
 
     @Test
@@ -124,9 +131,10 @@ class JdbcRateLimitStoreTest {
             executor.shutdownNow();
         }
 
-        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery(
-                     "SELECT request_count FROM clever_rate_limit_window WHERE policy_id='policy-race'")) {
+        try (Connection connection = ds.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(
+                        "SELECT request_count FROM clever_rate_limit_window WHERE policy_id='policy-race'")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getLong(1)).isEqualTo(limit);
             assertThat(rows.next()).isFalse();
@@ -145,15 +153,16 @@ class JdbcRateLimitStoreTest {
         store.acquire("sliding-policy", hash, T0, 1, 1_000, RateLimitAlgorithm.SLIDING_WINDOW);
         store.acquire("token-policy", hash, T0, 1, 1_000, 2, RateLimitAlgorithm.TOKEN_BUCKET);
 
-        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery(
-                     "SELECT policy_id,scope_hash FROM clever_rate_limit_window")) {
+        try (Connection connection = ds.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery("SELECT policy_id,scope_hash FROM clever_rate_limit_window")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getString("scope_hash")).isEqualTo(hash).doesNotContain("finance", "user-secret", "server");
         }
-        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery(
-                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='rate-limit'")) {
+        try (Connection connection = ds.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(
+                        "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='rate-limit'")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getInt(1)).isEqualTo(2);
         }
@@ -164,8 +173,9 @@ class JdbcRateLimitStoreTest {
     }
 
     private static long tableCount(DataSource ds, String table) throws Exception {
-        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
+        try (Connection connection = ds.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
             assertThat(rows.next()).isTrue();
             return rows.getLong(1);
         }
@@ -181,18 +191,49 @@ class JdbcRateLimitStoreTest {
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
-        @Override public Connection getConnection(String username, String password) throws SQLException {
+        @Override
+        public Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(url, "sa", "");
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
             return DriverManager.getConnection(url, username, password);
         }
-        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+
+        @Override
+        public PrintWriter getLogWriter() {
+            return DriverManager.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) {
+            DriverManager.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) {
+            DriverManager.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() {
+            return DriverManager.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
             throw new SQLFeatureNotSupportedException();
         }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
-        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) {
+            return false;
+        }
     }
 }

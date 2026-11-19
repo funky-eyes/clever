@@ -14,6 +14,7 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
+
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -36,7 +37,8 @@ public final class NettyHttp1TestServer implements AutoCloseable {
     private final BusinessExecutor business = new BusinessExecutor();
     private final HttpClient client = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofSeconds(3)).build();
+            .connectTimeout(Duration.ofSeconds(3))
+            .build();
     private final Channel listener;
     private final URI baseUri;
 
@@ -53,16 +55,18 @@ public final class NettyHttp1TestServer implements AutoCloseable {
                     .childHandler(new ChannelInitializer<SocketChannel>() {
                         @Override
                         protected void initChannel(SocketChannel channel) {
-                            channel.pipeline().addLast("channel-metrics",
-                                    new NettyChannelMetricsHandler(metrics, "tcp"));
+                            channel.pipeline()
+                                    .addLast("channel-metrics", new NettyChannelMetricsHandler(metrics, "tcp"));
                             channel.pipeline().addLast("http1-codec", new HttpServerCodec());
-                            channel.pipeline().addLast("http1-aggregate",
-                                    new HttpObjectAggregator(config.maxRequestBytes()));
-                            channel.pipeline().addLast("dispatch",
-                                    new HttpRequestDispatcher(business, security, router, "http"));
+                            channel.pipeline()
+                                    .addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+                            channel.pipeline()
+                                    .addLast("dispatch", new HttpRequestDispatcher(business, security, router, "http"));
                         }
                     })
-                    .bind(new InetSocketAddress("127.0.0.1", 0)).sync().channel();
+                    .bind(new InetSocketAddress("127.0.0.1", 0))
+                    .sync()
+                    .channel();
         } catch (Exception failure) {
             client.close();
             business.close();
@@ -78,10 +82,11 @@ public final class NettyHttp1TestServer implements AutoCloseable {
         return get(path, bearer, Map.of());
     }
 
-    public HttpResponse<String> get(String path, String bearer,
-                                    Map<String, List<String>> additionalHeaders) throws Exception {
+    public HttpResponse<String> get(String path, String bearer, Map<String, List<String>> additionalHeaders)
+            throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path))
-                .timeout(Duration.ofSeconds(15)).GET();
+                .timeout(Duration.ofSeconds(15))
+                .GET();
         if (bearer != null) request.header("authorization", "Bearer " + bearer);
         additionalHeaders.forEach((name, values) -> values.forEach(value -> request.header(name, value)));
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -92,8 +97,8 @@ public final class NettyHttp1TestServer implements AutoCloseable {
     }
 
     /** Sends real HTTP/1 requests, preserving repeated header values. */
-    public HttpResponse<String> post(String path, String bearer, String json,
-                                     Map<String, List<String>> additionalHeaders) throws Exception {
+    public HttpResponse<String> post(
+            String path, String bearer, String json, Map<String, List<String>> additionalHeaders) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path))
                 .timeout(Duration.ofSeconds(15))
                 .header("content-type", "application/json")
@@ -108,15 +113,13 @@ public final class NettyHttp1TestServer implements AutoCloseable {
      * tests. Callers must close the returned response body explicitly.
      */
     public HttpResponse<java.io.InputStream> postStream(
-            String path, String bearer, String json,
-            Map<String, List<String>> additionalHeaders) throws Exception {
+            String path, String bearer, String json, Map<String, List<String>> additionalHeaders) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path))
                 .timeout(Duration.ofSeconds(20))
                 .header("content-type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
         if (bearer != null) request.header("authorization", "Bearer " + bearer);
-        additionalHeaders.forEach((name, values) ->
-                values.forEach(value -> request.header(name, value)));
+        additionalHeaders.forEach((name, values) -> values.forEach(value -> request.header(name, value)));
         return client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
     }
 

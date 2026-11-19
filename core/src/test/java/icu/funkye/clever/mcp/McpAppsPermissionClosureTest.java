@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -20,12 +17,16 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpAppsPermissionClosureTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -126,29 +127,78 @@ class McpAppsPermissionClosureTest {
 
     private static RegistryMcpGatewayService service(RegistryStore registry, ServerRecord server) {
         return new RegistryMcpGatewayService(
-                registry, null, disabledTasks(), null, server, null, null, null, null,
-                PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
+                registry,
+                null,
+                disabledTasks(),
+                null,
+                server,
+                null,
+                null,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                null,
+                new McpAppsPolicy(true));
     }
 
     private static ToolRecord tool(String id, String name, String audience) throws Exception {
-        ObjectNode meta = (ObjectNode) JSON.readTree(
-                "{\"ui\":{\"visibility\":[\"" + audience + "\"]}}");
-        return new ToolRecord(id, "g1", name, null,
-                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
-                Visibility.PUBLIC, null, "system", 1, 1, 0);
+        ObjectNode meta = (ObjectNode) JSON.readTree("{\"ui\":{\"visibility\":[\"" + audience + "\"]}}");
+        return new ToolRecord(
+                id,
+                "g1",
+                name,
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                meta,
+                true,
+                Visibility.PUBLIC,
+                null,
+                "system",
+                1,
+                1,
+                0);
     }
 
     private static ToolRecord teamTool(String id, String name, String teamId) throws Exception {
-        ObjectNode meta = (ObjectNode) JSON.readTree(
-                "{\"ui\":{\"visibility\":[\"app\"]}}");
-        return new ToolRecord(id, "g1", name, null,
-                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
-                Visibility.TEAM, teamId, "system", 1, 1, 0);
+        ObjectNode meta = (ObjectNode) JSON.readTree("{\"ui\":{\"visibility\":[\"app\"]}}");
+        return new ToolRecord(
+                id,
+                "g1",
+                name,
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                meta,
+                true,
+                Visibility.TEAM,
+                teamId,
+                "system",
+                1,
+                1,
+                0);
     }
 
     private static ServerRecord server(Set<String> toolIds) {
-        return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "system", toolIds, Set.of(), Set.of(), Set.of(), 1, 1, 1);
+        return new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "system",
+                toolIds,
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
     }
 
     private static GatewayRequest request() {
@@ -156,21 +206,54 @@ class McpAppsPermissionClosureTest {
     }
 
     private static GatewayRequest request(Principal principal) {
-        return new GatewayRequest("POST", "/servers/server-1/mcp", null, Map.of(), new byte[0],
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
+        return new GatewayRequest(
+                        "POST",
+                        "/servers/server-1/mcp",
+                        null,
+                        Map.of(),
+                        new byte[0],
+                        new InetSocketAddress("127.0.0.1", 1234))
+                .withPrincipal(principal);
     }
 
     private static TaskStore disabledTasks() {
         return new TaskStore() {
-            @Override public boolean available() { return false; }
-            @Override public TaskBinding create(TaskBinding value) { throw new UnsupportedOperationException(); }
-            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
-            @Override public boolean delete(String id) { return false; }
-            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-            @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+            @Override
+            public boolean available() {
+                return false;
+            }
+
+            @Override
+            public TaskBinding create(TaskBinding value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Optional<TaskBinding> get(String id) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
+
+            @Override
+            public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+                return false;
+            }
+
+            @Override
+            public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+            @Override
+            public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void updateStatusFingerprint(String id, String fingerprint, long now) {}
         };
     }
 
@@ -187,35 +270,115 @@ class McpAppsPermissionClosureTest {
             this.gatewayEnabled = gatewayEnabled;
         }
 
-        @Override public List<GatewayRecord> listGateways() { return List.of(gateway()); }
-        @Override public Optional<GatewayRecord> getGateway(String id) {
+        @Override
+        public List<GatewayRecord> listGateways() {
+            return List.of(gateway());
+        }
+
+        @Override
+        public Optional<GatewayRecord> getGateway(String id) {
             return "g1".equals(id) ? Optional.of(gateway()) : Optional.empty();
         }
-        @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public boolean deleteGateway(String id) { return false; }
-        @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
-                                              List<ResourceRecord> resources, List<PromptRecord> prompts) {}
-        @Override public List<ToolRecord> listTools() { return tools; }
-        @Override public List<ToolRecord> listTools(boolean includeInactive) { return tools; }
-        @Override public Optional<ToolRecord> getTool(String id) {
+
+        @Override
+        public GatewayRecord createGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public GatewayRecord updateGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean deleteGateway(String id) {
+            return false;
+        }
+
+        @Override
+        public void replaceSnapshot(
+                String gatewayId, List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) {}
+
+        @Override
+        public List<ToolRecord> listTools() {
+            return tools;
+        }
+
+        @Override
+        public List<ToolRecord> listTools(boolean includeInactive) {
+            return tools;
+        }
+
+        @Override
+        public Optional<ToolRecord> getTool(String id) {
             return tools.stream().filter(tool -> tool.id().equals(id)).findFirst();
         }
-        @Override public List<ResourceRecord> listResources() { return List.of(); }
-        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
-        @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
-        @Override public List<PromptRecord> listPrompts() { return List.of(); }
-        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
-        @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
-        @Override public List<ToolRecord> findToolsByName(String name) {
+
+        @Override
+        public List<ResourceRecord> listResources() {
+            return List.of();
+        }
+
+        @Override
+        public List<ResourceRecord> listResources(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<ResourceRecord> getResource(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts() {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<PromptRecord> getPrompt(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<ToolRecord> findToolsByName(String name) {
             return tools.stream().filter(tool -> tool.name().equals(name)).toList();
         }
-        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
-        @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+
+        @Override
+        public List<ResourceRecord> findResourcesByUri(String uri) {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> findPromptsByName(String name) {
+            return List.of();
+        }
 
         private GatewayRecord gateway() {
-            return new GatewayRecord("g1", "g1", "http://example.test/mcp", "streamable-http", "open", null,
-                    gatewayEnabled, Visibility.PUBLIC, null, "system", Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+            return new GatewayRecord(
+                    "g1",
+                    "g1",
+                    "http://example.test/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    gatewayEnabled,
+                    Visibility.PUBLIC,
+                    null,
+                    "system",
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0);
         }
     }
 }

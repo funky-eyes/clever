@@ -1,9 +1,10 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.auth.LoginProtectionStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -17,8 +18,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcLoginProtectionStoreTest {
     @Test
@@ -26,8 +27,10 @@ class JdbcLoginProtectionStoreTest {
         Fixture fixture = fixture();
         LoginProtectionStore store = fixture.store;
         long now = 10_000L;
-        assertThat(store.recordFailure(fixture.userId, now, 3, 1_000).failedCount()).isEqualTo(1);
-        assertThat(store.recordFailure(fixture.userId, now + 1, 3, 1_000).failedCount()).isEqualTo(2);
+        assertThat(store.recordFailure(fixture.userId, now, 3, 1_000).failedCount())
+                .isEqualTo(1);
+        assertThat(store.recordFailure(fixture.userId, now + 1, 3, 1_000).failedCount())
+                .isEqualTo(2);
         LoginProtectionStore.LoginFailure locked = store.recordFailure(fixture.userId, now + 2, 3, 1_000);
         assertThat(locked.failedCount()).isEqualTo(3);
         assertThat(locked.lockedUntilEpochMillis()).isEqualTo(now + 1_002);
@@ -66,8 +69,8 @@ class JdbcLoginProtectionStoreTest {
         }
         assertThat(fixture.store.isLocked(fixture.userId, now + 1)).isTrue();
         try (Connection connection = fixture.dataSource.getConnection();
-             var statement = connection.prepareStatement(
-                     "SELECT failed_count,locked_until FROM clever_login_failure WHERE user_id=?")) {
+                var statement = connection.prepareStatement(
+                        "SELECT failed_count,locked_until FROM clever_login_failure WHERE user_id=?")) {
             statement.setString(1, fixture.userId);
             try (ResultSet rs = statement.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -83,16 +86,19 @@ class JdbcLoginProtectionStoreTest {
                 "jdbc:h2:mem:login_" + suffix + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.H2, List.of(new AuthJdbcModule())).migrate();
         String userId = UUID.randomUUID().toString();
-        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-            statement.executeUpdate("INSERT INTO clever_user(id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) "
-                    + "VALUES ('" + userId + "','login-user',NULL,NULL,NULL,TRUE,FALSE,1,1,0)");
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    "INSERT INTO clever_user(id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) "
+                            + "VALUES ('" + userId + "','login-user',NULL,NULL,NULL,TRUE,FALSE,1,1,0)");
         }
         return new Fixture(dataSource, new JdbcLoginProtectionStore(dataSource), userId);
     }
 
     private static int failureRowCount(DataSource dataSource, String userId) throws Exception {
         try (Connection connection = dataSource.getConnection();
-             var statement = connection.prepareStatement("SELECT COUNT(*) FROM clever_login_failure WHERE user_id=?")) {
+                var statement =
+                        connection.prepareStatement("SELECT COUNT(*) FROM clever_login_failure WHERE user_id=?")) {
             statement.setString(1, userId);
             try (ResultSet rs = statement.executeQuery()) {
                 rs.next();
@@ -101,17 +107,50 @@ class JdbcLoginProtectionStoreTest {
         }
     }
 
-    private record Fixture(DataSource dataSource, JdbcLoginProtectionStore store, String userId) { }
+    private record Fixture(DataSource dataSource, JdbcLoginProtectionStore store, String userId) {}
 
     private record DriverManagerDataSource(String url, String username, String password) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, username, password); }
-        @Override public Connection getConnection(String user, String pass) throws SQLException { return DriverManager.getConnection(url, user, pass); }
-        @Override public PrintWriter getLogWriter() { return null; }
-        @Override public void setLogWriter(PrintWriter out) { }
-        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
-        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+        @Override
+        public Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(url, username, password);
+        }
+
+        @Override
+        public Connection getConnection(String user, String pass) throws SQLException {
+            return DriverManager.getConnection(url, user, pass);
+        }
+
+        @Override
+        public PrintWriter getLogWriter() {
+            return null;
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) {}
+
+        @Override
+        public void setLoginTimeout(int seconds) {
+            DriverManager.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() {
+            return DriverManager.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) {
+            return false;
+        }
     }
 }

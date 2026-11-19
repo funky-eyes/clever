@@ -18,8 +18,8 @@ public final class GatewayResponse {
         this(status, headers, body, null, null);
     }
 
-    private GatewayResponse(int status, Map<String, String> headers, byte[] body,
-                            GatewayBodyStream stream, Runnable streamAbort) {
+    private GatewayResponse(
+            int status, Map<String, String> headers, byte[] body, GatewayBodyStream stream, Runnable streamAbort) {
         if (status < 100 || status > 999) throw new IllegalArgumentException("invalid HTTP status: " + status);
         this.status = status;
         this.headers = Map.copyOf(headers == null ? Map.of() : headers);
@@ -31,12 +31,29 @@ public final class GatewayResponse {
         }
     }
 
-    public int status() { return status; }
-    public Map<String, String> headers() { return headers; }
-    public byte[] body() { return body; }
-    public boolean streaming() { return stream != null; }
-    public GatewayBodyStream stream() { return stream; }
-    public void abortStream() { if (streamAbort != null) streamAbort.run(); }
+    public int status() {
+        return status;
+    }
+
+    public Map<String, String> headers() {
+        return headers;
+    }
+
+    public byte[] body() {
+        return body;
+    }
+
+    public boolean streaming() {
+        return stream != null;
+    }
+
+    public GatewayBodyStream stream() {
+        return stream;
+    }
+
+    public void abortStream() {
+        if (streamAbort != null) streamAbort.run();
+    }
 
     public GatewayResponse withHeaders(Map<String, String> value) {
         return new GatewayResponse(status, value, body, stream, streamAbort);
@@ -84,8 +101,8 @@ public final class GatewayResponse {
         return new GatewayResponse(status, headers, new byte[0], stream, null);
     }
 
-    public static GatewayResponse stream(int status, Map<String, String> headers,
-                                         GatewayBodyStream stream, Runnable onAbort) {
+    public static GatewayResponse stream(
+            int status, Map<String, String> headers, GatewayBodyStream stream, Runnable onAbort) {
         Objects.requireNonNull(stream, "stream");
         Objects.requireNonNull(onAbort, "onAbort");
         for (String name : headers.keySet()) {

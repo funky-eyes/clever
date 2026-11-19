@@ -1,17 +1,19 @@
 package icu.funkye.clever.plugins;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class ExternalMcpPluginHeaderSanitizationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
     void externalHttpPluginNeverReceivesAuthenticationOrAppBridgeSessionSecrets() throws Exception {
-        ObjectNode headers = (ObjectNode) JSON.readTree("""
+        ObjectNode headers = (ObjectNode)
+                JSON.readTree(
+                        """
                 {
                   "authorization":"Bearer human-secret",
                   "clever-workload-authorization":"Bearer workload-secret",

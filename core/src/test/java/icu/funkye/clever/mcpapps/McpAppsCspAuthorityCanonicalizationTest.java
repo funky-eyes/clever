@@ -1,12 +1,13 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.util.List;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpAppsCspAuthorityCanonicalizationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -21,9 +22,7 @@ class McpAppsCspAuthorityCanonicalizationTest {
                 "http://0x7f000001",
                 "https://[fe80::1%25eth0]",
                 "https://api.example.test:99999")) {
-            assertThatThrownBy(() -> validate(source))
-                    .as(source)
-                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> validate(source)).as(source).isInstanceOf(IllegalArgumentException.class);
         }
     }
 

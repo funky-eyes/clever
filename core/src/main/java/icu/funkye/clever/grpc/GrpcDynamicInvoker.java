@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.util.JsonFormat;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
@@ -12,7 +13,7 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.protobuf.ProtoUtils;
 import io.grpc.stub.ClientCalls;
 import io.grpc.stub.StreamObserver;
-import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,16 +31,24 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
     }
 
     @Override
-    public JsonNode invokeUnary(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot,
-                                GrpcMethodDefinition definition, JsonNode arguments) throws Exception {
+    public JsonNode invokeUnary(
+            GrpcServiceRecord service,
+            GrpcDiscoverySnapshot snapshot,
+            GrpcMethodDefinition definition,
+            JsonNode arguments)
+            throws Exception {
         PreparedCall prepared = prepare(service, snapshot, definition, arguments);
         if (definition.clientStreaming() || definition.serverStreaming()) {
             throw new IllegalArgumentException("Only unary gRPC methods are supported by this invocation path");
         }
-        MethodDescriptor<DynamicMessage, DynamicMessage> rpc = methodDescriptor(prepared.resolved(), MethodDescriptor.MethodType.UNARY);
+        MethodDescriptor<DynamicMessage, DynamicMessage> rpc =
+                methodDescriptor(prepared.resolved(), MethodDescriptor.MethodType.UNARY);
         try (GrpcChannelFactory.OpenChannel opened = channels.open(service, maxMessageBytes(service))) {
-            DynamicMessage response = ClientCalls.blockingUnaryCall(opened.calls(), rpc,
-                    CallOptions.DEFAULT.withDeadlineAfter(timeoutMs(service), TimeUnit.MILLISECONDS), prepared.request());
+            DynamicMessage response = ClientCalls.blockingUnaryCall(
+                    opened.calls(),
+                    rpc,
+                    CallOptions.DEFAULT.withDeadlineAfter(timeoutMs(service), TimeUnit.MILLISECONDS),
+                    prepared.request());
             return JSON.readTree(JsonFormat.printer().print(response));
         } catch (StatusRuntimeException e) {
             String code = e.getStatus().getCode().name();
@@ -50,24 +59,29 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
     }
 
     @Override
-    public StreamCall invokeServerStream(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot,
-                                         GrpcMethodDefinition definition, JsonNode arguments,
-                                         Listener listener) throws Exception {
+    public StreamCall invokeServerStream(
+            GrpcServiceRecord service,
+            GrpcDiscoverySnapshot snapshot,
+            GrpcMethodDefinition definition,
+            JsonNode arguments,
+            Listener listener)
+            throws Exception {
         Objects.requireNonNull(listener, "listener");
         PreparedCall prepared = prepare(service, snapshot, definition, arguments);
         if (definition.clientStreaming() || !definition.serverStreaming()) {
-            throw new IllegalArgumentException("Only server-streaming gRPC methods are supported by this invocation path");
+            throw new IllegalArgumentException(
+                    "Only server-streaming gRPC methods are supported by this invocation path");
         }
-        MethodDescriptor<DynamicMessage, DynamicMessage> rpc = methodDescriptor(
-                prepared.resolved(), MethodDescriptor.MethodType.SERVER_STREAMING);
+        MethodDescriptor<DynamicMessage, DynamicMessage> rpc =
+                methodDescriptor(prepared.resolved(), MethodDescriptor.MethodType.SERVER_STREAMING);
         final GrpcChannelFactory.OpenChannel opened;
         try {
             opened = channels.open(service, maxMessageBytes(service));
         } catch (GrpcReflectionException e) {
             throw new GrpcInvocationException("INTERNAL", "gRPC channel setup failed", e);
         }
-        ClientCall<DynamicMessage, DynamicMessage> call = opened.calls().newCall(rpc,
-                CallOptions.DEFAULT.withDeadlineAfter(timeoutMs(service), TimeUnit.MILLISECONDS));
+        ClientCall<DynamicMessage, DynamicMessage> call = opened.calls()
+                .newCall(rpc, CallOptions.DEFAULT.withDeadlineAfter(timeoutMs(service), TimeUnit.MILLISECONDS));
         AtomicBoolean terminal = new AtomicBoolean();
         AtomicBoolean closed = new AtomicBoolean();
         Runnable closeChannel = () -> {
@@ -83,7 +97,11 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
                     } catch (Throwable failure) {
                         if (terminal.compareAndSet(false, true)) {
                             call.cancel("Clever rejected an invalid gRPC stream response", failure);
-                            try { listener.onError("INTERNAL"); } finally { closeChannel.run(); }
+                            try {
+                                listener.onError("INTERNAL");
+                            } finally {
+                                closeChannel.run();
+                            }
                         }
                     }
                 }
@@ -92,13 +110,21 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
                 public void onError(Throwable failure) {
                     if (!terminal.compareAndSet(false, true)) return;
                     String code = Status.fromThrowable(failure).getCode().name();
-                    try { listener.onError(code); } finally { closeChannel.run(); }
+                    try {
+                        listener.onError(code);
+                    } finally {
+                        closeChannel.run();
+                    }
                 }
 
                 @Override
                 public void onCompleted() {
                     if (!terminal.compareAndSet(false, true)) return;
-                    try { listener.onCompleted(); } finally { closeChannel.run(); }
+                    try {
+                        listener.onCompleted();
+                    } finally {
+                        closeChannel.run();
+                    }
                 }
             });
         } catch (Throwable failure) {
@@ -113,8 +139,12 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
         };
     }
 
-    private PreparedCall prepare(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot,
-                                 GrpcMethodDefinition definition, JsonNode arguments) throws Exception {
+    private PreparedCall prepare(
+            GrpcServiceRecord service,
+            GrpcDiscoverySnapshot snapshot,
+            GrpcMethodDefinition definition,
+            JsonNode arguments)
+            throws Exception {
         Objects.requireNonNull(service, "service");
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(definition, "definition");
@@ -125,13 +155,19 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
         if (!snapshot.reachable()) throw new IllegalStateException("gRPC discovery snapshot is unreachable");
         GrpcMethodDefinition persisted = snapshot.methods().stream()
                 .filter(method -> method.fullName().equals(definition.fullName()))
-                .findFirst().orElseThrow(() -> new IllegalArgumentException("gRPC method is not present in the discovery snapshot"));
+                .findFirst()
+                .orElseThrow(
+                        () -> new IllegalArgumentException("gRPC method is not present in the discovery snapshot"));
         if (!persisted.equals(definition)) throw new IllegalStateException("gRPC method metadata is inconsistent");
         GrpcDescriptorResolver.ResolvedMethod resolved = descriptors.resolve(snapshot, definition);
-        DynamicMessage.Builder request = DynamicMessage.newBuilder(resolved.method().getInputType());
+        DynamicMessage.Builder request =
+                DynamicMessage.newBuilder(resolved.method().getInputType());
         String json = arguments == null || arguments.isNull() ? "{}" : arguments.toString();
-        try { JsonFormat.parser().merge(json, request); }
-        catch (Exception e) { throw new IllegalArgumentException("Invalid gRPC tool arguments", e); }
+        try {
+            JsonFormat.parser().merge(json, request);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid gRPC tool arguments", e);
+        }
         return new PreparedCall(resolved, request.build());
     }
 

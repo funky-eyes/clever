@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.thisptr.jackson.jq.JsonQuery;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -13,7 +15,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import net.thisptr.jackson.jq.JsonQuery;
 
 /** Internal process entry point used by {@link JqFilterSandbox}; not a public application mode. */
 public final class JqWorkerMain {
@@ -34,25 +35,31 @@ public final class JqWorkerMain {
         run();
     }
 
-    public static void run() throws Exception { run(System.in, System.out); }
+    public static void run() throws Exception {
+        run(System.in, System.out);
+    }
 
     static void run(InputStream input, OutputStream output) throws Exception {
         DataInputStream in = new DataInputStream(new BufferedInputStream(input));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(output));
         Map<String, JsonQuery> cache = new LinkedHashMap<>(32, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<String, JsonQuery> eldest) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, JsonQuery> eldest) {
                 return size() > CACHE_SIZE;
             }
         };
         // Worker startup is outside the tenant jq deadline. Warm the jq engine before announcing readiness.
         JsonQuery warmup = JqFilterProgram.compileValidated(".");
-        JqFilterProgram.execute(warmup, JSON.nullNode(), ignored -> { });
+        JqFilterProgram.execute(warmup, JSON.nullNode(), ignored -> {});
         out.writeInt(READY_MAGIC);
         out.flush();
         while (true) {
             int length;
-            try { length = in.readInt(); }
-            catch (EOFException eof) { return; }
+            try {
+                length = in.readInt();
+            } catch (EOFException eof) {
+                return;
+            }
             if (length <= 0 || length > MAX_FRAME_BYTES) return;
             byte[] frame = in.readNBytes(length);
             if (frame.length != length) return;
@@ -67,7 +74,9 @@ public final class JqWorkerMain {
     private static byte[] handle(byte[] frame, Map<String, JsonQuery> cache) {
         try {
             JsonNode request = JSON.readTree(frame);
-            if (request == null || !request.isObject() || !request.path("filter").isTextual()) return error("invalid");
+            if (request == null
+                    || !request.isObject()
+                    || !request.path("filter").isTextual()) return error("invalid");
             String filter = request.path("filter").asText();
             int maxOutput = request.path("max_output_bytes").asInt(0);
             if (maxOutput < 1024 || maxOutput > 64 * 1024 * 1024) return error("invalid");
@@ -83,8 +92,11 @@ public final class JqWorkerMain {
             long[] bytes = {2L};
             JqFilterProgram.execute(query, input, value -> {
                 byte[] encoded;
-                try { encoded = JSON.writeValueAsBytes(value); }
-                catch (Exception e) { throw new WorkerFailure("execution"); }
+                try {
+                    encoded = JSON.writeValueAsBytes(value);
+                } catch (Exception e) {
+                    throw new WorkerFailure("execution");
+                }
                 bytes[0] += encoded.length + (result.isEmpty() ? 0 : 1);
                 if (bytes[0] > maxOutput) throw new WorkerFailure("output_limit");
                 result.add(value == null ? JSON.nullNode() : value.deepCopy());
@@ -104,12 +116,23 @@ public final class JqWorkerMain {
     }
 
     private static byte[] error(String code) {
-        try { return JSON.createObjectNode().put("ok", false).put("error", code).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8); }
-        catch (Throwable ignored) { return "{\"ok\":false,\"error\":\"execution\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+        try {
+            return JSON.createObjectNode()
+                    .put("ok", false)
+                    .put("error", code)
+                    .toString()
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "{\"ok\":false,\"error\":\"execution\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
     }
 
     private static final class WorkerFailure extends RuntimeException {
         private final String code;
-        private WorkerFailure(String code) { super(code, null, false, false); this.code = code; }
+
+        private WorkerFailure(String code) {
+            super(code, null, false, false);
+            this.code = code;
+        }
     }
 }

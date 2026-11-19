@@ -12,16 +12,22 @@ public record PluginExecutionSettings(Duration timeout, Duration stageTimeout, i
     }
 
     /** Backward-compatible constructor: the whole hook stage is bounded by the prior per-plugin timeout. */
-    public PluginExecutionSettings(Duration timeout, int maxConcurrent) { this(timeout, timeout, maxConcurrent); }
-    public PluginExecutionSettings(Duration timeout) { this(timeout, timeout, 64); }
+    public PluginExecutionSettings(Duration timeout, int maxConcurrent) {
+        this(timeout, timeout, maxConcurrent);
+    }
+
+    public PluginExecutionSettings(Duration timeout) {
+        this(timeout, timeout, 64);
+    }
 
     public static PluginExecutionSettings fromSystem() {
-        String rawTimeout = System.getenv("CLEVER_PLUGIN_TIMEOUT_MS");
+        String rawTimeout = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_PLUGIN_TIMEOUT_MS");
         long millis = rawTimeout == null || rawTimeout.isBlank() ? 5000L : Long.parseLong(rawTimeout.trim());
-        String rawStage = System.getenv("CLEVER_PLUGIN_STAGE_TIMEOUT_MS");
+        String rawStage = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_PLUGIN_STAGE_TIMEOUT_MS");
         long stageMillis = rawStage == null || rawStage.isBlank() ? millis : Long.parseLong(rawStage.trim());
-        String rawConcurrent = System.getenv("CLEVER_PLUGIN_MAX_CONCURRENT");
-        int maxConcurrent = rawConcurrent == null || rawConcurrent.isBlank() ? 64 : Integer.parseInt(rawConcurrent.trim());
+        String rawConcurrent = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_PLUGIN_MAX_CONCURRENT");
+        int maxConcurrent =
+                rawConcurrent == null || rawConcurrent.isBlank() ? 64 : Integer.parseInt(rawConcurrent.trim());
         return new PluginExecutionSettings(Duration.ofMillis(millis), Duration.ofMillis(stageMillis), maxConcurrent);
     }
 

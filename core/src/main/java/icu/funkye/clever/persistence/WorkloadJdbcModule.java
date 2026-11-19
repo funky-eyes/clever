@@ -6,6 +6,7 @@ import icu.funkye.clever.auth.WorkloadCredentialStore;
 import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadCredentialStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
+
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
@@ -21,7 +22,10 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<Set<String>> STRING_SET = new TypeReference<>() {};
 
-    @Override public String id() { return "workload"; }
+    @Override
+    public String id() {
+        return "workload";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
@@ -35,13 +39,16 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
                 new JdbcMigration(1, "authoritative workload and agent catalog", WorkloadJdbcModule::createTable),
                 new JdbcMigration(2, "hashed workload bearer credentials", WorkloadJdbcModule::createCredentialTable),
                 new JdbcMigration(3, "workload Virtual Server authorization scope", WorkloadJdbcModule::addServerScope),
-                new JdbcMigration(4, "normalized workload Virtual Server references",
+                new JdbcMigration(
+                        4,
+                        "normalized workload Virtual Server references",
                         WorkloadJdbcModule::createServerReferenceTable));
     }
 
     private static void createTable(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_workload (
                       id VARCHAR(36) PRIMARY KEY,
                       kind VARCHAR(32) NOT NULL,
@@ -62,7 +69,8 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
 
     private static void createCredentialTable(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_workload_credential (
                       id VARCHAR(36) PRIMARY KEY,
                       workload_id VARCHAR(36) NOT NULL,
@@ -95,7 +103,8 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
 
     private static void createServerReferenceTable(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_workload_server (
                       workload_id VARCHAR(36) NOT NULL,
                       server_id VARCHAR(36) NOT NULL,
@@ -111,14 +120,13 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
 
     private static void backfillServerReferences(Connection connection) throws SQLException {
         try (PreparedStatement workloads = connection.prepareStatement(
-                "SELECT id,servers_json FROM clever_workload WHERE servers_json IS NOT NULL");
-             ResultSet rows = workloads.executeQuery();
-             PreparedStatement serverExists = connection.prepareStatement(
-                     "SELECT 1 FROM clever_server WHERE id=?");
-             PreparedStatement referenceExists = connection.prepareStatement(
-                     "SELECT 1 FROM clever_workload_server WHERE workload_id=? AND server_id=?");
-             PreparedStatement insert = connection.prepareStatement(
-                     "INSERT INTO clever_workload_server(workload_id,server_id) VALUES (?,?)")) {
+                        "SELECT id,servers_json FROM clever_workload WHERE servers_json IS NOT NULL");
+                ResultSet rows = workloads.executeQuery();
+                PreparedStatement serverExists = connection.prepareStatement("SELECT 1 FROM clever_server WHERE id=?");
+                PreparedStatement referenceExists = connection.prepareStatement(
+                        "SELECT 1 FROM clever_workload_server WHERE workload_id=? AND server_id=?");
+                PreparedStatement insert = connection.prepareStatement(
+                        "INSERT INTO clever_workload_server(workload_id,server_id) VALUES (?,?)")) {
             while (rows.next()) {
                 String workloadId = rows.getString(1);
                 Set<String> serverIds;
@@ -132,8 +140,8 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
                     serverExists.setString(1, serverId);
                     try (ResultSet found = serverExists.executeQuery()) {
                         if (!found.next()) {
-                            throw new SQLException("Workload " + workloadId
-                                    + " references missing Virtual Server " + serverId);
+                            throw new SQLException(
+                                    "Workload " + workloadId + " references missing Virtual Server " + serverId);
                         }
                     }
                     referenceExists.setString(1, workloadId);
@@ -159,8 +167,7 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
         }
     }
 
-    private static boolean columnExists(Connection connection, String table, String column)
-            throws SQLException {
+    private static boolean columnExists(Connection connection, String table, String column) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         String schema = metadata.supportsSchemasInTableDefinitions() ? connection.getSchema() : null;
         if (schema != null && schema.isBlank()) schema = null;

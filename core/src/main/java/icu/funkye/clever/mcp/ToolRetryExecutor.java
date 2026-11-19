@@ -9,9 +9,20 @@ public final class ToolRetryExecutor {
 
     private ToolRetryExecutor() {}
 
-    @FunctionalInterface public interface Attempt { JsonNode invoke() throws Exception; }
-    @FunctionalInterface public interface RetryPolicy { ToolRetryDirective decide(JsonNode result, int retriesPerformed) throws Exception; }
-    @FunctionalInterface interface Sleeper { void sleep(long millis) throws InterruptedException; }
+    @FunctionalInterface
+    public interface Attempt {
+        JsonNode invoke() throws Exception;
+    }
+
+    @FunctionalInterface
+    public interface RetryPolicy {
+        ToolRetryDirective decide(JsonNode result, int retriesPerformed) throws Exception;
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
 
     public static JsonNode execute(Attempt attempt, RetryPolicy policy) throws Exception {
         return execute(attempt, policy, Thread::sleep);
@@ -24,8 +35,8 @@ public final class ToolRetryExecutor {
         int retriesPerformed = 0;
         while (true) {
             JsonNode result = attempt.invoke();
-            ToolRetryDirective directive = java.util.Objects.requireNonNull(
-                    policy.decide(result, retriesPerformed), "retry directive");
+            ToolRetryDirective directive =
+                    java.util.Objects.requireNonNull(policy.decide(result, retriesPerformed), "retry directive");
             if (!directive.retry() || retriesPerformed >= HARD_MAX_RETRIES) return result;
             if (directive.delayMillis() > 0) {
                 try {

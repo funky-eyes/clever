@@ -1,6 +1,7 @@
 package icu.funkye.clever.governance;
 
 import icu.funkye.clever.auth.IdentityPropagationCodec;
+
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -8,8 +9,18 @@ import java.util.Set;
 /** Runtime boundary for circuit breaking and caller-header disclosure policy. */
 public final class GatewayGovernanceService {
     private static final Set<String> PROTECTED_HEADERS = Set.of(
-            "host", "content-length", "content-type", "accept", "authorization", "proxy-authorization", "cookie",
-            "clever-workload-authorization", "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id",
+            "host",
+            "content-length",
+            "content-type",
+            "accept",
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "clever-workload-authorization",
+            "mcp-protocol-version",
+            "mcp-method",
+            "mcp-name",
+            "mcp-session-id",
             "last-event-id");
     private static final Set<String> DEFAULT_PASSTHROUGH = Set.of("traceparent", "tracestate", "baggage");
 
@@ -26,7 +37,8 @@ public final class GatewayGovernanceService {
                 if (value != null) removed.add(value.toLowerCase(Locale.ROOT));
             }
         }
-        GatewayGovernanceStore.HeaderPolicy policy = store.headerPolicy(gatewayId).orElse(null);
+        GatewayGovernanceStore.HeaderPolicy policy =
+                store.headerPolicy(gatewayId).orElse(null);
         if (policy == null) return new HeaderRules(DEFAULT_PASSTHROUGH, Set.copyOf(removed));
         removed.addAll(policy.removeHeaders());
         HashSet<String> passthrough = new HashSet<>(DEFAULT_PASSTHROUGH);

@@ -1,5 +1,8 @@
 package icu.funkye.clever.mcp;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Executors;
@@ -7,8 +10,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Bounded, replica-safe cleanup of expired encrypted Direct Proxy continuations.
@@ -34,16 +35,20 @@ public final class DirectProxyMrtrCleanupService implements AutoCloseable {
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");
         executor = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
-                .daemon(true).name("clever-direct-mrtr-cleanup").unstarted(task));
+                .daemon(true)
+                .name("clever-direct-mrtr-cleanup")
+                .unstarted(task));
     }
 
     public void start() {
         if (!started.compareAndSet(false, true)) return;
         long interval = INTERVAL.toMillis();
-        executor.scheduleWithFixedDelay(this::sweepSafely,
-                interval, interval, TimeUnit.MILLISECONDS);
-        LOG.info("Encrypted Direct Proxy MRTR cleanup enabled: interval={}, batchSize={}, maxBatches={}",
-                INTERVAL, BATCH_SIZE, MAX_BATCHES);
+        executor.scheduleWithFixedDelay(this::sweepSafely, interval, interval, TimeUnit.MILLISECONDS);
+        LOG.info(
+                "Encrypted Direct Proxy MRTR cleanup enabled: interval={}, batchSize={}, maxBatches={}",
+                INTERVAL,
+                BATCH_SIZE,
+                MAX_BATCHES);
     }
 
     int runOnce() throws Exception {

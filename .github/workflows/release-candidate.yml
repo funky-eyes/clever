@@ -113,11 +113,12 @@ jobs:
             clever-runtime-dependencies.json \
             clever-third-party-inventory.json > clever-third-party-inventory.sha256)
 
-      - name: Retire PostgreSQL and prepare fresh JVM and Native MySQL databases
+      - name: Prepare fresh JVM MySQL and Native PostgreSQL databases
         run: |
-          docker stop "${{ job.services.postgres.id }}"
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever -e \
-            'DROP DATABASE IF EXISTS clever_release_jvm; CREATE DATABASE clever_release_jvm; DROP DATABASE IF EXISTS clever_native; CREATE DATABASE clever_native'
+            'DROP DATABASE IF EXISTS clever_release_jvm; CREATE DATABASE clever_release_jvm'
+          docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS clever_native'
+          docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_native'
 
       - name: Package JVM release artifact
         run: |
@@ -328,14 +329,14 @@ jobs:
               --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
           done
 
-      - name: Smoke Native Image against fresh MySQL
+      - name: Smoke Native Image against fresh PostgreSQL
         env:
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
           CLEVER_SMOKE_RUNTIME: native
           CLEVER_SMOKE_DISTRIBUTION: 'true'
-          CLEVER_DB_DIALECT: mysql
-          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-          CLEVER_DB_USER: root
+          CLEVER_DB_DIALECT: postgresql
+          CLEVER_DB_URL: jdbc:postgresql://127.0.0.1:5432/clever_native
+          CLEVER_DB_USER: clever
           CLEVER_DB_PASSWORD: clever
           CLEVER_AUTH_REQUIRED: 'true'
           CLEVER_SMOKE_SESSION_LOGIN: 'true'

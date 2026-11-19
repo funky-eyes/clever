@@ -85,7 +85,8 @@ public record CleverConfig(
     public CleverConfig {
         allowedOrigins = Set.copyOf(allowedOrigins);
         allowedHosts = Set.copyOf(allowedHosts);
-        oauthClientMetadataBaseUrl = oauthClientMetadataBaseUrl == null ? Optional.empty()
+        oauthClientMetadataBaseUrl = oauthClientMetadataBaseUrl == null
+                ? Optional.empty()
                 : oauthClientMetadataBaseUrl.map(CleverConfig::validateClientMetadataBaseUrl);
         dcrDefaultScopes = List.copyOf(dcrDefaultScopes);
         dcrAllowedIssuers = Set.copyOf(dcrAllowedIssuers);
@@ -101,7 +102,8 @@ public record CleverConfig(
             throw new IllegalArgumentException("databaseDialect must not be blank");
         }
         if (oidcIssuer.isPresent() != oidcAudience.isPresent()) {
-            throw new IllegalArgumentException("CLEVER_OIDC_ISSUER and CLEVER_OIDC_AUDIENCE must be configured together");
+            throw new IllegalArgumentException(
+                    "CLEVER_OIDC_ISSUER and CLEVER_OIDC_AUDIENCE must be configured together");
         }
         validateUpstreamTimeouts(upstreamConnectTimeout, upstreamRequestTimeout);
         if (upstreamMaxResponseBytes <= 0) {
@@ -137,11 +139,14 @@ public record CleverConfig(
         if (dcrClientNameTemplate == null || dcrClientNameTemplate.isBlank()) {
             throw new IllegalArgumentException("dcrClientNameTemplate must not be blank");
         }
-        String dcrAuthMethod = dcrTokenEndpointAuthMethod == null ? ""
+        String dcrAuthMethod = dcrTokenEndpointAuthMethod == null
+                ? ""
                 : dcrTokenEndpointAuthMethod.trim().toLowerCase(java.util.Locale.ROOT);
-        if (!("client_secret_basic".equals(dcrAuthMethod) || "client_secret_post".equals(dcrAuthMethod)
+        if (!("client_secret_basic".equals(dcrAuthMethod)
+                || "client_secret_post".equals(dcrAuthMethod)
                 || "none".equals(dcrAuthMethod))) {
-            throw new IllegalArgumentException("dcrTokenEndpointAuthMethod must be client_secret_basic, client_secret_post, or none");
+            throw new IllegalArgumentException(
+                    "dcrTokenEndpointAuthMethod must be client_secret_basic, client_secret_post, or none");
         }
         dcrTokenEndpointAuthMethod = dcrAuthMethod;
         if (maxSubscriptions <= 0) {
@@ -177,8 +182,7 @@ public record CleverConfig(
     static void validateSubscriptionJournalRetention(
             Duration subscriptionMaxLifetime, Duration notificationJournalRetention) {
         if (notificationJournalRetention.compareTo(subscriptionMaxLifetime) < 0) {
-            throw new IllegalArgumentException(
-                    "notificationJournalRetention must be >= subscriptionMaxLifetime");
+            throw new IllegalArgumentException("notificationJournalRetention must be >= subscriptionMaxLifetime");
         }
     }
 
@@ -277,41 +281,44 @@ public record CleverConfig(
     private static String validateClientMetadataBaseUrl(String value) {
         try {
             java.net.URI uri = java.net.URI.create(value.trim());
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                    || uri.getQuery() != null || uri.getFragment() != null) {
+            if (!"https".equalsIgnoreCase(uri.getScheme())
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getQuery() != null
+                    || uri.getFragment() != null) {
                 throw new IllegalArgumentException();
             }
             String normalized = uri.toString();
             while (normalized.endsWith("/")) normalized = normalized.substring(0, normalized.length() - 1);
             return normalized;
         } catch (Exception e) {
-            throw new IllegalArgumentException("oauthClientMetadataBaseUrl must be an absolute HTTPS URL without query, userinfo, or fragment");
+            throw new IllegalArgumentException(
+                    "oauthClientMetadataBaseUrl must be an absolute HTTPS URL without query, userinfo, or fragment");
         }
     }
 
     private static String value(String key, String fallback) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isBlank() ? fallback : v.trim();
     }
 
     private static Optional<String> optionalValue(String key) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isBlank() ? Optional.empty() : Optional.of(v.trim());
     }
 
-
     private static Optional<String> optionalSecret(String key) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isEmpty() ? Optional.empty() : Optional.of(v);
     }
 
     private static int intValue(String key, int fallback) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isBlank() ? fallback : Integer.parseInt(v.trim());
     }
 
     private static boolean boolValue(String key, boolean fallback) {
-        return parseBooleanSetting(key, System.getenv(key), fallback);
+        return parseBooleanSetting(key, icu.funkye.clever.config.RuntimeSettings.getenv(key), fallback);
     }
 
     /**
@@ -339,7 +346,7 @@ public record CleverConfig(
 
     private static boolean boolValueAny(boolean fallback, String... keys) {
         for (String key : keys) {
-            String value = System.getenv(key);
+            String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
             if (value != null && !value.isBlank()) return parseBooleanSetting(key, value, fallback);
         }
         return fallback;
@@ -347,19 +354,19 @@ public record CleverConfig(
 
     private static Set<String> csvAny(String... keys) {
         for (String key : keys) {
-            String value = System.getenv(key);
+            String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
             if (value != null && !value.isBlank()) return csvValue(value);
         }
         return Set.of();
     }
 
     private static Set<String> csv(String key) {
-        String value = System.getenv(key);
+        String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return value == null || value.isBlank() ? Set.of() : csvValue(value);
     }
 
     private static List<String> csvList(String key, List<String> fallback) {
-        String value = System.getenv(key);
+        String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         if (value == null || value.isBlank()) return List.copyOf(fallback);
         return Arrays.stream(value.split(","))
                 .map(String::trim)

@@ -1,9 +1,9 @@
 package icu.funkye.clever.auth;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import org.junit.jupiter.api.Test;
 
 class PasswordPolicyTest {
     @Test
@@ -19,10 +19,14 @@ class PasswordPolicyTest {
     void configuredComplexityRequiresEveryEnabledCategory() {
         PasswordPolicy policy = new PasswordPolicy(new PasswordPolicySettings(12, 128, true, true, true, true));
         assertThatCode(() -> policy.validate("Strong-Password9".toCharArray())).doesNotThrowAnyException();
-        assertThatThrownBy(() -> policy.validate("lower-password9".toCharArray())).hasMessageContaining("uppercase");
-        assertThatThrownBy(() -> policy.validate("UPPER-PASSWORD9".toCharArray())).hasMessageContaining("lowercase");
-        assertThatThrownBy(() -> policy.validate("Strong-Password".toCharArray())).hasMessageContaining("number");
-        assertThatThrownBy(() -> policy.validate("StrongPassword9".toCharArray())).hasMessageContaining("special");
+        assertThatThrownBy(() -> policy.validate("lower-password9".toCharArray()))
+                .hasMessageContaining("uppercase");
+        assertThatThrownBy(() -> policy.validate("UPPER-PASSWORD9".toCharArray()))
+                .hasMessageContaining("lowercase");
+        assertThatThrownBy(() -> policy.validate("Strong-Password".toCharArray()))
+                .hasMessageContaining("number");
+        assertThatThrownBy(() -> policy.validate("StrongPassword9".toCharArray()))
+                .hasMessageContaining("special");
     }
 
     @Test

@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
@@ -12,9 +15,6 @@ import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.auth.WorkloadStore;
-import icu.funkye.clever.audit.AuditAction;
-import icu.funkye.clever.audit.AuditTrailService;
-import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayHandler;
@@ -22,6 +22,7 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -44,27 +45,38 @@ public final class ServerManagementApi {
     private final AuditTrailService audit;
     private final WorkloadStore workloads;
 
-    public ServerManagementApi(ServerStore store, ServerRegistryService registry,
-                               AuthService auth, IdentityStore identities) {
+    public ServerManagementApi(
+            ServerStore store, ServerRegistryService registry, AuthService auth, IdentityStore identities) {
         this(store, registry, auth, identities, null, null, null);
     }
 
-    public ServerManagementApi(ServerStore store, ServerRegistryService registry,
-                               AuthService auth, IdentityStore identities,
-                               RegistryChangePublisher changes) {
+    public ServerManagementApi(
+            ServerStore store,
+            ServerRegistryService registry,
+            AuthService auth,
+            IdentityStore identities,
+            RegistryChangePublisher changes) {
         this(store, registry, auth, identities, changes, null, null);
     }
 
-    public ServerManagementApi(ServerStore store, ServerRegistryService registry,
-                               AuthService auth, IdentityStore identities,
-                               RegistryChangePublisher changes, AuditTrailService audit) {
+    public ServerManagementApi(
+            ServerStore store,
+            ServerRegistryService registry,
+            AuthService auth,
+            IdentityStore identities,
+            RegistryChangePublisher changes,
+            AuditTrailService audit) {
         this(store, registry, auth, identities, changes, audit, null);
     }
 
-    public ServerManagementApi(ServerStore store, ServerRegistryService registry,
-                               AuthService auth, IdentityStore identities,
-                               RegistryChangePublisher changes, AuditTrailService audit,
-                               WorkloadStore workloads) {
+    public ServerManagementApi(
+            ServerStore store,
+            ServerRegistryService registry,
+            AuthService auth,
+            IdentityStore identities,
+            RegistryChangePublisher changes,
+            AuditTrailService audit,
+            WorkloadStore workloads) {
         this.store = store;
         this.registry = registry;
         this.auth = auth;
@@ -86,7 +98,8 @@ public final class ServerManagementApi {
         return secure(permission, null, null, delegate);
     }
 
-    private GatewayHandler secure(String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
+    private GatewayHandler secure(
+            String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
         return request -> {
             Principal principal;
             try {
@@ -125,8 +138,8 @@ public final class ServerManagementApi {
             if (!includeInactive && !server.enabled()) continue;
             if (teamId != null && !Objects.equals(teamId, server.teamId())) continue;
             if (visibility != null && visibility != server.visibility()) continue;
-            if (PermissionPolicy.can(request.principal(), "servers.read", server.visibility(),
-                    server.teamId(), server.ownerId())) {
+            if (PermissionPolicy.can(
+                    request.principal(), "servers.read", server.visibility(), server.teamId(), server.ownerId())) {
                 values.add(serverJson(server, request.principal()));
             }
         }
@@ -135,12 +148,12 @@ public final class ServerManagementApi {
 
     private GatewayResponse getServer(GatewayRequest request) throws Exception {
         ServerRecord server = store.get(request.pathParam("id")).orElse(null);
-        if (server == null || !AccessPolicy.canSee(request.principal(), server.visibility(),
-                server.teamId(), server.ownerId())) {
+        if (server == null
+                || !AccessPolicy.canSee(request.principal(), server.visibility(), server.teamId(), server.ownerId())) {
             return error(404, "Server not found");
         }
-        if (!PermissionPolicy.can(request.principal(), "servers.read", server.visibility(),
-                server.teamId(), server.ownerId())) {
+        if (!PermissionPolicy.can(
+                request.principal(), "servers.read", server.visibility(), server.teamId(), server.ownerId())) {
             return error(403, "Missing permission for Server scope");
         }
         return GatewayResponse.json(200, serverJson(server, request.principal()).toString());
@@ -156,7 +169,9 @@ public final class ServerManagementApi {
         String ownerId = resolveOwner(body, caller.subject());
         long now = System.currentTimeMillis();
         ServerRecord candidate = new ServerRecord(
-                body.hasNonNull("id") ? validateUuid(body.path("id").asText(), "id") : UUID.randomUUID().toString(),
+                body.hasNonNull("id")
+                        ? validateUuid(body.path("id").asText(), "id")
+                        : UUID.randomUUID().toString(),
                 name,
                 nullableText(body, "description"),
                 nullableText(body, "icon"),
@@ -179,12 +194,13 @@ public final class ServerManagementApi {
 
     private GatewayResponse updateServer(GatewayRequest request) throws Exception {
         ServerRecord existing = store.get(request.pathParam("id")).orElse(null);
-        if (existing == null || !AccessPolicy.canSee(request.principal(), existing.visibility(),
-                existing.teamId(), existing.ownerId())) {
+        if (existing == null
+                || !AccessPolicy.canSee(
+                        request.principal(), existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "Server not found");
         }
-        if (!PermissionPolicy.can(request.principal(), "servers.update", existing.visibility(),
-                existing.teamId(), existing.ownerId())) {
+        if (!PermissionPolicy.can(
+                request.principal(), "servers.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(403, "Missing permission for Server scope");
         }
         ObjectNode body = objectBody(request);
@@ -194,11 +210,13 @@ public final class ServerManagementApi {
         String name = text(body, "name", existing.name());
         validateName(name);
         Visibility visibility = body.has("visibility")
-                ? Visibility.parse(body.path("visibility").asText()) : existing.visibility();
+                ? Visibility.parse(body.path("visibility").asText())
+                : existing.visibility();
         String teamId = body.has("team_id") ? nullableText(body, "team_id") : existing.teamId();
-        String ownerId = body.has("owner_id") || body.has("owner_email")
-                ? resolveOwner(body, null) : existing.ownerId();
-        if (ownerId == null && visibility == Visibility.PRIVATE) ownerId = request.principal().subject();
+        String ownerId =
+                body.has("owner_id") || body.has("owner_email") ? resolveOwner(body, null) : existing.ownerId();
+        if (ownerId == null && visibility == Visibility.PRIVATE)
+            ownerId = request.principal().subject();
 
         ServerRecord candidate = new ServerRecord(
                 existing.id(),
@@ -214,13 +232,17 @@ public final class ServerManagementApi {
                         ? idSet(firstPresent(body, "associated_tools", "associated_tool_ids"), "associated_tools")
                         : existing.toolIds(),
                 body.has("associated_resources")
-                        ? idSet(body.get("associated_resources"), "associated_resources") : existing.resourceIds(),
+                        ? idSet(body.get("associated_resources"), "associated_resources")
+                        : existing.resourceIds(),
                 body.has("associated_prompts")
-                        ? idSet(body.get("associated_prompts"), "associated_prompts") : existing.promptIds(),
+                        ? idSet(body.get("associated_prompts"), "associated_prompts")
+                        : existing.promptIds(),
                 body.has("associated_a2a_agents")
-                        ? idSet(body.get("associated_a2a_agents"), "associated_a2a_agents") : existing.a2aAgentIds(),
+                        ? idSet(body.get("associated_a2a_agents"), "associated_a2a_agents")
+                        : existing.a2aAgentIds(),
                 body.has("associated_grpc_services")
-                        ? idSet(body.get("associated_grpc_services"), "associated_grpc_services") : existing.grpcServiceIds(),
+                        ? idSet(body.get("associated_grpc_services"), "associated_grpc_services")
+                        : existing.grpcServiceIds(),
                 existing.createdAt(),
                 System.currentTimeMillis(),
                 existing.version());
@@ -237,7 +259,8 @@ public final class ServerManagementApi {
                 publishServerChangeBestEffort(() -> changes.serverPromptsChanged(updated));
             }
         }
-        return GatewayResponse.json(200, serverJson(updated, request.principal()).toString());
+        return GatewayResponse.json(
+                200, serverJson(updated, request.principal()).toString());
     }
 
     static boolean toolsViewChanged(ServerRecord before, ServerRecord after) {
@@ -269,21 +292,22 @@ public final class ServerManagementApi {
 
     private GatewayResponse deleteServer(GatewayRequest request) throws Exception {
         ServerRecord existing = store.get(request.pathParam("id")).orElse(null);
-        if (existing == null || !AccessPolicy.canSee(request.principal(), existing.visibility(),
-                existing.teamId(), existing.ownerId())) {
+        if (existing == null
+                || !AccessPolicy.canSee(
+                        request.principal(), existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "Server not found");
         }
-        if (!PermissionPolicy.can(request.principal(), "servers.delete", existing.visibility(),
-                existing.teamId(), existing.ownerId())) {
+        if (!PermissionPolicy.can(
+                request.principal(), "servers.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(403, "Missing permission for Server scope");
         }
         if (workloads != null && workloads.referencesServer(existing.id())) {
-            return error(409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
+            return error(
+                    409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
         }
         if (!store.deleteIfVersion(existing.id(), existing.version())) {
             if (store.get(existing.id()).isPresent()) {
-                throw new OptimisticLockException(
-                        "Server was modified concurrently before delete: " + existing.id());
+                throw new OptimisticLockException("Server was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Server not found");
         }
@@ -296,20 +320,24 @@ public final class ServerManagementApi {
         ObjectNode node = JSON.createObjectNode();
         node.put("id", server.id());
         node.put("name", server.name());
-        if (server.description() == null) node.putNull("description"); else node.put("description", server.description());
-        if (server.icon() == null) node.putNull("icon"); else node.put("icon", server.icon());
+        if (server.description() == null) node.putNull("description");
+        else node.put("description", server.description());
+        if (server.icon() == null) node.putNull("icon");
+        else node.put("icon", server.icon());
         ArrayNode tags = node.putArray("tags");
         server.tags().forEach(tags::add);
         node.put("enabled", server.enabled());
         node.put("visibility", server.visibility().wireValue());
-        if (server.teamId() == null) node.putNull("team_id"); else node.put("team_id", server.teamId());
+        if (server.teamId() == null) node.putNull("team_id");
+        else node.put("team_id", server.teamId());
         if (server.ownerId() == null) {
             node.putNull("owner_id");
             node.putNull("owner_email");
         } else {
             node.put("owner_id", server.ownerId());
             Optional<UserRecord> owner = identities.findUserById(server.ownerId());
-            if (owner.isPresent() && owner.get().email() != null) node.put("owner_email", owner.get().email());
+            if (owner.isPresent() && owner.get().email() != null)
+                node.put("owner_email", owner.get().email());
             else node.putNull("owner_email");
         }
         Set<String> visibleTools = registry.visibleToolIds(server, principal);
@@ -335,7 +363,8 @@ public final class ServerManagementApi {
         if (body.has("owner_email")) {
             String login = nullableText(body, "owner_email");
             if (login == null) return null;
-            return identities.findUserByLogin(login)
+            return identities
+                    .findUserByLogin(login)
                     .orElseThrow(() -> new IllegalArgumentException("Unknown owner_email"))
                     .id();
         }
@@ -362,13 +391,15 @@ public final class ServerManagementApi {
         ArrayNode page = JSON.createArrayNode();
         for (int i = start; i < end; i++) page.add(values.get(i));
         String nextCursor = end < values.size() && end > start
-                ? encodeCursor(values.get(end - 1).path("id").asText()) : null;
+                ? encodeCursor(values.get(end - 1).path("id").asText())
+                : null;
         if (!queryBoolean(request, "include_pagination", false)) {
             return GatewayResponse.json(200, page.toString());
         }
         ObjectNode result = JSON.createObjectNode();
         result.set("servers", page);
-        if (nextCursor == null) result.putNull("nextCursor"); else result.put("nextCursor", nextCursor);
+        if (nextCursor == null) result.putNull("nextCursor");
+        else result.put("nextCursor", nextCursor);
         return GatewayResponse.json(200, result.toString());
     }
 
@@ -392,7 +423,8 @@ public final class ServerManagementApi {
             }
             return Set.copyOf(result);
         }
-        if (!value.isArray()) throw new IllegalArgumentException(field + " must be an array or comma-separated UUID string");
+        if (!value.isArray())
+            throw new IllegalArgumentException(field + " must be an array or comma-separated UUID string");
         for (JsonNode item : value) {
             if (!item.isTextual() || item.asText().isBlank()) {
                 throw new IllegalArgumentException(field + " must contain UUID strings");
@@ -473,8 +505,7 @@ public final class ServerManagementApi {
     }
 
     private static String encodeCursor(String id) {
-        return Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(("v1:" + id).getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(("v1:" + id).getBytes(StandardCharsets.UTF_8));
     }
 
     private static String decodeCursor(String cursor) {
@@ -509,9 +540,11 @@ public final class ServerManagementApi {
     private static GatewayResponse unauthorized(String message) {
         ObjectNode body = JSON.createObjectNode();
         body.put("detail", message == null ? "Unauthorized" : message);
-        return new GatewayResponse(401, java.util.Map.of(
-                "content-type", "application/json; charset=utf-8",
-                "www-authenticate", "Bearer realm=\"clever-management\""),
+        return new GatewayResponse(
+                401,
+                java.util.Map.of(
+                        "content-type", "application/json; charset=utf-8",
+                        "www-authenticate", "Bearer realm=\"clever-management\""),
                 body.toString().getBytes(StandardCharsets.UTF_8));
     }
 }

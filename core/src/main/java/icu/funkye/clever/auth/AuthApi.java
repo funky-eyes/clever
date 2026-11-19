@@ -7,13 +7,12 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
@@ -36,16 +35,35 @@ public final class AuthApi {
     private final LongSupplier nanoTime;
     private final LongConsumer parkNanos;
 
-    public AuthApi(IdentityStore identities, LocalJwtService jwt, CleverConfig config,
-                   LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
-                   SessionTokenService sessions) {
-        this(identities, jwt, config.sessionTtl().toSeconds(), loginProtection, loginSettings, sessions,
-                System::currentTimeMillis, System::nanoTime, LockSupport::parkNanos);
+    public AuthApi(
+            IdentityStore identities,
+            LocalJwtService jwt,
+            CleverConfig config,
+            LoginProtectionStore loginProtection,
+            LoginProtectionSettings loginSettings,
+            SessionTokenService sessions) {
+        this(
+                identities,
+                jwt,
+                config.sessionTtl().toSeconds(),
+                loginProtection,
+                loginSettings,
+                sessions,
+                System::currentTimeMillis,
+                System::nanoTime,
+                LockSupport::parkNanos);
     }
 
-    AuthApi(IdentityStore identities, LocalJwtService jwt, long sessionTtlSeconds,
-            LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
-            SessionTokenService sessions, LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
+    AuthApi(
+            IdentityStore identities,
+            LocalJwtService jwt,
+            long sessionTtlSeconds,
+            LoginProtectionStore loginProtection,
+            LoginProtectionSettings loginSettings,
+            SessionTokenService sessions,
+            LongSupplier epochMillis,
+            LongSupplier nanoTime,
+            LongConsumer parkNanos) {
         this.identities = java.util.Objects.requireNonNull(identities, "identities");
         this.jwt = java.util.Objects.requireNonNull(jwt, "jwt");
         if (sessionTtlSeconds <= 0) throw new IllegalArgumentException("sessionTtlSeconds must be positive");
@@ -67,7 +85,8 @@ public final class AuthApi {
     }
 
     GatewayResponse login(GatewayRequest request) {
-        if (!jwt.configured()) return error(503, "CLEVER_JWT_SECRET is required before interactive sessions can be issued");
+        if (!jwt.configured())
+            return error(503, "CLEVER_JWT_SECRET is required before interactive sessions can be issued");
         long startedNanos = nanoTime.getAsLong();
         char[] password = null;
         try {
@@ -87,7 +106,10 @@ public final class AuthApi {
                 // Publish the failure using time observed after PBKDF2. A slow password verification must not shorten
                 // the durable lockout window by backdating the threshold crossing to request start.
                 long failureNow = epochMillis.getAsLong();
-                loginProtection.recordFailure(user.id(), failureNow, loginSettings.maxFailedAttempts(),
+                loginProtection.recordFailure(
+                        user.id(),
+                        failureNow,
+                        loginSettings.maxFailedAttempts(),
                         loginSettings.lockout().toMillis());
                 return invalidCredentials(startedNanos);
             }
@@ -111,8 +133,8 @@ public final class AuthApi {
             body.put("token_type", "bearer");
             body.put("token_use", "session");
             body.put("expires_in", sessionTtlSeconds);
-            return new GatewayResponse(200, SENSITIVE_JSON_HEADERS,
-                    body.toString().getBytes(StandardCharsets.UTF_8));
+            return new GatewayResponse(
+                    200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IllegalArgumentException e) {
             return error(400, e.getMessage());
         } catch (Exception e) {
@@ -161,8 +183,8 @@ public final class AuthApi {
                 item.put("current", record.jti().equals(active.jti()));
             }
             body.put("count", records.size());
-            return new GatewayResponse(200, SENSITIVE_JSON_HEADERS,
-                    body.toString().getBytes(StandardCharsets.UTF_8));
+            return new GatewayResponse(
+                    200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (AuthenticationException e) {
             return unauthorized("Invalid session");
         } catch (Exception e) {
@@ -202,9 +224,12 @@ public final class AuthApi {
     }
 
     private static GatewayResponse noContent() {
-        return new GatewayResponse(204, Map.of(
-                "cache-control", "no-store",
-                "pragma", "no-cache"), new byte[0]);
+        return new GatewayResponse(
+                204,
+                Map.of(
+                        "cache-control", "no-store",
+                        "pragma", "no-cache"),
+                new byte[0]);
     }
 
     private GatewayResponse invalidCredentials(long startedNanos) {
@@ -228,30 +253,41 @@ public final class AuthApi {
         String authorization = request.header("authorization");
         if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
             byte[] decoded;
-            try { decoded = Base64.getDecoder().decode(authorization.substring(6).trim()); }
-            catch (IllegalArgumentException e) { throw new IllegalArgumentException("Malformed Basic credentials"); }
+            try {
+                decoded = Base64.getDecoder().decode(authorization.substring(6).trim());
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Malformed Basic credentials");
+            }
             String pair = new String(decoded, StandardCharsets.UTF_8);
             int colon = pair.indexOf(':');
             if (colon <= 0) throw new IllegalArgumentException("Malformed Basic credentials");
             return new Credentials(pair.substring(0, colon), pair.substring(colon + 1));
         }
         JsonNode body = JSON.readTree(request.body());
-        if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON credentials or Basic authentication required");
+        if (body == null || !body.isObject())
+            throw new IllegalArgumentException("JSON credentials or Basic authentication required");
         JsonNode login = body.has("username") ? body.get("username") : body.get("login");
         JsonNode password = body.get("password");
-        if (login == null || !login.isTextual() || login.asText().isBlank()
-                || password == null || !password.isTextual() || password.asText().isEmpty()) {
+        if (login == null
+                || !login.isTextual()
+                || login.asText().isBlank()
+                || password == null
+                || !password.isTextual()
+                || password.asText().isEmpty()) {
             throw new IllegalArgumentException("username/login and password are required");
         }
         return new Credentials(login.asText(), password.asText());
     }
 
     private static GatewayResponse unauthorized(String message) {
-        return new GatewayResponse(401, Map.of(
-                "content-type", "application/json; charset=utf-8",
-                "cache-control", "no-store",
-                "pragma", "no-cache",
-                "www-authenticate", "Basic realm=\"clever\", Bearer realm=\"clever\""), errorBytes(message));
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type", "application/json; charset=utf-8",
+                        "cache-control", "no-store",
+                        "pragma", "no-cache",
+                        "www-authenticate", "Basic realm=\"clever\", Bearer realm=\"clever\""),
+                errorBytes(message));
     }
 
     private static GatewayResponse error(int status, String message) {

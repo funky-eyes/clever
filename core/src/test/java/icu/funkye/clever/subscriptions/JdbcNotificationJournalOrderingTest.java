@@ -1,8 +1,5 @@
 package icu.funkye.clever.subscriptions;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
@@ -10,6 +7,11 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -29,10 +31,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcNotificationJournalOrderingTest {
     private HikariDataSource dataSource;
@@ -81,8 +82,8 @@ class JdbcNotificationJournalOrderingTest {
                 }
             }
         });
-        JdbcNotificationJournal journal = new JdbcNotificationJournal(
-                intercepted, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal journal =
+                new JdbcNotificationJournal(intercepted, SecretCipher.fromBase64(Optional.empty()));
 
         Future<Long> first = executor.submit(() -> journal.publish(event("first")));
         assertThat(firstInsertReached.await(5, TimeUnit.SECONDS)).isTrue();
@@ -90,8 +91,7 @@ class JdbcNotificationJournalOrderingTest {
         Future<Long> second = executor.submit(() -> journal.publish(event("second")));
         assertThat(secondFenceAttempted.await(5, TimeUnit.SECONDS)).isTrue();
 
-        assertThatThrownBy(() -> second.get(150, TimeUnit.MILLISECONDS))
-                .isInstanceOf(TimeoutException.class);
+        assertThatThrownBy(() -> second.get(150, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
 
         releaseFirstInsert.countDown();
 
@@ -100,10 +100,8 @@ class JdbcNotificationJournalOrderingTest {
         assertThat(firstSequence).isLessThan(secondSequence);
 
         List<NotificationEvent> events = journal.readAfter(0, 10);
-        assertThat(events).extracting(NotificationEvent::sequence)
-                .containsExactly(firstSequence, secondSequence);
-        assertThat(events).extracting(NotificationEvent::entityId)
-                .containsExactly("first", "second");
+        assertThat(events).extracting(NotificationEvent::sequence).containsExactly(firstSequence, secondSequence);
+        assertThat(events).extracting(NotificationEvent::entityId).containsExactly("first", "second");
     }
 
     @Test
@@ -121,15 +119,14 @@ class JdbcNotificationJournalOrderingTest {
                 }
             }
         });
-        JdbcNotificationJournal journal = new JdbcNotificationJournal(
-                intercepted, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal journal =
+                new JdbcNotificationJournal(intercepted, SecretCipher.fromBase64(Optional.empty()));
 
         Future<Long> publish = executor.submit(() -> journal.publish(event("before-cursor")));
         assertThat(insertReached.await(5, TimeUnit.SECONDS)).isTrue();
 
         Future<Long> cursor = executor.submit(journal::latestSequence);
-        assertThatThrownBy(() -> cursor.get(150, TimeUnit.MILLISECONDS))
-                .isInstanceOf(TimeoutException.class);
+        assertThatThrownBy(() -> cursor.get(150, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
 
         releaseInsert.countDown();
 
@@ -139,12 +136,12 @@ class JdbcNotificationJournalOrderingTest {
 
     @Test
     void directPublishPreparesEncryptedFieldsBeforeTakingGlobalFence() throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_notification_publish_fence WHERE id=1")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM clever_notification_publish_fence WHERE id=1")) {
             assertThat(ps.executeUpdate()).isEqualTo(1);
         }
-        JdbcNotificationJournal journal = new JdbcNotificationJournal(
-                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal journal =
+                new JdbcNotificationJournal(dataSource, SecretCipher.fromBase64(Optional.empty()));
         NotificationEventDraft encrypted = new NotificationEventDraft(
                 NotificationEventType.RESOURCE_UPDATED,
                 NotificationEventType.RESOURCE_UPDATED.defaultPermission(),
@@ -167,12 +164,12 @@ class JdbcNotificationJournalOrderingTest {
 
     @Test
     void concurrentRetentionReplicasAdvanceWithoutSelectingSameRow() throws Exception {
-        JdbcNotificationJournal plain = new JdbcNotificationJournal(
-                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal plain =
+                new JdbcNotificationJournal(dataSource, SecretCipher.fromBase64(Optional.empty()));
         plain.publish(event("retention-1"));
         plain.publish(event("retention-2"));
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_notification_event SET published_at=1")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("UPDATE clever_notification_event SET published_at=1")) {
             assertThat(ps.executeUpdate()).isEqualTo(2);
         }
 
@@ -189,25 +186,25 @@ class JdbcNotificationJournalOrderingTest {
                 }
             }
         });
-        JdbcNotificationJournal firstReplica = new JdbcNotificationJournal(
-                intercepted, SecretCipher.fromBase64(Optional.empty()));
-        JdbcNotificationJournal secondReplica = new JdbcNotificationJournal(
-                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal firstReplica =
+                new JdbcNotificationJournal(intercepted, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal secondReplica =
+                new JdbcNotificationJournal(dataSource, SecretCipher.fromBase64(Optional.empty()));
 
         Future<Integer> first = executor.submit(() -> firstReplica.deleteOlderThan(2L, 1));
         assertThat(firstDeleteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
         Future<Integer> second = executor.submit(() -> secondReplica.deleteOlderThan(2L, 1));
-        assertThatThrownBy(() -> second.get(150, TimeUnit.MILLISECONDS))
-                .isInstanceOf(TimeoutException.class);
+        assertThatThrownBy(() -> second.get(150, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
 
         releaseFirstDelete.countDown();
 
         assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(1);
         assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(1);
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT COUNT(*) FROM clever_notification_event WHERE published_at<2");
-             var rs = ps.executeQuery()) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("SELECT COUNT(*) FROM clever_notification_event WHERE published_at<2");
+                var rs = ps.executeQuery()) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isZero();
         }
@@ -215,8 +212,8 @@ class JdbcNotificationJournalOrderingTest {
 
     @Test
     void listChangedDropsUnusedEntityKeyAndWorksWithoutEncryptionKey() throws Exception {
-        JdbcNotificationJournal journal = new JdbcNotificationJournal(
-                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal journal =
+                new JdbcNotificationJournal(dataSource, SecretCipher.fromBase64(Optional.empty()));
         NotificationEventDraft draft = new NotificationEventDraft(
                 NotificationEventType.TOOLS_LIST_CHANGED,
                 "tools.read",
@@ -237,8 +234,8 @@ class JdbcNotificationJournalOrderingTest {
         assertThat(persisted.entityId()).isEqualTo("tool-1");
         assertThat(persisted.entityKey()).isNull();
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT entity_key_enc FROM clever_notification_event WHERE sequence=?")) {
+                PreparedStatement ps =
+                        c.prepareStatement("SELECT entity_key_enc FROM clever_notification_event WHERE sequence=?")) {
             ps.setLong(1, sequence);
             try (var rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -269,9 +266,7 @@ class JdbcNotificationJournalOrderingTest {
 
     private static Connection wrapConnection(Connection delegate, SqlInterceptor interceptor) {
         return (Connection) Proxy.newProxyInstance(
-                Connection.class.getClassLoader(),
-                new Class<?>[] {Connection.class},
-                (proxy, method, args) -> {
+                Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                     Object value = invoke(method, delegate, args);
                     if ("prepareStatement".equals(method.getName())
                             && args != null
@@ -284,8 +279,7 @@ class JdbcNotificationJournalOrderingTest {
                 });
     }
 
-    private static PreparedStatement wrapStatement(
-            PreparedStatement delegate, String sql, SqlInterceptor interceptor) {
+    private static PreparedStatement wrapStatement(PreparedStatement delegate, String sql, SqlInterceptor interceptor) {
         return (PreparedStatement) Proxy.newProxyInstance(
                 PreparedStatement.class.getClassLoader(),
                 new Class<?>[] {PreparedStatement.class},
@@ -331,12 +325,39 @@ class JdbcNotificationJournalOrderingTest {
             return wrapConnection(delegate.getConnection(username, password), interceptor);
         }
 
-        @Override public PrintWriter getLogWriter() throws SQLException { return delegate.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) throws SQLException { delegate.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) throws SQLException { delegate.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() throws SQLException { return delegate.getLoginTimeout(); }
-        @Override public Logger getParentLogger() { return Logger.getLogger("global"); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { return delegate.unwrap(iface); }
-        @Override public boolean isWrapperFor(Class<?> iface) throws SQLException { return delegate.isWrapperFor(iface); }
+        @Override
+        public PrintWriter getLogWriter() throws SQLException {
+            return delegate.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) throws SQLException {
+            delegate.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) throws SQLException {
+            delegate.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() throws SQLException {
+            return delegate.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() {
+            return Logger.getLogger("global");
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            return delegate.unwrap(iface);
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) throws SQLException {
+            return delegate.isWrapperFor(iface);
+        }
     }
 }

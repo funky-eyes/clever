@@ -21,5 +21,4 @@ public record AuditRecord(
         boolean requiresReview,
         boolean success,
         String errorMessage,
-        String contextJson) {
-}
+        String contextJson) {}

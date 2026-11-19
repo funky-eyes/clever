@@ -1,12 +1,12 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Aggregate Direct Proxy discovery budget must account for actual JSON output. */
 class DirectProxyCatalogBudgetTest {
@@ -20,8 +20,7 @@ class DirectProxyCatalogBudgetTest {
         int serialized = JSON.writeValueAsBytes(tool).length;
 
         // The exact one-element JSON array budget includes '[' and ']'.
-        DirectProxyCatalogBudget exact =
-                new DirectProxyCatalogBudget(serialized + 2, 100, 8);
+        DirectProxyCatalogBudget exact = new DirectProxyCatalogBudget(serialized + 2, 100, 8);
         exact.include(tool);
         assertThatThrownBy(() -> exact.include(tool))
                 .isInstanceOf(McpServiceException.class)
@@ -29,8 +28,7 @@ class DirectProxyCatalogBudgetTest {
                 .satisfies(e -> assertThat(((McpServiceException) e).code()).isEqualTo(-32001));
 
         // Each additional item consumes one more byte for its separating comma.
-        DirectProxyCatalogBudget enough =
-                new DirectProxyCatalogBudget((serialized * 2) + 3, 100, 8);
+        DirectProxyCatalogBudget enough = new DirectProxyCatalogBudget((serialized * 2) + 3, 100, 8);
         enough.include(tool);
         enough.include(tool);
         assertThatThrownBy(() -> enough.include(tool))
@@ -61,19 +59,19 @@ class DirectProxyCatalogBudgetTest {
 
     @Test
     void cursorLimitsApplyToUtf8BytesNotJustCharacters() throws Exception {
-        assertThat(DirectProxyCatalogBudget.cursor(JSON.getNodeFactory()
-                .textNode("c".repeat(DirectProxyCatalogBudget.MAX_CURSOR_BYTES))))
+        assertThat(DirectProxyCatalogBudget.cursor(
+                        JSON.getNodeFactory().textNode("c".repeat(DirectProxyCatalogBudget.MAX_CURSOR_BYTES))))
                 .hasSize(DirectProxyCatalogBudget.MAX_CURSOR_BYTES);
-        assertThatThrownBy(() -> DirectProxyCatalogBudget.cursor(JSON.getNodeFactory()
-                .textNode("c".repeat(DirectProxyCatalogBudget.MAX_CURSOR_BYTES + 1))))
+        assertThatThrownBy(() -> DirectProxyCatalogBudget.cursor(
+                        JSON.getNodeFactory().textNode("c".repeat(DirectProxyCatalogBudget.MAX_CURSOR_BYTES + 1))))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Invalid direct-proxy Tool cursor");
-        assertThatThrownBy(() -> DirectProxyCatalogBudget.cursor(JSON.getNodeFactory()
-                .textNode("界".repeat(683))))
+        assertThatThrownBy(() ->
+                        DirectProxyCatalogBudget.cursor(JSON.getNodeFactory().textNode("界".repeat(683))))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Invalid direct-proxy Tool cursor");
-        assertThatThrownBy(() -> DirectProxyCatalogBudget.cursor(JSON.getNodeFactory()
-                .nullNode()))
+        assertThatThrownBy(() ->
+                        DirectProxyCatalogBudget.cursor(JSON.getNodeFactory().nullNode()))
                 .isInstanceOf(McpServiceException.class);
     }
 }

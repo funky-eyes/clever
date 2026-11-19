@@ -1,13 +1,14 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class HttpSecurityGuardAppBridgeTest {
 
@@ -25,7 +26,8 @@ class HttpSecurityGuardAppBridgeTest {
             assertThat(response).as(path).isNotNull();
             assertThat(response.status()).as(path).isEqualTo(400);
             assertThat(new String(response.body(), StandardCharsets.UTF_8))
-                    .as(path).contains("Mcp-Session-Id");
+                    .as(path)
+                    .contains("Mcp-Session-Id");
         }
     }
 
@@ -36,16 +38,24 @@ class HttpSecurityGuardAppBridgeTest {
                 "/appbridge/sessions/",
                 "/appbridge/sessions/bridge-1/rpc",
                 "/appbridge/sessions/bridge-1/rpc/")) {
-            assertThat(guard.validate(request(path, List.of("host-a"), List.of()))).as(path).isNull();
-            assertThat(guard.validate(request(path, List.of(), List.of()))).as(path).isNull();
+            assertThat(guard.validate(request(path, List.of("host-a"), List.of())))
+                    .as(path)
+                    .isNull();
+            assertThat(guard.validate(request(path, List.of(), List.of())))
+                    .as(path)
+                    .isNull();
         }
     }
 
     @Test
     void duplicateSessionHeaderDoesNotChangeNonAppBridgeRoutes() {
-        assertThat(guard.validate(request("/mcp", List.of("host-a", "host-b"), List.of()))).isNull();
-        assertThat(guard.validate(request("/appbridge/sessions/bridge-1/other", List.of("host-a", "host-b"), List.of()))).isNull();
-        assertThat(guard.validate(request("/appbridge/sessions/a/b/rpc", List.of("host-a", "host-b"), List.of()))).isNull();
+        assertThat(guard.validate(request("/mcp", List.of("host-a", "host-b"), List.of())))
+                .isNull();
+        assertThat(guard.validate(
+                        request("/appbridge/sessions/bridge-1/other", List.of("host-a", "host-b"), List.of())))
+                .isNull();
+        assertThat(guard.validate(request("/appbridge/sessions/a/b/rpc", List.of("host-a", "host-b"), List.of())))
+                .isNull();
     }
 
     @Test
@@ -73,11 +83,12 @@ class HttpSecurityGuardAppBridgeTest {
                 assertThat(response.status()).as(path + " " + headers).isEqualTo(415);
             }
 
-            for (String contentType : List.of(
-                    "Application/JSON; charset=utf-8",
-                    "application/json; profile=\"a,b;c\"")) {
-                assertThat(guard.validate(unmodifiedRequest("POST", path,
-                        Map.of("Content-Type", List.of(contentType))))).as(path + " " + contentType).isNull();
+            for (String contentType :
+                    List.of("Application/JSON; charset=utf-8", "application/json; profile=\"a,b;c\"")) {
+                assertThat(guard.validate(
+                                unmodifiedRequest("POST", path, Map.of("Content-Type", List.of(contentType)))))
+                        .as(path + " " + contentType)
+                        .isNull();
             }
         }
     }
@@ -85,8 +96,10 @@ class HttpSecurityGuardAppBridgeTest {
     @Test
     void appBridgeContentTypeRuleDoesNotLeakToOtherRoutesOrMethods() {
         assertThat(guard.validate(unmodifiedRequest("POST", "/mcp", Map.of()))).isNull();
-        assertThat(guard.validate(unmodifiedRequest("GET", "/appbridge/sessions", Map.of()))).isNull();
-        assertThat(guard.validate(unmodifiedRequest("POST", "/appbridge/sessions/bridge-1/other", Map.of()))).isNull();
+        assertThat(guard.validate(unmodifiedRequest("GET", "/appbridge/sessions", Map.of())))
+                .isNull();
+        assertThat(guard.validate(unmodifiedRequest("POST", "/appbridge/sessions/bridge-1/other", Map.of())))
+                .isNull();
     }
 
     @Test
@@ -96,7 +109,9 @@ class HttpSecurityGuardAppBridgeTest {
 
             assertThat(response).as(path).isNotNull();
             assertThat(response.status()).as(path).isEqualTo(400);
-            assertThat(new String(response.body(), StandardCharsets.UTF_8)).as(path).contains("Host");
+            assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                    .as(path)
+                    .contains("Host");
         }
     }
 
@@ -111,13 +126,14 @@ class HttpSecurityGuardAppBridgeTest {
                     "one.example:65536",
                     "[2001:db8::1]:",
                     "[2001:db8::1]:65536")) {
-                GatewayResponse response = hostPolicy.validate(rawRequest("/appbridge/sessions",
-                        Map.of("Host", List.of(host))));
+                GatewayResponse response =
+                        hostPolicy.validate(rawRequest("/appbridge/sessions", Map.of("Host", List.of(host))));
 
                 assertThat(response).as(allowed + " host=" + host).isNotNull();
                 assertThat(response.status()).as(allowed + " host=" + host).isEqualTo(400);
                 assertThat(new String(response.body(), StandardCharsets.UTF_8))
-                        .as(allowed + " host=" + host).contains("invalid Host");
+                        .as(allowed + " host=" + host)
+                        .contains("invalid Host");
             }
         }
     }
@@ -131,8 +147,8 @@ class HttpSecurityGuardAppBridgeTest {
     @Test
     void duplicateOriginIsRejectedEvenWhenOriginPolicyAllowsEverything() {
         HttpSecurityGuard permissiveOrigin = new HttpSecurityGuard(Set.of("*"), Set.of());
-        GatewayResponse response = permissiveOrigin.validate(rawRequest("/mcp",
-                Map.of("Origin", List.of("https://one.example", "https://two.example"))));
+        GatewayResponse response = permissiveOrigin.validate(
+                rawRequest("/mcp", Map.of("Origin", List.of("https://one.example", "https://two.example"))));
 
         assertThat(response).isNotNull();
         assertThat(response.status()).isEqualTo(400);
@@ -144,13 +160,14 @@ class HttpSecurityGuardAppBridgeTest {
         for (Set<String> allowed : List.of(Set.of("*"), Set.of("null"), Set.of("*", "null"))) {
             HttpSecurityGuard originPolicy = new HttpSecurityGuard(allowed, Set.of());
             for (String origin : List.of("null", " null", "null ", "\tnull\t")) {
-                GatewayResponse response = originPolicy.validate(rawRequest("/appbridge/sessions",
-                        Map.of("Origin", List.of(origin))));
+                GatewayResponse response =
+                        originPolicy.validate(rawRequest("/appbridge/sessions", Map.of("Origin", List.of(origin))));
 
                 assertThat(response).as(allowed + " origin=" + origin).isNotNull();
                 assertThat(response.status()).as(allowed + " origin=" + origin).isEqualTo(403);
                 assertThat(new String(response.body(), StandardCharsets.UTF_8))
-                    .as(allowed + " origin=" + origin).contains("origin not allowed");
+                        .as(allowed + " origin=" + origin)
+                        .contains("origin not allowed");
             }
         }
     }
@@ -166,12 +183,14 @@ class HttpSecurityGuardAppBridgeTest {
                 "https://user@one.example",
                 "https://one.example:",
                 "https://[2001:db8::1]:")) {
-            GatewayResponse response = permissiveOrigin.validate(rawRequest("/appbridge/sessions",
-                    Map.of("Origin", List.of(origin))));
+            GatewayResponse response =
+                    permissiveOrigin.validate(rawRequest("/appbridge/sessions", Map.of("Origin", List.of(origin))));
 
             assertThat(response).as(origin).isNotNull();
             assertThat(response.status()).as(origin).isEqualTo(400);
-            assertThat(new String(response.body(), StandardCharsets.UTF_8)).as(origin).contains("invalid Origin");
+            assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                    .as(origin)
+                    .contains("invalid Origin");
         }
     }
 
@@ -180,27 +199,31 @@ class HttpSecurityGuardAppBridgeTest {
         String origin = "vscode-webview://view-host";
         HttpSecurityGuard customOrigin = new HttpSecurityGuard(Set.of(origin), Set.of());
 
-        assertThat(customOrigin.validate(rawRequest("/appbridge/sessions",
-                Map.of("Origin", List.of(origin))))).isNull();
+        assertThat(customOrigin.validate(rawRequest("/appbridge/sessions", Map.of("Origin", List.of(origin)))))
+                .isNull();
     }
 
     @Test
     void singletonSecurityHeadersPreserveExistingRoutingSemantics() {
-        assertThat(guard.validate(request("/mcp", List.of(), List.of("one.example")))).isNull();
-        assertThat(guard.validate(rawRequest("/mcp",
-                Map.of("Authorization", List.of("Bearer one"))))).isNull();
-        assertThat(guard.validate(rawRequest("/mcp",
-                Map.of("Clever-Workload-Authorization", List.of("Bearer workload"))))).isNull();
+        assertThat(guard.validate(request("/mcp", List.of(), List.of("one.example"))))
+                .isNull();
+        assertThat(guard.validate(rawRequest("/mcp", Map.of("Authorization", List.of("Bearer one")))))
+                .isNull();
+        assertThat(guard.validate(
+                        rawRequest("/mcp", Map.of("Clever-Workload-Authorization", List.of("Bearer workload")))))
+                .isNull();
         HttpSecurityGuard permissiveOrigin = new HttpSecurityGuard(Set.of("*"), Set.of());
-        assertThat(permissiveOrigin.validate(rawRequest("/mcp",
-                Map.of("Origin", List.of("https://one.example"))))).isNull();
+        assertThat(permissiveOrigin.validate(rawRequest("/mcp", Map.of("Origin", List.of("https://one.example")))))
+                .isNull();
     }
 
     private void assertDuplicateRejected(String header, List<String> values) {
         GatewayResponse response = guard.validate(rawRequest("/mcp", Map.of(header, values)));
         assertThat(response).as(header).isNotNull();
         assertThat(response.status()).as(header).isEqualTo(400);
-        assertThat(new String(response.body(), StandardCharsets.UTF_8)).as(header).contains(header);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                .as(header)
+                .contains(header);
     }
 
     private static GatewayRequest request(String path, List<String> sessionIds, List<String> hosts) {

@@ -4,16 +4,18 @@
 
 Clever is a Java 25 / Netty-based AI and MCP gateway, with a JDBC-backed control plane and an MCP `2026-07-28` data plane. It is designed for ContextForge-style gateway use cases without a Redis runtime dependency.
 
-**Release status:** the `0.3.41` source tree is a development/release-candidate baseline, **not a declared GA release**. JVM JAR and Native Image have separate, exact-artifact acceptance gates; see [current state](docs/CURRENT_STATE.md) and [release runbooks](docs/README.md#release-and-validation).
+**Release status:** the `0.3.42` source tree is a development/release-candidate baseline, **not a declared GA release**. JVM JAR and Native Image have separate, exact-artifact acceptance gates; see [current state](docs/CURRENT_STATE.md) and [release runbooks](docs/README.md#release-and-validation).
 
 ## Quick start
 
 Use **GraalVM JDK 25** (CI uses the GraalVM 25.4 release line) and Maven; the reactor compiles with `--release 25`.
 
+To configure login without exporting variables on every start, copy `distribution/conf/clever.properties.example` to `application.properties` in the working directory, then set `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. Environment variables override file values.
+
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.41.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
 The zero-configuration H2 database is for development only. For a real deployment configure a database, encryption key, authentication credentials and TLS explicitly; start with [configuration](docs/CONFIGURATION.md) and [storage](docs/STORAGE.md). Do not expose a development instance as a production service.

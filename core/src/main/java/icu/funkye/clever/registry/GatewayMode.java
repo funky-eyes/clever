@@ -9,9 +9,13 @@ public enum GatewayMode {
 
     private final String wireValue;
 
-    GatewayMode(String wireValue) { this.wireValue = wireValue; }
+    GatewayMode(String wireValue) {
+        this.wireValue = wireValue;
+    }
 
-    public String wireValue() { return wireValue; }
+    public String wireValue() {
+        return wireValue;
+    }
 
     public static GatewayMode parse(String value) {
         if (value == null || value.isBlank()) return CATALOG;

@@ -10,9 +10,10 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.SingleThreadEventExecutor;
-import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.List;
 
 public final class CleverServer implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(CleverServer.class);
@@ -39,8 +40,8 @@ public final class CleverServer implements AutoCloseable {
         this.transport = TransportSelector.select();
         this.bossGroup = new MultiThreadIoEventLoopGroup(1, transport.ioHandlerFactory());
         this.workerGroup = new MultiThreadIoEventLoopGroup(config.workerThreads(), transport.ioHandlerFactory());
-        this.metrics.registerNettyEventLoopSnapshotSupplier(() -> List.of(
-                eventLoopSnapshot("boss", bossGroup), eventLoopSnapshot("worker", workerGroup)));
+        this.metrics.registerNettyEventLoopSnapshotSupplier(
+                () -> List.of(eventLoopSnapshot("boss", bossGroup), eventLoopSnapshot("worker", workerGroup)));
         this.businessExecutor = new BusinessExecutor(this.metrics);
         this.securityGuard = new HttpSecurityGuard(config);
     }
@@ -49,12 +50,15 @@ public final class CleverServer implements AutoCloseable {
         tcpChannel = HttpTcpServer.bind(
                 config, transport, bossGroup, workerGroup, businessExecutor, securityGuard, router, metrics());
         if (config.http3Enabled()) {
-            if (!config.tlsEnabled()) throw new IllegalStateException("HTTP/3 requires CLEVER_TLS_CERT and CLEVER_TLS_KEY");
+            if (!config.tlsEnabled())
+                throw new IllegalStateException("HTTP/3 requires CLEVER_TLS_CERT and CLEVER_TLS_KEY");
             http3Channel = Http3Server.bind(
                     config, transport, workerGroup, businessExecutor, securityGuard, router, metrics());
         }
-        LOG.info("Clever network layer active: transport={}, bossThreads=1, workerThreads={}, virtualThreads=per-task",
-                transport.name(), config.workerThreads());
+        LOG.info(
+                "Clever network layer active: transport={}, bossThreads=1, workerThreads={}, virtualThreads=per-task",
+                transport.name(),
+                config.workerThreads());
     }
 
     private PlatformRuntimeMetrics metrics() {

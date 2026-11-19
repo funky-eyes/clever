@@ -1,9 +1,5 @@
 package icu.funkye.clever.tasks;
 
-import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -15,45 +11,50 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
-import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
-import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
-import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.time.Instant;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcTaskStoreLeaseTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -72,12 +73,14 @@ class JdbcTaskStoreLeaseTest {
         byte[] key = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
         cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key)));
         store = new JdbcTaskStore(dataSource, cipher);
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             // DB_CLOSE_DELAY=-1 deliberately keeps the in-memory database alive across pooled connections;
             // reset this test-owned table so independent test methods never inherit a previous fixture.
             s.execute("DROP TABLE IF EXISTS clever_provider_task_binding");
             s.execute("DROP TABLE IF EXISTS clever_task_binding");
-            s.execute("""
+            s.execute(
+                    """
                     CREATE TABLE clever_task_binding (
                       id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway',
                       gateway_id VARCHAR(36) NOT NULL, upstream_task_id_enc TEXT NOT NULL,
@@ -91,7 +94,8 @@ class JdbcTaskStoreLeaseTest {
                       poll_interval_ms BIGINT, next_poll_at BIGINT,
                       status_fingerprint VARCHAR(1024), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
-            s.execute("""
+            s.execute(
+                    """
                     CREATE TABLE clever_provider_task_binding (
                       id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL, provider_id VARCHAR(512) NOT NULL,
                       provider_task_id_enc TEXT NOT NULL, creator_subject VARCHAR(512), creator_workload_id VARCHAR(64),
@@ -104,9 +108,27 @@ class JdbcTaskStoreLeaseTest {
                       status_fingerprint VARCHAR(128), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
         }
-        store.create(new TaskBinding("task-1", "gateway-1", "upstream-1", "user-1", "tools/call", "demo",
-                "tool-1", "tools.execute", Visibility.PUBLIC, null, null, null,
-                100, null, 100, 500L, 100L, null, null, null));
+        store.create(new TaskBinding(
+                "task-1",
+                "gateway-1",
+                "upstream-1",
+                "user-1",
+                "tools/call",
+                "demo",
+                "tool-1",
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                100,
+                null,
+                100,
+                500L,
+                100L,
+                null,
+                null,
+                null));
     }
 
     @AfterEach
@@ -132,9 +154,12 @@ class JdbcTaskStoreLeaseTest {
                 if ("tasks/get".equals(method)) {
                     upstreamGet.incrementAndGet();
                     upstreamHandle.set(rpc.path("params").path("taskId").asText());
-                    result.put("taskId", "private-upstream-task-1").put("status", "working")
-                            .put("createdAt", created).put("lastUpdatedAt", updated)
-                            .put("ttlMs", 600_000L).put("pollIntervalMs", 500L);
+                    result.put("taskId", "private-upstream-task-1")
+                            .put("status", "working")
+                            .put("createdAt", created)
+                            .put("lastUpdatedAt", updated)
+                            .put("ttlMs", 600_000L)
+                            .put("pollIntervalMs", 500L);
                 } else if ("tasks/cancel".equals(method)) {
                     upstreamCancel.incrementAndGet();
                     upstreamHandle.set(rpc.path("params").path("taskId").asText());
@@ -156,51 +181,87 @@ class JdbcTaskStoreLeaseTest {
         httpServer.start();
         try {
             String endpoint = "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/mcp";
-            GatewayRecord gateway = new GatewayRecord("direct-gateway", "direct-gateway",
-                    endpoint, "streamable-http", "open", null, true,
-                    Visibility.PUBLIC, null, null, Map.of(), List.of(),
-                    1L, 1L, 7L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+            GatewayRecord gateway = new GatewayRecord(
+                    "direct-gateway",
+                    "direct-gateway",
+                    endpoint,
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1L,
+                    1L,
+                    7L,
+                    0,
+                    0,
+                    0,
+                    GatewayMode.DIRECT_PROXY);
             AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway);
             RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
-                    RegistryStore.class.getClassLoader(), new Class<?>[] {RegistryStore.class},
+                    RegistryStore.class.getClassLoader(),
+                    new Class<?>[] {RegistryStore.class},
                     (proxy, method, args) -> switch (method.getName()) {
-                        case "getGateway" -> current.get().id().equals(args[0])
-                                ? Optional.of(current.get()) : Optional.empty();
-                        case "getGatewayPreviewMetadata" -> current.get().id().equals(args[0])
-                                ? Optional.of(GatewayPreviewMetadata.from(current.get())) : Optional.empty();
+                        case "getGateway" ->
+                            current.get().id().equals(args[0]) ? Optional.of(current.get()) : Optional.empty();
+                        case "getGatewayPreviewMetadata" ->
+                            current.get().id().equals(args[0])
+                                    ? Optional.of(GatewayPreviewMetadata.from(current.get()))
+                                    : Optional.empty();
                         default -> throw new AssertionError("Unexpected registry method: " + method.getName());
                     });
             JdbcTaskStore replicaA = new JdbcTaskStore(dataSource, cipher);
             // Fresh JDBC and crypto instances simulate a distinct process with the same shared encryption key.
             byte[] key = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
-            SecretCipher secondCipher = SecretCipher.fromBase64(
-                    Optional.of(Base64.getEncoder().encodeToString(key)));
+            SecretCipher secondCipher =
+                    SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key)));
             JdbcTaskStore replicaB = new JdbcTaskStore(dataSource, secondCipher);
             UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             HttpClient http = HttpClient.newHttpClient();
-            GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
-            McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
+            GatewayOAuthTokenProvider oauth =
+                    UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+            McpUpstreamClient upstream =
+                    UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
             TaskProxyService serviceA = new TaskProxyService(registry, replicaA, null);
             TaskProxyService serviceB = new TaskProxyService(registry, replicaB, upstream);
 
-            Principal creator = new Principal("user-1", CredentialType.SESSION,
-                    Set.of("tools.execute"), Map.of(), null, false, null,
+            Principal creator = new Principal(
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of("tools.execute"),
+                    Map.of(),
+                    null,
+                    false,
+                    null,
                     new WorkloadIdentity("agent-a", WorkloadKind.AGENT, "agent-a", null));
-            GatewayRequest selected = new GatewayRequest("POST", "/mcp", null,
-                    Map.of("X-Context-Forge-Gateway-Id", List.of(gateway.id())),
-                    new byte[0], null).withPrincipal(creator);
+            GatewayRequest selected = new GatewayRequest(
+                            "POST",
+                            "/mcp",
+                            null,
+                            Map.of("X-Context-Forge-Gateway-Id", List.of(gateway.id())),
+                            new byte[0],
+                            null)
+                    .withPrincipal(creator);
             ObjectNode capability = JSON.createObjectNode();
-            capability.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
-                    .putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+            capability
+                    .putObject("_meta")
+                    .putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions")
+                    .putObject(TaskCapability.EXTENSION_ID);
             ObjectNode remoteTask = JSON.createObjectNode()
-                    .put("resultType", "task").put("taskId", "private-upstream-task-1")
-                    .put("status", "working").put("createdAt", created)
-                    .put("lastUpdatedAt", created).put("ttlMs", 600_000L);
+                    .put("resultType", "task")
+                    .put("taskId", "private-upstream-task-1")
+                    .put("status", "working")
+                    .put("createdAt", created)
+                    .put("lastUpdatedAt", created)
+                    .put("ttlMs", 600_000L);
 
-            JsonNode result = serviceA.bindDirectGatewayToolTask(
-                    gateway, "long-running", remoteTask, capability, selected);
+            JsonNode result =
+                    serviceA.bindDirectGatewayToolTask(gateway, "long-running", remoteTask, capability, selected);
             String localId = result.path("taskId").asText();
             assertThat(localId).isNotBlank().isNotEqualTo("private-upstream-task-1");
             TaskBinding shared = replicaB.get(localId).orElseThrow();
@@ -224,14 +285,22 @@ class JdbcTaskStoreLeaseTest {
                     .isEqualTo(localId);
             assertThat(upstreamHandle).hasValue("private-upstream-task-1");
             assertThat(upstreamGet).hasValue(1);
-            assertThat(serviceB.cancel(params, selected, null).path("resultType").asText())
+            assertThat(serviceB.cancel(params, selected, null)
+                            .path("resultType")
+                            .asText())
                     .isEqualTo("complete");
             assertThat(upstreamCancel).hasValue(1);
 
             // Restrict the *same* workload ID to named Servers after creation.
             // A Task scoped to the root Gateway must no longer be callable.
-            Principal narrowed = new Principal("user-1", CredentialType.SESSION,
-                    Set.of("tools.execute"), Map.of(), null, false, null,
+            Principal narrowed = new Principal(
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of("tools.execute"),
+                    Map.of(),
+                    null,
+                    false,
+                    null,
                     new WorkloadIdentity("agent-a", WorkloadKind.AGENT, "agent-a", Set.of("server-1")));
             assertThatThrownBy(() -> serviceB.get(params, selected.withPrincipal(narrowed), null))
                     .isInstanceOf(McpServiceException.class)
@@ -240,26 +309,45 @@ class JdbcTaskStoreLeaseTest {
 
             // A different user with the same workload ID still cannot claim
             // a Task created by user-1 on another service replica.
-            Principal anotherUser = new Principal("user-2", CredentialType.SESSION,
-                    Set.of("tools.execute"), Map.of(), null, false, null,
+            Principal anotherUser = new Principal(
+                    "user-2",
+                    CredentialType.SESSION,
+                    Set.of("tools.execute"),
+                    Map.of(),
+                    null,
+                    false,
+                    null,
                     new WorkloadIdentity("agent-a", WorkloadKind.AGENT, "agent-a", null));
-            assertThatThrownBy(() -> serviceB.get(
-                    params, selected.withPrincipal(anotherUser), null))
+            assertThatThrownBy(() -> serviceB.get(params, selected.withPrincipal(anotherUser), null))
                     .isInstanceOf(McpServiceException.class)
                     .hasMessage("Task not found");
             assertThat(upstreamGet).hasValue(1);
 
-            GatewayRequest wrongSelector = selected.withHeaders(
-                    Map.of("X-Context-Forge-Gateway-Id", List.of("another-gateway")));
+            GatewayRequest wrongSelector =
+                    selected.withHeaders(Map.of("X-Context-Forge-Gateway-Id", List.of("another-gateway")));
             assertThatThrownBy(() -> serviceB.get(params, wrongSelector, null))
                     .isInstanceOf(McpServiceException.class)
                     .hasMessage("Task not found");
 
-            current.set(new GatewayRecord(gateway.id(), gateway.name(), gateway.url(),
-                    gateway.transport(), gateway.authType(), gateway.oauthConfig(), true,
-                    gateway.visibility(), gateway.teamId(), gateway.ownerId(),
-                    gateway.addHeaders(), gateway.removeHeaders(), gateway.createdAt(),
-                    gateway.updatedAt() + 1, gateway.version() + 1, 0, 0, 0,
+            current.set(new GatewayRecord(
+                    gateway.id(),
+                    gateway.name(),
+                    gateway.url(),
+                    gateway.transport(),
+                    gateway.authType(),
+                    gateway.oauthConfig(),
+                    true,
+                    gateway.visibility(),
+                    gateway.teamId(),
+                    gateway.ownerId(),
+                    gateway.addHeaders(),
+                    gateway.removeHeaders(),
+                    gateway.createdAt(),
+                    gateway.updatedAt() + 1,
+                    gateway.version() + 1,
+                    0,
+                    0,
+                    0,
                     GatewayMode.DIRECT_PROXY));
             assertThatThrownBy(() -> serviceB.get(params, selected, null))
                     .isInstanceOf(McpServiceException.class)
@@ -281,9 +369,30 @@ class JdbcTaskStoreLeaseTest {
         assertThat(existing.providerTaskId()).isEqualTo("upstream-1");
         assertThat(existing.creatorWorkloadId()).isNull();
 
-        TaskBinding grpc = new TaskBinding("task-2", TaskBinding.PROVIDER_GRPC, "grpc-service-1", "stream-1",
-                "user-1", "agent-a", "tools/call", "streaming-demo", "grpc-service-1", 7L, "grpc.invoke",
-                Visibility.PRIVATE, null, "user-1", null, 100, null, 100, null, null, null, null, null);
+        TaskBinding grpc = new TaskBinding(
+                "task-2",
+                TaskBinding.PROVIDER_GRPC,
+                "grpc-service-1",
+                "stream-1",
+                "user-1",
+                "agent-a",
+                "tools/call",
+                "streaming-demo",
+                "grpc-service-1",
+                7L,
+                "grpc.invoke",
+                Visibility.PRIVATE,
+                null,
+                "user-1",
+                null,
+                100,
+                null,
+                100,
+                null,
+                null,
+                null,
+                null,
+                null);
         TaskBinding persistedGrpc = store.create(grpc);
         assertThat(persistedGrpc.providerType()).isEqualTo(TaskBinding.PROVIDER_GRPC);
         assertThat(persistedGrpc.providerId()).isEqualTo("grpc-service-1");
@@ -299,12 +408,14 @@ class JdbcTaskStoreLeaseTest {
     }
 
     private void insertLegacyTask(String id, String gatewayId, String upstreamTaskId) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_task_binding
                 (id,provider_type,gateway_id,upstream_task_id_enc,source_method,required_permission,visibility,created_at,updated_at)
                 VALUES (?,?,?,?,?,?,?,?,?)
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, TaskBinding.PROVIDER_MCP_GATEWAY);
             ps.setString(3, gatewayId);
@@ -321,13 +432,47 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void deleteExpiredRemovesOnlyElapsedFiniteTtlBindings() throws Exception {
         store.create(new TaskBinding(
-                "expired-provider", "gateway-1", "upstream-expired", "user-1",
-                "tools/call", "demo", "tool-1", "tools.execute", Visibility.PUBLIC,
-                null, null, null, 100L, 150L, 100L, null, null, null, null, null));
+                "expired-provider",
+                "gateway-1",
+                "upstream-expired",
+                "user-1",
+                "tools/call",
+                "demo",
+                "tool-1",
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                100L,
+                150L,
+                100L,
+                null,
+                null,
+                null,
+                null,
+                null));
         store.create(new TaskBinding(
-                "live-provider", "gateway-1", "upstream-live", "user-1",
-                "tools/call", "demo", "tool-1", "tools.execute", Visibility.PUBLIC,
-                null, null, null, 100L, 500L, 100L, null, null, null, null, null));
+                "live-provider",
+                "gateway-1",
+                "upstream-live",
+                "user-1",
+                "tools/call",
+                "demo",
+                "tool-1",
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                100L,
+                500L,
+                100L,
+                null,
+                null,
+                null,
+                null,
+                null));
 
         assertThat(store.deleteExpired(200L, 1)).isEqualTo(1);
         assertThat(store.get("expired-provider")).isEmpty();
@@ -354,7 +499,8 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void canonicalProviderRowPreventsConditionalMutationFallbackToLegacyDuplicate() throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement insert = c.prepareStatement("""
+                PreparedStatement insert = c.prepareStatement(
+                        """
                      INSERT INTO clever_task_binding
                      (id,provider_type,gateway_id,upstream_task_id_enc,source_method,required_permission,visibility,
                       created_at,updated_at,next_poll_at,poll_lease_owner,poll_lease_until)
@@ -377,8 +523,8 @@ class JdbcTaskStoreLeaseTest {
 
         // Canonical provider row is not due, so acquire must return false rather than leasing the legacy duplicate.
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_provider_task_binding SET next_poll_at=? WHERE id=?")) {
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_provider_task_binding SET next_poll_at=? WHERE id=?")) {
             ps.setLong(1, 1_000L);
             ps.setString(2, "task-1");
             assertThat(ps.executeUpdate()).isEqualTo(1);
@@ -390,9 +536,8 @@ class JdbcTaskStoreLeaseTest {
         store.failPoll("task-1", "legacy-owner", 400L, 220L);
 
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT poll_lease_owner,poll_lease_until,next_poll_at"
-                             + " FROM clever_task_binding WHERE id=?")) {
+                PreparedStatement ps = c.prepareStatement("SELECT poll_lease_owner,poll_lease_until,next_poll_at"
+                        + " FROM clever_task_binding WHERE id=?")) {
             ps.setString(1, "task-1");
             try (var rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -418,10 +563,10 @@ class JdbcTaskStoreLeaseTest {
         Instant newer = Instant.parse("2026-08-26T00:00:01.000900Z");
         Instant older = Instant.parse("2026-08-26T00:00:01.000100Z");
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", newer, 5_000L, 400L, 110L, null)).isTrue();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", older, 2_000L, 50L, 120L, null)).isFalse();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", newer, 5_000L, 400L, 110L, null))
+                .isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", older, 2_000L, 50L, 120L, null))
+                .isFalse();
 
         assertThat(store.runtimeObservationIsStale("task-1", older)).isTrue();
         assertThat(store.runtimeObservationIsStale("task-1", newer)).isFalse();
@@ -434,16 +579,15 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void legacyMillisAdvanceStillFencesFullPrecisionRefresh() throws Exception {
         Instant precise = Instant.parse("2026-08-26T00:00:01.000900Z");
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", precise, 5_000L, 400L, 110L, null)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", precise, 5_000L, 400L, 110L, null))
+                .isTrue();
 
         // Simulate an older binary in a rolling upgrade: it can only advance the compatibility millisecond column
         // and runtime hints, leaving the full-precision tuple unchanged.
         long legacyMillis = precise.plusMillis(10L).toEpochMilli();
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_provider_task_binding"
-                             + " SET upstream_updated_at=?,expires_at=?,poll_interval_ms=? WHERE id=?")) {
+                PreparedStatement ps = c.prepareStatement("UPDATE clever_provider_task_binding"
+                        + " SET upstream_updated_at=?,expires_at=?,poll_interval_ms=? WHERE id=?")) {
             ps.setLong(1, legacyMillis);
             ps.setLong(2, 9_000L);
             ps.setLong(3, 900L);
@@ -452,9 +596,10 @@ class JdbcTaskStoreLeaseTest {
         }
 
         Instant betweenPreciseAndLegacy = precise.plusMillis(5L);
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", betweenPreciseAndLegacy, 2_000L, 50L, 120L, null)).isFalse();
-        assertThat(store.runtimeObservationIsStale("task-1", betweenPreciseAndLegacy)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", betweenPreciseAndLegacy, 2_000L, 50L, 120L, null))
+                .isFalse();
+        assertThat(store.runtimeObservationIsStale("task-1", betweenPreciseAndLegacy))
+                .isTrue();
 
         TaskBinding retained = store.get("task-1").orElseThrow();
         assertThat(retained.expiresAt()).isEqualTo(9_000L);
@@ -463,8 +608,8 @@ class JdbcTaskStoreLeaseTest {
 
     @Test
     void durableTaskEventDetectsOnlyStrictlyOlderUpstreamVersion() throws Exception {
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 5_000L, 400L, 110L, null)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 5_000L, 400L, 110L, null))
+                .isTrue();
 
         assertThat(store.runtimeObservationIsStale("task-1", 1_999L)).isTrue();
         assertThat(store.runtimeObservationIsStale("task-1", 2_000L)).isFalse();
@@ -474,10 +619,10 @@ class JdbcTaskStoreLeaseTest {
 
     @Test
     void upstreamTaskVersionRejectsStrictlyOlderRuntimeHints() throws Exception {
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 5_000L, 400L, 110L, null)).isTrue();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 1_500L, 2_000L, 50L, 120L, null)).isFalse();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 5_000L, 400L, 110L, null))
+                .isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 1_500L, 2_000L, 50L, 120L, null))
+                .isFalse();
 
         TaskBinding retained = store.get("task-1").orElseThrow();
         assertThat(retained.expiresAt()).isEqualTo(5_000L);
@@ -490,18 +635,18 @@ class JdbcTaskStoreLeaseTest {
         Instant newer = Instant.parse("2026-08-26T00:00:02Z");
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", newer, 9_000L, 50L, 120L, null)).isFalse();
-        assertThat(store.advanceRuntimeVersionIfNewer(
-                "task-1", newer, false, 121L)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", newer, 9_000L, 50L, 120L, null))
+                .isFalse();
+        assertThat(store.advanceRuntimeVersionIfNewer("task-1", newer, false, 121L))
+                .isTrue();
 
         TaskBinding watermarked = store.get("task-1").orElseThrow();
         assertThat(watermarked.expiresAt()).isNull();
         assertThat(watermarked.pollIntervalMs()).isEqualTo(500L);
         assertThat(watermarked.pollLeaseOwner()).isEqualTo("replica-a");
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", older, 2_000L, 25L, 130L, "replica-a")).isFalse();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", older, 2_000L, 25L, 130L, "replica-a"))
+                .isFalse();
         assertThat(store.runtimeObservationIsStale("task-1", older)).isTrue();
     }
 
@@ -510,16 +655,16 @@ class JdbcTaskStoreLeaseTest {
         Instant older = Instant.parse("2026-08-26T00:00:01Z");
         Instant newer = Instant.parse("2026-08-26T00:00:02Z");
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", older, null, 500L, 120L, "replica-a")).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", older, null, 500L, 120L, "replica-a"))
+                .isTrue();
 
-        assertThat(store.advanceRuntimeVersionIfNewer(
-                "task-1", newer, false, 130L)).isTrue();
+        assertThat(store.advanceRuntimeVersionIfNewer("task-1", newer, false, 130L))
+                .isTrue();
 
-        assertThat(store.updateStatusFingerprint(
-                "task-1", "replica-a", older, "T:stale-terminal", 140L)).isFalse();
-        assertThat(store.updateStatusFingerprint(
-                "task-1", "replica-a", newer, "A:current", 141L)).isTrue();
+        assertThat(store.updateStatusFingerprint("task-1", "replica-a", older, "T:stale-terminal", 140L))
+                .isFalse();
+        assertThat(store.updateStatusFingerprint("task-1", "replica-a", newer, "A:current", 141L))
+                .isTrue();
 
         TaskBinding current = store.get("task-1").orElseThrow();
         assertThat(current.statusFingerprint()).isEqualTo("A:current");
@@ -530,18 +675,18 @@ class JdbcTaskStoreLeaseTest {
         Instant newer = Instant.parse("2026-08-26T00:00:02Z");
         store.updateStatusFingerprint("task-1", "T:completed", 110L);
 
-        assertThat(store.advanceRuntimeVersionIfNewer(
-                "task-1", newer, false, 120L)).isFalse();
-        assertThat(store.advanceRuntimeVersionIfNewer(
-                "task-1", newer, true, 121L)).isTrue();
+        assertThat(store.advanceRuntimeVersionIfNewer("task-1", newer, false, 120L))
+                .isFalse();
+        assertThat(store.advanceRuntimeVersionIfNewer("task-1", newer, true, 121L))
+                .isTrue();
     }
 
     @Test
     void leasedObservationLeavesNextPollSchedulingToCompletion() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, null, null, 120L, "replica-a")).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, null, null, 120L, "replica-a"))
+                .isTrue();
         TaskBinding observed = store.get("task-1").orElseThrow();
         assertThat(observed.pollIntervalMs()).isNull();
         assertThat(observed.nextPollAt()).isNull();
@@ -554,15 +699,15 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void explicitObservationCanStillTightenPendingPollDeadline() throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_provider_task_binding SET next_poll_at=? WHERE id=?")) {
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_provider_task_binding SET next_poll_at=? WHERE id=?")) {
             ps.setLong(1, 1_000L);
             ps.setString(2, "task-1");
             assertThat(ps.executeUpdate()).isEqualTo(1);
         }
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, null, 50L, 120L, null)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, null, 50L, 120L, null))
+                .isTrue();
 
         TaskBinding refreshed = store.get("task-1").orElseThrow();
         assertThat(refreshed.pollIntervalMs()).isEqualTo(50L);
@@ -573,10 +718,10 @@ class JdbcTaskStoreLeaseTest {
     void explicitRuntimeRefreshCannotMutateWhileBackgroundLeaseIsActive() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 5_000L, 50L, 120L, null)).isFalse();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 5_000L, 50L, 120L, "replica-a")).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 5_000L, 50L, 120L, null))
+                .isFalse();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 5_000L, 50L, 120L, "replica-a"))
+                .isTrue();
 
         TaskBinding retained = store.get("task-1").orElseThrow();
         assertThat(retained.expiresAt()).isEqualTo(5_000L);
@@ -655,7 +800,8 @@ class JdbcTaskStoreLeaseTest {
         store.updateStatusFingerprint("task-1", "T:completed", 200L);
         store.completePoll("task-1", "replica-a", null, 201L);
 
-        assertThat(store.acquirePollLease("task-1", "replica-b", 10_000L, 9_000L)).isFalse();
+        assertThat(store.acquirePollLease("task-1", "replica-b", 10_000L, 9_000L))
+                .isFalse();
 
         TaskBinding terminal = store.get("task-1").orElseThrow();
         assertThat(terminal.statusFingerprint()).isEqualTo("T:completed");
@@ -669,10 +815,10 @@ class JdbcTaskStoreLeaseTest {
     void expiredLeaseOwnerCannotMutateTaskLifecycleBeforeSteal() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 150L, 100L)).isTrue();
 
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 5_000L, 50L, 200L, "replica-a")).isFalse();
-        assertThat(store.updateStatusFingerprint(
-                "task-1", "replica-a", "T:expired-owner", 200L)).isFalse();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 5_000L, 50L, 200L, "replica-a"))
+                .isFalse();
+        assertThat(store.updateStatusFingerprint("task-1", "replica-a", "T:expired-owner", 200L))
+                .isFalse();
 
         store.completePoll("task-1", "replica-a", 900L, 200L);
         store.failPoll("task-1", "replica-a", 900L, 200L);
@@ -693,10 +839,10 @@ class JdbcTaskStoreLeaseTest {
         assertThat(store.acquirePollLease("task-1", "replica-a", 150L, 100L)).isTrue();
         assertThat(store.acquirePollLease("task-1", "replica-b", 500L, 200L)).isTrue();
 
-        assertThat(store.updateStatusFingerprint(
-                "task-1", "replica-a", "T:stale-terminal", 210L)).isFalse();
-        assertThat(store.updateStatusFingerprint(
-                "task-1", "replica-b", "A:current-active", 220L)).isTrue();
+        assertThat(store.updateStatusFingerprint("task-1", "replica-a", "T:stale-terminal", 210L))
+                .isFalse();
+        assertThat(store.updateStatusFingerprint("task-1", "replica-b", "A:current-active", 220L))
+                .isTrue();
 
         TaskBinding current = store.get("task-1").orElseThrow();
         assertThat(current.statusFingerprint()).isEqualTo("A:current-active");
@@ -706,9 +852,8 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void malformedLeaseOwnerWithoutDeadlineFailsClosed() throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_provider_task_binding"
-                             + " SET expires_at=?,poll_lease_owner=?,poll_lease_until=NULL,next_poll_at=? WHERE id=?")) {
+                PreparedStatement ps = c.prepareStatement("UPDATE clever_provider_task_binding"
+                        + " SET expires_at=?,poll_lease_owner=?,poll_lease_until=NULL,next_poll_at=? WHERE id=?")) {
             ps.setLong(1, 150L);
             ps.setString(2, "replica-corrupt");
             ps.setLong(3, 100L);
@@ -725,8 +870,8 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void authorizedExpiryDeleteCannotRemoveTaskUnderActivePollLease() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 500L, 100L)).isTrue();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 150L, 500L, 120L, "replica-a")).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 150L, 500L, 120L, "replica-a"))
+                .isTrue();
 
         assertThat(store.deleteExpiredIfUnleased("task-1", 200L)).isFalse();
         assertThat(store.get("task-1")).isPresent();
@@ -739,8 +884,8 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void cleanupDoesNotDeleteExpiredTaskWhilePollLeaseIsActive() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 500L, 100L)).isTrue();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 150L, 500L, 120L, "replica-a")).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 150L, 500L, 120L, "replica-a"))
+                .isTrue();
 
         assertThat(store.deleteExpired(200L, 1)).isZero();
         assertThat(store.get("task-1")).isPresent();
@@ -753,8 +898,8 @@ class JdbcTaskStoreLeaseTest {
     @Test
     void cleanupCanDeleteAfterPollLeaseExpires() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 150L, 100L)).isTrue();
-        assertThat(store.updateRuntimeHintsIfNewer(
-                "task-1", 2_000L, 120L, 500L, 110L, "replica-a")).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer("task-1", 2_000L, 120L, 500L, 110L, "replica-a"))
+                .isTrue();
 
         assertThat(store.deleteExpired(200L, 1)).isEqualTo(1);
         assertThat(store.get("task-1")).isEmpty();
@@ -793,6 +938,7 @@ class JdbcTaskStoreLeaseTest {
         TaskBinding retained = store.get("task-1").orElseThrow();
         assertThat(retained.expiresAt()).isEqualTo(500L);
     }
+
     private static final class BatchFailureDeleteDataSource implements DataSource {
         private static final String CLEANUP_DELETE =
                 "DELETE FROM clever_provider_task_binding WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
@@ -823,7 +969,8 @@ class JdbcTaskStoreLeaseTest {
                         try {
                             Object value = method.invoke(connection, args);
                             if ("prepareStatement".equals(method.getName())
-                                    && args != null && args.length > 0
+                                    && args != null
+                                    && args.length > 0
                                     && CLEANUP_DELETE.equals(args[0])
                                     && value instanceof PreparedStatement prepared) {
                                 return Proxy.newProxyInstance(
@@ -847,13 +994,40 @@ class JdbcTaskStoreLeaseTest {
                     });
         }
 
-        @Override public PrintWriter getLogWriter() throws SQLException { return delegate.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) throws SQLException { delegate.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) throws SQLException { delegate.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() throws SQLException { return delegate.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { return delegate.getParentLogger(); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { return delegate.unwrap(iface); }
-        @Override public boolean isWrapperFor(Class<?> iface) throws SQLException { return delegate.isWrapperFor(iface); }
+        @Override
+        public PrintWriter getLogWriter() throws SQLException {
+            return delegate.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) throws SQLException {
+            delegate.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) throws SQLException {
+            delegate.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() throws SQLException {
+            return delegate.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            return delegate.getParentLogger();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            return delegate.unwrap(iface);
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) throws SQLException {
+            return delegate.isWrapperFor(iface);
+        }
     }
 
     private static final class BlockingDeleteDataSource implements DataSource {
@@ -894,7 +1068,8 @@ class JdbcTaskStoreLeaseTest {
                     new Class<?>[] {Connection.class},
                     (proxy, method, args) -> {
                         if ("prepareStatement".equals(method.getName())
-                                && args != null && args.length > 0
+                                && args != null
+                                && args.length > 0
                                 && CLEANUP_DELETE.equals(args[0])) {
                             deletePrepared.countDown();
                             try {
@@ -949,5 +1124,4 @@ class JdbcTaskStoreLeaseTest {
             return delegate.isWrapperFor(iface);
         }
     }
-
 }

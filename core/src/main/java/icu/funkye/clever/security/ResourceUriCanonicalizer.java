@@ -9,16 +9,20 @@ import java.util.Locale;
 
 /** Pure-JDK canonicalization for resource URL policy and SSRF-adjacent hostname comparisons. */
 public final class ResourceUriCanonicalizer {
-    private ResourceUriCanonicalizer() { }
+    private ResourceUriCanonicalizer() {}
 
     public static ParsedUri parse(String rawUri) {
         if (rawUri == null || rawUri.isBlank()) throw new IllegalArgumentException("resource uri is required");
         String value = rawUri.trim();
         final URI parsed;
-        try { parsed = URI.create(value); }
-        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("resource URI is invalid"); }
+        try {
+            parsed = URI.create(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("resource URI is invalid");
+        }
         String scheme = parsed.getScheme();
-        if (scheme == null || scheme.isBlank()) throw new IllegalArgumentException("resource URI must include a protocol");
+        if (scheme == null || scheme.isBlank())
+            throw new IllegalArgumentException("resource URI must include a protocol");
         String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
         boolean http = isHttpScheme(normalizedScheme);
         String host = canonicalHost(http ? httpHostOf(parsed) : hostOf(parsed));
@@ -39,7 +43,9 @@ public final class ResourceUriCanonicalizer {
     public static String canonicalDomain(String rawDomain) {
         if (rawDomain == null || rawDomain.isBlank()) return "";
         String domain = rawDomain.trim();
-        if (domain.indexOf('@') >= 0 || domain.indexOf('/') >= 0 || domain.indexOf('?') >= 0
+        if (domain.indexOf('@') >= 0
+                || domain.indexOf('/') >= 0
+                || domain.indexOf('?') >= 0
                 || domain.indexOf('#') >= 0) {
             throw new IllegalArgumentException("resource policy domain must not include endpoint syntax");
         }
@@ -64,8 +70,11 @@ public final class ResourceUriCanonicalizer {
         String host = canonicalHost.trim();
         if (parseStrictIpv4(host) != null) return true;
         if (host.indexOf(':') < 0) return false;
-        try { return InetAddress.getByName(host).getAddress().length == 16; }
-        catch (UnknownHostException ignored) { return false; }
+        try {
+            return InetAddress.getByName(host).getAddress().length == 16;
+        } catch (UnknownHostException ignored) {
+            return false;
+        }
     }
 
     /** Canonicalizes host-only input. Endpoint syntax such as ports or user-info must be removed by the caller first. */
@@ -105,7 +114,8 @@ public final class ResourceUriCanonicalizer {
                 InetAddress literal = InetAddress.getByName(host);
                 byte[] bytes = literal.getAddress();
                 if (bytes.length == 4) return ipv4(bytes);
-                if (bytes.length == 16 && ipv4Mapped(bytes)) return ipv4(new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]});
+                if (bytes.length == 16 && ipv4Mapped(bytes))
+                    return ipv4(new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]});
                 return literal.getHostAddress().toLowerCase(Locale.ROOT);
             } catch (UnknownHostException invalid) {
                 throw new IllegalArgumentException("resource URI host is invalid");
@@ -191,7 +201,8 @@ public final class ResourceUriCanonicalizer {
             if (ch < '0' || ch > '9') throw new IllegalArgumentException("HTTP resource URI port is invalid");
         }
         try {
-            if (Integer.parseInt(port) > 65_535) throw new IllegalArgumentException("HTTP resource URI port is invalid");
+            if (Integer.parseInt(port) > 65_535)
+                throw new IllegalArgumentException("HTTP resource URI port is invalid");
         } catch (NumberFormatException invalid) {
             throw new IllegalArgumentException("HTTP resource URI port is invalid");
         }
@@ -215,9 +226,8 @@ public final class ResourceUriCanonicalizer {
         }
         int firstColon = authority.indexOf(':');
         int lastColon = authority.lastIndexOf(':');
-        String authorityHost = firstColon >= 0 && firstColon == lastColon
-                ? authority.substring(0, firstColon)
-                : authority;
+        String authorityHost =
+                firstColon >= 0 && firstColon == lastColon ? authority.substring(0, firstColon) : authority;
         rejectAmbiguousHostEncoding(authorityHost);
         return authorityHost;
     }
@@ -246,8 +256,11 @@ public final class ResourceUriCanonicalizer {
         for (int i = 0; i < parts.length; i++) {
             String token = parts[i];
             if (token.isEmpty() || (token.length() > 1 && token.charAt(0) == '0')) return null;
-            try { values[i] = Integer.parseInt(token); }
-            catch (NumberFormatException invalid) { return null; }
+            try {
+                values[i] = Integer.parseInt(token);
+            } catch (NumberFormatException invalid) {
+                return null;
+            }
             if (values[i] > 255) return null;
         }
         return values[0] + "." + values[1] + "." + values[2] + "." + values[3];
@@ -270,24 +283,47 @@ public final class ResourceUriCanonicalizer {
         }
         long address;
         switch (parts.length) {
-            case 1 -> { if (values[0] > 0xffff_ffffL) return null; address = values[0]; }
-            case 2 -> { if (values[0] > 255 || values[1] > 0x00ff_ffffL) return null; address = (values[0] << 24) | values[1]; }
-            case 3 -> { if (values[0] > 255 || values[1] > 255 || values[2] > 0xffffL) return null; address = (values[0] << 24) | (values[1] << 16) | values[2]; }
-            case 4 -> { if (values[0] > 255 || values[1] > 255 || values[2] > 255 || values[3] > 255) return null; address = (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3]; }
-            default -> { return null; }
+            case 1 -> {
+                if (values[0] > 0xffff_ffffL) return null;
+                address = values[0];
+            }
+            case 2 -> {
+                if (values[0] > 255 || values[1] > 0x00ff_ffffL) return null;
+                address = (values[0] << 24) | values[1];
+            }
+            case 3 -> {
+                if (values[0] > 255 || values[1] > 255 || values[2] > 0xffffL) return null;
+                address = (values[0] << 24) | (values[1] << 16) | values[2];
+            }
+            case 4 -> {
+                if (values[0] > 255 || values[1] > 255 || values[2] > 255 || values[3] > 255) return null;
+                address = (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3];
+            }
+            default -> {
+                return null;
+            }
         }
-        return ((address >>> 24) & 255) + "." + ((address >>> 16) & 255) + "." + ((address >>> 8) & 255) + "." + (address & 255);
+        return ((address >>> 24) & 255) + "." + ((address >>> 16) & 255) + "." + ((address >>> 8) & 255) + "."
+                + (address & 255);
     }
 
     private static Long parseIpv4Number(String token) {
         if (token == null || token.isEmpty()) return null;
         int radix = 10;
         String digits = token;
-        if (token.startsWith("0x")) { radix = 16; digits = token.substring(2); }
-        else if (token.length() > 1 && token.startsWith("0")) { radix = 8; digits = token.substring(1); }
+        if (token.startsWith("0x")) {
+            radix = 16;
+            digits = token.substring(2);
+        } else if (token.length() > 1 && token.startsWith("0")) {
+            radix = 8;
+            digits = token.substring(1);
+        }
         if (digits.isEmpty()) return 0L;
-        try { return Long.parseLong(digits, radix); }
-        catch (NumberFormatException invalid) { return null; }
+        try {
+            return Long.parseLong(digits, radix);
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
     }
 
     private static boolean ipv4Mapped(byte[] bytes) {
@@ -299,5 +335,5 @@ public final class ResourceUriCanonicalizer {
         return (bytes[0] & 255) + "." + (bytes[1] & 255) + "." + (bytes[2] & 255) + "." + (bytes[3] & 255);
     }
 
-    public record ParsedUri(String raw, String scheme, String host) { }
+    public record ParsedUri(String raw, String scheme, String host) {}
 }

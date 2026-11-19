@@ -17,6 +17,7 @@ import io.netty.handler.codec.http3.Http3HeadersFrame;
 import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.ReferenceCountUtil;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -41,8 +42,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private boolean initialHeadersReceived;
     private boolean tooLarge;
 
-    Http3RequestDispatcher(int maxRequestBytes, BusinessExecutor businessExecutor,
-                           HttpSecurityGuard securityGuard, Router router) {
+    Http3RequestDispatcher(
+            int maxRequestBytes, BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard, Router router) {
         this.maxRequestBytes = maxRequestBytes;
         this.businessExecutor = businessExecutor;
         this.securityGuard = securityGuard;
@@ -79,7 +80,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
      * duplicate regular Host fields remain as multiple values so HttpSecurityGuard can reject them before routing.
      */
     static void mergeRequestHeaders(Map<String, List<String>> target, Http3Headers source) {
-        String authority = source.authority() == null ? null : source.authority().toString();
+        String authority =
+                source.authority() == null ? null : source.authority().toString();
         if (authority != null) {
             target.computeIfAbsent("host", ignored -> new ArrayList<>()).add(authority);
         }
@@ -151,11 +153,19 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.text(400, "invalid request target"));
             return;
         }
-        GatewayRequest request = new GatewayRequest(method, target.path(), target.query(), headers,
-                body.toByteArray(), ctx.channel().remoteAddress());
-        businessExecutor.submit(() -> dispatch(request, effectiveScheme))
-                .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
-                        write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
+        GatewayRequest request = new GatewayRequest(
+                method,
+                target.path(),
+                target.query(),
+                headers,
+                body.toByteArray(),
+                ctx.channel().remoteAddress());
+        businessExecutor
+                .submit(() -> dispatch(request, effectiveScheme))
+                .whenComplete((response, error) -> executeOnEventLoop(
+                        ctx,
+                        () -> write(
+                                ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
     }
 
     private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
@@ -204,25 +214,28 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                 ctx.close();
                 return;
             }
-            businessExecutor.submit(() -> {
-                response.stream().produce(new Http3StreamSink(ctx));
-                return null;
-            }).whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
-                if (error != null) response.abortStream();
-                if (!ctx.channel().isActive()) return;
-                if (error != null) {
-                    ctx.close();
-                    return;
-                }
-                ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER))
-                        .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
-            }));
+            businessExecutor
+                    .submit(() -> {
+                        response.stream().produce(new Http3StreamSink(ctx));
+                        return null;
+                    })
+                    .whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
+                        if (error != null) response.abortStream();
+                        if (!ctx.channel().isActive()) return;
+                        if (error != null) {
+                            ctx.close();
+                            return;
+                        }
+                        ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER))
+                                .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
+                    }));
         });
     }
 
     private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
         try {
-            if (ctx.executor().inEventLoop()) action.run(); else ctx.executor().execute(action);
+            if (ctx.executor().inEventLoop()) action.run();
+            else ctx.executor().execute(action);
         } catch (RejectedExecutionException ignored) {
             // Event-loop shutdown raced the business completion.
         }

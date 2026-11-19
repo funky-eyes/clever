@@ -1,13 +1,12 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -18,7 +17,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VaultCredentialBodyDeadlineTest {
 
@@ -46,8 +47,7 @@ class VaultCredentialBodyDeadlineTest {
             VaultPerUserCredentialProvider provider = provider(vault, timeout, 64 * 1024);
             long started = System.nanoTime();
 
-            assertThatThrownBy(() -> provider.resolve(gateway(), principal()))
-                    .isInstanceOf(HttpTimeoutException.class);
+            assertThatThrownBy(() -> provider.resolve(gateway(), principal())).isInstanceOf(HttpTimeoutException.class);
 
             long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             assertThat(elapsedMillis).isLessThan(1_000L);
@@ -83,11 +83,20 @@ class VaultCredentialBodyDeadlineTest {
     }
 
     private static VaultPerUserCredentialProvider provider(HttpServer server, Duration timeout, int maxBytes) {
-        VaultCredentialSettings settings = new VaultCredentialSettings(true,
-                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "vault-token", "",
-                "secret", "contextforge/oauth", Duration.ofSeconds(2), timeout, maxBytes);
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-                .followRedirects(HttpClient.Redirect.NEVER).build();
+        VaultCredentialSettings settings = new VaultCredentialSettings(
+                true,
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                "vault-token",
+                "",
+                "secret",
+                "contextforge/oauth",
+                Duration.ofSeconds(2),
+                timeout,
+                maxBytes);
+        HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         return new VaultPerUserCredentialProvider(settings, http);
     }
 
@@ -96,8 +105,24 @@ class VaultCredentialBodyDeadlineTest {
     }
 
     private static GatewayRecord gateway() {
-        return new GatewayRecord("g", "gateway", "https://mcp.example.com", "streamable-http",
-                GatewayCredentialResolver.STATIC_BEARER, null, true, Visibility.PUBLIC, null, "owner",
-                Map.of("Authorization", "Bearer static"), List.of(), 1, 1, 0, 0, 0, 0);
+        return new GatewayRecord(
+                "g",
+                "gateway",
+                "https://mcp.example.com",
+                "streamable-http",
+                GatewayCredentialResolver.STATIC_BEARER,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                "owner",
+                Map.of("Authorization", "Bearer static"),
+                List.of(),
+                1,
+                1,
+                0,
+                0,
+                0,
+                0);
     }
 }

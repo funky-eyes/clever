@@ -3,6 +3,8 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -14,7 +16,6 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
-import javax.sql.DataSource;
 
 /** Portable JDBC implementation with transactional upsert and stale-tool pruning semantics. */
 public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore {
@@ -26,11 +27,13 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
     }
 
     @Override
-    public List<Binding> upsert(List<Seed> rawSeeds, List<PruneScope> rawPruneScopes, String rawActor) throws Exception {
+    public List<Binding> upsert(List<Seed> rawSeeds, List<PruneScope> rawPruneScopes, String rawActor)
+            throws Exception {
         List<Seed> seeds = normalizeSeeds(rawSeeds);
         List<PruneScope> pruneScopes = normalizePruneScopes(rawPruneScopes);
         String actor = required(rawActor, "actor", 255);
-        if (seeds.size() > 10_000) throw new IllegalArgumentException("at most 10000 plugin bindings may be upserted at once");
+        if (seeds.size() > 10_000)
+            throw new IllegalArgumentException("at most 10000 plugin bindings may be upserted at once");
 
         try (Connection connection = dataSource.getConnection()) {
             boolean oldAutoCommit = connection.getAutoCommit();
@@ -54,12 +57,20 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
     public List<Binding> list(String rawTeamId, String rawReference) throws Exception {
         String teamId = optional(rawTeamId, "team id", 128);
         String reference = normalizeReference(rawReference);
-        StringBuilder sql = new StringBuilder("SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_tool_plugin_binding WHERE 1=1");
+        StringBuilder sql = new StringBuilder(
+                "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_tool_plugin_binding WHERE 1=1");
         List<String> args = new ArrayList<>();
-        if (teamId != null) { sql.append(" AND team_id=?"); args.add(teamId); }
-        if (reference != null) { sql.append(" AND binding_reference_id=?"); args.add(reference); }
+        if (teamId != null) {
+            sql.append(" AND team_id=?");
+            args.add(teamId);
+        }
+        if (reference != null) {
+            sql.append(" AND binding_reference_id=?");
+            args.add(reference);
+        }
         sql.append(" ORDER BY team_id,priority,tool_name,plugin_id,id");
-        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.toString())) {
             for (int i = 0; i < args.size(); i++) statement.setString(i + 1, args.get(i));
             try (ResultSet rows = statement.executeQuery()) {
                 return readAll(rows);
@@ -75,13 +86,16 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
             for (String value : rawTeamIds) teams.add(required(value, "team id", 128));
         }
         if (teams.isEmpty()) return List.of();
-        if (teams.size() > 256) throw new IllegalArgumentException("at most 256 teams may participate in plugin binding resolution");
+        if (teams.size() > 256)
+            throw new IllegalArgumentException("at most 256 teams may participate in plugin binding resolution");
 
         String placeholders = String.join(",", java.util.Collections.nCopies(teams.size(), "?"));
-        String sql = "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
-                + "FROM clever_tool_plugin_binding WHERE team_id IN (" + placeholders + ") "
-                + "AND (tool_name=? OR tool_name='*') ORDER BY priority, CASE WHEN tool_name=? THEN 0 ELSE 1 END, plugin_id,id";
-        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        String sql =
+                "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
+                        + "FROM clever_tool_plugin_binding WHERE team_id IN (" + placeholders + ") "
+                        + "AND (tool_name=? OR tool_name='*') ORDER BY priority, CASE WHEN tool_name=? THEN 0 ELSE 1 END, plugin_id,id";
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)) {
             int index = 1;
             for (String team : teams) statement.setString(index++, team);
             statement.setString(index++, toolName);
@@ -104,7 +118,8 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
                     connection.commit();
                     return Optional.empty();
                 }
-                try (PreparedStatement statement = connection.prepareStatement("DELETE FROM clever_tool_plugin_binding WHERE id=?")) {
+                try (PreparedStatement statement =
+                        connection.prepareStatement("DELETE FROM clever_tool_plugin_binding WHERE id=?")) {
                     statement.setString(1, id);
                     statement.executeUpdate();
                 }
@@ -131,7 +146,9 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
                 try (PreparedStatement statement = connection.prepareStatement(
                         "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_tool_plugin_binding WHERE binding_reference_id=? FOR UPDATE")) {
                     statement.setString(1, reference);
-                    try (ResultSet rows = statement.executeQuery()) { current.addAll(readAll(rows)); }
+                    try (ResultSet rows = statement.executeQuery()) {
+                        current.addAll(readAll(rows));
+                    }
                 }
                 try (PreparedStatement statement = connection.prepareStatement(
                         "DELETE FROM clever_tool_plugin_binding WHERE binding_reference_id=?")) {
@@ -153,10 +170,22 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
         Binding current = readByIdentity(connection, seed.teamId(), seed.toolName(), seed.pluginId(), true);
         long now = System.currentTimeMillis();
         if (current == null) {
-            Binding created = new Binding(bindingId(seed.teamId(), seed.toolName(), seed.pluginId()),
-                    seed.teamId(), seed.toolName(), seed.pluginId(), seed.mode(), seed.priority(), seed.configJson(),
-                    seed.bindingReferenceId(), now, actor, now, actor, 1L);
-            try (PreparedStatement statement = connection.prepareStatement("""
+            Binding created = new Binding(
+                    bindingId(seed.teamId(), seed.toolName(), seed.pluginId()),
+                    seed.teamId(),
+                    seed.toolName(),
+                    seed.pluginId(),
+                    seed.mode(),
+                    seed.priority(),
+                    seed.configJson(),
+                    seed.bindingReferenceId(),
+                    now,
+                    actor,
+                    now,
+                    actor,
+                    1L);
+            try (PreparedStatement statement = connection.prepareStatement(
+                    """
                     INSERT INTO clever_tool_plugin_binding
                       (id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,
                        created_at,created_by,updated_at,updated_by,version)
@@ -167,10 +196,22 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
             }
             return created;
         }
-        Binding updated = new Binding(current.id(), seed.teamId(), seed.toolName(), seed.pluginId(), seed.mode(),
-                seed.priority(), seed.configJson(), seed.bindingReferenceId(), current.createdAt(), current.createdBy(),
-                now, actor, current.version() + 1L);
-        try (PreparedStatement statement = connection.prepareStatement("""
+        Binding updated = new Binding(
+                current.id(),
+                seed.teamId(),
+                seed.toolName(),
+                seed.pluginId(),
+                seed.mode(),
+                seed.priority(),
+                seed.configJson(),
+                seed.bindingReferenceId(),
+                current.createdAt(),
+                current.createdBy(),
+                now,
+                actor,
+                current.version() + 1L);
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 UPDATE clever_tool_plugin_binding SET mode=?,priority=?,config_json=?,binding_reference_id=?,
                   updated_at=?,updated_by=?,version=? WHERE id=? AND version=?
                 """)) {
@@ -198,11 +239,13 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
             statement.setString(3, scope.bindingReferenceId());
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    if (!scope.retainedToolNames().contains(rows.getString("tool_name"))) stale.add(rows.getString("id"));
+                    if (!scope.retainedToolNames().contains(rows.getString("tool_name")))
+                        stale.add(rows.getString("id"));
                 }
             }
         }
-        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM clever_tool_plugin_binding WHERE id=?")) {
+        try (PreparedStatement statement =
+                connection.prepareStatement("DELETE FROM clever_tool_plugin_binding WHERE id=?")) {
             for (String id : stale) {
                 statement.setString(1, id);
                 statement.addBatch();
@@ -215,24 +258,31 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
         return StableKeyHash.composite(StableKeyHash.composite(teamId, toolName), pluginId);
     }
 
-    private static Binding readByIdentity(Connection connection, String teamId, String toolName, String pluginId, boolean lock)
-            throws SQLException {
-        String sql = "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
-                + "FROM clever_tool_plugin_binding WHERE team_id=? AND tool_name=? AND plugin_id=?" + (lock ? " FOR UPDATE" : "");
+    private static Binding readByIdentity(
+            Connection connection, String teamId, String toolName, String pluginId, boolean lock) throws SQLException {
+        String sql =
+                "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
+                        + "FROM clever_tool_plugin_binding WHERE team_id=? AND tool_name=? AND plugin_id=?"
+                        + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, teamId);
             statement.setString(2, toolName);
             statement.setString(3, pluginId);
-            try (ResultSet rows = statement.executeQuery()) { return rows.next() ? read(rows) : null; }
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? read(rows) : null;
+            }
         }
     }
 
     private static Binding readById(Connection connection, String id, boolean lock) throws SQLException {
-        String sql = "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
-                + "FROM clever_tool_plugin_binding WHERE id=?" + (lock ? " FOR UPDATE" : "");
+        String sql =
+                "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
+                        + "FROM clever_tool_plugin_binding WHERE id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, id);
-            try (ResultSet rows = statement.executeQuery()) { return rows.next() ? read(rows) : null; }
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? read(rows) : null;
+            }
         }
     }
 
@@ -243,10 +293,20 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
     }
 
     private static Binding read(ResultSet row) throws SQLException {
-        return new Binding(row.getString("id"), row.getString("team_id"), row.getString("tool_name"),
-                row.getString("plugin_id"), PluginMode.parse(row.getString("mode")), row.getInt("priority"),
-                row.getString("config_json"), row.getString("binding_reference_id"), row.getLong("created_at"),
-                row.getString("created_by"), row.getLong("updated_at"), row.getString("updated_by"), row.getLong("version"));
+        return new Binding(
+                row.getString("id"),
+                row.getString("team_id"),
+                row.getString("tool_name"),
+                row.getString("plugin_id"),
+                PluginMode.parse(row.getString("mode")),
+                row.getInt("priority"),
+                row.getString("config_json"),
+                row.getString("binding_reference_id"),
+                row.getLong("created_at"),
+                row.getString("created_by"),
+                row.getLong("updated_at"),
+                row.getString("updated_by"),
+                row.getLong("version"));
     }
 
     private static void bind(PreparedStatement statement, Binding value) throws SQLException {
@@ -276,12 +336,14 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
             String tool = required(seed.toolName(), "tool name", 512);
             String plugin = required(seed.pluginId(), "plugin id", 255);
             PluginMode mode = seed.mode() == null ? PluginMode.ENFORCE : seed.mode();
-            if (priority(seed.priority()) != seed.priority()) throw new IllegalArgumentException("priority must be between 1 and 1000");
+            if (priority(seed.priority()) != seed.priority())
+                throw new IllegalArgumentException("priority must be between 1 and 1000");
             String config = seed.configJson() == null || seed.configJson().isBlank() ? "{}" : seed.configJson();
             if (config.length() > 65_000) throw new IllegalArgumentException("plugin config exceeds 65000 characters");
             String reference = normalizeReference(seed.bindingReferenceId());
             String identity = team + '\u0000' + tool + '\u0000' + plugin.toLowerCase(Locale.ROOT);
-            if (!identities.add(identity)) throw new IllegalArgumentException("duplicate plugin binding in one upsert request");
+            if (!identities.add(identity))
+                throw new IllegalArgumentException("duplicate plugin binding in one upsert request");
             out.add(new Seed(team, tool, plugin, mode, seed.priority(), config, reference));
         }
         return List.copyOf(out);
@@ -294,8 +356,11 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
             if (scope == null || scope.bindingReferenceId() == null) continue;
             LinkedHashSet<String> tools = new LinkedHashSet<>();
             for (String tool : scope.retainedToolNames()) tools.add(required(tool, "tool name", 512));
-            out.add(new PruneScope(required(scope.teamId(), "team id", 128),
-                    required(scope.pluginId(), "plugin id", 255), normalizeReference(scope.bindingReferenceId()), tools));
+            out.add(new PruneScope(
+                    required(scope.teamId(), "team id", 128),
+                    required(scope.pluginId(), "plugin id", 255),
+                    normalizeReference(scope.bindingReferenceId()),
+                    tools));
         }
         return List.copyOf(out);
     }
@@ -308,7 +373,8 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
     private static String normalizeReference(String value) {
         String normalized = optional(value, "binding_reference_id", 255);
         if (normalized == null) return null;
-        if (!REFERENCE.matcher(normalized).matches()) throw new IllegalArgumentException("invalid binding_reference_id");
+        if (!REFERENCE.matcher(normalized).matches())
+            throw new IllegalArgumentException("invalid binding_reference_id");
         return normalized;
     }
 

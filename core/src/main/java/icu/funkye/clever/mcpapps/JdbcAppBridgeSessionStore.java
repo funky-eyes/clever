@@ -1,11 +1,11 @@
 package icu.funkye.clever.mcpapps;
 
+import javax.sql.DataSource;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import javax.sql.DataSource;
 
 /** Portable JDBC AppBridge session store; intentionally has no in-memory/Redis ownership cache. */
 public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
@@ -17,12 +17,14 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
 
     @Override
     public AppBridgeSession create(AppBridgeSession session) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_appbridge_session
                 (id,principal_subject,workload_id,mcp_session_id,server_id,resource_uri,created_at,expires_at,lifecycle_state)
                 VALUES (?,?,?,?,?,?,?,?,?)
                 """;
-        try (var connection = dataSource.getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+        try (var connection = dataSource.getConnection();
+                PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, session.id());
             ps.setString(2, session.principalSubject());
             ps.setString(3, session.workloadId());
@@ -38,19 +40,20 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
     }
 
     @Override
-    public Optional<AppBridgeSession> findActive(
-            String id, String principalSubject, String mcpSessionId, long now) throws Exception {
+    public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now)
+            throws Exception {
         return findActive(id, principalSubject, null, mcpSessionId, now);
     }
 
     @Override
-    public Optional<AppBridgeSession> findActive(String id, String principalSubject, String workloadId,
-                                                 String mcpSessionId, long now) throws Exception {
+    public Optional<AppBridgeSession> findActive(
+            String id, String principalSubject, String workloadId, String mcpSessionId, long now) throws Exception {
         String workloadPredicate = workloadId == null ? "workload_id IS NULL" : "workload_id=?";
         String sql = "SELECT id,principal_subject,workload_id,mcp_session_id,server_id,resource_uri,created_at,"
                 + "expires_at,lifecycle_state FROM clever_appbridge_session WHERE id=? AND principal_subject=? AND "
                 + workloadPredicate + " AND mcp_session_id=? AND expires_at>?";
-        try (var connection = dataSource.getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+        try (var connection = dataSource.getConnection();
+                PreparedStatement ps = connection.prepareStatement(sql)) {
             int index = 1;
             ps.setString(index++, id);
             ps.setString(index++, principalSubject);
@@ -64,22 +67,34 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
     }
 
     @Override
-    public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                       AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now)
+    public boolean transitionLifecycle(
+            String id,
+            String principalSubject,
+            String mcpSessionId,
+            AppBridgeLifecycleState expected,
+            AppBridgeLifecycleState target,
+            long now)
             throws Exception {
         return transitionLifecycle(id, principalSubject, null, mcpSessionId, expected, target, now);
     }
 
     @Override
-    public boolean transitionLifecycle(String id, String principalSubject, String workloadId, String mcpSessionId,
-                                       AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now)
+    public boolean transitionLifecycle(
+            String id,
+            String principalSubject,
+            String workloadId,
+            String mcpSessionId,
+            AppBridgeLifecycleState expected,
+            AppBridgeLifecycleState target,
+            long now)
             throws Exception {
         if (expected == null || target == null) throw new IllegalArgumentException("lifecycle states are required");
         if (expected == target) throw new IllegalArgumentException("lifecycle transition must change state");
         String workloadPredicate = workloadId == null ? "workload_id IS NULL" : "workload_id=?";
         String sql = "UPDATE clever_appbridge_session SET lifecycle_state=? WHERE id=? AND principal_subject=? AND "
                 + workloadPredicate + " AND mcp_session_id=? AND lifecycle_state=? AND expires_at>?";
-        try (var connection = dataSource.getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+        try (var connection = dataSource.getConnection();
+                PreparedStatement ps = connection.prepareStatement(sql)) {
             int index = 1;
             ps.setString(index++, target.storageValue());
             ps.setString(index++, id);
@@ -94,8 +109,9 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
 
     @Override
     public boolean deleteOwned(String id, String principalSubject) throws Exception {
-        try (var connection = dataSource.getConnection(); PreparedStatement ps = connection.prepareStatement(
-                "DELETE FROM clever_appbridge_session WHERE id=? AND principal_subject=?")) {
+        try (var connection = dataSource.getConnection();
+                PreparedStatement ps = connection.prepareStatement(
+                        "DELETE FROM clever_appbridge_session WHERE id=? AND principal_subject=?")) {
             ps.setString(1, id);
             ps.setString(2, principalSubject);
             return ps.executeUpdate() == 1;

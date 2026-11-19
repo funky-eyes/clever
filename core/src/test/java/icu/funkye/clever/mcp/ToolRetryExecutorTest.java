@@ -1,13 +1,14 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.plugins.ToolRetryDirective;
+import org.junit.jupiter.api.Test;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class ToolRetryExecutorTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -35,9 +36,14 @@ class ToolRetryExecutorTest {
     void neverRetriesSuccessfulResult() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         var result = ToolRetryExecutor.execute(
-                () -> { calls.incrementAndGet(); return JSON.createObjectNode().put("isError", false); },
+                () -> {
+                    calls.incrementAndGet();
+                    return JSON.createObjectNode().put("isError", false);
+                },
                 (current, retries) -> ToolRetryDirective.none(),
-                millis -> { throw new AssertionError("sleep must not run"); });
+                millis -> {
+                    throw new AssertionError("sleep must not run");
+                });
         assertThat(calls).hasValue(1);
         assertThat(result.path("isError").asBoolean()).isFalse();
     }

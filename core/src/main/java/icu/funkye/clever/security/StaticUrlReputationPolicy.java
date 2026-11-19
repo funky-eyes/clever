@@ -37,7 +37,8 @@ public final class StaticUrlReputationPolicy {
 
         if (matchesDomain(parsed.host(), config.whitelistDomains())) return Decision.allowed(Category.ALLOWLIST_DOMAIN);
         if (matchesPattern(parsed.raw(), allowedPatterns)) return Decision.allowed(Category.ALLOWLIST_PATTERN);
-        if (config.blockNonSecureHttp() && !"https".equals(parsed.scheme())) return Decision.blocked(Category.INSECURE_SCHEME);
+        if (config.blockNonSecureHttp() && !"https".equals(parsed.scheme()))
+            return Decision.blocked(Category.INSECURE_SCHEME);
         if (matchesDomain(parsed.host(), config.blockedDomains())) return Decision.blocked(Category.BLOCKED_DOMAIN);
         if (matchesPattern(parsed.raw(), blockedPatterns)) return Decision.blocked(Category.BLOCKED_PATTERN);
 
@@ -117,13 +118,23 @@ public final class StaticUrlReputationPolicy {
     }
 
     public record Decision(boolean allowed, Category category) {
-        public static Decision allowed(Category category) { return new Decision(true, category); }
-        public static Decision blocked(Category category) { return new Decision(false, category); }
+        public static Decision allowed(Category category) {
+            return new Decision(true, category);
+        }
+
+        public static Decision blocked(Category category) {
+            return new Decision(false, category);
+        }
     }
 
-    public record Config(Set<String> whitelistDomains, List<String> allowedPatterns,
-                         Set<String> blockedDomains, List<String> blockedPatterns,
-                         boolean useHeuristicCheck, double entropyThreshold, boolean blockNonSecureHttp) {
+    public record Config(
+            Set<String> whitelistDomains,
+            List<String> allowedPatterns,
+            Set<String> blockedDomains,
+            List<String> blockedPatterns,
+            boolean useHeuristicCheck,
+            double entropyThreshold,
+            boolean blockNonSecureHttp) {
         public Config {
             whitelistDomains = normalizeDomains(whitelistDomains);
             allowedPatterns = List.copyOf(allowedPatterns == null ? List.of() : allowedPatterns);

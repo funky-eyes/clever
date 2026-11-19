@@ -16,7 +16,18 @@ public enum StandardDatabaseDialect implements DatabaseDialect {
         this.largeTextType = largeTextType;
     }
 
-    @Override public String id() { return id; }
-    @Override public String generatedBigintPrimaryKey() { return generatedBigintPrimaryKey; }
-    @Override public String largeTextType() { return largeTextType; }
+    @Override
+    public String id() {
+        return id;
+    }
+
+    @Override
+    public String generatedBigintPrimaryKey() {
+        return generatedBigintPrimaryKey;
+    }
+
+    @Override
+    public String largeTextType() {
+        return largeTextType;
+    }
 }

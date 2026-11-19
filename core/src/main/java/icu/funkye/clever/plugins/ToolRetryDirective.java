@@ -11,6 +11,11 @@ public record ToolRetryDirective(boolean retry, long delayMillis) {
         }
     }
 
-    public static ToolRetryDirective none() { return new ToolRetryDirective(false, 0L); }
-    public static ToolRetryDirective retryAfter(long delayMillis) { return new ToolRetryDirective(true, delayMillis); }
+    public static ToolRetryDirective none() {
+        return new ToolRetryDirective(false, 0L);
+    }
+
+    public static ToolRetryDirective retryAfter(long delayMillis) {
+        return new ToolRetryDirective(true, delayMillis);
+    }
 }

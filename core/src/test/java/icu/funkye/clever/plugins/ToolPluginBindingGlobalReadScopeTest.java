@@ -1,7 +1,5 @@
 package icu.funkye.clever.plugins;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
@@ -27,6 +25,9 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,8 +36,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import org.h2.jdbcx.JdbcDataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /** Global plugin-binding config is not a team-scoped read resource. */
 class ToolPluginBindingGlobalReadScopeTest {
@@ -47,8 +48,9 @@ class ToolPluginBindingGlobalReadScopeTest {
     @Test
     void onlyGlobalReadersCanListCrossTeamToolAndA2ABindingConfiguration() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
-        ds.setURL("jdbc:h2:mem:plugin_read_scope_" + UUID.randomUUID().toString().replace("-", "")
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ds.setURL(
+                "jdbc:h2:mem:plugin_read_scope_" + UUID.randomUUID().toString().replace("-", "")
+                        + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
         JdbcIdentityStore identities = new JdbcIdentityStore(ds);
         identities.ensureBuiltInRoles();
@@ -60,52 +62,115 @@ class ToolPluginBindingGlobalReadScopeTest {
 
         ToolPluginBindingStore bindings = new JdbcToolPluginBindingStore(ds);
         ObjectMapper json = new ObjectMapper();
-        bindings.upsert(List.of(
-                new ToolPluginBindingStore.Seed(own.id(), "tool-own", "security-plugin",
-                        PluginMode.ENFORCE, 10, json.createObjectNode()
-                                .put("marker", "OWN_TEAM_POLICY").toString(), null),
-                new ToolPluginBindingStore.Seed(other.id(), "tool-other", "security-plugin",
-                        PluginMode.ENFORCE, 10, json.createObjectNode()
-                                .put("marker", "FOREIGN_TEAM_POLICY_PRIVATE").toString(), null)),
-                List.of(), admin.id());
+        bindings.upsert(
+                List.of(
+                        new ToolPluginBindingStore.Seed(
+                                own.id(),
+                                "tool-own",
+                                "security-plugin",
+                                PluginMode.ENFORCE,
+                                10,
+                                json.createObjectNode()
+                                        .put("marker", "OWN_TEAM_POLICY")
+                                        .toString(),
+                                null),
+                        new ToolPluginBindingStore.Seed(
+                                other.id(),
+                                "tool-other",
+                                "security-plugin",
+                                PluginMode.ENFORCE,
+                                10,
+                                json.createObjectNode()
+                                        .put("marker", "FOREIGN_TEAM_POLICY_PRIVATE")
+                                        .toString(),
+                                null)),
+                List.of(),
+                admin.id());
         A2AAgentPluginBindingStore agentBindings = new JdbcA2AAgentPluginBindingStore(ds);
-        agentBindings.upsert(new A2AAgentPluginBindingStore.Seed(own.id(), "agent-own", "security-plugin",
-                PluginMode.ENFORCE, 10, json.createObjectNode().put("marker", "OWN_AGENT_POLICY").toString(),
-                "fail", "own-ref"), admin.id());
-        agentBindings.upsert(new A2AAgentPluginBindingStore.Seed(other.id(), "agent-other", "security-plugin",
-                PluginMode.ENFORCE, 10, json.createObjectNode().put("marker", "FOREIGN_AGENT_POLICY_PRIVATE").toString(),
-                "fail", "foreign-policy"), admin.id());
+        agentBindings.upsert(
+                new A2AAgentPluginBindingStore.Seed(
+                        own.id(),
+                        "agent-own",
+                        "security-plugin",
+                        PluginMode.ENFORCE,
+                        10,
+                        json.createObjectNode()
+                                .put("marker", "OWN_AGENT_POLICY")
+                                .toString(),
+                        "fail",
+                        "own-ref"),
+                admin.id());
+        agentBindings.upsert(
+                new A2AAgentPluginBindingStore.Seed(
+                        other.id(),
+                        "agent-other",
+                        "security-plugin",
+                        PluginMode.ENFORCE,
+                        10,
+                        json.createObjectNode()
+                                .put("marker", "FOREIGN_AGENT_POLICY_PRIVATE")
+                                .toString(),
+                        "fail",
+                        "foreign-policy"),
+                admin.id());
 
         JdbcApiTokenStore tokens = new JdbcApiTokenStore(ds);
         LocalJwtService jwt = new LocalJwtService(Optional.of(SECRET));
         SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
         JdbcWorkloadStore workloads = new JdbcWorkloadStore(ds);
-        WorkloadCredentialService credentials = new WorkloadCredentialService(
-                workloads, new JdbcWorkloadCredentialStore(ds));
-        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens,
-                identities, sessions, credentials);
+        WorkloadCredentialService credentials =
+                new WorkloadCredentialService(workloads, new JdbcWorkloadCredentialStore(ds));
+        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens, identities, sessions, credentials);
         Router router = new Router();
         PluginRegistry plugins = new PluginRegistry(true, List.of());
         new ToolPluginBindingApi(auth, identities, plugins, bindings, null).register(router);
         new A2AAgentPluginBindingApi(auth, identities, plugins, agentBindings, null).register(router);
 
         long now = Instant.now().getEpochSecond();
-        String session = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600).token();
-        String viewerSession = sessions.issue(jwt, platformViewer.id(), null, platformViewer.version(),
-                now, now + 3600).token();
-        ApiTokenRecord scoped = new ApiTokenRecord(UUID.randomUUID().toString(), admin.id(),
-                "team-scoped", Set.of("tools.read"), Set.of(own.id()), true, now, now + 3600, null);
+        String session = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600)
+                .token();
+        String viewerSession = sessions.issue(jwt, platformViewer.id(), null, platformViewer.version(), now, now + 3600)
+                .token();
+        ApiTokenRecord scoped = new ApiTokenRecord(
+                UUID.randomUUID().toString(),
+                admin.id(),
+                "team-scoped",
+                Set.of("tools.read"),
+                Set.of(own.id()),
+                true,
+                now,
+                now + 3600,
+                null);
         tokens.create(scoped);
         String scopedToken = jwt.issueApiToken(scoped);
-        ApiTokenRecord global = new ApiTokenRecord(UUID.randomUUID().toString(), admin.id(),
-                "global-reader", Set.of("tools.read"), null, true, now, now + 3600, null);
+        ApiTokenRecord global = new ApiTokenRecord(
+                UUID.randomUUID().toString(),
+                admin.id(),
+                "global-reader",
+                Set.of("tools.read"),
+                null,
+                true,
+                now,
+                now + 3600,
+                null);
         tokens.create(global);
         String globalToken = jwt.issueApiToken(global);
 
         String workloadId = UUID.randomUUID().toString();
-        workloads.create(new WorkloadRecord(workloadId, WorkloadKind.AGENT, "scoped-reader",
-                Set.of("tools.read"), Set.of(own.id()), true, admin.id(), now, now, 0));
-        String workloadToken = credentials.issue(workloadId, "binding-read", Duration.ofHours(1), now).token();
+        workloads.create(new WorkloadRecord(
+                workloadId,
+                WorkloadKind.AGENT,
+                "scoped-reader",
+                Set.of("tools.read"),
+                Set.of(own.id()),
+                true,
+                admin.id(),
+                now,
+                now,
+                0));
+        String workloadToken = credentials
+                .issue(workloadId, "binding-read", Duration.ofHours(1), now)
+                .token();
 
         // Both independently scoped credentials and a delegated admin session must fail closed.
         for (String token : List.of(scopedToken, workloadToken)) {
@@ -126,12 +191,14 @@ class ToolPluginBindingGlobalReadScopeTest {
         GatewayResponse ownResponse = call(router, PATH + "/" + own.id(), null, authHeaders(scopedToken));
         assertThat(ownResponse.status()).isEqualTo(200);
         assertThat(new String(ownResponse.body(), StandardCharsets.UTF_8))
-                .contains("OWN_TEAM_POLICY").doesNotContain("FOREIGN_TEAM_POLICY_PRIVATE");
+                .contains("OWN_TEAM_POLICY")
+                .doesNotContain("FOREIGN_TEAM_POLICY_PRIVATE");
         assertDenied(router, PATH + "/" + other.id(), null, authHeaders(scopedToken));
         GatewayResponse ownAgent = call(router, A2A_PATH + "/" + own.id(), null, authHeaders(scopedToken));
         assertThat(ownAgent.status()).isEqualTo(200);
         assertThat(new String(ownAgent.body(), StandardCharsets.UTF_8))
-                .contains("OWN_AGENT_POLICY").doesNotContain("FOREIGN_AGENT_POLICY_PRIVATE");
+                .contains("OWN_AGENT_POLICY")
+                .doesNotContain("FOREIGN_AGENT_POLICY_PRIVATE");
         assertDenied(router, A2A_PATH + "/" + other.id(), null, authHeaders(scopedToken));
 
         // Global read is an explicit authority: existing interactive admin and unrestricted
@@ -161,8 +228,8 @@ class ToolPluginBindingGlobalReadScopeTest {
         }
     }
 
-    private static void assertDenied(Router router, String path, String query,
-                                     Map<String, List<String>> headers) throws Exception {
+    private static void assertDenied(Router router, String path, String query, Map<String, List<String>> headers)
+            throws Exception {
         GatewayResponse denied = call(router, path, query, headers);
         assertThat(denied.status()).isEqualTo(403);
         assertThat(new String(denied.body(), StandardCharsets.UTF_8))
@@ -173,8 +240,8 @@ class ToolPluginBindingGlobalReadScopeTest {
         return Map.of("authorization", List.of("Bearer " + token));
     }
 
-    private static GatewayResponse call(Router router, String path, String query,
-                                        Map<String, List<String>> headers) throws Exception {
+    private static GatewayResponse call(Router router, String path, String query, Map<String, List<String>> headers)
+            throws Exception {
         RouteMatch match = router.lookup("GET", path);
         assertThat(match).isNotNull();
         GatewayRequest request = new GatewayRequest("GET", path, query, headers, new byte[0], null);

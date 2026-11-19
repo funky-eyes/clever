@@ -7,5 +7,7 @@ import java.time.Instant;
 public interface PasswordResetNotifier {
     void send(String email, String displayName, String rawToken, Instant expiresAt) throws Exception;
 
-    static PasswordResetNotifier disabled() { return (email, displayName, token, expiresAt) -> { }; }
+    static PasswordResetNotifier disabled() {
+        return (email, displayName, token, expiresAt) -> {};
+    }
 }

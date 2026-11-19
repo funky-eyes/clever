@@ -9,15 +9,15 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Best-effort compliance audit writer. Audit persistence must never change the business operation result. */
 public final class AuditTrailService {
@@ -28,9 +28,24 @@ public final class AuditTrailService {
     private static final int MAX_CONTEXT_STRING = 2048;
     private static final int MAX_CONTEXT_JSON = 32 * 1024;
     private static final Set<String> SECRET_KEYS = Set.of(
-            "authorization", "proxy_authorization", "cookie", "set_cookie", "password", "passphrase",
-            "client_secret", "secret", "access_token", "refresh_token", "id_token", "subject_token",
-            "actor_token", "code_verifier", "api_key", "apikey", "credential", "credentials");
+            "authorization",
+            "proxy_authorization",
+            "cookie",
+            "set_cookie",
+            "password",
+            "passphrase",
+            "client_secret",
+            "secret",
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "subject_token",
+            "actor_token",
+            "code_verifier",
+            "api_key",
+            "apikey",
+            "credential",
+            "credentials");
 
     private final AuditTrailStore store;
     private final IdentityStore identities;
@@ -46,8 +61,15 @@ public final class AuditTrailService {
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
     }
 
-    public void log(GatewayRequest request, AuditAction action, String resourceType, String resourceId,
-                    String resourceName, boolean success, String errorMessage, JsonNode context) {
+    public void log(
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String resourceId,
+            String resourceName,
+            boolean success,
+            String errorMessage,
+            JsonNode context) {
         try {
             Principal principal = request.principal();
             String subject = principal == null ? null : principal.subject();
@@ -55,17 +77,36 @@ public final class AuditTrailService {
             String correlationId = correlationId(request);
             String contextJson = serializedContext(enrichActorContext(context, principal));
             store.append(new AuditRecord(
-                    UUID.randomUUID().toString(), System.currentTimeMillis(), correlationId, action,
-                    resourceType, resourceId, resourceName, subject, email, singleTeam(principal),
-                    clientIp(request), truncate(request.header("user-agent"), 2048), request.path(), request.method(),
+                    UUID.randomUUID().toString(),
+                    System.currentTimeMillis(),
+                    correlationId,
+                    action,
+                    resourceType,
+                    resourceId,
+                    resourceName,
+                    subject,
+                    email,
+                    singleTeam(principal),
+                    clientIp(request),
+                    truncate(request.header("user-agent"), 2048),
+                    request.path(),
+                    request.method(),
                     principal == null || principal.credentialType() == null
-                            ? null : principal.credentialType().name().toLowerCase(Locale.ROOT),
-                    "restricted", false, success, truncate(errorMessage, 4096), contextJson));
+                            ? null
+                            : principal.credentialType().name().toLowerCase(Locale.ROOT),
+                    "restricted",
+                    false,
+                    success,
+                    truncate(errorMessage, 4096),
+                    contextJson));
             metrics.auditWriteSucceeded();
         } catch (Exception e) {
             metrics.auditWriteFailed();
-            LOG.warn("Audit trail persistence failed for action={} resourceType={}: {}",
-                    action, resourceType, e.toString());
+            LOG.warn(
+                    "Audit trail persistence failed for action={} resourceType={}: {}",
+                    action,
+                    resourceType,
+                    e.toString());
         }
     }
 
@@ -193,9 +234,13 @@ public final class AuditTrailService {
 
     private static String clientIp(GatewayRequest request) {
         if (request.remoteAddress() instanceof InetSocketAddress inet) {
-            return inet.getAddress() == null ? inet.getHostString() : inet.getAddress().getHostAddress();
+            return inet.getAddress() == null
+                    ? inet.getHostString()
+                    : inet.getAddress().getHostAddress();
         }
-        return request.remoteAddress() == null ? null : truncate(request.remoteAddress().toString(), 255);
+        return request.remoteAddress() == null
+                ? null
+                : truncate(request.remoteAddress().toString(), 255);
     }
 
     private static String singleTeam(Principal principal) {

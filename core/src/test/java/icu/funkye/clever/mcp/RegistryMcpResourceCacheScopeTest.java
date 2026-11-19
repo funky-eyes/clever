@@ -1,10 +1,10 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RegistryMcpResourceCacheScopeTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -15,8 +15,7 @@ class RegistryMcpResourceCacheScopeTest {
         publicResult.put("resultType", "complete");
         publicResult.put("cacheScope", "public");
         publicResult.put("ttlMs", 60_000);
-        publicResult.putArray("contents").addObject()
-                .put("uri", "demo://one").put("text", "caller-specific");
+        publicResult.putArray("contents").addObject().put("uri", "demo://one").put("text", "caller-specific");
 
         var safe = RegistryMcpGatewayService.privateCacheIfTransformed(publicResult, true);
 
@@ -39,9 +38,8 @@ class RegistryMcpResourceCacheScopeTest {
 
     @Test
     void inputRequiredResultIsNotGivenCacheSemantics() {
-        ObjectNode pending = JSON.createObjectNode()
-                .put("resultType", "input_required")
-                .put("cacheScope", "public");
+        ObjectNode pending =
+                JSON.createObjectNode().put("resultType", "input_required").put("cacheScope", "public");
 
         var same = RegistryMcpGatewayService.privateCacheIfTransformed(pending, true);
 

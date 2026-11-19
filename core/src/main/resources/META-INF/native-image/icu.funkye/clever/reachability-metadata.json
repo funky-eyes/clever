@@ -1,71 +1,44 @@
 {
-  "reflection": [
-    {
-      "type": {
-        "proxy": [
-          "java.sql.Connection"
-        ]
-      }
-    },
-    {
-      "type": {
-        "proxy": [
-          "java.sql.Statement"
-        ]
-      }
-    },
-    {
-      "type": {
-        "proxy": [
-          "java.sql.PreparedStatement"
-        ]
-      }
-    },
-    {
-      "type": {
-        "proxy": [
-          "java.sql.CallableStatement"
-        ]
-      }
-    },
-    {
-      "condition": {
-        "typeReached": "org.h2.util.MathUtils"
-      },
-      "type": "sun.security.provider.SecureRandom",
-      "allPublicConstructors": true
-    },
-    {
-      "type": "icu.funkye.clever.server.NettyChannelMetricsHandler"
-    },
-    {
-      "type": "icu.funkye.clever.server.HttpRequestDispatcher"
-    },
-    {
-      "type": "icu.funkye.clever.server.HttpProtocolNegotiationHandler"
-    },
-    {
-      "type": "icu.funkye.clever.server.Http3RequestDispatcher"
+  "reflection" : [ {
+    "type" : {
+      "proxy" : [ "java.sql.Connection" ]
     }
-  ],
-  "resources": [
-    {
-      "glob": "META-INF/services/**"
-    },
-    {
-      "glob": "logback-test.scmo"
-    },
-    {
-      "glob": "logback.scmo"
-    },
-    {
-      "glob": "logback-test.xml"
-    },
-    {
-      "glob": "logback.xml"
-    },
-    {
-      "glob": "static/**"
+  }, {
+    "type" : {
+      "proxy" : [ "java.sql.Statement" ]
     }
-  ]
+  }, {
+    "type" : {
+      "proxy" : [ "java.sql.PreparedStatement" ]
+    }
+  }, {
+    "type" : {
+      "proxy" : [ "java.sql.CallableStatement" ]
+    }
+  }, {
+    "type" : "icu.funkye.clever.server.NettyChannelMetricsHandler"
+  }, {
+    "type" : "icu.funkye.clever.server.HttpRequestDispatcher"
+  }, {
+    "type" : "icu.funkye.clever.server.HttpProtocolNegotiationHandler"
+  }, {
+    "type" : "icu.funkye.clever.server.Http3RequestDispatcher"
+  }, {
+    "type" : "icu.funkye.clever.server.Http3Server$1"
+  }, {
+    "type" : "icu.funkye.clever.server.Http3Server$1$1"
+  } ],
+  "resources" : [ {
+    "glob" : "META-INF/services/**"
+  }, {
+    "glob" : "logback-test.scmo"
+  }, {
+    "glob" : "logback.scmo"
+  }, {
+    "glob" : "logback-test.xml"
+  }, {
+    "glob" : "logback.xml"
+  }, {
+    "glob" : "static/**"
+  } ]
 }

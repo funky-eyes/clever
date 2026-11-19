@@ -11,5 +11,7 @@ public interface DatabaseDialect {
     String generatedBigintPrimaryKey();
 
     /** Large text payload suitable for multi-megabyte bounded metadata such as protobuf descriptor sets. */
-    default String largeTextType() { return "TEXT"; }
+    default String largeTextType() {
+        return "TEXT";
+    }
 }

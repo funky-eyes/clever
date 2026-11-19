@@ -32,7 +32,8 @@ public final class HttpMediaTypes {
         if (cursor >= length || value.charAt(cursor) != '/') return false;
         cursor++;
         int subtypeEnd = readTokenEnd(value, cursor);
-        if (subtypeEnd == cursor || !expectedSubtype.equalsIgnoreCase(value.substring(cursor, subtypeEnd))) return false;
+        if (subtypeEnd == cursor || !expectedSubtype.equalsIgnoreCase(value.substring(cursor, subtypeEnd)))
+            return false;
         cursor = subtypeEnd;
 
         Set<String> parameterNames = new HashSet<>();

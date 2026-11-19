@@ -1,10 +1,11 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.LoginProtectionStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import javax.sql.DataSource;
 
 /** JDBC login lockout store. The clever_user row is the durable mutex shared by all replicas. */
 public final class JdbcLoginProtectionStore implements LoginProtectionStore {
@@ -19,8 +20,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
     public boolean isLocked(String userId, long nowEpochMillis) throws Exception {
         requireUserId(userId);
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT locked_until FROM clever_login_failure WHERE user_id=?")) {
+                PreparedStatement statement =
+                        connection.prepareStatement("SELECT locked_until FROM clever_login_failure WHERE user_id=?")) {
             statement.setString(1, userId);
             try (ResultSet rs = statement.executeQuery()) {
                 return rs.next() && rs.getLong(1) > nowEpochMillis;
@@ -29,8 +30,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
     }
 
     @Override
-    public LoginFailure recordFailure(String userId, long nowEpochMillis, int maxFailedAttempts,
-                                      long lockoutMillis) throws Exception {
+    public LoginFailure recordFailure(String userId, long nowEpochMillis, int maxFailedAttempts, long lockoutMillis)
+            throws Exception {
         requireUserId(userId);
         if (maxFailedAttempts < 1) throw new IllegalArgumentException("maxFailedAttempts must be positive");
         if (lockoutMillis <= 0) throw new IllegalArgumentException("lockoutMillis must be positive");
@@ -52,8 +53,7 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
                 } else {
                     nextCount = Math.min(maxFailedAttempts, Math.addExact(current.failedCount, 1));
                 }
-                long lockedUntil = nextCount >= maxFailedAttempts
-                        ? Math.addExact(nowEpochMillis, lockoutMillis) : 0L;
+                long lockedUntil = nextCount >= maxFailedAttempts ? Math.addExact(nowEpochMillis, lockoutMillis) : 0L;
                 if (current == null) insert(connection, userId, nextCount, lockedUntil, nowEpochMillis);
                 else update(connection, userId, nextCount, lockedUntil, nowEpochMillis);
                 connection.commit();
@@ -80,8 +80,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
                     connection.commit();
                     return false;
                 }
-                try (PreparedStatement delete = connection.prepareStatement(
-                        "DELETE FROM clever_login_failure WHERE user_id=?")) {
+                try (PreparedStatement delete =
+                        connection.prepareStatement("DELETE FROM clever_login_failure WHERE user_id=?")) {
                     delete.setString(1, userId);
                     delete.executeUpdate();
                 }
@@ -95,8 +95,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
     }
 
     private static boolean lockUser(Connection connection, String userId) throws Exception {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
+        try (PreparedStatement statement =
+                connection.prepareStatement("SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
             statement.setString(1, userId);
             try (ResultSet rs = statement.executeQuery()) {
                 return rs.next();
@@ -114,8 +114,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
         }
     }
 
-    private static void insert(Connection connection, String userId, int failedCount,
-                               long lockedUntil, long updatedAt) throws Exception {
+    private static void insert(Connection connection, String userId, int failedCount, long lockedUntil, long updatedAt)
+            throws Exception {
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO clever_login_failure(user_id,failed_count,locked_until,updated_at) VALUES (?,?,?,?)")) {
             statement.setString(1, userId);
@@ -126,25 +126,29 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
         }
     }
 
-    private static void update(Connection connection, String userId, int failedCount,
-                               long lockedUntil, long updatedAt) throws Exception {
+    private static void update(Connection connection, String userId, int failedCount, long lockedUntil, long updatedAt)
+            throws Exception {
         try (PreparedStatement statement = connection.prepareStatement(
                 "UPDATE clever_login_failure SET failed_count=?,locked_until=?,updated_at=? WHERE user_id=?")) {
             statement.setInt(1, failedCount);
             statement.setLong(2, lockedUntil);
             statement.setLong(3, updatedAt);
             statement.setString(4, userId);
-            if (statement.executeUpdate() != 1) throw new IllegalStateException("login failure row disappeared while user lock held");
+            if (statement.executeUpdate() != 1)
+                throw new IllegalStateException("login failure row disappeared while user lock held");
         }
     }
 
     private static void rollbackQuietly(Connection connection) {
-        try { connection.rollback(); } catch (Exception ignored) { }
+        try {
+            connection.rollback();
+        } catch (Exception ignored) {
+        }
     }
 
     private static void requireUserId(String userId) {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
     }
 
-    private record FailureState(int failedCount, long lockedUntil) { }
+    private record FailureState(int failedCount, long lockedUntil) {}
 }

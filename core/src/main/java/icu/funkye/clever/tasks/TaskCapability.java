@@ -25,11 +25,9 @@ public final class TaskCapability {
     public static void require(JsonNode params) throws McpServiceException {
         if (!declared(params)) {
             ObjectNode data = JsonNodeFactory.instance.objectNode();
-            data.putObject("requiredCapabilities")
-                    .putObject("extensions")
-                    .putObject(EXTENSION_ID);
-            throw new McpServiceException(MISSING_REQUIRED_CLIENT_CAPABILITY,
-                    "Missing required client capability: " + EXTENSION_ID, data);
+            data.putObject("requiredCapabilities").putObject("extensions").putObject(EXTENSION_ID);
+            throw new McpServiceException(
+                    MISSING_REQUIRED_CLIENT_CAPABILITY, "Missing required client capability: " + EXTENSION_ID, data);
         }
     }
 }

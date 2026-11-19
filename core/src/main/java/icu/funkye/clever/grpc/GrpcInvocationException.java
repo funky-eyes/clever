@@ -9,5 +9,7 @@ public final class GrpcInvocationException extends Exception {
         this.statusCode = statusCode;
     }
 
-    public String statusCode() { return statusCode; }
+    public String statusCode() {
+        return statusCode;
+    }
 }

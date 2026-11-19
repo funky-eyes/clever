@@ -1,14 +1,15 @@
 package icu.funkye.clever.registry;
 
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpServiceException;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayRegistryCatalogScopeTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -19,13 +20,13 @@ class GatewayRegistryCatalogScopeTest {
         ObjectNode privatePage = page("private");
         ObjectNode publicPage = page("public");
 
-        assertThatThrownBy(() -> GatewayRegistryService.requireShareableCatalogResult(
-                callerScoped, "tools/list", privatePage))
+        assertThatThrownBy(() ->
+                        GatewayRegistryService.requireShareableCatalogResult(callerScoped, "tools/list", privatePage))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("cacheScope=public");
 
-        assertThatCode(() -> GatewayRegistryService.requireShareableCatalogResult(
-                callerScoped, "tools/list", publicPage))
+        assertThatCode(() ->
+                        GatewayRegistryService.requireShareableCatalogResult(callerScoped, "tools/list", publicPage))
                 .doesNotThrowAnyException();
     }
 
@@ -34,13 +35,13 @@ class GatewayRegistryCatalogScopeTest {
         GatewayRecord callerScoped = gateway("oauth", JSON.createObjectNode().put("grant_type", "authorization_code"));
 
         assertThatThrownBy(() -> GatewayRegistryService.requireShareableCatalogResult(
-                callerScoped, "server/discover", page("private")))
+                        callerScoped, "server/discover", page("private")))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("server/discover")
                 .hasMessageContaining("cacheScope=public");
 
         assertThatCode(() -> GatewayRegistryService.requireShareableCatalogResult(
-                callerScoped, "server/discover", page("public")))
+                        callerScoped, "server/discover", page("public")))
                 .doesNotThrowAnyException();
     }
 
@@ -48,8 +49,7 @@ class GatewayRegistryCatalogScopeTest {
     void staticGatewayMayPersistItsSingleAuthorizationContext() {
         GatewayRecord open = gateway("open", null);
 
-        assertThatCode(() -> GatewayRegistryService.requireShareableCatalogResult(
-                open, "tools/list", page("private")))
+        assertThatCode(() -> GatewayRegistryService.requireShareableCatalogResult(open, "tools/list", page("private")))
                 .doesNotThrowAnyException();
     }
 
@@ -62,8 +62,23 @@ class GatewayRegistryCatalogScopeTest {
 
     private static GatewayRecord gateway(String authType, ObjectNode oauth) {
         return new GatewayRecord(
-                "g1", "gateway", "https://example.test/mcp", "STREAMABLEHTTP",
-                authType, oauth, true, Visibility.PUBLIC, null, null,
-                Map.of(), List.of(), 1L, 1L, 0L, 0, 0, 0);
+                "g1",
+                "gateway",
+                "https://example.test/mcp",
+                "STREAMABLEHTTP",
+                authType,
+                oauth,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
     }
 }

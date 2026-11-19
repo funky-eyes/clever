@@ -1,8 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
@@ -16,6 +13,9 @@ import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.oauth.RegisteredOAuthClientMetadata;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -28,8 +28,9 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayOAuthClientResolverBodyDeadlineTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -46,13 +47,14 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         int port = server.getAddress().getPort();
         String issuer = "http://127.0.0.1:" + port;
         String body = metadata(issuer, false);
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> slowBody(exchange, 200, body, 1500));
+        server.createContext(
+                "/.well-known/oauth-authorization-server", exchange -> slowBody(exchange, 200, body, 1500));
         server.createContext("/.well-known/openid-configuration", exchange -> slowBody(exchange, 200, body, 1500));
         server.start();
 
         long started = System.nanoTime();
         assertThatThrownBy(() -> resolver(Duration.ofMillis(250), 1024 * 1024, 0, null)
-                .resolve(gateway(issuer, configuredClient(issuer)), configuredClient(issuer), false))
+                        .resolve(gateway(issuer, configuredClient(issuer)), configuredClient(issuer), false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Unable to discover OAuth Authorization Server metadata");
         assertThat(elapsedMillis(started)).isLessThan(1200);
@@ -70,12 +72,13 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         });
         // The JDK test server uses a serial default executor. A cancelled first handler may still sleep while the
         // resolver attempts its OIDC fallback, so do not infer client retry behavior from fallback handler scheduling.
-        server.createContext("/.well-known/openid-configuration", exchange -> slowBody(exchange, 503, "{\"retry\":true}", 1500));
+        server.createContext(
+                "/.well-known/openid-configuration", exchange -> slowBody(exchange, 503, "{\"retry\":true}", 1500));
         server.start();
 
         long started = System.nanoTime();
         assertThatThrownBy(() -> resolver(Duration.ofMillis(250), 1024 * 1024, 1, null)
-                .resolve(gateway(issuer, configuredClient(issuer)), configuredClient(issuer), false))
+                        .resolve(gateway(issuer, configuredClient(issuer)), configuredClient(issuer), false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Unable to discover OAuth Authorization Server metadata");
         assertThat(elapsedMillis(started)).isLessThan(1200);
@@ -88,10 +91,13 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://127.0.0.1:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200, metadata(issuer, true)));
+        server.createContext(
+                "/.well-known/oauth-authorization-server", exchange -> json(exchange, 200, metadata(issuer, true)));
         server.createContext("/register", exchange -> {
             registrations.incrementAndGet();
-            slowBody(exchange, 201,
+            slowBody(
+                    exchange,
+                    201,
                     "{\"client_id\":\"slow-client\",\"client_secret\":\"secret\",\"token_endpoint_auth_method\":\"client_secret_basic\"}",
                     1500);
         });
@@ -101,7 +107,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         ObjectNode config = unregisteredClient(issuer, port);
         long started = System.nanoTime();
         assertThatThrownBy(() -> resolver(Duration.ofMillis(250), 1024 * 1024, 0, store)
-                .resolve(gateway(issuer, config), config, true))
+                        .resolve(gateway(issuer, config), config, true))
                 .isInstanceOf(Exception.class);
         assertThat(elapsedMillis(started)).isLessThan(1200);
         assertThat(registrations.get()).isEqualTo(1);
@@ -119,18 +125,31 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         server.start();
 
         assertThatThrownBy(() -> resolver(Duration.ofSeconds(2), 256, 0, null)
-                .resolve(gateway(issuer, configuredClient(issuer)), configuredClient(issuer), false))
+                        .resolve(gateway(issuer, configuredClient(issuer)), configuredClient(issuer), false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("CLEVER_OAUTH_MAX_RESPONSE_BYTES");
     }
 
-    private static GatewayOAuthClientResolver resolver(Duration deadline, int maxBytes, int retries, GatewayOAuthStore store) {
+    private static GatewayOAuthClientResolver resolver(
+            Duration deadline, int maxBytes, int retries, GatewayOAuthStore store) {
         return new GatewayOAuthClientResolver(
-                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
-                deadline, maxBytes, retries,
-                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), store,
-                true, true, true, List.of("read"), Set.of(), "client_secret_basic", true,
-                Duration.ofSeconds(60), "Clever ({gateway_name})");
+                HttpClient.newBuilder()
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build(),
+                deadline,
+                maxBytes,
+                retries,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                store,
+                true,
+                true,
+                true,
+                List.of("read"),
+                Set.of(),
+                "client_secret_basic",
+                true,
+                Duration.ofSeconds(60),
+                "Clever ({gateway_name})");
     }
 
     private static ObjectNode configuredClient(String issuer) {
@@ -151,8 +170,25 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
     }
 
     private static GatewayRecord gateway(String issuer, ObjectNode oauth) {
-        return new GatewayRecord("g1", "gateway", issuer + "/mcp", "STREAMABLEHTTP", "oauth", oauth, true,
-                Visibility.PRIVATE, null, "owner", Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+        return new GatewayRecord(
+                "g1",
+                "gateway",
+                issuer + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of(),
+                List.of(),
+                1L,
+                1L,
+                1L,
+                0,
+                0,
+                0);
     }
 
     private static String metadata(String issuer, boolean registration) {
@@ -197,41 +233,113 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         private final AtomicReference<RegisteredOAuthClient> saved = new AtomicReference<>();
         private volatile String lease;
 
-        @Override public boolean available() { return true; }
-        @Override public Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) { return Optional.empty(); }
-        @Override public void saveToken(GatewayOAuthToken token) { throw new UnsupportedOperationException(); }
-        @Override public boolean deleteToken(String gatewayId, String userId) { return false; }
-        @Override public boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId, long now, long until) { return false; }
-        @Override public boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) { return false; }
-        @Override public boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId, long now) { return false; }
-        @Override public void releaseRefreshLease(String gatewayId, String userId, String leaseId) {}
-        @Override public void createState(GatewayOAuthState state) { throw new UnsupportedOperationException(); }
-        @Override public Optional<GatewayOAuthState> consumeState(String stateHash, long now) { return Optional.empty(); }
-        @Override public int deleteExpiredStates(long now) { return 0; }
-        @Override public List<RegisteredOAuthClientMetadata> listRegisteredClients() { return List.of(); }
-        @Override public List<RegisteredOAuthClientMetadata> listRegisteredClients(String gatewayId) { return List.of(); }
-        @Override public Optional<RegisteredOAuthClient> findRegisteredClient(String gatewayId, String issuer) {
-            RegisteredOAuthClient client = saved.get();
-            return client != null && client.gatewayId().equals(gatewayId) && client.issuer().equals(issuer)
-                    ? Optional.of(client) : Optional.empty();
+        @Override
+        public boolean available() {
+            return true;
         }
-        @Override public void saveRegisteredClient(RegisteredOAuthClient client) { saved.set(client); }
-        @Override public boolean saveRegisteredClientIfRegistrationLease(RegisteredOAuthClient client, String leaseId) {
+
+        @Override
+        public Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) {
+            return Optional.empty();
+        }
+
+        @Override
+        public void saveToken(GatewayOAuthToken token) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean deleteToken(String gatewayId, String userId) {
+            return false;
+        }
+
+        @Override
+        public boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId, long now, long until) {
+            return false;
+        }
+
+        @Override
+        public boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) {
+            return false;
+        }
+
+        @Override
+        public boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId, long now) {
+            return false;
+        }
+
+        @Override
+        public void releaseRefreshLease(String gatewayId, String userId, String leaseId) {}
+
+        @Override
+        public void createState(GatewayOAuthState state) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Optional<GatewayOAuthState> consumeState(String stateHash, long now) {
+            return Optional.empty();
+        }
+
+        @Override
+        public int deleteExpiredStates(long now) {
+            return 0;
+        }
+
+        @Override
+        public List<RegisteredOAuthClientMetadata> listRegisteredClients() {
+            return List.of();
+        }
+
+        @Override
+        public List<RegisteredOAuthClientMetadata> listRegisteredClients(String gatewayId) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<RegisteredOAuthClient> findRegisteredClient(String gatewayId, String issuer) {
+            RegisteredOAuthClient client = saved.get();
+            return client != null
+                            && client.gatewayId().equals(gatewayId)
+                            && client.issuer().equals(issuer)
+                    ? Optional.of(client)
+                    : Optional.empty();
+        }
+
+        @Override
+        public void saveRegisteredClient(RegisteredOAuthClient client) {
+            saved.set(client);
+        }
+
+        @Override
+        public boolean saveRegisteredClientIfRegistrationLease(RegisteredOAuthClient client, String leaseId) {
             if (!java.util.Objects.equals(lease, leaseId)) return false;
             saved.set(client);
             lease = null;
             return true;
         }
-        @Override public boolean deleteRegisteredClient(String gatewayId, String issuer) { return false; }
-        @Override public boolean tryAcquireRegistrationLease(String gatewayId, String issuer, String leaseId, long now, long until) {
+
+        @Override
+        public boolean deleteRegisteredClient(String gatewayId, String issuer) {
+            return false;
+        }
+
+        @Override
+        public boolean tryAcquireRegistrationLease(
+                String gatewayId, String issuer, String leaseId, long now, long until) {
             if (lease != null) return false;
             lease = leaseId;
             return true;
         }
-        @Override public void releaseRegistrationLease(String gatewayId, String issuer, String leaseId) {
+
+        @Override
+        public void releaseRegistrationLease(String gatewayId, String issuer, String leaseId) {
             if (java.util.Objects.equals(lease, leaseId)) lease = null;
         }
-        @Override public Optional<GatewayOAuthExchangeToken> findExchangeToken(String gatewayId, String userId, String audienceHash, String exchangeKeyHash) {
+
+        @Override
+        public Optional<GatewayOAuthExchangeToken> findExchangeToken(
+                String gatewayId, String userId, String audienceHash, String exchangeKeyHash) {
             return Optional.empty();
         }
     }

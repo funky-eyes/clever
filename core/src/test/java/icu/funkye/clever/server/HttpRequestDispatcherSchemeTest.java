@@ -1,7 +1,5 @@
 package icu.funkye.clever.server;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
@@ -12,6 +10,8 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 import org.junit.jupiter.api.Test;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 class HttpRequestDispatcherSchemeTest {
 
     @Test
@@ -19,19 +19,24 @@ class HttpRequestDispatcherSchemeTest {
         FullHttpRequest request = request();
         request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
 
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "http", false)).isEqualTo("http");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, " HTTPS ", false)).isEqualTo("https");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "ftp", false)).isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "http", false))
+                .isEqualTo("http");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, " HTTPS ", false))
+                .isEqualTo("https");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "ftp", false))
+                .isNull();
     }
 
     @Test
     void http2UsesExactlyOneSupportedPseudoSchemeTranslation() {
         FullHttpRequest request = request();
         request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true)).isEqualTo("https");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true))
+                .isEqualTo("https");
 
         request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "http");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true)).isEqualTo("http");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true))
+                .isEqualTo("http");
     }
 
     @Test
@@ -39,19 +44,24 @@ class HttpRequestDispatcherSchemeTest {
         FullHttpRequest duplicate = request();
         duplicate.headers().add(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
         duplicate.headers().add(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "http");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(duplicate, null, true)).isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(duplicate, null, true))
+                .isNull();
 
         FullHttpRequest unsupported = request();
         unsupported.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "ftp");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(unsupported, null, true)).isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(unsupported, null, true))
+                .isNull();
 
         FullHttpRequest blank = request();
         blank.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(blank, null, true)).isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(blank, null, true))
+                .isNull();
 
         FullHttpRequest missing = request();
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, true)).isNull();
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, false)).isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, true))
+                .isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, false))
+                .isNull();
     }
 
     @Test

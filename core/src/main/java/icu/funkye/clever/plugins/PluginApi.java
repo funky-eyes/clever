@@ -12,6 +12,7 @@ import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.util.List;
 import java.util.Locale;
 
@@ -27,8 +28,8 @@ public final class PluginApi {
         this(auth, registry, null, null);
     }
 
-    public PluginApi(AuthService auth, PluginRegistry registry, PluginRuntimeStore runtimeStore,
-                     AuditTrailService audit) {
+    public PluginApi(
+            AuthService auth, PluginRegistry registry, PluginRuntimeStore runtimeStore, AuditTrailService audit) {
         this.auth = auth;
         this.registry = registry;
         this.runtimeStore = runtimeStore;
@@ -45,7 +46,8 @@ public final class PluginApi {
     private GatewayResponse list(GatewayRequest request) {
         PluginMode mode = PluginMode.parse(request.queryParam("mode"));
         PluginHook hook = PluginHook.parse(request.queryParam("hook"));
-        List<PluginDescriptor> plugins = registry.search(request.queryParam("search"), mode, hook, request.queryParam("tag"));
+        List<PluginDescriptor> plugins =
+                registry.search(request.queryParam("search"), mode, hook, request.queryParam("tag"));
         ObjectNode body = JSON.createObjectNode();
         body.put("plugins_globally_enabled", registry.globallyEnabled());
         ArrayNode out = body.putArray("plugins");
@@ -57,8 +59,10 @@ public final class PluginApi {
             node.put("description", plugin.description());
             node.put("author", plugin.author());
             node.put("version", plugin.version());
-            ArrayNode hooks = node.putArray("hooks"); plugin.hooks().forEach(hooks::add);
-            ArrayNode tags = node.putArray("tags"); plugin.tags().forEach(tags::add);
+            ArrayNode hooks = node.putArray("hooks");
+            plugin.hooks().forEach(hooks::add);
+            ArrayNode tags = node.putArray("tags");
+            plugin.tags().forEach(tags::add);
             node.put("mode", plugin.mode());
             node.put("priority", plugin.priority());
             node.put("status", plugin.status());
@@ -76,7 +80,8 @@ public final class PluginApi {
         ObjectNode body = objectBody(request);
         if (!body.has("enabled")) throw new IllegalArgumentException("enabled is required");
         boolean enabled = booleanValue(body.get("enabled"));
-        PluginRuntimeStore.Snapshot snapshot = runtimeStore.setGloballyEnabled(enabled, request.principal().subject());
+        PluginRuntimeStore.Snapshot snapshot =
+                runtimeStore.setGloballyEnabled(enabled, request.principal().subject());
         ObjectNode result = JSON.createObjectNode();
         result.put("plugins_enabled", snapshot.globallyEnabled() == null ? enabled : snapshot.globallyEnabled());
         result.put("jdbc_persisted", true);
@@ -92,19 +97,24 @@ public final class PluginApi {
         String requested = request.pathParam("name");
         String pluginName = registry.installedNames().stream()
                 .filter(name -> name.equalsIgnoreCase(requested == null ? "" : requested.trim()))
-                .findFirst().orElse(null);
+                .findFirst()
+                .orElse(null);
         if (pluginName == null) {
-            return ApiSecurity.error(404, "Plugin not found. Available: " + String.join(", ", registry.installedNames()));
+            return ApiSecurity.error(
+                    404, "Plugin not found. Available: " + String.join(", ", registry.installedNames()));
         }
         ObjectNode body = objectBody(request);
         JsonNode rawMode = body.get("mode");
         if (rawMode == null || !rawMode.isTextual()) throw new IllegalArgumentException("mode is required");
         PluginMode mode = PluginMode.parse(rawMode.asText());
         if (mode == null) throw new IllegalArgumentException("mode is required");
-        PluginRuntimeStore.Snapshot snapshot = runtimeStore.setPluginMode(pluginName, mode, request.principal().subject());
+        PluginRuntimeStore.Snapshot snapshot =
+                runtimeStore.setPluginMode(pluginName, mode, request.principal().subject());
         ObjectNode result = JSON.createObjectNode();
         result.put("plugin", pluginName);
-        result.put("mode", snapshot.modes().get(pluginName.toLowerCase(Locale.ROOT)).wireName());
+        result.put(
+                "mode",
+                snapshot.modes().get(pluginName.toLowerCase(Locale.ROOT)).wireName());
         result.put("jdbc_persisted", true);
         result.put("redis_persisted", false);
         result.put("version", snapshot.version());

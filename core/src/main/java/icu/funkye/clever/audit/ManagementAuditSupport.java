@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -17,8 +18,13 @@ public final class ManagementAuditSupport {
 
     private ManagementAuditSupport() {}
 
-    public static void record(AuditTrailService audit, GatewayRequest request, AuditAction action,
-                              String resourceType, String permission, GatewayResponse response) {
+    public static void record(
+            AuditTrailService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response) {
         if (audit == null || request == null || action == null || resourceType == null || response == null) return;
         String resourceId = blankToNull(request.pathParam("id"));
         if (resourceId == null) resourceId = blankToNull(request.pathParam("root_uri"));
@@ -32,12 +38,20 @@ public final class ManagementAuditSupport {
         ObjectNode context = AuditTrailService.context();
         context.put("permission", permission == null ? "" : permission);
         context.put("http_status", response.status());
-        audit.log(request, action, resourceType, resourceId, resourceName, success,
-                success ? null : "HTTP " + response.status(), context);
+        audit.log(
+                request,
+                action,
+                resourceType,
+                resourceId,
+                resourceName,
+                success,
+                success ? null : "HTTP " + response.status(),
+                context);
     }
 
     private static ResourceProjection responseProjection(GatewayResponse response) {
-        if (response.streaming() || response.body().length == 0
+        if (response.streaming()
+                || response.body().length == 0
                 || response.body().length > MAX_INSPECTED_RESPONSE_BYTES) {
             return ResourceProjection.EMPTY;
         }

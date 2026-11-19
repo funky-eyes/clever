@@ -7,11 +7,7 @@ package icu.funkye.clever.auth;
  * intentionally separate from inbound headers and untrusted IdP authorization claims so downstream
  * identity propagation can never turn caller-controlled metadata into an authenticated identity.</p>
  */
-public record UserIdentity(
-        String id,
-        String username,
-        String email,
-        String displayName) {
+public record UserIdentity(String id, String username, String email, String displayName) {
 
     public UserIdentity {
         if (id == null || id.isBlank()) throw new IllegalArgumentException("user identity id is required");

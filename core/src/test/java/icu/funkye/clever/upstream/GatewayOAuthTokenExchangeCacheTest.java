@@ -1,12 +1,13 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayOAuthTokenExchangeCacheTest {
 
@@ -19,9 +20,10 @@ class GatewayOAuthTokenExchangeCacheTest {
 
         try {
             assertThatThrownBy(() -> cache.getOrExchange(key, () -> {
-                attempts.incrementAndGet();
-                throw new InterruptedException("request cancelled");
-            })).isInstanceOf(InterruptedException.class)
+                        attempts.incrementAndGet();
+                        throw new InterruptedException("request cancelled");
+                    }))
+                    .isInstanceOf(InterruptedException.class)
                     .hasMessageContaining("request cancelled");
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
             assertThat(cache.negativeSize()).isZero();

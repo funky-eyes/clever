@@ -1,8 +1,10 @@
 package icu.funkye.clever.routing;
 
+import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.PluginPipeline;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,8 +14,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class Router {
     private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
-            "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id",
-            "mcp-protocol-version", "mcp-method", "mcp-name", "x-context-forge-gateway-id");
+            "host",
+            "origin",
+            "authorization",
+            "clever-workload-authorization",
+            "mcp-session-id",
+            "mcp-protocol-version",
+            "mcp-method",
+            "mcp-name",
+            "x-context-forge-gateway-id");
     private static final List<String> MCP_REPRESENTATION_HEADERS = List.of("content-type", "accept");
     private static final List<String> A2A_JSON_HEADERS = List.of("content-type");
     private static final String MCP_PARAM_PREFIX = "mcp-param-";
@@ -54,18 +63,35 @@ public final class Router {
         // replace or strip a route's explicit no-store confidentiality policy.
         if (hasNoStore(response.headers())
                 && (!hasSingleHeader(transformed.headers(), "cache-control", "no-store")
-                    || !hasSingleHeader(transformed.headers(), "pragma", "no-cache"))) {
+                        || !hasSingleHeader(transformed.headers(), "pragma", "no-cache"))) {
             return transformed.withNoStore();
         }
         return transformed;
     }
 
-    public void get(String path, GatewayHandler handler) { add("GET", path, handler); }
-    public void post(String path, GatewayHandler handler) { add("POST", path, handler); }
-    public void put(String path, GatewayHandler handler) { add("PUT", path, handler); }
-    public void patch(String path, GatewayHandler handler) { add("PATCH", path, handler); }
-    public void delete(String path, GatewayHandler handler) { add("DELETE", path, handler); }
-    public void options(String path, GatewayHandler handler) { add("OPTIONS", path, handler); }
+    public void get(String path, GatewayHandler handler) {
+        add("GET", path, handler);
+    }
+
+    public void post(String path, GatewayHandler handler) {
+        add("POST", path, handler);
+    }
+
+    public void put(String path, GatewayHandler handler) {
+        add("PUT", path, handler);
+    }
+
+    public void patch(String path, GatewayHandler handler) {
+        add("PATCH", path, handler);
+    }
+
+    public void delete(String path, GatewayHandler handler) {
+        add("DELETE", path, handler);
+    }
+
+    public void options(String path, GatewayHandler handler) {
+        add("OPTIONS", path, handler);
+    }
 
     public void getPrefix(String path, GatewayHandler handler) {
         PathPattern pattern = PathPattern.prefix(path);
@@ -97,6 +123,15 @@ public final class Router {
                 span.setHttpStatus(status, false);
                 metrics.observeHttp(method, routeTemplate, status, started);
                 return response;
+            } catch (AuthenticationStoreUnavailableException unavailable) {
+                span.markError();
+                span.setHttpStatus(503, false);
+                metrics.observeHttp(method, routeTemplate, 503, started);
+                String body = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                        .objectNode()
+                        .put("detail", unavailable.getMessage())
+                        .toString();
+                return GatewayResponse.json(503, body).withNoStore();
             } catch (Exception | Error failure) {
                 span.markError();
                 span.setHttpStatus(500, false);
@@ -220,8 +255,13 @@ public final class Router {
             this.segments = split(this.raw);
         }
 
-        static PathPattern exact(String raw) { return new PathPattern(raw, false); }
-        static PathPattern prefix(String raw) { return new PathPattern(raw, true); }
+        static PathPattern exact(String raw) {
+            return new PathPattern(raw, false);
+        }
+
+        static PathPattern prefix(String raw) {
+            return new PathPattern(raw, true);
+        }
 
         String metricLabel() {
             if (!prefix) return raw;

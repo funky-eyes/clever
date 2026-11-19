@@ -1,6 +1,7 @@
 package icu.funkye.clever.plugins;
 
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,11 +15,10 @@ import java.util.regex.Pattern;
  * Duplicate HTTP field values are dropped instead of choosing one of them.</p>
  */
 public final class ToolPreviewSafeHeaders {
-    private static final List<String> ALLOWED = List.of(
-            "x-request-id", "x-correlation-id", "traceparent", "x-custom-tenant");
+    private static final List<String> ALLOWED =
+            List.of("x-request-id", "x-correlation-id", "traceparent", "x-custom-tenant");
     private static final Pattern OPAQUE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}");
-    private static final Pattern TRACEPARENT = Pattern.compile(
-            "[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}");
+    private static final Pattern TRACEPARENT = Pattern.compile("[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}");
 
     private ToolPreviewSafeHeaders() {}
 

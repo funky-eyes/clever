@@ -1,7 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -10,6 +8,8 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -18,7 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class McpUpstreamMrtrPassthroughTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -47,7 +48,11 @@ class McpUpstreamMrtrPassthroughTest {
             params.put("name", "helper");
             params.putObject("arguments").put("query", "original");
             ObjectNode responses = params.putObject("inputResponses");
-            responses.putObject("confirm").put("action", "accept").putObject("content").put("ok", true);
+            responses
+                    .putObject("confirm")
+                    .put("action", "accept")
+                    .putObject("content")
+                    .put("ok", true);
             responses.putObject("sample").put("model", "model-1").put("stopReason", "endTurn");
             JsonNode expectedResponses = responses.deepCopy();
             String state = "  opaque\u0000state\nwith whitespace  ";
@@ -81,9 +86,7 @@ class McpUpstreamMrtrPassthroughTest {
                         .put("method", "elicitation/create")
                         .putObject("params");
                 elicitation.put("message", "continue?");
-                elicitation.putObject("requestedSchema")
-                        .put("type", "object")
-                        .putObject("properties");
+                elicitation.putObject("requestedSchema").put("type", "object").putObject("properties");
                 result.put("requestState", "opaque-state");
                 byte[] body = response.toString().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
@@ -106,7 +109,10 @@ class McpUpstreamMrtrPassthroughTest {
             JsonNode result = client.invoke(gateway(server), "tools/call", "helper", params, null);
 
             assertThat(result.path("resultType").asText()).isEqualTo("input_required");
-            assertThat(result.path("inputRequests").path("confirm").path("method").asText())
+            assertThat(result.path("inputRequests")
+                            .path("confirm")
+                            .path("method")
+                            .asText())
                     .isEqualTo("elicitation/create");
             assertThat(result.path("requestState").asText()).isEqualTo("opaque-state");
         } finally {
@@ -117,21 +123,42 @@ class McpUpstreamMrtrPassthroughTest {
     private static McpUpstreamClient clientForLoopback() {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-        return new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024,
-                policy, oauth, PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+        GatewayOAuthTokenProvider oauth =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        return new McpUpstreamClient(
+                http,
+                Duration.ofSeconds(5),
+                64 * 1024,
+                policy,
+                oauth,
+                PlatformRuntimeMetrics.disabled(),
+                TelemetryTracer.disabled());
     }
 
     private static GatewayRecord gateway(HttpServer server) {
-        return new GatewayRecord("g1", "gateway",
-                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
-                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+        return new GatewayRecord(
+                "g1",
+                "gateway",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
     }
 
     private static byte[] completeResponse(String id) {
-        return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                + "\",\"result\":{\"resultType\":\"complete\",\"content\":[]}}")
+        return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"resultType\":\"complete\",\"content\":[]}}")
                 .getBytes(StandardCharsets.UTF_8);
     }
 }

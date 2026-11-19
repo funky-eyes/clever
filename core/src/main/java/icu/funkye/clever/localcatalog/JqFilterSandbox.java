@@ -3,6 +3,7 @@ package icu.funkye.clever.localcatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -45,8 +46,8 @@ public final class JqFilterSandbox implements AutoCloseable {
         this.permits = new Semaphore(settings.workers(), true);
     }
 
-    public JsonNode apply(JsonNode input, String rawProgram) throws BusyException, TimeoutException,
-            OutputLimitException, JqExecutionException {
+    public JsonNode apply(JsonNode input, String rawProgram)
+            throws BusyException, TimeoutException, OutputLimitException, JqExecutionException {
         String program = JqFilterProgram.normalize(rawProgram);
         if (program == null || "$".equals(program)) return input == null ? JSON.nullNode() : input.deepCopy();
         JqFilterGuard.validate(program);
@@ -70,7 +71,8 @@ public final class JqFilterSandbox implements AutoCloseable {
                 throw new JqExecutionException("jq filter sandbox is closed");
             }
             Worker leased = worker;
-            Future<JsonNode> future = io.submit(() -> leased.invoke(program, input, maxInputBytes, settings.maxOutputBytes()));
+            Future<JsonNode> future =
+                    io.submit(() -> leased.invoke(program, input, maxInputBytes, settings.maxOutputBytes()));
             try {
                 JsonNode result = future.get(settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
                 reusable = true;
@@ -133,16 +135,27 @@ public final class JqFilterSandbox implements AutoCloseable {
     }
 
     public static final class BusyException extends Exception {
-        private BusyException() { super("jq filter workers are busy", null, false, false); }
+        private BusyException() {
+            super("jq filter workers are busy", null, false, false);
+        }
     }
+
     public static final class TimeoutException extends Exception {
-        private TimeoutException(String message) { super(message, null, false, false); }
+        private TimeoutException(String message) {
+            super(message, null, false, false);
+        }
     }
+
     public static final class OutputLimitException extends Exception {
-        private OutputLimitException() { super("jq filter output exceeds the configured limit", null, false, false); }
+        private OutputLimitException() {
+            super("jq filter output exceeds the configured limit", null, false, false);
+        }
     }
+
     public static final class JqExecutionException extends Exception {
-        private JqExecutionException(String message) { super(message, null, false, false); }
+        private JqExecutionException(String message) {
+            super(message, null, false, false);
+        }
     }
 
     private static final class Worker {
@@ -210,22 +223,32 @@ public final class JqFilterSandbox implements AutoCloseable {
             byte[] responseBytes = input.readNBytes(length);
             if (responseBytes.length != length) throw new JqExecutionException("jq filter worker closed unexpectedly");
             JsonNode response = JSON.readTree(responseBytes);
-            if (response == null || !response.isObject()) throw new JqExecutionException("jq filter worker returned an invalid response");
+            if (response == null || !response.isObject())
+                throw new JqExecutionException("jq filter worker returned an invalid response");
             if (!response.path("ok").asBoolean(false)) {
                 String code = response.path("error").asText("execution");
                 if ("output_limit".equals(code)) throw new OutputLimitException();
                 throw new JqExecutionException("jq filter worker rejected the program");
             }
             JsonNode result = response.get("result");
-            if (result == null || !result.isArray()) throw new JqExecutionException("jq filter worker returned an invalid result");
+            if (result == null || !result.isArray())
+                throw new JqExecutionException("jq filter worker returned an invalid result");
             return result.deepCopy();
         }
 
-        boolean alive() { return process.isAlive(); }
+        boolean alive() {
+            return process.isAlive();
+        }
 
         void destroy() {
-            try { output.close(); } catch (Exception ignored) { }
-            try { input.close(); } catch (Exception ignored) { }
+            try {
+                output.close();
+            } catch (Exception ignored) {
+            }
+            try {
+                input.close();
+            } catch (Exception ignored) {
+            }
             process.destroyForcibly();
         }
 
@@ -233,12 +256,16 @@ public final class JqFilterSandbox implements AutoCloseable {
             if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
                 String executable = ProcessHandle.current().info().command().orElseGet(() -> {
                     Path proc = Path.of("/proc/self/exe");
-                    try { return Files.readSymbolicLink(proc).toString(); }
-                    catch (Exception e) { throw new IllegalStateException("Cannot resolve native executable for jq worker", e); }
+                    try {
+                        return Files.readSymbolicLink(proc).toString();
+                    } catch (Exception e) {
+                        throw new IllegalStateException("Cannot resolve native executable for jq worker", e);
+                    }
                 });
                 return List.of(executable, JqWorkerMain.INTERNAL_ARGUMENT);
             }
-            String java = Path.of(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java").toString();
+            String java = Path.of(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java")
+                    .toString();
             String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
             List<String> command = new ArrayList<>();
             command.add(java);
@@ -253,7 +280,9 @@ public final class JqFilterSandbox implements AutoCloseable {
         }
 
         private static boolean isWindows() {
-            return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+            return System.getProperty("os.name", "")
+                    .toLowerCase(java.util.Locale.ROOT)
+                    .contains("win");
         }
     }
 }

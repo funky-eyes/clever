@@ -11,7 +11,7 @@ import java.util.Set;
  * allowing the common Han/Japanese/Korean combinations accepted by highly-restrictive identifier profiles.
  */
 public final class UnicodeDomainSecurity {
-    private UnicodeDomainSecurity() { }
+    private UnicodeDomainSecurity() {}
 
     public static boolean isSecure(String asciiHost) {
         if (asciiHost == null || asciiHost.isBlank() || asciiHost.length() > 253) return false;
@@ -51,25 +51,32 @@ public final class UnicodeDomainSecurity {
         if (label == null || label.isBlank()) return false;
         Set<Character.UnicodeScript> scripts = EnumSet.noneOf(Character.UnicodeScript.class);
         int meaningful = 0;
-        for (int offset = 0; offset < label.length();) {
+        for (int offset = 0; offset < label.length(); ) {
             int cp = label.codePointAt(offset);
             offset += Character.charCount(cp);
             if (cp == '-') continue;
 
             int type = Character.getType(cp);
-            if (Character.isISOControl(cp) || Character.isWhitespace(cp) || Character.isIdentifierIgnorable(cp)
-                    || type == Character.FORMAT || type == Character.PRIVATE_USE || type == Character.SURROGATE
-                    || type == Character.UNASSIGNED || type == Character.LINE_SEPARATOR
+            if (Character.isISOControl(cp)
+                    || Character.isWhitespace(cp)
+                    || Character.isIdentifierIgnorable(cp)
+                    || type == Character.FORMAT
+                    || type == Character.PRIVATE_USE
+                    || type == Character.SURROGATE
+                    || type == Character.UNASSIGNED
+                    || type == Character.LINE_SEPARATOR
                     || type == Character.PARAGRAPH_SEPARATOR) {
                 return false;
             }
             boolean identifierLike = Character.isLetterOrDigit(cp)
-                    || type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK;
+                    || type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK;
             if (!identifierLike) return false;
             meaningful++;
 
             Character.UnicodeScript script = Character.UnicodeScript.of(cp);
-            if (script != Character.UnicodeScript.COMMON && script != Character.UnicodeScript.INHERITED
+            if (script != Character.UnicodeScript.COMMON
+                    && script != Character.UnicodeScript.INHERITED
                     && script != Character.UnicodeScript.UNKNOWN) {
                 scripts.add(script);
             }
@@ -80,11 +87,21 @@ public final class UnicodeDomainSecurity {
     }
 
     private static boolean isHighlyRestrictiveMix(Set<Character.UnicodeScript> scripts) {
-        return subsetOf(scripts, Character.UnicodeScript.LATIN, Character.UnicodeScript.HAN,
-                        Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA)
-                || subsetOf(scripts, Character.UnicodeScript.LATIN, Character.UnicodeScript.HAN,
+        return subsetOf(
+                        scripts,
+                        Character.UnicodeScript.LATIN,
+                        Character.UnicodeScript.HAN,
+                        Character.UnicodeScript.HIRAGANA,
+                        Character.UnicodeScript.KATAKANA)
+                || subsetOf(
+                        scripts,
+                        Character.UnicodeScript.LATIN,
+                        Character.UnicodeScript.HAN,
                         Character.UnicodeScript.BOPOMOFO)
-                || subsetOf(scripts, Character.UnicodeScript.LATIN, Character.UnicodeScript.HAN,
+                || subsetOf(
+                        scripts,
+                        Character.UnicodeScript.LATIN,
+                        Character.UnicodeScript.HAN,
                         Character.UnicodeScript.HANGUL);
     }
 
