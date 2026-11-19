@@ -1,7 +1,5 @@
 package icu.funkye.clever.subscriptions;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -36,6 +34,10 @@ import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Proxy;
@@ -53,9 +55,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.h2.jdbcx.JdbcDataSource;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /** Full Direct Proxy Task subscription: real Netty ingress -> JDBC lease -> real upstream tasks/get -> SSE. */
 class DirectProxyTaskPollingNettyE2ETest {
@@ -81,7 +82,8 @@ class DirectProxyTaskPollingNettyE2ETest {
                 upstreamTaskId.set(call.path("params").path("taskId").asText());
                 ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
                 reply.set("id", call.get("id").deepCopy());
-                reply.putObject("result").put("resultType", "complete")
+                reply.putObject("result")
+                        .put("resultType", "complete")
                         .put("taskId", "private-upstream-task-1")
                         .put("status", "working")
                         .put("createdAt", created.toString())
@@ -107,80 +109,129 @@ class DirectProxyTaskPollingNettyE2ETest {
                     + UUID.randomUUID().toString().replace("-", "")
                     + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
             new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
-            byte[] key = "0123456789abcdef0123456789abcdef"
-                    .getBytes(StandardCharsets.US_ASCII);
-            SecretCipher cipherA = SecretCipher.fromBase64(
-                    Optional.of(Base64.getEncoder().encodeToString(key)));
-            SecretCipher cipherB = SecretCipher.fromBase64(
-                    Optional.of(Base64.getEncoder().encodeToString(key)));
+            byte[] key = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
+            SecretCipher cipherA =
+                    SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key)));
+            SecretCipher cipherB =
+                    SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key)));
             JdbcTaskStore writerTasks = new JdbcTaskStore(ds, cipherA);
             JdbcTaskStore readerTasks = new JdbcTaskStore(ds, cipherB);
 
             JdbcIdentityStore identities = new JdbcIdentityStore(ds);
             identities.ensureBuiltInRoles();
-            UserRecord admin = identities.createUser(
-                    "direct-poll-sse-admin", null, null, "hash", true, List.of());
+            UserRecord admin = identities.createUser("direct-poll-sse-admin", null, null, "hash", true, List.of());
             LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
             SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
-            AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt,
-                    new JdbcApiTokenStore(ds), identities, sessions);
+            AuthService auth =
+                    new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(ds), identities, sessions);
             long epoch = Instant.now().getEpochSecond();
-            String bearer = sessions.issue(jwt, admin.id(), null, admin.version(),
-                    epoch, epoch + 3600).token();
+            String bearer = sessions.issue(jwt, admin.id(), null, admin.version(), epoch, epoch + 3600)
+                    .token();
 
             String endpoint = "http://127.0.0.1:" + remote.getAddress().getPort() + "/mcp";
             GatewayRecord gateway = new GatewayRecord(
-                    "direct-1", "direct", endpoint, "streamable-http", "open",
-                    null, true, Visibility.PUBLIC, null, null, Map.of(), List.of(),
-                    1L, 1L, 5L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+                    "direct-1",
+                    "direct",
+                    endpoint,
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1L,
+                    1L,
+                    5L,
+                    0,
+                    0,
+                    0,
+                    GatewayMode.DIRECT_PROXY);
             RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
-                    RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
+                    RegistryStore.class.getClassLoader(),
+                    new Class<?>[] {RegistryStore.class},
                     (proxy, method, args) -> switch (method.getName()) {
                         case "getGatewayPreviewMetadata" ->
-                                gateway.id().equals(args[0])
-                                        ? Optional.of(GatewayPreviewMetadata.from(gateway))
-                                        : Optional.empty();
-                        case "getGateway" -> gateway.id().equals(args[0])
-                                ? Optional.of(gateway) : Optional.empty();
-                        default -> throw new AssertionError(
-                                "Task SSE must not enumerate cached Tool/Gateway rows: "
-                                        + method.getName());
+                            gateway.id().equals(args[0])
+                                    ? Optional.of(GatewayPreviewMetadata.from(gateway))
+                                    : Optional.empty();
+                        case "getGateway" -> gateway.id().equals(args[0]) ? Optional.of(gateway) : Optional.empty();
+                        default ->
+                            throw new AssertionError(
+                                    "Task SSE must not enumerate cached Tool/Gateway rows: " + method.getName());
                     });
             long now = System.currentTimeMillis();
-            writerTasks.create(new TaskBinding(
-                    "local-task-1", TaskBinding.PROVIDER_MCP_GATEWAY, gateway.id(),
-                    "private-upstream-task-1", admin.id(), null,
-                    "tools/call", "echo", null, gateway.version(),
-                    "tools.execute", Visibility.PUBLIC, null, null, null,
-                    // The original upstream createdAt is immutable Task identity.
-                    // Do not substitute the later local JDBC insertion wall clock.
-                    created.toEpochMilli(), created.toEpochMilli() + 600_000L,
-                    now, 1_000L, now - 1_000L,
-                    null, null, null), created);
+            writerTasks.create(
+                    new TaskBinding(
+                            "local-task-1",
+                            TaskBinding.PROVIDER_MCP_GATEWAY,
+                            gateway.id(),
+                            "private-upstream-task-1",
+                            admin.id(),
+                            null,
+                            "tools/call",
+                            "echo",
+                            null,
+                            gateway.version(),
+                            "tools.execute",
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            null,
+                            // The original upstream createdAt is immutable Task identity.
+                            // Do not substitute the later local JDBC insertion wall clock.
+                            created.toEpochMilli(),
+                            created.toEpochMilli() + 600_000L,
+                            now,
+                            1_000L,
+                            now - 1_000L,
+                            null,
+                            null,
+                            null),
+                    created);
             TaskBinding persisted = readerTasks.get("local-task-1").orElseThrow();
             assertThat(persisted.createdAt()).isEqualTo(created.toEpochMilli());
             assertThat(persisted.upstreamTaskId()).isEqualTo("private-upstream-task-1");
 
             UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
-            McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
+            GatewayOAuthTokenProvider oauth =
+                    UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+            McpUpstreamClient upstream =
+                    UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
             RegistryMcpGatewayService mcp = new RegistryMcpGatewayService(
-                    registry, upstream, readerTasks, null, null, null, null, null, null,
-                    PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(false),
-                    PluginPipeline.disabled(), true, true);
+                    registry,
+                    upstream,
+                    readerTasks,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    null,
+                    new McpAppsPolicy(false),
+                    PluginPipeline.disabled(),
+                    true,
+                    true);
             JdbcNotificationJournal readerJournal = new JdbcNotificationJournal(ds, cipherB);
             // Task state now enters the transactional outbox first. Start the
             // same background promoter used by the real application so this
             // socket test observes end-to-end journal delivery, not only the
             // earlier synchronous direct-publish code path.
             try (NotificationOutboxDispatcher outbox = new NotificationOutboxDispatcher(
-                         readerJournal, new NotificationOutboxDispatcherSettings(
-                                 Duration.ofMillis(50), 16, 2));
-                 SubscriptionService subscriptions = new SubscriptionService(
-                         auth, true, registry, null, readerTasks, upstream, readerJournal,
-                         CleverConfig.fromSystem())) {
+                            readerJournal, new NotificationOutboxDispatcherSettings(Duration.ofMillis(50), 16, 2));
+                    SubscriptionService subscriptions = new SubscriptionService(
+                            auth,
+                            true,
+                            registry,
+                            null,
+                            readerTasks,
+                            upstream,
+                            readerJournal,
+                            CleverConfig.fromSystem())) {
                 outbox.start();
                 Router router = new Router();
                 router.post("/mcp", new McpGatewayHandler(mcp, auth, true, subscriptions, null));
@@ -190,41 +241,47 @@ class DirectProxyTaskPollingNettyE2ETest {
                     ObjectNode meta = params.putObject("_meta");
                     meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
                     meta.putObject("io.modelcontextprotocol/clientCapabilities")
-                            .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+                            .putObject("extensions")
+                            .putObject("io.modelcontextprotocol/tasks");
                     ObjectNode rpc = JSON.createObjectNode()
-                            .put("jsonrpc", "2.0").put("id", "sub-poll")
+                            .put("jsonrpc", "2.0")
+                            .put("id", "sub-poll")
                             .put("method", "subscriptions/listen");
                     rpc.set("params", params);
                     HttpResponse<java.io.InputStream> response = netty.postStream(
-                            "/mcp", bearer, rpc.toString(), Map.of(
+                            "/mcp",
+                            bearer,
+                            rpc.toString(),
+                            Map.of(
                                     "Accept", List.of("application/json, text/event-stream"),
                                     "Mcp-Method", List.of("subscriptions/listen"),
                                     "MCP-Protocol-Version", List.of(VERSION),
                                     "X-Context-Forge-Gateway-Id", List.of(gateway.id())));
                     assertThat(response.statusCode()).isEqualTo(200);
-                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                            response.body(), StandardCharsets.UTF_8))) {
+                    try (BufferedReader reader =
+                            new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
                         String ack = reader.readLine();
                         assertThat(ack).startsWith("data: ");
-                        assertThat(JSON.readTree(ack.substring(6)).path("method").asText())
+                        assertThat(JSON.readTree(ack.substring(6))
+                                        .path("method")
+                                        .asText())
                                 .isEqualTo("notifications/subscriptions/acknowledged");
                         assertThat(reader.readLine()).isEmpty();
 
                         String notification = reader.readLine();
                         // SSE heartbeats may legitimately race task polling on a
                         // loaded CI worker; ignore comments, not task messages.
-                        for (int heartbeats = 0; heartbeats < 3
-                                && notification != null && notification.startsWith(":"); heartbeats++) {
+                        for (int heartbeats = 0;
+                                heartbeats < 3 && notification != null && notification.startsWith(":");
+                                heartbeats++) {
                             assertThat(reader.readLine()).isEmpty();
                             notification = reader.readLine();
                         }
                         assertThat(notification).startsWith("data: ");
                         JsonNode event = JSON.readTree(notification.substring(6));
                         assertThat(event.path("method").asText()).isEqualTo("notifications/tasks");
-                        assertThat(event.path("params").path("taskId").asText())
-                                .isEqualTo("local-task-1");
-                        assertThat(event.path("params").path("status").asText())
-                                .isEqualTo("working");
+                        assertThat(event.path("params").path("taskId").asText()).isEqualTo("local-task-1");
+                        assertThat(event.path("params").path("status").asText()).isEqualTo("working");
                         assertThat(notification).doesNotContain("private-upstream-task-1");
                     }
                 }

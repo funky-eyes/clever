@@ -2,6 +2,7 @@ package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.OAuthRuntimeMetrics;
+
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -63,8 +64,7 @@ final class GatewayOAuthTokenExchangeCache {
         if (blockedUntil != null) {
             if (blockedUntil > nowMillis) {
                 metrics.negativeCacheHit();
-                throw new McpServiceException(-32001,
-                        "OAuth token exchange is temporarily unavailable; retry shortly");
+                throw new McpServiceException(-32001, "OAuth token exchange is temporarily unavailable; retry shortly");
             }
             negativeUntil.remove(key, blockedUntil);
         }
@@ -90,8 +90,8 @@ final class GatewayOAuthTokenExchangeCache {
             // A local request cancellation is not evidence that the Authorization Server is unhealthy. Do not poison
             // this trust key's negative cache. Waiters receive a retryable service failure rather than inheriting the
             // owner thread's interruption, while the owner keeps normal Java interruption semantics.
-            mine.completeExceptionally(new McpServiceException(-32001,
-                    "OAuth token exchange was interrupted; retry the request"));
+            mine.completeExceptionally(
+                    new McpServiceException(-32001, "OAuth token exchange was interrupted; retry the request"));
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (Throwable failure) {
@@ -124,24 +124,39 @@ final class GatewayOAuthTokenExchangeCache {
     }
 
     void invalidateScope(String gatewayId, String userId, String audience) {
-        positive.keySet().removeIf(key -> key.gatewayId().equals(gatewayId)
-                && key.userId().equals(userId) && key.audience().equals(audience));
-        negativeUntil.keySet().removeIf(key -> key.gatewayId().equals(gatewayId)
-                && key.userId().equals(userId) && key.audience().equals(audience));
+        positive.keySet()
+                .removeIf(key -> key.gatewayId().equals(gatewayId)
+                        && key.userId().equals(userId)
+                        && key.audience().equals(audience));
+        negativeUntil
+                .keySet()
+                .removeIf(key -> key.gatewayId().equals(gatewayId)
+                        && key.userId().equals(userId)
+                        && key.audience().equals(audience));
     }
 
-    int positiveSize() { return positive.size(); }
-    int negativeSize() { return negativeUntil.size(); }
+    int positiveSize() {
+        return positive.size();
+    }
 
-    static Key key(String gatewayId, String userId, String audience, String subjectToken,
-                   String exchangeConfiguration) {
-        return new Key(required(gatewayId, "gatewayId"), required(userId, "userId"),
-                required(audience, "audience"), fingerprint(required(exchangeConfiguration, "exchangeConfiguration")),
+    int negativeSize() {
+        return negativeUntil.size();
+    }
+
+    static Key key(
+            String gatewayId, String userId, String audience, String subjectToken, String exchangeConfiguration) {
+        return new Key(
+                required(gatewayId, "gatewayId"),
+                required(userId, "userId"),
+                required(audience, "audience"),
+                fingerprint(required(exchangeConfiguration, "exchangeConfiguration")),
                 fingerprint(required(subjectToken, "subjectToken")));
     }
 
     static boolean cacheable(Value value, long nowSeconds) {
-        return value != null && value.accessToken() != null && !value.accessToken().isBlank()
+        return value != null
+                && value.accessToken() != null
+                && !value.accessToken().isBlank()
                 && value.expiresAtEpochSeconds() != null
                 && value.expiresAtEpochSeconds() > nowSeconds + EXPIRY_SKEW_SECONDS;
     }
@@ -150,8 +165,9 @@ final class GatewayOAuthTokenExchangeCache {
         if (positive.size() + negativeUntil.size() < maxEntries) return;
         long nowMillis = System.currentTimeMillis();
         long nowSeconds = Instant.ofEpochMilli(nowMillis).getEpochSecond();
-        positive.entrySet().removeIf(entry -> entry.getValue().expiresAtEpochSeconds() != null
-                && entry.getValue().expiresAtEpochSeconds() <= nowSeconds + EXPIRY_SKEW_SECONDS);
+        positive.entrySet()
+                .removeIf(entry -> entry.getValue().expiresAtEpochSeconds() != null
+                        && entry.getValue().expiresAtEpochSeconds() <= nowSeconds + EXPIRY_SKEW_SECONDS);
         negativeUntil.entrySet().removeIf(entry -> entry.getValue() <= nowMillis);
         while (positive.size() + negativeUntil.size() >= maxEntries) {
             Key key = positive.keySet().stream().findAny().orElse(null);
@@ -183,8 +199,11 @@ final class GatewayOAuthTokenExchangeCache {
     }
 
     private static long safeAddMillis(long left, long right) {
-        try { return Math.addExact(left, right); }
-        catch (ArithmeticException ignored) { return Long.MAX_VALUE; }
+        try {
+            return Math.addExact(left, right);
+        } catch (ArithmeticException ignored) {
+            return Long.MAX_VALUE;
+        }
     }
 
     private static boolean sameToken(String left, String right) {
@@ -212,13 +231,21 @@ final class GatewayOAuthTokenExchangeCache {
         return fingerprint(required(audience, "audience"));
     }
 
-    record Key(String gatewayId, String userId, String audience, String configurationFingerprint,
-               String subjectFingerprint) {
-        String audienceFingerprint() { return fingerprint(audience); }
+    record Key(
+            String gatewayId,
+            String userId,
+            String audience,
+            String configurationFingerprint,
+            String subjectFingerprint) {
+        String audienceFingerprint() {
+            return fingerprint(audience);
+        }
+
         String exchangeKeyFingerprint() {
             return fingerprint(configurationFingerprint + "\u0000" + subjectFingerprint);
         }
     }
+
     record Value(String accessToken, Long expiresAtEpochSeconds) {}
 
     @FunctionalInterface

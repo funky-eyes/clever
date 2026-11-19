@@ -3,6 +3,7 @@ package icu.funkye.clever.audit;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -39,22 +40,35 @@ public final class DataPlaneAuditService {
         record(request, serverId, mcpMethod, target, true, null);
     }
 
-    public void failure(GatewayRequest request, String serverId, String mcpMethod,
-                        AuditTarget target, Throwable failure) {
-        String error = failure == null ? "MCP operation failed"
+    public void failure(
+            GatewayRequest request, String serverId, String mcpMethod, AuditTarget target, Throwable failure) {
+        String error = failure == null
+                ? "MCP operation failed"
                 : "MCP operation failed: " + failure.getClass().getSimpleName();
         record(request, serverId, mcpMethod, target, false, error);
     }
 
-    private void record(GatewayRequest request, String serverId, String mcpMethod,
-                        AuditTarget target, boolean success, String errorMessage) {
+    private void record(
+            GatewayRequest request,
+            String serverId,
+            String mcpMethod,
+            AuditTarget target,
+            boolean success,
+            String errorMessage) {
         if (!enabled || request == null || target == null) return;
         ObjectNode context = AuditTrailService.context();
         context.put("mcp_method", safeMethod(mcpMethod));
         if (serverId != null && !serverId.isBlank()) context.put("server_id", truncate(serverId, 64));
         context.put("data_plane", true);
-        audit.log(request, target.action(), target.resourceType(), target.resourceId(), target.resourceName(),
-                success, errorMessage, context);
+        audit.log(
+                request,
+                target.action(),
+                target.resourceType(),
+                target.resourceId(),
+                target.resourceName(),
+                success,
+                errorMessage,
+                context);
     }
 
     public static AuditTarget toolsList() {
@@ -83,11 +97,12 @@ public final class DataPlaneAuditService {
 
     public static AuditTarget task(String method, JsonNode params) {
         String id = params == null ? null : params.path("taskId").asText(null);
-        AuditAction action = switch (method) {
-            case "tasks/get" -> AuditAction.READ;
-            case "tasks/update", "tasks/cancel" -> AuditAction.UPDATE;
-            default -> AuditAction.ACCESS;
-        };
+        AuditAction action =
+                switch (method) {
+                    case "tasks/get" -> AuditAction.READ;
+                    case "tasks/update", "tasks/cancel" -> AuditAction.UPDATE;
+                    default -> AuditAction.ACCESS;
+                };
         return new AuditTarget(action, "task", truncate(id, 64), method);
     }
 

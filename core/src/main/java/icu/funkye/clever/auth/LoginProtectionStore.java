@@ -4,8 +4,8 @@ package icu.funkye.clever.auth;
 public interface LoginProtectionStore {
     boolean isLocked(String userId, long nowEpochMillis) throws Exception;
 
-    LoginFailure recordFailure(String userId, long nowEpochMillis, int maxFailedAttempts,
-                               long lockoutMillis) throws Exception;
+    LoginFailure recordFailure(String userId, long nowEpochMillis, int maxFailedAttempts, long lockoutMillis)
+            throws Exception;
 
     /**
      * Atomically accepts a successful password verification only when the account is not currently locked,

@@ -5,10 +5,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Bounded interactive-login brute-force and timing protections. */
-public record LoginProtectionSettings(
-        int maxFailedAttempts,
-        Duration lockout,
-        Duration minimumFailureDuration) {
+public record LoginProtectionSettings(int maxFailedAttempts, Duration lockout, Duration minimumFailureDuration) {
 
     public LoginProtectionSettings {
         Objects.requireNonNull(lockout, "lockout");
@@ -33,8 +30,8 @@ public record LoginProtectionSettings(
         int attempts = integer(env, "CLEVER_LOGIN_MAX_FAILED_ATTEMPTS", 10);
         long lockoutSeconds = longValue(env, "CLEVER_LOGIN_LOCKOUT_SECONDS", 60);
         long minimumMillis = longValue(env, "CLEVER_LOGIN_FAILURE_MIN_RESPONSE_MS", 250);
-        return new LoginProtectionSettings(attempts, Duration.ofSeconds(lockoutSeconds),
-                Duration.ofMillis(minimumMillis));
+        return new LoginProtectionSettings(
+                attempts, Duration.ofSeconds(lockoutSeconds), Duration.ofMillis(minimumMillis));
     }
 
     private static int integer(Map<String, String> env, String name, int fallback) {

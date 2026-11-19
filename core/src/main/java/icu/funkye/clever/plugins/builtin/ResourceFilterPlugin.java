@@ -11,6 +11,7 @@ import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
 import icu.funkye.clever.security.SafeRegexPolicy;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -38,20 +39,55 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     public ResourceFilterPlugin(Config config) {
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.filters = config.contentFilters().stream()
-                .map(filter -> new CompiledFilter(Pattern.compile(filter.pattern(), Pattern.CASE_INSENSITIVE),
-                        filter.replacement()))
+                .map(filter -> new CompiledFilter(
+                        Pattern.compile(filter.pattern(), Pattern.CASE_INSENSITIVE), filter.replacement()))
                 .toList();
     }
 
-    @Override public String name() { return "ResourceFilterPlugin"; }
-    @Override public String kind() { return "plugins.resource_filter.resource_filter.ResourceFilterPlugin"; }
-    @Override public String description() { return "Validates resource URIs, bounds content and redacts configured text patterns"; }
-    @Override public String author() { return "Clever"; }
-    @Override public String version() { return "1.0.0"; }
-    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH); }
-    @Override public Set<String> tags() { return Set.of("security", "resource", "filter", "contextforge-compatible"); }
-    @Override public PluginMode mode() { return config.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED; }
-    @Override public int priority() { return 35; }
+    @Override
+    public String name() {
+        return "ResourceFilterPlugin";
+    }
+
+    @Override
+    public String kind() {
+        return "plugins.resource_filter.resource_filter.ResourceFilterPlugin";
+    }
+
+    @Override
+    public String description() {
+        return "Validates resource URIs, bounds content and redacts configured text patterns";
+    }
+
+    @Override
+    public String author() {
+        return "Clever";
+    }
+
+    @Override
+    public String version() {
+        return "1.0.0";
+    }
+
+    @Override
+    public Set<PluginHook> hooks() {
+        return Set.of(PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH);
+    }
+
+    @Override
+    public Set<String> tags() {
+        return Set.of("security", "resource", "filter", "contextforge-compatible");
+    }
+
+    @Override
+    public PluginMode mode() {
+        return config.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED;
+    }
+
+    @Override
+    public int priority() {
+        return 35;
+    }
 
     @Override
     public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
@@ -86,8 +122,8 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
             }
             String filtered = text;
             for (CompiledFilter filter : filters) {
-                filtered = filter.pattern().matcher(filtered)
-                        .replaceAll(Matcher.quoteReplacement(filter.replacement()));
+                filtered =
+                        filter.pattern().matcher(filtered).replaceAll(Matcher.quoteReplacement(filter.replacement()));
             }
             if (!filtered.equals(text)) out.put("text", filtered);
             return PluginDecision.allow(out);
@@ -133,8 +169,11 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     }
 
     private static boolean isBase64Character(char ch) {
-        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
-                || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
+        return (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || (ch >= '0' && ch <= '9')
+                || ch == '+'
+                || ch == '/';
     }
 
     private String uriViolation(String rawUri) {
@@ -169,16 +208,24 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
                 throw new IllegalArgumentException("resource content filter regex uses an unsafe construct");
             }
             replacement = replacement == null ? "***" : replacement;
-            if (replacement.length() > 4096) throw new IllegalArgumentException("resource filter replacement is too long");
-            try { Pattern.compile(pattern, Pattern.CASE_INSENSITIVE); }
-            catch (PatternSyntaxException invalid) { throw new IllegalArgumentException("invalid resource content filter regex"); }
+            if (replacement.length() > 4096)
+                throw new IllegalArgumentException("resource filter replacement is too long");
+            try {
+                Pattern.compile(pattern, Pattern.CASE_INSENSITIVE);
+            } catch (PatternSyntaxException invalid) {
+                throw new IllegalArgumentException("invalid resource content filter regex");
+            }
         }
     }
 
-    private record CompiledFilter(Pattern pattern, String replacement) { }
+    private record CompiledFilter(Pattern pattern, String replacement) {}
 
-    public record Config(boolean enabled, int maxContentBytes, Set<String> allowedProtocols,
-                         Set<String> blockedDomains, List<ContentFilter> contentFilters) {
+    public record Config(
+            boolean enabled,
+            int maxContentBytes,
+            Set<String> allowedProtocols,
+            Set<String> blockedDomains,
+            List<ContentFilter> contentFilters) {
         public Config {
             if (maxContentBytes < 1 || maxContentBytes > 16 * 1024 * 1024) {
                 throw new IllegalArgumentException("max resource content bytes must be between 1 and 16777216");
@@ -186,11 +233,13 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
             allowedProtocols = normalizeProtocols(allowedProtocols);
             blockedDomains = normalizeDomains(blockedDomains);
             contentFilters = List.copyOf(contentFilters == null ? List.of() : contentFilters);
-            if (contentFilters.size() > 32) throw new IllegalArgumentException("at most 32 resource content filters may be configured");
+            if (contentFilters.size() > 32)
+                throw new IllegalArgumentException("at most 32 resource content filters may be configured");
         }
 
         public static Config fromSystem() {
-            return new Config(booleanEnv("CLEVER_RESOURCE_FILTER_ENABLED", false),
+            return new Config(
+                    booleanEnv("CLEVER_RESOURCE_FILTER_ENABLED", false),
                     integerEnv("CLEVER_RESOURCE_MAX_CONTENT_BYTES", 1_048_576),
                     csvEnvOrDefault("CLEVER_RESOURCE_ALLOWED_PROTOCOLS", Set.of("file", "http", "https")),
                     csvEnv("CLEVER_RESOURCE_BLOCKED_DOMAINS"),
@@ -199,24 +248,29 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
 
         private static Set<String> normalizeProtocols(Set<String> values) {
             LinkedHashSet<String> out = new LinkedHashSet<>();
-            if (values != null) for (String value : values) {
-                if (value == null || value.isBlank()) continue;
-                String normalized = value.trim().toLowerCase(Locale.ROOT);
-                if (!normalized.matches("[a-z][a-z0-9+.-]{0,31}")) throw new IllegalArgumentException("invalid resource protocol");
-                out.add(normalized);
-            }
+            if (values != null)
+                for (String value : values) {
+                    if (value == null || value.isBlank()) continue;
+                    String normalized = value.trim().toLowerCase(Locale.ROOT);
+                    if (!normalized.matches("[a-z][a-z0-9+.-]{0,31}"))
+                        throw new IllegalArgumentException("invalid resource protocol");
+                    out.add(normalized);
+                }
             if (out.size() > 64) throw new IllegalArgumentException("at most 64 resource protocols may be configured");
             return Set.copyOf(out);
         }
 
         private static Set<String> normalizeDomains(Set<String> values) {
             LinkedHashSet<String> out = new LinkedHashSet<>();
-            if (values != null) for (String value : values) {
-                String normalized = ResourceUriCanonicalizer.canonicalDomain(value);
-                if (normalized.isEmpty() || normalized.length() > 253) throw new IllegalArgumentException("invalid blocked resource domain");
-                out.add(normalized);
-            }
-            if (out.size() > 4096) throw new IllegalArgumentException("at most 4096 blocked resource domains may be configured");
+            if (values != null)
+                for (String value : values) {
+                    String normalized = ResourceUriCanonicalizer.canonicalDomain(value);
+                    if (normalized.isEmpty() || normalized.length() > 253)
+                        throw new IllegalArgumentException("invalid blocked resource domain");
+                    out.add(normalized);
+                }
+            if (out.size() > 4096)
+                throw new IllegalArgumentException("at most 4096 blocked resource domains may be configured");
             return Set.copyOf(out);
         }
     }
@@ -235,8 +289,11 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     private static int integerEnv(String name, int fallback) {
         String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return fallback;
-        try { return Integer.parseInt(raw.trim()); }
-        catch (NumberFormatException invalid) { throw new IllegalArgumentException(name + " must be an integer"); }
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException(name + " must be an integer");
+        }
     }
 
     private static Set<String> csvEnv(String name) {
@@ -267,7 +324,8 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
                 if (replacement != null && !replacement.isNull() && !replacement.isTextual()) {
                     throw new IllegalArgumentException(name + " replacement must be a string");
                 }
-                result.add(new ContentFilter(item.path("pattern").asText(),
+                result.add(new ContentFilter(
+                        item.path("pattern").asText(),
                         replacement == null || replacement.isNull() ? "***" : replacement.asText()));
             }
             return List.copyOf(result);

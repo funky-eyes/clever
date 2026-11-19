@@ -23,6 +23,7 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 import io.netty.handler.codec.http2.HttpConversionUtil;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -39,8 +40,8 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         this(businessExecutor, securityGuard, router, null);
     }
 
-    HttpRequestDispatcher(BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard,
-                          Router router, String requestScheme) {
+    HttpRequestDispatcher(
+            BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard, Router router, String requestScheme) {
         this.businessExecutor = businessExecutor;
         this.securityGuard = securityGuard;
         this.router = router;
@@ -66,20 +67,26 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         }
         boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
         String effectiveScheme = effectiveRequestScheme(nettyRequest, requestScheme, http2Stream);
-        // H2 carries the effective URI scheme in a mandatory pseudo-header for non-CONNECT requests. Missing, duplicated
-        // through a colliding regular extension header, or unsupported values are transport ambiguity and must not degrade
+        // H2 carries the effective URI scheme in a mandatory pseudo-header for non-CONNECT requests. Missing,
+        // duplicated
+        // through a colliding regular extension header, or unsupported values are transport ambiguity and must not
+        // degrade
         // into scheme-less application requests. HTTP/1 has a fixed adapter-owned scheme and cannot reach this branch.
         if (http2Stream && effectiveScheme == null) {
             write(ctx, GatewayResponse.text(400, "invalid request scheme"), keepAlive);
             return;
         }
-        businessExecutor.submit(() -> dispatch(request, effectiveScheme))
-                .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
-                        write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"), keepAlive)));
+        businessExecutor
+                .submit(() -> dispatch(request, effectiveScheme))
+                .whenComplete((response, error) -> executeOnEventLoop(
+                        ctx,
+                        () -> write(
+                                ctx,
+                                error == null ? response : GatewayResponse.text(500, "internal server error"),
+                                keepAlive)));
     }
 
-    static String effectiveRequestScheme(
-            FullHttpRequest nettyRequest, String fixedRequestScheme, boolean http2Stream) {
+    static String effectiveRequestScheme(FullHttpRequest nettyRequest, String fixedRequestScheme, boolean http2Stream) {
         if (fixedRequestScheme != null) return RequestSchemePolicy.normalize(fixedRequestScheme);
         // Http2StreamFrameToHttpObjectCodec translates :scheme to x-http2-scheme. Read it only when this is actually an
         // HTTP/2 stream; an HTTP/1 client-controlled header with the same name must never influence origin identity.
@@ -125,8 +132,8 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     }
 
     private void writeStream(ChannelHandlerContext ctx, GatewayResponse response, boolean keepAlive) {
-        DefaultHttpResponse head = new DefaultHttpResponse(
-                HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status()));
+        DefaultHttpResponse head =
+                new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status()));
         response.headers().forEach(head.headers()::set);
         head.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
         head.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
@@ -140,21 +147,24 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                 ctx.close();
                 return;
             }
-            businessExecutor.submit(() -> {
-                response.stream().produce(new HttpStreamSink(ctx));
-                return null;
-            }).whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
-                if (error != null) response.abortStream();
-                if (!ctx.channel().isActive()) return;
-                var end = ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
-                if (error != null || !keepAlive) end.addListener(ChannelFutureListener.CLOSE);
-            }));
+            businessExecutor
+                    .submit(() -> {
+                        response.stream().produce(new HttpStreamSink(ctx));
+                        return null;
+                    })
+                    .whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
+                        if (error != null) response.abortStream();
+                        if (!ctx.channel().isActive()) return;
+                        var end = ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
+                        if (error != null || !keepAlive) end.addListener(ChannelFutureListener.CLOSE);
+                    }));
         });
     }
 
     private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
         try {
-            if (ctx.executor().inEventLoop()) action.run(); else ctx.executor().execute(action);
+            if (ctx.executor().inEventLoop()) action.run();
+            else ctx.executor().execute(action);
         } catch (RejectedExecutionException ignored) {
             // Channel/event-loop shutdown raced the business completion. There is nothing left to write.
         }

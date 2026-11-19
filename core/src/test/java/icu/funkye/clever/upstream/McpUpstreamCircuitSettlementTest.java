@@ -1,8 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -20,6 +17,8 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -32,9 +31,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiConsumer;
-import java.util.function.Function;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamCircuitSettlementTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -48,8 +47,12 @@ class McpUpstreamCircuitSettlementTest {
                 return;
             }
             JsonNode request = JSON.readTree(exchange.getRequestBody());
-            json(exchange, 200, response(request,
-                    "\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}"));
+            json(
+                    exchange,
+                    200,
+                    response(
+                            request,
+                            "\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}"));
         })) {
             JsonNode result = harness.client().invoke(harness.gateway(), "tools/list", harness.inbound());
             assertThat(result.path("resultType").asText()).isEqualTo("complete");
@@ -101,8 +104,7 @@ class McpUpstreamCircuitSettlementTest {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, exchange -> {
             JsonNode request = JSON.readTree(exchange.getRequestBody());
-            json(exchange, 200, response(request,
-                    "\"error\":{\"code\":-32042,\"message\":\"policy denied\"}"));
+            json(exchange, 200, response(request, "\"error\":{\"code\":-32042,\"message\":\"policy denied\"}"));
         })) {
             assertThatThrownBy(() -> harness.client().invoke(harness.gateway(), "tools/list"))
                     .isInstanceOfSatisfying(McpServiceException.class, failure -> {
@@ -118,8 +120,7 @@ class McpUpstreamCircuitSettlementTest {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, exchange -> {
             JsonNode request = JSON.readTree(exchange.getRequestBody());
-            json(exchange, 403, response(request,
-                    "\"error\":{\"code\":-32043,\"message\":\"forbidden\"}"));
+            json(exchange, 403, response(request, "\"error\":{\"code\":-32043,\"message\":\"forbidden\"}"));
         })) {
             assertThatThrownBy(() -> harness.client().invoke(harness.gateway(), "tools/list"))
                     .isInstanceOfSatisfying(McpServiceException.class, failure -> {
@@ -150,25 +151,43 @@ class McpUpstreamCircuitSettlementTest {
 
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
         McpUpstreamClient client = client(http, policy, oauth, store);
-        GatewayRecord gateway = new GatewayRecord("g1", "gateway",
-                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
-                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+        GatewayRecord gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
         return new Harness(server, client, gateway);
     }
 
-    private static OAuthHarness oauthHarness(RecordingStore store,
-                                             ThrowingNumberedExchangeHandler upstreamHandler) throws Exception {
+    private static OAuthHarness oauthHarness(RecordingStore store, ThrowingNumberedExchangeHandler upstreamHandler)
+            throws Exception {
         AtomicInteger tokenRequests = new AtomicInteger();
         AtomicInteger upstreamRequests = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             exchange.getRequestBody().readAllBytes();
             int request = tokenRequests.incrementAndGet();
-            json(exchange, 200, "{\"access_token\":\"exchanged-" + request
-                    + "\",\"token_type\":\"Bearer\",\"expires_in\":300}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"exchanged-" + request + "\",\"token_type\":\"Bearer\",\"expires_in\":300}");
         });
         server.createContext("/mcp", exchange -> {
             try {
@@ -188,28 +207,54 @@ class McpUpstreamCircuitSettlementTest {
         oauthConfig.put("client_id", "client");
         oauthConfig.put("client_secret", "secret");
         oauthConfig.put("target_audience", "https://downstream.example/mcp");
-        GatewayRecord gateway = new GatewayRecord("g1", "gateway", "http://localhost:" + port + "/mcp",
-                "STREAMABLEHTTP", "oauth", oauthConfig, true, Visibility.PRIVATE, null, "owner",
-                Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+        GatewayRecord gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                "http://localhost:" + port + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauthConfig,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of(),
+                List.of(),
+                1L,
+                1L,
+                1L,
+                0,
+                0,
+                0);
 
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauthProvider =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
         McpUpstreamClient client = client(http, policy, oauthProvider, store);
         String jwt = jwt("user-1");
         Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
-        GatewayRequest inbound = new GatewayRequest("POST", "/mcp", null,
-                Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null).withPrincipal(principal);
+        GatewayRequest inbound = new GatewayRequest(
+                        "POST", "/mcp", null, Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null)
+                .withPrincipal(principal);
         return new OAuthHarness(server, client, gateway, inbound, tokenRequests, upstreamRequests);
     }
 
-    private static McpUpstreamClient client(HttpClient http, UpstreamTargetPolicy policy,
-                                            GatewayOAuthTokenProvider oauth, RecordingStore store) {
+    private static McpUpstreamClient client(
+            HttpClient http, UpstreamTargetPolicy policy, GatewayOAuthTokenProvider oauth, RecordingStore store) {
         return new McpUpstreamClient(
-                http, Duration.ofSeconds(5), 1024 * 1024, policy, oauth,
-                PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), PerUserCredentialProvider.disabled(),
-                IdentityPropagationSettings.disabled(), IdentityPropagationSigner.disabled(),
+                http,
+                Duration.ofSeconds(5),
+                1024 * 1024,
+                policy,
+                oauth,
+                PlatformRuntimeMetrics.disabled(),
+                TelemetryTracer.disabled(),
+                PerUserCredentialProvider.disabled(),
+                IdentityPropagationSettings.disabled(),
+                IdentityPropagationSigner.disabled(),
                 new GatewayGovernanceService(store));
     }
 
@@ -226,12 +271,14 @@ class McpUpstreamCircuitSettlementTest {
     }
 
     private static String jwt(String subject) {
-        String header = Base64.getUrlEncoder().withoutPadding()
+        String header = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8));
-        String payload = Base64.getUrlEncoder().withoutPadding()
+        String payload = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString(("{\"sub\":\"" + subject + "\"}").getBytes(StandardCharsets.UTF_8));
-        String signature = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString("signature".getBytes(StandardCharsets.UTF_8));
+        String signature =
+                Base64.getUrlEncoder().withoutPadding().encodeToString("signature".getBytes(StandardCharsets.UTF_8));
         return header + "." + payload + "." + signature;
     }
 
@@ -263,41 +310,77 @@ class McpUpstreamCircuitSettlementTest {
 
     private record Harness(HttpServer server, McpUpstreamClient client, GatewayRecord gateway)
             implements AutoCloseable {
-        @Override public void close() { server.stop(0); }
+        @Override
+        public void close() {
+            server.stop(0);
+        }
     }
 
-    private record OAuthHarness(HttpServer server, McpUpstreamClient client, GatewayRecord gateway,
-                                GatewayRequest inbound, AtomicInteger tokenRequests, AtomicInteger upstreamRequests)
+    private record OAuthHarness(
+            HttpServer server,
+            McpUpstreamClient client,
+            GatewayRecord gateway,
+            GatewayRequest inbound,
+            AtomicInteger tokenRequests,
+            AtomicInteger upstreamRequests)
             implements AutoCloseable {
-        @Override public void close() { server.stop(0); }
+        @Override
+        public void close() {
+            server.stop(0);
+        }
     }
 
     private static final class RecordingStore implements GatewayGovernanceStore {
         private final List<Boolean> outcomes = new ArrayList<>();
         private int acquireCalls;
 
-        @Override public Optional<CircuitBreakerPolicy> circuitBreakerPolicy(String gatewayId) {
+        @Override
+        public Optional<CircuitBreakerPolicy> circuitBreakerPolicy(String gatewayId) {
             return Optional.empty();
         }
-        @Override public CircuitBreakerPolicy saveCircuitBreakerPolicy(CircuitBreakerPolicy policy, Long expectedVersion) {
+
+        @Override
+        public CircuitBreakerPolicy saveCircuitBreakerPolicy(CircuitBreakerPolicy policy, Long expectedVersion) {
             throw new UnsupportedOperationException();
         }
-        @Override public boolean deleteCircuitBreakerPolicy(String gatewayId, Long expectedVersion) { return false; }
-        @Override public Optional<HeaderPolicy> headerPolicy(String gatewayId) { return Optional.empty(); }
-        @Override public HeaderPolicy saveHeaderPolicy(HeaderPolicy policy, Long expectedVersion) {
+
+        @Override
+        public boolean deleteCircuitBreakerPolicy(String gatewayId, Long expectedVersion) {
+            return false;
+        }
+
+        @Override
+        public Optional<HeaderPolicy> headerPolicy(String gatewayId) {
+            return Optional.empty();
+        }
+
+        @Override
+        public HeaderPolicy saveHeaderPolicy(HeaderPolicy policy, Long expectedVersion) {
             throw new UnsupportedOperationException();
         }
-        @Override public boolean deleteHeaderPolicy(String gatewayId, Long expectedVersion) { return false; }
-        @Override public CircuitPermit acquireCircuitPermit(String gatewayId, long nowEpochMillis) {
+
+        @Override
+        public boolean deleteHeaderPolicy(String gatewayId, Long expectedVersion) {
+            return false;
+        }
+
+        @Override
+        public CircuitPermit acquireCircuitPermit(String gatewayId, long nowEpochMillis) {
             acquireCalls++;
             return new CircuitPermit(true, CircuitState.HALF_OPEN, 0L);
         }
-        @Override public void recordCircuitResult(String gatewayId, long nowEpochMillis, boolean success) {
+
+        @Override
+        public void recordCircuitResult(String gatewayId, long nowEpochMillis, boolean success) {
             outcomes.add(success);
         }
-        @Override public CircuitSnapshot circuitSnapshot(String gatewayId) {
+
+        @Override
+        public CircuitSnapshot circuitSnapshot(String gatewayId) {
             return new CircuitSnapshot(gatewayId, CircuitState.HALF_OPEN, 0, 0, 1, 0, 0);
         }
-        @Override public void resetCircuit(String gatewayId, long nowEpochMillis) { }
+
+        @Override
+        public void resetCircuit(String gatewayId, long nowEpochMillis) {}
     }
 }

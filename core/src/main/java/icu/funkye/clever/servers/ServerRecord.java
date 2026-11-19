@@ -1,6 +1,7 @@
 package icu.funkye.clever.servers;
 
 import icu.funkye.clever.registry.Visibility;
+
 import java.util.List;
 import java.util.Set;
 
@@ -34,19 +35,76 @@ public record ServerRecord(
 
     /** Compatibility constructor for callers created before gRPC Server associations. */
     public ServerRecord(
-            String id, String name, String description, String icon, List<String> tags, boolean enabled,
-            Visibility visibility, String teamId, String ownerId, Set<String> toolIds, Set<String> resourceIds,
-            Set<String> promptIds, Set<String> a2aAgentIds, long createdAt, long updatedAt, long version) {
-        this(id, name, description, icon, tags, enabled, visibility, teamId, ownerId, toolIds, resourceIds,
-                promptIds, a2aAgentIds, Set.of(), createdAt, updatedAt, version);
+            String id,
+            String name,
+            String description,
+            String icon,
+            List<String> tags,
+            boolean enabled,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            Set<String> toolIds,
+            Set<String> resourceIds,
+            Set<String> promptIds,
+            Set<String> a2aAgentIds,
+            long createdAt,
+            long updatedAt,
+            long version) {
+        this(
+                id,
+                name,
+                description,
+                icon,
+                tags,
+                enabled,
+                visibility,
+                teamId,
+                ownerId,
+                toolIds,
+                resourceIds,
+                promptIds,
+                a2aAgentIds,
+                Set.of(),
+                createdAt,
+                updatedAt,
+                version);
     }
 
     /** Compatibility constructor for pre-A2A callers. */
     public ServerRecord(
-            String id, String name, String description, String icon, List<String> tags, boolean enabled,
-            Visibility visibility, String teamId, String ownerId, Set<String> toolIds, Set<String> resourceIds,
-            Set<String> promptIds, long createdAt, long updatedAt, long version) {
-        this(id, name, description, icon, tags, enabled, visibility, teamId, ownerId, toolIds, resourceIds,
-                promptIds, Set.of(), Set.of(), createdAt, updatedAt, version);
+            String id,
+            String name,
+            String description,
+            String icon,
+            List<String> tags,
+            boolean enabled,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            Set<String> toolIds,
+            Set<String> resourceIds,
+            Set<String> promptIds,
+            long createdAt,
+            long updatedAt,
+            long version) {
+        this(
+                id,
+                name,
+                description,
+                icon,
+                tags,
+                enabled,
+                visibility,
+                teamId,
+                ownerId,
+                toolIds,
+                resourceIds,
+                promptIds,
+                Set.of(),
+                Set.of(),
+                createdAt,
+                updatedAt,
+                version);
     }
 }

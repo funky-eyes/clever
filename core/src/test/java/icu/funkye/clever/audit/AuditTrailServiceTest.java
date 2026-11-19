@@ -1,7 +1,5 @@
 package icu.funkye.clever.audit;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
@@ -9,9 +7,12 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserIdentity;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
+import org.junit.jupiter.api.Test;
+
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AuditTrailServiceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -41,8 +42,12 @@ class AuditTrailServiceTest {
         context.put("operation", "tools/call");
         context.putObject("_actor").put("subject", "attacker").put("delegated", false);
         Principal principal = new Principal(
-                "user-1", CredentialType.SESSION, Set.of("secret.permission"), Map.of(),
-                Set.of("finance", "shared"), false,
+                "user-1",
+                CredentialType.SESSION,
+                Set.of("secret.permission"),
+                Map.of(),
+                Set.of("finance", "shared"),
+                false,
                 new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
                 new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
 
@@ -66,8 +71,14 @@ class AuditTrailServiceTest {
     @Test
     void workloadOnlyAuditActorDoesNotInventHumanIdentity() {
         Principal principal = new Principal(
-                "agent-1", CredentialType.WORKLOAD_TOKEN, Set.of("tools.execute"), Map.of(), Set.of("finance"), false,
-                null, new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
+                "agent-1",
+                CredentialType.WORKLOAD_TOKEN,
+                Set.of("tools.execute"),
+                Map.of(),
+                Set.of("finance"),
+                false,
+                null,
+                new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
 
         ObjectNode enriched = (ObjectNode) AuditTrailService.enrichActorContext(null, principal);
         ObjectNode actor = (ObjectNode) enriched.path("_actor");

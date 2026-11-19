@@ -1,12 +1,11 @@
 package icu.funkye.clever.auth;
 
-import java.nio.charset.StandardCharsets;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
 
 /** Native-image-friendly password hashing using PBKDF2-HMAC-SHA-256 from the JDK. */
 public final class PasswordHasher {
@@ -19,8 +18,8 @@ public final class PasswordHasher {
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder B64D = Base64.getUrlDecoder();
     private static final byte[] DUMMY_SALT = new byte[] {
-            0x43, 0x6c, 0x65, 0x76, 0x65, 0x72, 0x2d, 0x4c,
-            0x6f, 0x67, 0x69, 0x6e, 0x2d, 0x44, 0x75, 0x6d
+        0x43, 0x6c, 0x65, 0x76, 0x65, 0x72, 0x2d, 0x4c,
+        0x6f, 0x67, 0x69, 0x6e, 0x2d, 0x44, 0x75, 0x6d
     };
     private static final byte[] DUMMY_EXPECTED = new byte[KEY_BITS / 8];
     private static final char[] DUMMY_PASSWORD = "Clever-Dummy-Password-Verification".toCharArray();
@@ -84,7 +83,9 @@ public final class PasswordHasher {
     private static byte[] derive(char[] password, byte[] salt, int iterations) {
         PBEKeySpec spec = new PBEKeySpec(password, salt, iterations, KEY_BITS);
         try {
-            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(spec)
+                    .getEncoded();
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("PBKDF2WithHmacSHA256 unavailable", e);
         } finally {

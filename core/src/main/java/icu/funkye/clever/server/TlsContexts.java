@@ -19,7 +19,9 @@ final class TlsContexts {
     static SslContext tcp(CleverConfig config) throws Exception {
         if (!config.tlsEnabled()) return null;
         SslProvider provider = OpenSsl.isAvailable() ? SslProvider.OPENSSL : SslProvider.JDK;
-        return SslContextBuilder.forServer(config.tlsCert().orElseThrow().toFile(), config.tlsKey().orElseThrow().toFile())
+        return SslContextBuilder.forServer(
+                        config.tlsCert().orElseThrow().toFile(),
+                        config.tlsKey().orElseThrow().toFile())
                 .sslProvider(provider)
                 .ciphers(Http2SecurityUtil.CIPHERS, SupportedCipherSuiteFilter.INSTANCE)
                 .applicationProtocolConfig(new ApplicationProtocolConfig(
@@ -33,7 +35,9 @@ final class TlsContexts {
 
     static QuicSslContext quic(CleverConfig config) throws Exception {
         return QuicSslContextBuilder.forServer(
-                        config.tlsKey().orElseThrow().toFile(), null, config.tlsCert().orElseThrow().toFile())
+                        config.tlsKey().orElseThrow().toFile(),
+                        null,
+                        config.tlsCert().orElseThrow().toFile())
                 .applicationProtocols(Http3.supportedApplicationProtocols())
                 .build();
     }

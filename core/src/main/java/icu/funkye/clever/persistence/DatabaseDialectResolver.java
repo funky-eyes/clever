@@ -12,14 +12,14 @@ import java.util.ServiceLoader;
 
 /** Resolves the actual JDBC engine and optionally verifies an operator-supplied dialect hint. */
 public final class DatabaseDialectResolver {
-    private DatabaseDialectResolver() {
-    }
+    private DatabaseDialectResolver() {}
 
     public static DatabaseDialect resolve(Connection connection, String configuredDialect) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         List<DatabaseDialectProvider> providers = providers();
         DatabaseDialect detected = detect(metadata.getDatabaseProductName(), metadata.getURL(), providers);
-        String configured = configuredDialect == null ? "auto" : configuredDialect.trim().toLowerCase(Locale.ROOT);
+        String configured =
+                configuredDialect == null ? "auto" : configuredDialect.trim().toLowerCase(Locale.ROOT);
         if (configured.isBlank() || configured.equals("auto")) return detected;
 
         DatabaseDialect requested = resolveAlias(configured, providers);
@@ -40,8 +40,9 @@ public final class DatabaseDialectResolver {
         for (DatabaseDialectProvider provider : providers) {
             if (!provider.matches(productName, jdbcUrl)) continue;
             if (match != null && !match.id().equals(provider.dialect().id())) {
-                throw new SQLException("Ambiguous JDBC database dialect for product '" + productName + "', url="
-                        + jdbcUrl + ": " + match.id() + " and " + provider.dialect().id());
+                throw new SQLException(
+                        "Ambiguous JDBC database dialect for product '" + productName + "', url=" + jdbcUrl + ": "
+                                + match.id() + " and " + provider.dialect().id());
             }
             match = provider.dialect();
         }
@@ -54,13 +55,14 @@ public final class DatabaseDialectResolver {
         for (DatabaseDialectProvider provider : providers) {
             if (provider.aliases().contains(alias)) return provider.dialect();
         }
-        throw new IllegalArgumentException("Unsupported CLEVER_DB_DIALECT: " + alias
-                + ". Available dialect aliases: " + aliases(providers));
+        throw new IllegalArgumentException(
+                "Unsupported CLEVER_DB_DIALECT: " + alias + ". Available dialect aliases: " + aliases(providers));
     }
 
     static List<DatabaseDialectProvider> providers() {
         ArrayList<DatabaseDialectProvider> candidates = new ArrayList<>();
-        for (StandardDatabaseDialectProvider provider : StandardDatabaseDialectProvider.values()) candidates.add(provider);
+        for (StandardDatabaseDialectProvider provider : StandardDatabaseDialectProvider.values())
+            candidates.add(provider);
         ServiceLoader.load(DatabaseDialectProvider.class).forEach(candidates::add);
         return normalizeProviders(candidates);
     }
@@ -73,8 +75,10 @@ public final class DatabaseDialectResolver {
         return List.copyOf(byId.values());
     }
 
-    private static void register(Map<String, DatabaseDialectProvider> byId, Map<String, String> aliasOwners,
-                                 DatabaseDialectProvider provider) {
+    private static void register(
+            Map<String, DatabaseDialectProvider> byId,
+            Map<String, String> aliasOwners,
+            DatabaseDialectProvider provider) {
         if (provider == null || provider.dialect() == null) {
             throw new IllegalStateException("DatabaseDialectProvider and dialect must be non-null");
         }
@@ -84,7 +88,8 @@ public final class DatabaseDialectResolver {
         DatabaseDialectProvider previous = byId.putIfAbsent(id, provider);
         if (previous != null && previous.getClass() != provider.getClass()) {
             throw new IllegalStateException("Duplicate JDBC dialect provider id '" + id + "': "
-                    + previous.getClass().getName() + " and " + provider.getClass().getName());
+                    + previous.getClass().getName() + " and "
+                    + provider.getClass().getName());
         }
         // A duplicate instance of the same provider class contributes no new capability.
         if (previous != null) return;
@@ -95,8 +100,8 @@ public final class DatabaseDialectResolver {
         for (String aliasValue : provider.aliases()) {
             String alias = normalize(aliasValue);
             if (alias.isBlank() || !alias.equals(aliasValue)) {
-                throw new IllegalStateException("Database dialect aliases must be non-blank normalized lower-case values: "
-                        + aliasValue);
+                throw new IllegalStateException(
+                        "Database dialect aliases must be non-blank normalized lower-case values: " + aliasValue);
             }
             String owner = aliasOwners.putIfAbsent(alias, id);
             if (owner != null && !owner.equals(id)) {

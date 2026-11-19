@@ -38,11 +38,7 @@ public interface GatewayGovernanceStore {
     }
 
     record HeaderPolicy(
-            String gatewayId,
-            Set<String> passthroughHeaders,
-            Set<String> removeHeaders,
-            long version,
-            long updatedAt) {
+            String gatewayId, Set<String> passthroughHeaders, Set<String> removeHeaders, long version, long updatedAt) {
         public HeaderPolicy {
             if (gatewayId == null || gatewayId.isBlank() || gatewayId.length() > 128) {
                 throw new IllegalArgumentException("gateway id is required");
@@ -52,10 +48,16 @@ public interface GatewayGovernanceStore {
         }
     }
 
-    enum CircuitState { CLOSED, OPEN, HALF_OPEN }
+    enum CircuitState {
+        CLOSED,
+        OPEN,
+        HALF_OPEN
+    }
 
     record CircuitPermit(boolean allowed, CircuitState state, long retryAtEpochMillis) {
-        public static CircuitPermit closed() { return new CircuitPermit(true, CircuitState.CLOSED, 0L); }
+        public static CircuitPermit closed() {
+            return new CircuitPermit(true, CircuitState.CLOSED, 0L);
+        }
     }
 
     record CircuitSnapshot(
@@ -65,18 +67,25 @@ public interface GatewayGovernanceStore {
             int halfOpenSuccesses,
             int halfOpenProbes,
             long openUntilEpochMillis,
-            long updatedAt) { }
+            long updatedAt) {}
 
     Optional<CircuitBreakerPolicy> circuitBreakerPolicy(String gatewayId) throws Exception;
+
     CircuitBreakerPolicy saveCircuitBreakerPolicy(CircuitBreakerPolicy policy, Long expectedVersion) throws Exception;
+
     boolean deleteCircuitBreakerPolicy(String gatewayId, Long expectedVersion) throws Exception;
 
     Optional<HeaderPolicy> headerPolicy(String gatewayId) throws Exception;
+
     HeaderPolicy saveHeaderPolicy(HeaderPolicy policy, Long expectedVersion) throws Exception;
+
     boolean deleteHeaderPolicy(String gatewayId, Long expectedVersion) throws Exception;
 
     CircuitPermit acquireCircuitPermit(String gatewayId, long nowEpochMillis) throws Exception;
+
     void recordCircuitResult(String gatewayId, long nowEpochMillis, boolean success) throws Exception;
+
     CircuitSnapshot circuitSnapshot(String gatewayId) throws Exception;
+
     void resetCircuit(String gatewayId, long nowEpochMillis) throws Exception;
 }

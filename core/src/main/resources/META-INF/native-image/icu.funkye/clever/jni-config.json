@@ -1,20 +1,13 @@
-[
-  {
-    "name": "java.net.InetAddress",
-    "methods": [
-      {
-        "name": "getByAddress",
-        "parameterTypes": ["byte[]"]
-      }
-    ]
-  },
-  {
-    "name": "java.net.Inet4Address",
-    "methods": [
-      {
-        "name": "getByAddress",
-        "parameterTypes": ["byte[]"]
-      }
-    ]
-  }
-]
+[ {
+  "name" : "java.net.InetAddress",
+  "methods" : [ {
+    "name" : "getByAddress",
+    "parameterTypes" : [ "byte[]" ]
+  } ]
+}, {
+  "name" : "java.net.Inet4Address",
+  "methods" : [ {
+    "name" : "getByAddress",
+    "parameterTypes" : [ "byte[]" ]
+  } ]
+} ]

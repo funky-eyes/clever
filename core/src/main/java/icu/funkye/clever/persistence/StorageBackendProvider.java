@@ -7,6 +7,7 @@ import icu.funkye.clever.security.SecretCipher;
 /** SPI for durable-storage adapters. Third-party providers may be discovered through ServiceLoader. */
 public interface StorageBackendProvider {
     String type();
+
     StorageBackend open(CleverConfig config, SecretCipher secretCipher) throws Exception;
 
     /** Optional observability-aware open path. Existing third-party providers remain source/binary compatible. */

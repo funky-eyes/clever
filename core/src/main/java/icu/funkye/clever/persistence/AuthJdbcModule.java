@@ -8,13 +8,17 @@ import icu.funkye.clever.persistence.jdbc.JdbcLocalCredentialStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
 import icu.funkye.clever.persistence.jdbc.JdbcPasswordResetStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
 /** Independent JDBC module for durable interactive-login protection and authoritative session state. */
 public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "auth"; }
+    @Override
+    public String id() {
+        return "auth";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
@@ -28,13 +32,18 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
         return List.of(
                 new JdbcMigration(1, "Durable interactive login failure lockout", AuthJdbcModule::createTables),
-                new JdbcMigration(2, "Authoritative interactive session JTI catalog", AuthJdbcModule::createSessionTables),
-                new JdbcMigration(3, "One-time password reset token and rate-limit authority", AuthJdbcModule::createPasswordResetTables));
+                new JdbcMigration(
+                        2, "Authoritative interactive session JTI catalog", AuthJdbcModule::createSessionTables),
+                new JdbcMigration(
+                        3,
+                        "One-time password reset token and rate-limit authority",
+                        AuthJdbcModule::createPasswordResetTables));
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_login_failure (
                       user_id VARCHAR(36) PRIMARY KEY,
                       failed_count INTEGER NOT NULL,
@@ -48,7 +57,8 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
 
     private static void createSessionTables(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_session_token (
                       jti VARCHAR(64) PRIMARY KEY,
                       user_id VARCHAR(36) NOT NULL,
@@ -66,7 +76,8 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
 
     private static void createPasswordResetTables(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_password_reset_rate (
                       identifier_hash CHAR(64) PRIMARY KEY,
                       window_started_at BIGINT NOT NULL,
@@ -74,7 +85,8 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
                       updated_at BIGINT NOT NULL
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_password_reset_token (
                       token_hash CHAR(64) PRIMARY KEY,
                       user_id VARCHAR(36) NOT NULL,
@@ -102,14 +114,14 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
         }
     }
 
-    private static boolean indexExists(Connection connection, String table, String index)
-            throws java.sql.SQLException {
+    private static boolean indexExists(Connection connection, String table, String index) throws java.sql.SQLException {
         java.sql.DatabaseMetaData metadata = connection.getMetaData();
         String schema = metadata.supportsSchemasInTableDefinitions() ? connection.getSchema() : null;
         if (schema != null && schema.isBlank()) schema = null;
-        for (String tableName : List.of(table, table.toUpperCase(java.util.Locale.ROOT),
-                table.toLowerCase(java.util.Locale.ROOT))) {
-            try (java.sql.ResultSet rs = metadata.getIndexInfo(connection.getCatalog(), schema, tableName, false, false)) {
+        for (String tableName :
+                List.of(table, table.toUpperCase(java.util.Locale.ROOT), table.toLowerCase(java.util.Locale.ROOT))) {
+            try (java.sql.ResultSet rs =
+                    metadata.getIndexInfo(connection.getCatalog(), schema, tableName, false, false)) {
                 while (rs.next()) {
                     String found = rs.getString("INDEX_NAME");
                     if (found != null && index.equalsIgnoreCase(found)) return true;

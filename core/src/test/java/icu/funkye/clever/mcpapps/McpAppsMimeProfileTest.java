@@ -1,10 +1,11 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpAppsMimeProfileTest {
     private static final McpAppsPolicy POLICY = new McpAppsPolicy(true);

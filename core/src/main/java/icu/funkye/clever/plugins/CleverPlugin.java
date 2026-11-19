@@ -1,6 +1,7 @@
 package icu.funkye.clever.plugins;
 
 import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.List;
 import java.util.Set;
 
@@ -8,11 +9,25 @@ import java.util.Set;
 public interface CleverPlugin {
     String name();
 
-    default String kind() { return getClass().getName(); }
-    default String description() { return ""; }
-    default String author() { return ""; }
-    default String version() { return ""; }
-    default Set<PluginHook> hooks() { return Set.of(); }
+    default String kind() {
+        return getClass().getName();
+    }
+
+    default String description() {
+        return "";
+    }
+
+    default String author() {
+        return "";
+    }
+
+    default String version() {
+        return "";
+    }
+
+    default Set<PluginHook> hooks() {
+        return Set.of();
+    }
 
     /**
      * Descriptive plugin tags. The {@code security} tag activates resource identity/type immutability guards but
@@ -20,10 +35,17 @@ public interface CleverPlugin {
      * plugins implementing {@link ResourcePolicyBoundary}; external/runtime plugins cannot obtain that position by
      * choosing a tag. Security-tagged resource plugins still must not weaken protected URI or MIME identity fields.
      */
-    default Set<String> tags() { return Set.of(); }
+    default Set<String> tags() {
+        return Set.of();
+    }
 
-    default PluginMode mode() { return PluginMode.ENFORCE; }
-    default int priority() { return 100; }
+    default PluginMode mode() {
+        return PluginMode.ENFORCE;
+    }
+
+    default int priority() {
+        return 100;
+    }
 
     /** Return safe validation messages for a complete per-team/per-tool config object. */
     default List<String> validateToolBindingConfig(JsonNode config) {

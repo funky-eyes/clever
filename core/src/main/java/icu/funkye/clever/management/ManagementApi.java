@@ -4,23 +4,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import icu.funkye.clever.auth.AccessPolicy;
-import icu.funkye.clever.auth.AuthService;
-import icu.funkye.clever.auth.IdentityStore;
-import icu.funkye.clever.auth.UserRecord;
-import icu.funkye.clever.auth.AuthenticationException;
-import icu.funkye.clever.auth.Principal;
-import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
+import icu.funkye.clever.auth.AccessPolicy;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.mcp.McpServiceException;
-import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.PromptRecord;
@@ -33,9 +33,10 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -51,24 +52,38 @@ public final class ManagementApi {
     private final LocalCatalogStore localCatalog;
     private final AuditTrailService audit;
 
-    public ManagementApi(RegistryStore store, GatewayRegistryService registry, AuthService auth,
-                         IdentityStore identities) {
+    public ManagementApi(
+            RegistryStore store, GatewayRegistryService registry, AuthService auth, IdentityStore identities) {
         this(store, registry, auth, identities, null, null, null);
     }
 
-    public ManagementApi(RegistryStore store, GatewayRegistryService registry, AuthService auth,
-                         IdentityStore identities, RegistryChangePublisher changes) {
+    public ManagementApi(
+            RegistryStore store,
+            GatewayRegistryService registry,
+            AuthService auth,
+            IdentityStore identities,
+            RegistryChangePublisher changes) {
         this(store, registry, auth, identities, changes, null, null);
     }
 
-    public ManagementApi(RegistryStore store, GatewayRegistryService registry, AuthService auth,
-                         IdentityStore identities, RegistryChangePublisher changes, LocalCatalogStore localCatalog) {
+    public ManagementApi(
+            RegistryStore store,
+            GatewayRegistryService registry,
+            AuthService auth,
+            IdentityStore identities,
+            RegistryChangePublisher changes,
+            LocalCatalogStore localCatalog) {
         this(store, registry, auth, identities, changes, localCatalog, null);
     }
 
-    public ManagementApi(RegistryStore store, GatewayRegistryService registry, AuthService auth,
-                         IdentityStore identities, RegistryChangePublisher changes, LocalCatalogStore localCatalog,
-                         AuditTrailService audit) {
+    public ManagementApi(
+            RegistryStore store,
+            GatewayRegistryService registry,
+            AuthService auth,
+            IdentityStore identities,
+            RegistryChangePublisher changes,
+            LocalCatalogStore localCatalog,
+            AuditTrailService audit) {
         this.store = store;
         this.registry = registry;
         this.auth = auth;
@@ -84,8 +99,12 @@ public final class ManagementApi {
         router.get("/gateways/{id}", secure("gateways.read", this::getGateway));
         router.put("/gateways/{id}", secure("gateways.update", AuditAction.UPDATE, "gateway", this::updateGateway));
         router.delete("/gateways/{id}", secure("gateways.delete", AuditAction.DELETE, "gateway", this::deleteGateway));
-        router.post("/gateways/{id}/refresh", secure("gateways.update", AuditAction.EXECUTE, "gateway", this::refreshGateway));
-        router.post("/gateways/{id}/tools/refresh", secure("gateways.update", AuditAction.EXECUTE, "gateway", this::refreshGatewayCatalog));
+        router.post(
+                "/gateways/{id}/refresh",
+                secure("gateways.update", AuditAction.EXECUTE, "gateway", this::refreshGateway));
+        router.post(
+                "/gateways/{id}/tools/refresh",
+                secure("gateways.update", AuditAction.EXECUTE, "gateway", this::refreshGatewayCatalog));
         router.get("/tools", secure("tools.read", this::listTools));
         router.get("/resources", secure("resources.read", this::listResources));
         router.get("/prompts", secure("prompts.read", this::listPrompts));
@@ -95,11 +114,15 @@ public final class ManagementApi {
         return secure(permission, null, null, delegate);
     }
 
-    private GatewayHandler secure(String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
+    private GatewayHandler secure(
+            String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
         return request -> {
             Principal principal;
-            try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
+            try {
+                principal = auth.authenticate(request);
+            } catch (AuthenticationException e) {
+                return unauthorized(e.getMessage());
+            }
             if (!principal.authenticated()) return unauthorized("Authentication required");
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
@@ -139,7 +162,8 @@ public final class ManagementApi {
     private GatewayResponse getGateway(GatewayRequest request) throws Exception {
         GatewayRecord gateway = store.getGateway(request.pathParam("id")).orElse(null);
         if (gateway == null || !visible(request.principal(), gateway)) return error(404, "Gateway not found");
-        if (!can(request.principal(), "gateways.read", gateway)) return error(403, "Missing permission for Gateway scope");
+        if (!can(request.principal(), "gateways.read", gateway))
+            return error(403, "Missing permission for Gateway scope");
         return GatewayResponse.json(200, gatewayJson(gateway).toString());
     }
 
@@ -155,10 +179,25 @@ public final class ManagementApi {
         validateScope(visibility, teamId);
         PermissionPolicy.requireForTarget(caller, "gateways.create", visibility, teamId, ownerId);
         long now = System.currentTimeMillis();
-        GatewayRecord candidate = new GatewayRecord(UUID.randomUUID().toString(), name, url, transport,
-                text(body, "auth_type", "open"), jsonObjectOrNull(body.get("oauth_config")),
-                bool(body, "enabled", true), visibility, teamId, ownerId, stringMap(body.get("add_headers")),
-                stringList(body.get("remove_headers")), now, now, 0, 0, 0, 0,
+        GatewayRecord candidate = new GatewayRecord(
+                UUID.randomUUID().toString(),
+                name,
+                url,
+                transport,
+                text(body, "auth_type", "open"),
+                jsonObjectOrNull(body.get("oauth_config")),
+                bool(body, "enabled", true),
+                visibility,
+                teamId,
+                ownerId,
+                stringMap(body.get("add_headers")),
+                stringList(body.get("remove_headers")),
+                now,
+                now,
+                0,
+                0,
+                0,
+                0,
                 GatewayMode.parse(text(body, "gateway_mode", "catalog")));
         GatewayRecord created = registry.createAndRefresh(candidate);
         return GatewayResponse.json(200, gatewayJson(created).toString());
@@ -167,35 +206,49 @@ public final class ManagementApi {
     private GatewayResponse updateGateway(GatewayRequest request) throws Exception {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
-        if (!can(request.principal(), "gateways.update", existing)) return error(403, "Missing permission for Gateway scope");
+        if (!can(request.principal(), "gateways.update", existing))
+            return error(403, "Missing permission for Gateway scope");
         ObjectNode body = objectBody(request);
         if (body.has("version") && body.path("version").asLong(-1) != existing.version()) {
             throw new OptimisticLockException("Gateway version does not match current version " + existing.version());
         }
         Visibility visibility = body.has("visibility")
-                ? Visibility.parse(body.path("visibility").asText()) : existing.visibility();
+                ? Visibility.parse(body.path("visibility").asText())
+                : existing.visibility();
         String teamId = body.has("team_id") ? nullableText(body, "team_id") : existing.teamId();
         validateScope(visibility, teamId);
         String ownerId = body.has("owner_id") || body.has("owner_email")
-                ? resolveOwner(body, existing.ownerId()) : existing.ownerId();
-        if (ownerId == null && visibility == Visibility.PRIVATE) ownerId = request.principal().subject();
+                ? resolveOwner(body, existing.ownerId())
+                : existing.ownerId();
+        if (ownerId == null && visibility == Visibility.PRIVATE)
+            ownerId = request.principal().subject();
         PermissionPolicy.requireForTarget(request.principal(), "gateways.update", visibility, teamId, ownerId);
         // Mode transitions could strand registered child entities and Virtual
         // Server associations. Keep mode immutable until those changes can be
         // fenced atomically with the Gateway version.
-        if (body.has("gateway_mode")
-                && GatewayMode.parse(text(body, "gateway_mode", "catalog")) != existing.mode()) {
+        if (body.has("gateway_mode") && GatewayMode.parse(text(body, "gateway_mode", "catalog")) != existing.mode()) {
             throw new IllegalArgumentException("Gateway mode cannot be changed after creation");
         }
-        GatewayRecord update = new GatewayRecord(existing.id(), text(body, "name", existing.name()),
-                text(body, "url", existing.url()), normalizeTransport(text(body, "transport", existing.transport())),
+        GatewayRecord update = new GatewayRecord(
+                existing.id(),
+                text(body, "name", existing.name()),
+                text(body, "url", existing.url()),
+                normalizeTransport(text(body, "transport", existing.transport())),
                 text(body, "auth_type", existing.authType()),
                 body.has("oauth_config") ? jsonObjectOrNull(body.get("oauth_config")) : existing.oauthConfig(),
-                bool(body, "enabled", existing.enabled()), visibility, teamId, ownerId,
+                bool(body, "enabled", existing.enabled()),
+                visibility,
+                teamId,
+                ownerId,
                 body.has("add_headers") ? stringMap(body.get("add_headers")) : existing.addHeaders(),
                 body.has("remove_headers") ? stringList(body.get("remove_headers")) : existing.removeHeaders(),
-                existing.createdAt(), System.currentTimeMillis(), existing.version(), existing.toolCount(),
-                existing.promptCount(), existing.resourceCount(), existing.mode());
+                existing.createdAt(),
+                System.currentTimeMillis(),
+                existing.version(),
+                existing.toolCount(),
+                existing.promptCount(),
+                existing.resourceCount(),
+                existing.mode());
         boolean scopeChanged = existing.visibility() != update.visibility()
                 || !java.util.Objects.equals(existing.teamId(), update.teamId())
                 || !java.util.Objects.equals(existing.ownerId(), update.ownerId());
@@ -206,7 +259,8 @@ public final class ManagementApi {
                 ? store.updateGatewayAndEnqueueNotifications(update)
                 : store.updateGateway(update);
         RegistryChangePublisher.GatewayImpact impact = !transactionalNotifications && listVisibilityChanged
-                ? captureGatewayImpactBestEffort(updated.id()) : null;
+                ? captureGatewayImpactBestEffort(updated.id())
+                : null;
         if (impact != null) {
             if (scopeChanged) publishGatewayImpactBestEffort(existing, impact);
             publishGatewayImpactBestEffort(updated, impact);
@@ -217,15 +271,15 @@ public final class ManagementApi {
     private GatewayResponse deleteGateway(GatewayRequest request) throws Exception {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
-        if (!can(request.principal(), "gateways.delete", existing)) return error(403, "Missing permission for Gateway scope");
+        if (!can(request.principal(), "gateways.delete", existing))
+            return error(403, "Missing permission for Gateway scope");
         boolean transactionalNotifications = changes != null && store.supportsTransactionalNotificationOutbox();
         boolean deleted = transactionalNotifications
                 ? store.deleteGatewayIfVersionAndEnqueueNotifications(existing)
                 : store.deleteGatewayIfVersion(existing.id(), existing.version());
         if (!deleted) {
             if (store.getGateway(existing.id()).isPresent()) {
-                throw new OptimisticLockException(
-                        "Gateway was modified concurrently before delete: " + existing.id());
+                throw new OptimisticLockException("Gateway was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Gateway not found");
         }
@@ -236,7 +290,8 @@ public final class ManagementApi {
     private GatewayResponse refreshGateway(GatewayRequest request) throws Exception {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
-        if (!can(request.principal(), "gateways.update", existing)) return error(403, "Missing permission for Gateway scope");
+        if (!can(request.principal(), "gateways.update", existing))
+            return error(403, "Missing permission for Gateway scope");
         try {
             GatewayRecord refreshed = registry.refresh(existing.id(), request);
             return GatewayResponse.json(200, gatewayJson(refreshed).toString());
@@ -249,7 +304,8 @@ public final class ManagementApi {
     private GatewayResponse refreshGatewayCatalog(GatewayRequest request) throws Exception {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
-        if (!can(request.principal(), "gateways.update", existing)) return error(403, "Missing permission for Gateway scope");
+        if (!can(request.principal(), "gateways.update", existing))
+            return error(403, "Missing permission for Gateway scope");
         if (!existing.enabled()) return error(409, "Gateway is disabled");
         try {
             GatewayRegistryService.RefreshResult result = registry.refreshCatalog(existing.id(), request);
@@ -289,8 +345,7 @@ public final class ManagementApi {
         }
     }
 
-    private void publishGatewayImpactBestEffort(
-            GatewayRecord gateway, RegistryChangePublisher.GatewayImpact impact) {
+    private void publishGatewayImpactBestEffort(GatewayRecord gateway, RegistryChangePublisher.GatewayImpact impact) {
         if (changes == null || gateway == null || impact == null) return;
         try {
             changes.publishGatewayImpact(gateway, impact);
@@ -323,7 +378,9 @@ public final class ManagementApi {
 
     private static String oauthGrantType(GatewayRecord gateway) {
         JsonNode config = gateway == null ? null : gateway.oauthConfig();
-        return config == null || !config.isObject() ? "" : config.path("grant_type").asText("");
+        return config == null || !config.isObject()
+                ? ""
+                : config.path("grant_type").asText("");
     }
 
     private GatewayResponse listTools(GatewayRequest request) throws Exception {
@@ -336,7 +393,8 @@ public final class ManagementApi {
             if (teamId != null && !java.util.Objects.equals(teamId, tool.teamId())) continue;
             if (gatewayId != null && !gatewayId.equals(tool.gatewayId())) continue;
             if (visibility != null && visibility != tool.visibility()) continue;
-            if (PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) {
+            if (PermissionPolicy.can(
+                    request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) {
                 values.add(toolJson(tool));
             }
         }
@@ -344,12 +402,14 @@ public final class ManagementApi {
             for (LocalToolRecord tool : localCatalog.listTools(includeInactive)) {
                 if (teamId != null && !java.util.Objects.equals(teamId, tool.teamId())) continue;
                 if (visibility != null && visibility != tool.visibility()) continue;
-                if (PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) {
+                if (PermissionPolicy.can(
+                        request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) {
                     values.add(localToolJson(tool));
                 }
             }
         }
-        values.sort(java.util.Comparator.comparing((ObjectNode value) -> value.path("name").asText())
+        values.sort(java.util.Comparator.comparing(
+                        (ObjectNode value) -> value.path("name").asText())
                 .thenComparing(value -> value.path("id").asText()));
         return paginated(request, "tools", values);
     }
@@ -362,7 +422,12 @@ public final class ManagementApi {
         for (ResourceRecord resource : store.listResources(includeInactive)) {
             if (teamId != null && !java.util.Objects.equals(teamId, resource.teamId())) continue;
             if (visibility != null && visibility != resource.visibility()) continue;
-            if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
+            if (PermissionPolicy.can(
+                    request.principal(),
+                    "resources.read",
+                    resource.visibility(),
+                    resource.teamId(),
+                    resource.ownerId())) {
                 values.add(resourceJson(resource));
             }
         }
@@ -370,12 +435,18 @@ public final class ManagementApi {
             for (LocalResourceRecord resource : localCatalog.listResources(includeInactive)) {
                 if (teamId != null && !java.util.Objects.equals(teamId, resource.teamId())) continue;
                 if (visibility != null && visibility != resource.visibility()) continue;
-                if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
+                if (PermissionPolicy.can(
+                        request.principal(),
+                        "resources.read",
+                        resource.visibility(),
+                        resource.teamId(),
+                        resource.ownerId())) {
                     values.add(localResourceJson(resource));
                 }
             }
         }
-        values.sort(java.util.Comparator.comparing((ObjectNode value) -> value.path("uri").asText())
+        values.sort(java.util.Comparator.comparing(
+                        (ObjectNode value) -> value.path("uri").asText())
                 .thenComparing(value -> value.path("id").asText()));
         return paginated(request, "resources", values);
     }
@@ -388,7 +459,8 @@ public final class ManagementApi {
         for (PromptRecord prompt : store.listPrompts(includeInactive)) {
             if (teamId != null && !java.util.Objects.equals(teamId, prompt.teamId())) continue;
             if (visibility != null && visibility != prompt.visibility()) continue;
-            if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
+            if (PermissionPolicy.can(
+                    request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
                 values.add(promptJson(prompt));
             }
         }
@@ -396,12 +468,14 @@ public final class ManagementApi {
             for (LocalPromptRecord prompt : localCatalog.listPrompts(includeInactive)) {
                 if (teamId != null && !java.util.Objects.equals(teamId, prompt.teamId())) continue;
                 if (visibility != null && visibility != prompt.visibility()) continue;
-                if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
+                if (PermissionPolicy.can(
+                        request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
                     values.add(localPromptJson(prompt));
                 }
             }
         }
-        values.sort(java.util.Comparator.comparing((ObjectNode value) -> value.path("name").asText())
+        values.sort(java.util.Comparator.comparing(
+                        (ObjectNode value) -> value.path("name").asText())
                 .thenComparing(value -> value.path("id").asText()));
         return paginated(request, "prompts", values);
     }
@@ -426,13 +500,15 @@ public final class ManagementApi {
         ArrayNode page = JSON.createArrayNode();
         for (int i = start; i < end; i++) page.add(values.get(i));
         String nextCursor = end < values.size() && end > start
-                ? encodeCursor(values.get(end - 1).path("id").asText()) : null;
+                ? encodeCursor(values.get(end - 1).path("id").asText())
+                : null;
         if (!queryBoolean(request, "include_pagination", false)) {
             return GatewayResponse.json(200, page.toString());
         }
         ObjectNode result = JSON.createObjectNode();
         result.set(field, page);
-        if (nextCursor == null) result.putNull("nextCursor"); else result.put("nextCursor", nextCursor);
+        if (nextCursor == null) result.putNull("nextCursor");
+        else result.put("nextCursor", nextCursor);
         return GatewayResponse.json(200, result.toString());
     }
 
@@ -462,8 +538,7 @@ public final class ManagementApi {
     }
 
     private static String encodeCursor(String id) {
-        return Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(("v1:" + id).getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(("v1:" + id).getBytes(StandardCharsets.UTF_8));
     }
 
     private static String decodeCursor(String cursor) {
@@ -480,32 +555,42 @@ public final class ManagementApi {
         return AccessPolicy.canSee(principal, gateway.visibility(), gateway.teamId(), gateway.ownerId());
     }
 
-
     private static boolean can(Principal principal, String permission, GatewayRecord gateway) {
         return PermissionPolicy.can(principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId());
     }
 
     private ObjectNode gatewayJson(GatewayRecord g) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", g.id()); node.put("name", g.name()); node.put("url", g.url());
-        node.put("transport", g.transport()); node.put("auth_type", g.authType()); node.put("enabled", g.enabled());
+        node.put("id", g.id());
+        node.put("name", g.name());
+        node.put("url", g.url());
+        node.put("transport", g.transport());
+        node.put("auth_type", g.authType());
+        node.put("enabled", g.enabled());
         node.put("gateway_mode", g.mode().wireValue());
         node.put("oauth_configured", g.oauthConfig() != null && !g.oauthConfig().isEmpty());
         node.put("visibility", g.visibility().wireValue());
-        if (g.teamId() != null) node.put("team_id", g.teamId()); else node.putNull("team_id");
+        if (g.teamId() != null) node.put("team_id", g.teamId());
+        else node.putNull("team_id");
         appendOwner(node, g.ownerId());
         ObjectNode headers = node.putObject("add_headers");
         g.addHeaders().keySet().forEach(key -> headers.put(key, "********"));
-        ArrayNode remove = node.putArray("remove_headers"); g.removeHeaders().forEach(remove::add);
-        node.put("created_at", g.createdAt()); node.put("updated_at", g.updatedAt()); node.put("version", g.version());
-        node.put("tool_count", g.toolCount()); node.put("prompt_count", g.promptCount());
+        ArrayNode remove = node.putArray("remove_headers");
+        g.removeHeaders().forEach(remove::add);
+        node.put("created_at", g.createdAt());
+        node.put("updated_at", g.updatedAt());
+        node.put("version", g.version());
+        node.put("tool_count", g.toolCount());
+        node.put("prompt_count", g.promptCount());
         node.put("resource_count", g.resourceCount());
         return node;
     }
 
     private ObjectNode toolJson(ToolRecord t) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", t.id()); node.put("gateway_id", t.gatewayId()); node.put("name", t.name());
+        node.put("id", t.id());
+        node.put("gateway_id", t.gatewayId());
+        node.put("name", t.name());
         if (t.description() != null) node.put("description", t.description());
         node.set("inputSchema", t.inputSchema());
         if (t.outputSchema() != null) node.set("outputSchema", t.outputSchema());
@@ -517,26 +602,37 @@ public final class ManagementApi {
 
     private ObjectNode resourceJson(ResourceRecord r) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", r.id()); node.put("gateway_id", r.gatewayId()); node.put("uri", r.uri());
-        if (r.name() != null) node.put("name", r.name()); if (r.description() != null) node.put("description", r.description());
-        if (r.mimeType() != null) node.put("mimeType", r.mimeType()); if (r.meta() != null) node.set("_meta", r.meta());
+        node.put("id", r.id());
+        node.put("gateway_id", r.gatewayId());
+        node.put("uri", r.uri());
+        if (r.name() != null) node.put("name", r.name());
+        if (r.description() != null) node.put("description", r.description());
+        if (r.mimeType() != null) node.put("mimeType", r.mimeType());
+        if (r.meta() != null) node.set("_meta", r.meta());
         appendScope(node, r.enabled(), r.visibility(), r.teamId(), r.ownerId());
         return node;
     }
 
     private ObjectNode promptJson(PromptRecord p) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", p.id()); node.put("gateway_id", p.gatewayId()); node.put("name", p.name());
+        node.put("id", p.id());
+        node.put("gateway_id", p.gatewayId());
+        node.put("name", p.name());
         if (p.description() != null) node.put("description", p.description());
-        node.set("arguments", p.arguments()); if (p.meta() != null) node.set("_meta", p.meta());
+        node.set("arguments", p.arguments());
+        if (p.meta() != null) node.set("_meta", p.meta());
         appendScope(node, p.enabled(), p.visibility(), p.teamId(), p.ownerId());
         return node;
     }
 
     private ObjectNode localToolJson(LocalToolRecord t) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", t.id()); node.putNull("gateway_id"); node.put("name", t.name());
-        node.put("integration_type", "REST"); node.put("request_type", t.requestType()); node.put("url", t.url());
+        node.put("id", t.id());
+        node.putNull("gateway_id");
+        node.put("name", t.name());
+        node.put("integration_type", "REST");
+        node.put("request_type", t.requestType());
+        node.put("url", t.url());
         if (t.displayName() != null) node.put("displayName", t.displayName());
         if (t.description() != null) node.put("description", t.description());
         node.set("inputSchema", t.inputSchema());
@@ -545,7 +641,11 @@ public final class ManagementApi {
         if (t.jsonPathFilter() != null) node.put("jsonpath_filter", t.jsonPathFilter());
         if (t.tags() != null) node.set("tags", t.tags());
         if (t.authType() != null) node.put("auth_type", t.authType());
-        node.put("auth_configured", t.authConfig() != null && !t.authConfig().isNull() && !t.authConfig().isEmpty());
+        node.put(
+                "auth_configured",
+                t.authConfig() != null
+                        && !t.authConfig().isNull()
+                        && !t.authConfig().isEmpty());
         if (t.headers() != null && t.headers().isObject()) {
             ObjectNode headers = node.putObject("headers");
             t.headers().fieldNames().forEachRemaining(name -> headers.put(name, "********"));
@@ -563,31 +663,41 @@ public final class ManagementApi {
         node.put("expose_passthrough", t.exposePassthrough());
         node.set("allowlist", t.allowlist() == null ? JSON.createArrayNode() : t.allowlist());
         appendScope(node, t.enabled(), t.visibility(), t.teamId(), t.ownerId());
-        node.put("created_at", t.createdAt()); node.put("updated_at", t.updatedAt()); node.put("version", t.version());
+        node.put("created_at", t.createdAt());
+        node.put("updated_at", t.updatedAt());
+        node.put("version", t.version());
         return node;
     }
 
     private ObjectNode localResourceJson(LocalResourceRecord r) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", r.id()); node.putNull("gateway_id"); node.put("uri", r.uri());
+        node.put("id", r.id());
+        node.putNull("gateway_id");
+        node.put("uri", r.uri());
         if (r.name() != null) node.put("name", r.name());
         if (r.description() != null) node.put("description", r.description());
         if (r.mimeType() != null) node.put("mimeType", r.mimeType());
         if (r.tags() != null) node.set("tags", r.tags());
         appendScope(node, r.enabled(), r.visibility(), r.teamId(), r.ownerId());
-        node.put("created_at", r.createdAt()); node.put("updated_at", r.updatedAt()); node.put("version", r.version());
+        node.put("created_at", r.createdAt());
+        node.put("updated_at", r.updatedAt());
+        node.put("version", r.version());
         return node;
     }
 
     private ObjectNode localPromptJson(LocalPromptRecord p) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", p.id()); node.putNull("gateway_id"); node.put("name", p.name());
+        node.put("id", p.id());
+        node.putNull("gateway_id");
+        node.put("name", p.name());
         if (p.displayName() != null) node.put("display_name", p.displayName());
         if (p.description() != null) node.put("description", p.description());
         node.set("arguments", p.arguments());
         if (p.tags() != null) node.set("tags", p.tags());
         appendScope(node, p.enabled(), p.visibility(), p.teamId(), p.ownerId());
-        node.put("created_at", p.createdAt()); node.put("updated_at", p.updatedAt()); node.put("version", p.version());
+        node.put("created_at", p.createdAt());
+        node.put("updated_at", p.updatedAt());
+        node.put("version", p.version());
         return node;
     }
 
@@ -595,7 +705,8 @@ public final class ManagementApi {
             throws Exception {
         node.put("enabled", enabled);
         node.put("visibility", visibility.wireValue());
-        if (teamId != null) node.put("team_id", teamId); else node.putNull("team_id");
+        if (teamId != null) node.put("team_id", teamId);
+        else node.putNull("team_id");
         appendOwner(node, ownerId);
     }
 
@@ -611,7 +722,8 @@ public final class ManagementApi {
             return;
         }
         java.util.Optional<UserRecord> owner = identities.findUserById(ownerId);
-        if (owner.isPresent() && owner.get().email() != null) node.put("owner_email", owner.get().email());
+        if (owner.isPresent() && owner.get().email() != null)
+            node.put("owner_email", owner.get().email());
         else node.putNull("owner_email");
     }
 
@@ -621,7 +733,8 @@ public final class ManagementApi {
             String login = nullableText(body, "owner_email");
             if (login == null) return null;
             if (identities == null) throw new IllegalArgumentException("owner_email resolution is unavailable");
-            return identities.findUserByLogin(login)
+            return identities
+                    .findUserByLogin(login)
                     .orElseThrow(() -> new IllegalArgumentException("Unknown owner_email"))
                     .id();
         }
@@ -629,8 +742,9 @@ public final class ManagementApi {
     }
 
     private static String normalizeTransport(String value) {
-        String normalized = value == null ? "" : value.trim().replace("-", "").replace("_", "")
-                .toUpperCase(java.util.Locale.ROOT);
+        String normalized = value == null
+                ? ""
+                : value.trim().replace("-", "").replace("_", "").toUpperCase(java.util.Locale.ROOT);
         if (!"STREAMABLEHTTP".equals(normalized)) {
             throw new IllegalArgumentException("Clever MCP 2026-07-28 upstream transport must be STREAMABLEHTTP");
         }
@@ -650,7 +764,8 @@ public final class ManagementApi {
     }
 
     private static String text(ObjectNode body, String field, String fallback) {
-        String value = nullableText(body, field); return value == null ? fallback : value;
+        String value = nullableText(body, field);
+        return value == null ? fallback : value;
     }
 
     private static String nullableText(ObjectNode body, String field) {
@@ -659,7 +774,8 @@ public final class ManagementApi {
     }
 
     private static boolean bool(ObjectNode body, String field, boolean fallback) {
-        JsonNode value = body.get(field); return value == null || value.isNull() ? fallback : value.asBoolean();
+        JsonNode value = body.get(field);
+        return value == null || value.isNull() ? fallback : value.asBoolean();
     }
 
     private static JsonNode jsonObjectOrNull(JsonNode value) {
@@ -705,12 +821,19 @@ public final class ManagementApi {
     }
 
     private static byte[] errorBody(String message) {
-        ObjectNode body = JSON.createObjectNode(); body.put("detail", message == null ? "error" : message);
+        ObjectNode body = JSON.createObjectNode();
+        body.put("detail", message == null ? "error" : message);
         return body.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static GatewayResponse unauthorized(String message) {
-        return new GatewayResponse(401, Map.of("content-type", "application/json; charset=utf-8",
-                "www-authenticate", "Bearer realm=\"clever-management\""), errorBody(message));
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type",
+                        "application/json; charset=utf-8",
+                        "www-authenticate",
+                        "Bearer realm=\"clever-management\""),
+                errorBody(message));
     }
 }

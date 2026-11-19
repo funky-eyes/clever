@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -55,30 +56,33 @@ public final class McpHeaderCodec {
             String headerName = "mcp-param-" + binding.headerName();
             List<String> actualValues = request.headerValues(headerName);
             if (actualValues.size() > 1) {
-                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+                throw new McpServiceException(
+                        McpRequestValidator.HEADER_MISMATCH,
                         "Mcp-Param-" + binding.headerName() + " must appear at most once");
             }
             String rawActual = actualValues.isEmpty() ? null : actualValues.getFirst();
             if (value == null || value.isNull()) {
                 if (rawActual != null) {
-                    throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+                    throw new McpServiceException(
+                            McpRequestValidator.HEADER_MISMATCH,
                             "Mcp-Param-" + binding.headerName() + " is present but the annotated argument is absent");
                 }
                 continue;
             }
             if (rawActual == null) {
-                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
-                        "Missing required Mcp-Param-" + binding.headerName());
+                throw new McpServiceException(
+                        McpRequestValidator.HEADER_MISMATCH, "Missing required Mcp-Param-" + binding.headerName());
             }
             String actual;
             try {
                 actual = decodeHeaderValue(rawActual);
             } catch (IllegalArgumentException e) {
-                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
-                        "Malformed Mcp-Param-" + binding.headerName());
+                throw new McpServiceException(
+                        McpRequestValidator.HEADER_MISMATCH, "Malformed Mcp-Param-" + binding.headerName());
             }
             if (!matchesPrimitive(value, binding.type(), actual)) {
-                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+                throw new McpServiceException(
+                        McpRequestValidator.HEADER_MISMATCH,
                         "Mcp-Param-" + binding.headerName() + " does not match the annotated argument");
             }
         }
@@ -113,8 +117,8 @@ public final class McpHeaderCodec {
             JsonNode value = valueAt(arguments, binding.path());
             if (value == null || value.isNull()) continue;
             String plain = primitiveHeaderValue(value, binding.type());
-            headers.put("mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT),
-                    List.of(encodeHeaderValue(plain)));
+            headers.put(
+                    "mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT), List.of(encodeHeaderValue(plain)));
         }
 
         GatewayRequest prepared = request.withHeaders(headers);
@@ -162,7 +166,8 @@ public final class McpHeaderCodec {
     public static String encodeHeaderValue(String value) {
         if (value == null) return null;
         if (requiresBase64(value)) {
-            return BASE64_PREFIX + Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8))
+            return BASE64_PREFIX
+                    + Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8))
                     + BASE64_SUFFIX;
         }
         return value;
@@ -185,10 +190,12 @@ public final class McpHeaderCodec {
                 throw new IllegalArgumentException("non-canonical Base64 sentinel");
             }
             try {
-                return StandardCharsets.UTF_8.newDecoder()
+                return StandardCharsets.UTF_8
+                        .newDecoder()
                         .onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(bytes)).toString();
+                        .decode(ByteBuffer.wrap(bytes))
+                        .toString();
             } catch (CharacterCodingException e) {
                 throw new IllegalArgumentException("Base64 sentinel is not valid UTF-8", e);
             }
@@ -223,9 +230,15 @@ public final class McpHeaderCodec {
         return List.copyOf(result);
     }
 
-    private static void walkSchema(JsonNode node, boolean reachable, boolean propertyNode, List<String> path,
-                                   List<Binding> result, Map<String, String> seenHeaders,
-                                   TraversalBudget budget, int depth) {
+    private static void walkSchema(
+            JsonNode node,
+            boolean reachable,
+            boolean propertyNode,
+            List<String> path,
+            List<Binding> result,
+            Map<String, String> seenHeaders,
+            TraversalBudget budget,
+            int depth) {
         if (node == null) return;
         budget.visit(depth);
         if (node.isArray()) {
@@ -239,7 +252,8 @@ public final class McpHeaderCodec {
         JsonNode annotation = node.get("x-mcp-header");
         if (annotation != null) {
             if (!reachable || !propertyNode || path.isEmpty()) {
-                throw new IllegalArgumentException("x-mcp-header is only valid on properties statically reachable from the schema root");
+                throw new IllegalArgumentException(
+                        "x-mcp-header is only valid on properties statically reachable from the schema root");
             }
             if (!annotation.isTextual()) throw new IllegalArgumentException("x-mcp-header must be a string");
             String header = annotation.asText();
@@ -266,8 +280,15 @@ public final class McpHeaderCodec {
                 child.fields().forEachRemaining(property -> {
                     List<String> childPath = new ArrayList<>(path);
                     childPath.add(property.getKey());
-                    walkSchema(property.getValue(), true, true, List.copyOf(childPath),
-                            result, seenHeaders, budget, depth + 1);
+                    walkSchema(
+                            property.getValue(),
+                            true,
+                            true,
+                            List.copyOf(childPath),
+                            result,
+                            seenHeaders,
+                            budget,
+                            depth + 1);
                 });
             } else if (!"x-mcp-header".equals(key)) {
                 // Crossing any keyword other than properties makes later annotations non-statically-reachable.
@@ -354,10 +375,24 @@ public final class McpHeaderCodec {
     }
 
     private static boolean isTchar(char c) {
-        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-                || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\''
-                || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_'
-                || c == '`' || c == '|' || c == '~';
+        return (c >= '0' && c <= '9')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || c == '!'
+                || c == '#'
+                || c == '$'
+                || c == '%'
+                || c == '&'
+                || c == '\''
+                || c == '*'
+                || c == '+'
+                || c == '-'
+                || c == '.'
+                || c == '^'
+                || c == '_'
+                || c == '`'
+                || c == '|'
+                || c == '~';
     }
 
     private static McpServiceException invalidType(String type) {

@@ -19,7 +19,7 @@ public interface A2AAgentPluginBindingStore {
             String createdBy,
             long updatedAt,
             String updatedBy,
-            long version) { }
+            long version) {}
 
     record Seed(
             String teamId,
@@ -29,14 +29,19 @@ public interface A2AAgentPluginBindingStore {
             int priority,
             String configJson,
             String onError,
-            String bindingReferenceId) { }
+            String bindingReferenceId) {}
 
     Binding upsert(Seed seed, String actor) throws Exception;
+
     List<Binding> list(String teamId, String bindingReferenceId) throws Exception;
     /** Exact agent rows override wildcard rows for the same plugin, including explicit DISABLED rows. */
     List<Binding> resolve(String teamId, String agentName) throws Exception;
+
     Optional<Binding> findById(String id) throws Exception;
+
     Optional<Binding> deleteById(String id) throws Exception;
+
     List<Binding> deleteByReference(String bindingReferenceId) throws Exception;
+
     Optional<Binding> disableById(String id, String actor) throws Exception;
 }

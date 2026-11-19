@@ -25,8 +25,16 @@ public record GatewayOAuthToken(
     }
 
     /** Source compatibility for pre-issuer-binding callers. New authorization-code runtime always records issuer when known. */
-    public GatewayOAuthToken(String gatewayId, String userId, String accessToken, String refreshToken,
-                             String tokenType, Long expiresAt, List<String> scopes, long createdAt, long updatedAt) {
+    public GatewayOAuthToken(
+            String gatewayId,
+            String userId,
+            String accessToken,
+            String refreshToken,
+            String tokenType,
+            Long expiresAt,
+            List<String> scopes,
+            long createdAt,
+            long updatedAt) {
         this(gatewayId, userId, null, accessToken, refreshToken, tokenType, expiresAt, scopes, createdAt, updatedAt);
     }
 }

@@ -1,8 +1,9 @@
 package icu.funkye.clever.ratelimit;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import org.junit.jupiter.api.Test;
 
 class RateLimitSettingsBooleanTest {
     @Test
@@ -14,8 +15,8 @@ class RateLimitSettingsBooleanTest {
         assertThat(RateLimitSettings.parseBooleanSetting("CLEVER_MCP_RATE_LIMIT_ENABLED", "false", true))
                 .isFalse();
         for (String typo : new String[] {"treu", "yes", "1", "FALSEE"}) {
-            assertThatThrownBy(() -> RateLimitSettings.parseBooleanSetting(
-                    "CLEVER_MCP_RATE_LIMIT_ENABLED", typo, false))
+            assertThatThrownBy(
+                            () -> RateLimitSettings.parseBooleanSetting("CLEVER_MCP_RATE_LIMIT_ENABLED", typo, false))
                     .as(typo)
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("CLEVER_MCP_RATE_LIMIT_ENABLED must be true or false");

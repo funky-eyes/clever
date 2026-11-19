@@ -6,7 +6,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 public record ResourceFetchInput(String uri, JsonNode metadata) {
     public ResourceFetchInput {
         if (uri == null || uri.isBlank()) throw new IllegalArgumentException("resource uri is required");
-        if (metadata == null || !metadata.isObject()) throw new IllegalArgumentException("resource metadata must be a JSON object");
+        if (metadata == null || !metadata.isObject())
+            throw new IllegalArgumentException("resource metadata must be a JSON object");
         uri = uri.trim();
         metadata = metadata.deepCopy();
     }

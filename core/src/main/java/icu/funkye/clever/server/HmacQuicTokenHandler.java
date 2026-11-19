@@ -3,6 +3,11 @@ package icu.funkye.clever.server;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.quic.Quic;
 import io.netty.handler.codec.quic.QuicTokenHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -12,10 +17,6 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Stateless QUIC Retry token handler.
@@ -114,7 +115,8 @@ final class HmacQuicTokenHandler implements QuicTokenHandler {
             } else {
                 mac.update(address.getHostString().getBytes(StandardCharsets.UTF_8));
             }
-            mac.update(ByteBuffer.allocate(Integer.BYTES).putInt(address.getPort()).array());
+            mac.update(
+                    ByteBuffer.allocate(Integer.BYTES).putInt(address.getPort()).array());
             mac.update(connectionId);
             return mac.doFinal();
         } catch (GeneralSecurityException e) {

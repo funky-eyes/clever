@@ -5,20 +5,21 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
-import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
-import icu.funkye.clever.registry.GatewayRecord;
-import icu.funkye.clever.registry.GatewayPreviewMetadata;
-import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayDirectProxySelector;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Objects;
@@ -45,8 +46,12 @@ public final class TaskProxyService {
         this(registry, tasks, upstream, servers, PlatformRuntimeMetrics.disabled());
     }
 
-    public TaskProxyService(RegistryStore registry, TaskStore tasks, McpUpstreamClient upstream, ServerStore servers,
-                            PlatformRuntimeMetrics metrics) {
+    public TaskProxyService(
+            RegistryStore registry,
+            TaskStore tasks,
+            McpUpstreamClient upstream,
+            ServerStore servers,
+            PlatformRuntimeMetrics metrics) {
         this.registry = registry;
         this.tasks = tasks;
         this.upstream = upstream;
@@ -54,13 +59,14 @@ public final class TaskProxyService {
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
     }
 
-    public JsonNode bindToolResultIfTask(ToolRecord tool, JsonNode result,
-                                         GatewayRequest request, String serverId) throws Exception {
+    public JsonNode bindToolResultIfTask(ToolRecord tool, JsonNode result, GatewayRequest request, String serverId)
+            throws Exception {
         if (!"task".equals(result.path("resultType").asText())) return result;
         long started = metrics.startTimer();
         try {
             if (!tasks.available()) {
-                throw new McpServiceException(-32603,
+                throw new McpServiceException(
+                        -32603,
                         "Upstream returned a task but Clever task persistence is disabled; configure CLEVER_ENCRYPTION_KEY");
             }
             TaskCapability.require(requestParams(request));
@@ -70,7 +76,8 @@ public final class TaskProxyService {
             validateTaskShape(object, true);
             String upstreamTaskId = object.path("taskId").asText();
             Instant createdInstant = parseTaskInstant(object.path("createdAt").asText());
-            Instant upstreamUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+            Instant upstreamUpdatedAt =
+                    parseTaskInstant(object.path("lastUpdatedAt").asText());
             requireTaskTimestampOrder(createdInstant, upstreamUpdatedAt);
             long createdAt = createdInstant.toEpochMilli();
             Long expiresAt = expiry(createdAt, object.get("ttlMs"));
@@ -124,20 +131,24 @@ public final class TaskProxyService {
      * as the immutable Gateway version fence only when sourceEntityId is null.
      * Every follow-up operation requires the same explicit Gateway selector.
      */
-    public JsonNode bindDirectGatewayToolTask(GatewayRecord gateway, String toolName,
-                                              JsonNode result, JsonNode callParams,
-                                              GatewayRequest request) throws Exception {
+    public JsonNode bindDirectGatewayToolTask(
+            GatewayRecord gateway, String toolName, JsonNode result, JsonNode callParams, GatewayRequest request)
+            throws Exception {
         if (!"task".equals(result.path("resultType").asText())) return result;
         long started = metrics.startTimer();
         try {
             if (!tasks.available()) {
-                throw new McpServiceException(-32603,
-                        "Direct-proxy Task persistence is disabled");
+                throw new McpServiceException(-32603, "Direct-proxy Task persistence is disabled");
             }
             TaskCapability.require(callParams);
-            if (gateway == null || !gateway.enabled() || gateway.mode() != GatewayMode.DIRECT_PROXY
-                    || toolName == null || toolName.isBlank() || request == null
-                    || request.principal() == null || !request.principal().authenticated()) {
+            if (gateway == null
+                    || !gateway.enabled()
+                    || gateway.mode() != GatewayMode.DIRECT_PROXY
+                    || toolName == null
+                    || toolName.isBlank()
+                    || request == null
+                    || request.principal() == null
+                    || !request.principal().authenticated()) {
                 throw new McpServiceException(-32603, "Invalid direct-proxy Task binding context");
             }
             // This method is also callable without the dispatcher. Reuse its
@@ -148,13 +159,13 @@ public final class TaskProxyService {
             // must never persist routing state under a different owner.
             final GatewayPreviewMetadata authorizedGateway;
             try {
-                authorizedGateway = GatewayDirectProxySelector.authorized(registry, request,
-                        request.principal(), "tools.execute", false).orElse(null);
+                authorizedGateway = GatewayDirectProxySelector.authorized(
+                                registry, request, request.principal(), "tools.execute", false)
+                        .orElse(null);
             } catch (IllegalArgumentException malformedSelector) {
                 throw new McpServiceException(-32602, "Invalid direct-proxy Task binding context");
             }
-            if (authorizedGateway == null
-                    || !authorizedGateway.equals(GatewayPreviewMetadata.from(gateway))) {
+            if (authorizedGateway == null || !authorizedGateway.equals(GatewayPreviewMetadata.from(gateway))) {
                 throw new McpServiceException(-32602, "Invalid direct-proxy Task binding context");
             }
             if (!(result instanceof ObjectNode object)) {
@@ -162,7 +173,8 @@ public final class TaskProxyService {
             }
             validateTaskShape(object, true);
             Instant createdInstant = parseTaskInstant(object.path("createdAt").asText());
-            Instant upstreamUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+            Instant upstreamUpdatedAt =
+                    parseTaskInstant(object.path("lastUpdatedAt").asText());
             requireTaskTimestampOrder(createdInstant, upstreamUpdatedAt);
             long createdAt = createdInstant.toEpochMilli();
             Long expiresAt = expiry(createdAt, object.get("ttlMs"));
@@ -172,14 +184,30 @@ public final class TaskProxyService {
             Principal principal = request.principal();
             ObjectNode rewritten = object.deepCopy();
             rewritten.put("taskId", localId);
-            TaskBinding binding = new TaskBinding(localId, TaskBinding.PROVIDER_MCP_GATEWAY,
-                    gateway.id(), object.path("taskId").asText(),
-                    principal.subject(), currentWorkloadId(principal),
-                    "tools/call", toolName, null, gateway.version(),
-                    "tools.execute", gateway.visibility(), gateway.teamId(), gateway.ownerId(), null,
-                    createdAt, expiresAt, now, pollIntervalMs,
+            TaskBinding binding = new TaskBinding(
+                    localId,
+                    TaskBinding.PROVIDER_MCP_GATEWAY,
+                    gateway.id(),
+                    object.path("taskId").asText(),
+                    principal.subject(),
+                    currentWorkloadId(principal),
+                    "tools/call",
+                    toolName,
+                    null,
+                    gateway.version(),
+                    "tools.execute",
+                    gateway.visibility(),
+                    gateway.teamId(),
+                    gateway.ownerId(),
+                    null,
+                    createdAt,
+                    expiresAt,
+                    now,
+                    pollIntervalMs,
                     pollIntervalMs == null ? null : saturatingAdd(now, pollIntervalMs),
-                    TaskStatusFingerprint.of(rewritten), null, null);
+                    TaskStatusFingerprint.of(rewritten),
+                    null,
+                    null);
             tasks.create(binding, upstreamUpdatedAt);
             metrics.observeTask("bind", "success", started);
             return rewritten;
@@ -217,7 +245,9 @@ public final class TaskProxyService {
     }
 
     void validateCompletedToolOutput(TaskBinding binding, JsonNode task) throws Exception {
-        if (binding == null || task == null || !"completed".equals(task.path("status").asText())) return;
+        if (binding == null
+                || task == null
+                || !"completed".equals(task.path("status").asText())) return;
         if (!"tools/call".equals(binding.sourceMethod()) || binding.sourceEntityId() == null) return;
         ToolRecord tool = registry.getTool(binding.sourceEntityId())
                 .orElseThrow(() -> new McpServiceException(-32602, "Task source Tool no longer exists"));
@@ -243,13 +273,13 @@ public final class TaskProxyService {
         }
         JsonNode structured = toolResult.get("structuredContent");
         if (structured == null) {
-            throw new McpServiceException(-32603,
-                    "Completed Tool task with outputSchema must contain structuredContent");
+            throw new McpServiceException(
+                    -32603, "Completed Tool task with outputSchema must contain structuredContent");
         }
         BoundedJsonSchemaValidator.Validation validation = SCHEMA_VALIDATOR.validate(schema, structured);
         if (!validation.valid()) {
-            throw new McpServiceException(-32603,
-                    "Completed Tool task result violates outputSchema: " + validation.summary());
+            throw new McpServiceException(
+                    -32603, "Completed Tool task result violates outputSchema: " + validation.summary());
         }
     }
 
@@ -261,8 +291,8 @@ public final class TaskProxyService {
             JsonNode originalParams = requestParams(request);
             JsonNode meta = originalParams.get("_meta");
             if (meta != null && meta.isObject()) params.set("_meta", meta.deepCopy());
-            JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/cancel",
-                    binding.upstreamTaskId(), params, request);
+            JsonNode result = upstream.invoke(
+                    requireGateway(binding.gatewayId()), "tasks/cancel", binding.upstreamTaskId(), params, request);
             requireCompleteAck(result, "tasks/cancel");
         } catch (Exception ignored) {
             // The client will never receive this task handle after policy rejection. Cancellation is best-effort;
@@ -274,11 +304,8 @@ public final class TaskProxyService {
         return getObservation(params, request, serverId, null).task();
     }
 
-    public TaskObservation getObservation(
-            JsonNode params,
-            GatewayRequest request,
-            String serverId,
-            String leaseOwner) throws Exception {
+    public TaskObservation getObservation(JsonNode params, GatewayRequest request, String serverId, String leaseOwner)
+            throws Exception {
         long started = metrics.startTimer();
         try {
             TaskCapability.require(params);
@@ -290,16 +317,12 @@ public final class TaskProxyService {
             TaskStatusFingerprint.requireNoTerminalRegression(
                     binding.statusFingerprint(), task.path("status").asText());
             validateCompletedToolOutput(binding, task);
-            Instant upstreamUpdatedAt = parseTaskInstant(task.path("lastUpdatedAt").asText());
+            Instant upstreamUpdatedAt =
+                    parseTaskInstant(task.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(binding.createdAt(), task.get("ttlMs"));
             Long pollIntervalMs = pollInterval(task.get("pollIntervalMs"));
             boolean runtimeStateAccepted = tasks.updateRuntimeHintsIfNewer(
-                    binding.id(),
-                    upstreamUpdatedAt,
-                    expiresAt,
-                    pollIntervalMs,
-                    System.currentTimeMillis(),
-                    leaseOwner);
+                    binding.id(), upstreamUpdatedAt, expiresAt, pollIntervalMs, System.currentTimeMillis(), leaseOwner);
             if (!runtimeStateAccepted) {
                 boolean stale = tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt);
                 String source = leaseOwner == null ? "explicit" : "poll";
@@ -359,8 +382,8 @@ public final class TaskProxyService {
             JsonNode meta = params.get("_meta");
             if (meta != null && meta.isObject()) probe.set("_meta", meta.deepCopy());
             JsonNode current = get(probe, request, serverId);
-            ObjectNode filtered = McpResultSemantics.filterTaskInputResponses(
-                    current.get("inputRequests"), inputResponses);
+            ObjectNode filtered =
+                    McpResultSemantics.filterTaskInputResponses(current.get("inputRequests"), inputResponses);
             if (filtered.isEmpty()) {
                 metrics.observeTask("update", "success", started);
                 return JSON.createObjectNode();
@@ -410,8 +433,8 @@ public final class TaskProxyService {
         if (idNode == null || !idNode.isTextual() || idNode.asText().isBlank()) {
             throw new McpServiceException(-32602, "taskId is required");
         }
-        TaskBinding binding = tasks.get(idNode.asText())
-                .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+        TaskBinding binding =
+                tasks.get(idNode.asText()).orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
         if (!TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType())) {
             // Provider-owned tasks must be dispatched by their provider runtime. Never reinterpret a
             // gRPC/local task routing id as an MCP Gateway id.
@@ -431,8 +454,8 @@ public final class TaskProxyService {
             // through Agent/Application B. Legacy pre-ownership rows carry an unclaimable sentinel.
             throw new McpServiceException(-32602, "Task not found");
         }
-        if (!PermissionPolicy.can(principal, binding.requiredPermission(), binding.visibility(),
-                binding.teamId(), binding.ownerId())) {
+        if (!PermissionPolicy.can(
+                principal, binding.requiredPermission(), binding.visibility(), binding.teamId(), binding.ownerId())) {
             throw new McpServiceException(-32602, "Task not found");
         }
 
@@ -450,9 +473,10 @@ public final class TaskProxyService {
             // created a root Direct Proxy Task. Ownership by workload ID is
             // necessary but not sufficient: preserve the same unrestricted
             // root-Gateway boundary used at dispatch and task creation.
-            if (!Objects.equals(selected, binding.gatewayId()) || binding.serverId() != null
+            if (!Objects.equals(selected, binding.gatewayId())
+                    || binding.serverId() != null
                     || (principal.workloadIdentity() != null
-                        && !principal.workloadIdentity().unrestrictedServers())) {
+                            && !principal.workloadIdentity().unrestrictedServers())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
         }
@@ -460,10 +484,14 @@ public final class TaskProxyService {
                 .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
         if (!currentGateway.enabled()
                 || (directGatewayBinding(binding)
-                    && (currentGateway.mode() != GatewayMode.DIRECT_PROXY
-                        || currentGateway.version() != binding.sourceEntityVersion()))
-                || !PermissionPolicy.can(principal, binding.requiredPermission(),
-                currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())) {
+                        && (currentGateway.mode() != GatewayMode.DIRECT_PROXY
+                                || currentGateway.version() != binding.sourceEntityVersion()))
+                || !PermissionPolicy.can(
+                        principal,
+                        binding.requiredPermission(),
+                        currentGateway.visibility(),
+                        currentGateway.teamId(),
+                        currentGateway.ownerId())) {
             throw new McpServiceException(-32602, "Task not found");
         }
 
@@ -471,8 +499,13 @@ public final class TaskProxyService {
         if (binding.sourceEntityId() != null) {
             current = registry.getTool(binding.sourceEntityId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!current.enabled() || !PermissionPolicy.can(principal, binding.requiredPermission(), current.visibility(),
-                    current.teamId(), current.ownerId())) {
+            if (!current.enabled()
+                    || !PermissionPolicy.can(
+                            principal,
+                            binding.requiredPermission(),
+                            current.visibility(),
+                            current.teamId(),
+                            current.ownerId())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
         }
@@ -483,9 +516,9 @@ public final class TaskProxyService {
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
             if (!server.enabled()
                     || (principal.workloadIdentity() != null
-                    && !principal.workloadIdentity().allowsServer(server.id()))
-                    || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
-                    server.teamId(), server.ownerId())) {
+                            && !principal.workloadIdentity().allowsServer(server.id()))
+                    || !PermissionPolicy.can(
+                            principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
             if (current != null && !server.toolIds().contains(current.id())) {
@@ -514,7 +547,9 @@ public final class TaskProxyService {
     }
 
     private static String currentWorkloadId(Principal principal) {
-        return principal != null && principal.workloadIdentity() != null ? principal.workloadIdentity().id() : null;
+        return principal != null && principal.workloadIdentity() != null
+                ? principal.workloadIdentity().id()
+                : null;
     }
 
     private static String taskOutcome(Throwable failure) {
@@ -523,7 +558,9 @@ public final class TaskProxyService {
 
     static String taskOutcome(Throwable failure, boolean upstreamProtocolErrors) {
         if (failure instanceof McpServiceException service) {
-            if (service.code() == -32600 || service.code() == -32601 || service.code() == -32602
+            if (service.code() == -32600
+                    || service.code() == -32601
+                    || service.code() == -32602
                     || service.code() == TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY) {
                 return "client_error";
             }
@@ -539,15 +576,26 @@ public final class TaskProxyService {
      * Tasks re-read their exact persisted authorization just before every
      * outbound attempt, including an OAuth 401 retry.
      */
-    private JsonNode invokeAuthorizedTask(TaskBinding binding, String method,
-                                          ObjectNode forwarded, JsonNode localParams,
-                                          GatewayRequest request, String serverId) throws Exception {
+    private JsonNode invokeAuthorizedTask(
+            TaskBinding binding,
+            String method,
+            ObjectNode forwarded,
+            JsonNode localParams,
+            GatewayRequest request,
+            String serverId)
+            throws Exception {
         GatewayRecord gateway = requireGateway(binding.gatewayId());
         if (!directGatewayBinding(binding)) {
             return upstream.invoke(gateway, method, binding.upstreamTaskId(), forwarded, request);
         }
-        return upstream.invoke(gateway, method, binding.upstreamTaskId(), forwarded,
-                request, gateway.teamId(), () -> requireAuthorized(localParams, request, serverId));
+        return upstream.invoke(
+                gateway,
+                method,
+                binding.upstreamTaskId(),
+                forwarded,
+                request,
+                gateway.teamId(),
+                () -> requireAuthorized(localParams, request, serverId));
     }
 
     private GatewayRecord requireGateway(String gatewayId) throws Exception {
@@ -592,8 +640,7 @@ public final class TaskProxyService {
         McpResultSemantics.validateTaskState(task, createResult);
     }
 
-    static void requireTaskTimestampOrder(Instant createdAt, Instant lastUpdatedAt)
-            throws McpServiceException {
+    static void requireTaskTimestampOrder(Instant createdAt, Instant lastUpdatedAt) throws McpServiceException {
         if (lastUpdatedAt.isBefore(createdAt)) {
             throw new McpServiceException(-32603, "Upstream task lastUpdatedAt precedes createdAt");
         }

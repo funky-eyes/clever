@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+
 import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -41,11 +42,19 @@ public final class OpenApiToolImportService {
     private static final int MAX_DOCUMENT_DEPTH = 256;
     private static final int MAX_DOCUMENT_NODES = 250_000;
     private static final Set<String> PROTECTED_HEADERS = Set.of(
-            "host", "content-length", "connection", "transfer-encoding", "upgrade",
-            "authorization", "proxy-authorization", "cookie", "accept-encoding");
+            "host",
+            "content-length",
+            "connection",
+            "transfer-encoding",
+            "upgrade",
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "accept-encoding");
 
     public Result generate(JsonNode document, Options options) {
-        if (document == null || !document.isObject()) throw new IllegalArgumentException("OpenAPI document must be an object");
+        if (document == null || !document.isObject())
+            throw new IllegalArgumentException("OpenAPI document must be an object");
         validateDocumentComplexity(document);
         Options resolved = options == null ? Options.defaults() : options;
         String openApi = text(document, "openapi");
@@ -67,7 +76,9 @@ public final class OpenApiToolImportService {
             var pathEntry = pathFields.next();
             String path = pathEntry.getKey();
             if (!path.startsWith("/") || path.indexOf('?') >= 0 || path.indexOf('#') >= 0) {
-                warnings.add("OpenAPI path '" + path + "' skipped because path keys must start with '/' and cannot contain query/fragment components");
+                warnings.add(
+                        "OpenAPI path '" + path
+                                + "' skipped because path keys must start with '/' and cannot contain query/fragment components");
                 continue;
             }
             JsonNode pathItem = resolveObjectRef(document, pathEntry.getValue(), warnings, "path " + path);
@@ -75,25 +86,34 @@ public final class OpenApiToolImportService {
             for (String method : METHODS) {
                 JsonNode rawOperation = pathItem.get(method);
                 if (rawOperation == null || !rawOperation.isObject()) continue;
-                JsonNode operation = resolveObjectRef(document, rawOperation, warnings, method.toUpperCase(Locale.ROOT) + " " + path);
+                JsonNode operation = resolveObjectRef(
+                        document, rawOperation, warnings, method.toUpperCase(Locale.ROOT) + " " + path);
                 if (operation == null || !operation.isObject()) continue;
                 if (!selectedOperation(operation, method, path, resolved)) continue;
                 if (operation.path("deprecated").asBoolean(false) && !resolved.includeDeprecated()) {
                     warnings.add(method.toUpperCase(Locale.ROOT) + " " + path + " skipped because it is deprecated");
                     continue;
                 }
-                String baseUrl = resolveBaseUrl(document, pathItem, operation, resolved.baseUrlOverride(),
-                        resolved.documentBaseUri(), swagger2, warnings);
+                String baseUrl = resolveBaseUrl(
+                        document,
+                        pathItem,
+                        operation,
+                        resolved.baseUrlOverride(),
+                        resolved.documentBaseUri(),
+                        swagger2,
+                        warnings);
                 if (baseUrl == null) {
-                    warnings.add(method.toUpperCase(Locale.ROOT) + " " + path + " skipped because no absolute server/base URL is available");
+                    warnings.add(method.toUpperCase(Locale.ROOT) + " " + path
+                            + " skipped because no absolute server/base URL is available");
                     continue;
                 }
-                ToolDefinition definition = mapOperation(document, defs, swagger2, baseUrl, path, pathItem,
-                        method, operation, resolved, warnings);
+                ToolDefinition definition = mapOperation(
+                        document, defs, swagger2, baseUrl, path, pathItem, method, operation, resolved, warnings);
                 if (definition == null) continue;
                 String uniqueName = uniqueName(definition.name(), names);
                 if (!uniqueName.equals(definition.name())) {
-                    warnings.add("Tool name '" + definition.name() + "' was renamed to '" + uniqueName + "' to avoid an import collision");
+                    warnings.add("Tool name '" + definition.name() + "' was renamed to '" + uniqueName
+                            + "' to avoid an import collision");
                     definition = definition.withName(uniqueName);
                 }
                 if (tools.size() >= resolved.maxTools()) {
@@ -140,7 +160,8 @@ public final class OpenApiToolImportService {
             else {
                 String trimmed = raw.stripLeading();
                 parsed = trimmed.startsWith("{") || trimmed.startsWith("[")
-                        ? STRICT_JSON_DOCUMENT.readValue(raw) : STRICT_YAML_DOCUMENT.readValue(raw);
+                        ? STRICT_JSON_DOCUMENT.readValue(raw)
+                        : STRICT_YAML_DOCUMENT.readValue(raw);
             }
             validateDocumentComplexity(parsed);
             return parsed;
@@ -165,7 +186,8 @@ public final class OpenApiToolImportService {
                 continue;
             }
             if (current.depth() > MAX_DOCUMENT_DEPTH) {
-                throw new IllegalArgumentException("OpenAPI document exceeds maximum nesting depth " + MAX_DOCUMENT_DEPTH);
+                throw new IllegalArgumentException(
+                        "OpenAPI document exceeds maximum nesting depth " + MAX_DOCUMENT_DEPTH);
             }
             if (++nodes > MAX_DOCUMENT_NODES) {
                 throw new IllegalArgumentException("OpenAPI document exceeds maximum node count " + MAX_DOCUMENT_NODES);
@@ -180,9 +202,17 @@ public final class OpenApiToolImportService {
         }
     }
 
-    private ToolDefinition mapOperation(JsonNode document, ObjectNode defs, boolean swagger2,
-                                        String baseUrl, String path, JsonNode pathItem, String method,
-                                        JsonNode operation, Options options, List<String> warnings) {
+    private ToolDefinition mapOperation(
+            JsonNode document,
+            ObjectNode defs,
+            boolean swagger2,
+            String baseUrl,
+            String path,
+            JsonNode pathItem,
+            String method,
+            JsonNode operation,
+            Options options,
+            List<String> warnings) {
         String operationId = text(operation, "operationId");
         String sourceName = sanitizeName(operationId == null ? method + "_" + path : operationId);
         String name = sanitizeName(options.namePrefix() + sourceName);
@@ -200,7 +230,8 @@ public final class OpenApiToolImportService {
         ObjectNode headerMapping = JSON.createObjectNode();
         ObjectNode cookieMapping = JSON.createObjectNode();
 
-        List<JsonNode> parameters = mergedParameters(document, pathItem.path("parameters"), operation.path("parameters"), warnings);
+        List<JsonNode> parameters =
+                mergedParameters(document, pathItem.path("parameters"), operation.path("parameters"), warnings);
         JsonNode swaggerBodyParameter = null;
         for (JsonNode parameter : parameters) {
             String location = text(parameter, "in");
@@ -227,25 +258,36 @@ public final class OpenApiToolImportService {
                 schema = firstContentSchema(parameter.path("content"));
             }
             ObjectNode normalized = safeSchema(schema, swagger2, warnings, name + " parameter " + parameterName);
-            ParameterSerialization serialization = parameterSerialization(parameter, location, warnings, name, parameterName);
+            ParameterSerialization serialization =
+                    parameterSerialization(parameter, location, warnings, name, parameterName);
             normalized.put("x-clever-openapi-location", location);
             normalized.put("x-clever-openapi-style", serialization.style());
             normalized.put("x-clever-openapi-explode", serialization.explode());
             if (serialization.allowReserved()) normalized.put("x-clever-openapi-allow-reserved", true);
             String parameterDescription = text(parameter, "description");
-            if (parameterDescription != null && normalized.get("description") == null) normalized.put("description", parameterDescription);
+            if (parameterDescription != null && normalized.get("description") == null)
+                normalized.put("description", parameterDescription);
             properties.set(argument, normalized);
             if ("path".equals(location) || parameter.path("required").asBoolean(false)) required.add(argument);
             switch (location) {
                 case "query" -> putParameterMapping(queryMapping, argument, parameterName, serialization);
                 case "header" -> putParameterMapping(headerMapping, argument, parameterName, serialization);
                 case "cookie" -> putParameterMapping(cookieMapping, argument, parameterName, serialization);
-                default -> { }
+                default -> {}
             }
         }
 
         BodySpec body = swagger2
-                ? swaggerBody(document, operation, parameters, swaggerBodyParameter, usedArguments, properties, required, warnings, name)
+                ? swaggerBody(
+                        document,
+                        operation,
+                        parameters,
+                        swaggerBodyParameter,
+                        usedArguments,
+                        properties,
+                        required,
+                        warnings,
+                        name)
                 : openApi3Body(document, operation, usedArguments, properties, required, warnings, name);
         JsonNode outputSchema = outputSchema(document, operation, swagger2, warnings, name);
         ObjectNode operationDefs = referencedDefs(input, outputSchema, defs, warnings, name);
@@ -254,7 +296,8 @@ public final class OpenApiToolImportService {
             if (outputSchema instanceof ObjectNode outputObject) outputObject.set("$defs", operationDefs.deepCopy());
         }
 
-        SecurityPlan security = securityPlan(document, operation, swagger2, options.authOverrides(), warnings, name, baseUrl);
+        SecurityPlan security =
+                securityPlan(document, operation, swagger2, options.authOverrides(), warnings, name, baseUrl);
         boolean enabled = security.usable();
         if (operation.path("deprecated").asBoolean(false)) enabled = false;
 
@@ -262,7 +305,9 @@ public final class OpenApiToolImportService {
         String upper = method.toUpperCase(Locale.ROOT);
         annotations.put("readOnlyHint", Set.of("GET", "HEAD", "OPTIONS").contains(upper));
         annotations.put("destructiveHint", "DELETE".equals(upper));
-        annotations.put("idempotentHint", Set.of("GET", "HEAD", "OPTIONS", "PUT", "DELETE").contains(upper));
+        annotations.put(
+                "idempotentHint",
+                Set.of("GET", "HEAD", "OPTIONS", "PUT", "DELETE").contains(upper));
         annotations.put("openWorldHint", true);
         if (operation.path("deprecated").asBoolean(false)) annotations.put("x-clever-openapi-deprecated", true);
 
@@ -271,7 +316,8 @@ public final class OpenApiToolImportService {
         if (operation.path("tags").isArray()) {
             for (JsonNode value : operation.path("tags")) if (value.isTextual()) addUnique(tags, value.asText());
         }
-        if (options.tags() != null) for (JsonNode value : options.tags()) if (value.isTextual()) addUnique(tags, value.asText());
+        if (options.tags() != null)
+            for (JsonNode value : options.tags()) if (value.isTextual()) addUnique(tags, value.asText());
 
         ArrayNode allowlist = JSON.createArrayNode();
         String allow = originAllowlist(baseUrl);
@@ -279,15 +325,41 @@ public final class OpenApiToolImportService {
 
         String renderedUrl = joinUrl(baseUrl, path);
         String pathTemplate = path.startsWith("/") ? path : "/" + path;
-        return new ToolDefinition(name, summary, renderedUrl, upper, description,
-                JSON.createObjectNode(), input, outputSchema, annotations, tags,
-                security.authType(), security.authConfig(), options.timeoutMs(), baseUrl, pathTemplate,
-                queryMapping, headerMapping, cookieMapping, body.mode(), body.argument(), body.contentType(),
-                options.exposePassthrough(), allowlist, enabled);
+        return new ToolDefinition(
+                name,
+                summary,
+                renderedUrl,
+                upper,
+                description,
+                JSON.createObjectNode(),
+                input,
+                outputSchema,
+                annotations,
+                tags,
+                security.authType(),
+                security.authConfig(),
+                options.timeoutMs(),
+                baseUrl,
+                pathTemplate,
+                queryMapping,
+                headerMapping,
+                cookieMapping,
+                body.mode(),
+                body.argument(),
+                body.contentType(),
+                options.exposePassthrough(),
+                allowlist,
+                enabled);
     }
 
-    private static BodySpec openApi3Body(JsonNode document, JsonNode operation, Set<String> usedArguments, ObjectNode properties,
-                                         ArrayNode required, List<String> warnings, String toolName) {
+    private static BodySpec openApi3Body(
+            JsonNode document,
+            JsonNode operation,
+            Set<String> usedArguments,
+            ObjectNode properties,
+            ArrayNode required,
+            List<String> warnings,
+            String toolName) {
         JsonNode requestBody = operation.get("requestBody");
         if (requestBody == null || requestBody.isNull()) return BodySpec.none();
         requestBody = resolveObjectRef(document, requestBody, warnings, toolName + " requestBody");
@@ -308,15 +380,24 @@ public final class OpenApiToolImportService {
         return new BodySpec(bodyMode(contentType), argument, contentType);
     }
 
-    private static BodySpec swaggerBody(JsonNode document, JsonNode operation, List<JsonNode> parameters,
-                                        JsonNode bodyParameter, Set<String> usedArguments, ObjectNode properties,
-                                        ArrayNode required, List<String> warnings, String toolName) {
+    private static BodySpec swaggerBody(
+            JsonNode document,
+            JsonNode operation,
+            List<JsonNode> parameters,
+            JsonNode bodyParameter,
+            Set<String> usedArguments,
+            ObjectNode properties,
+            ArrayNode required,
+            List<String> warnings,
+            String toolName) {
         if (bodyParameter != null) {
             String argument = uniqueArgument("body", "body", usedArguments);
             usedArguments.add(argument);
-            properties.set(argument, safeSchema(bodyParameter.get("schema"), true, warnings, toolName + " request body"));
+            properties.set(
+                    argument, safeSchema(bodyParameter.get("schema"), true, warnings, toolName + " request body"));
             if (bodyParameter.path("required").asBoolean(false)) required.add(argument);
-            String contentType = firstMediaType(operation.path("consumes"), document.path("consumes"), "application/json");
+            String contentType =
+                    firstMediaType(operation.path("consumes"), document.path("consumes"), "application/json");
             return new BodySpec(bodyMode(contentType), argument, contentType);
         }
         ArrayList<JsonNode> form = new ArrayList<>();
@@ -332,29 +413,36 @@ public final class OpenApiToolImportService {
         for (JsonNode parameter : form) {
             String name = text(parameter, "name");
             if (name == null) continue;
-            ObjectNode property = safeSchema(swaggerParameterSchema(parameter), true, warnings, toolName + " form parameter " + name);
+            ObjectNode property =
+                    safeSchema(swaggerParameterSchema(parameter), true, warnings, toolName + " form parameter " + name);
             bodyProps.set(name, property);
-            ParameterSerialization serialization = parameterSerialization(parameter, "formData", warnings, toolName, name);
+            ParameterSerialization serialization =
+                    parameterSerialization(parameter, "formData", warnings, toolName, name);
             ObjectNode metadata = encoding.putObject(name);
-            metadata.put("name", name); metadata.put("style", serialization.style()); metadata.put("explode", serialization.explode());
+            metadata.put("name", name);
+            metadata.put("style", serialization.style());
+            metadata.put("explode", serialization.explode());
             if (parameter.path("type").asText("").equals("file")) {
                 metadata.put("content_type", "application/octet-stream");
-                warnings.add(toolName + ": Swagger formData file field '" + name
-                        + "' is accepted as textual content; automatic filesystem/network file loading is intentionally unsupported");
+                warnings.add(
+                        toolName + ": Swagger formData file field '" + name
+                                + "' is accepted as textual content; automatic filesystem/network file loading is intentionally unsupported");
             }
             if (parameter.path("required").asBoolean(false)) bodyRequired.add(name);
         }
         properties.set(argument, schema);
-        String contentType = firstMediaType(operation.path("consumes"), document.path("consumes"),
-                "application/x-www-form-urlencoded");
+        String contentType = firstMediaType(
+                operation.path("consumes"), document.path("consumes"), "application/x-www-form-urlencoded");
         if (contentType.contains("multipart/form-data")) {
-            warnings.add(toolName + ": Swagger formData file fields are sent as textual multipart parts; binary file upload is not synthesized from MCP JSON arguments");
+            warnings.add(
+                    toolName
+                            + ": Swagger formData file fields are sent as textual multipart parts; binary file upload is not synthesized from MCP JSON arguments");
         }
         return new BodySpec(bodyMode(contentType), argument, contentType);
     }
 
-    private static JsonNode outputSchema(JsonNode document, JsonNode operation, boolean swagger2,
-                                         List<String> warnings, String toolName) {
+    private static JsonNode outputSchema(
+            JsonNode document, JsonNode operation, boolean swagger2, List<String> warnings, String toolName) {
         JsonNode responses = operation.path("responses");
         if (!responses.isObject()) return null;
         JsonNode selected = null;
@@ -362,8 +450,15 @@ public final class OpenApiToolImportService {
         var fields = responses.fields();
         while (fields.hasNext()) {
             var entry = fields.next();
-            if (entry.getKey().startsWith("2")) { selected = entry.getValue(); selectedCode = entry.getKey(); break; }
-            if (selected == null && "default".equals(entry.getKey())) { selected = entry.getValue(); selectedCode = entry.getKey(); }
+            if (entry.getKey().startsWith("2")) {
+                selected = entry.getValue();
+                selectedCode = entry.getKey();
+                break;
+            }
+            if (selected == null && "default".equals(entry.getKey())) {
+                selected = entry.getValue();
+                selectedCode = entry.getKey();
+            }
         }
         if (selected == null) return null;
         selected = resolveObjectRef(document, selected, warnings, toolName + " response " + selectedCode);
@@ -373,21 +468,31 @@ public final class OpenApiToolImportService {
         return safeSchema(schema, swagger2, warnings, toolName + " response " + selectedCode);
     }
 
-    private static SecurityPlan securityPlan(JsonNode document, JsonNode operation, boolean swagger2,
-                                             JsonNode overrides, List<String> warnings, String toolName, String baseUrl) {
+    private static SecurityPlan securityPlan(
+            JsonNode document,
+            JsonNode operation,
+            boolean swagger2,
+            JsonNode overrides,
+            List<String> warnings,
+            String toolName,
+            String baseUrl) {
         JsonNode security = operation.has("security") ? operation.get("security") : document.get("security");
-        if (security == null || security.isNull() || (security.isArray() && security.isEmpty())) return SecurityPlan.open();
+        if (security == null || security.isNull() || (security.isArray() && security.isEmpty()))
+            return SecurityPlan.open();
         if (!security.isArray()) return SecurityPlan.open();
         // Security Requirement Objects in the array are OR alternatives. An empty object means anonymous access,
         // regardless of its position in the array, so detect it before preferring a credentialed alternative.
-        for (JsonNode requirement : security) if (requirement.isObject() && requirement.isEmpty()) return SecurityPlan.open();
+        for (JsonNode requirement : security)
+            if (requirement.isObject() && requirement.isEmpty()) return SecurityPlan.open();
 
-        JsonNode schemes = swagger2 ? document.path("securityDefinitions") : document.path("components").path("securitySchemes");
+        JsonNode schemes = swagger2
+                ? document.path("securityDefinitions")
+                : document.path("components").path("securitySchemes");
         SecurityPlan fallback = null;
         for (JsonNode requirement : security) {
             if (!requirement.isObject()) continue;
-            SecurityPlan plan = securityPlanForRequirement(document, schemes, requirement, overrides, warnings, toolName,
-                    swagger2, baseUrl);
+            SecurityPlan plan = securityPlanForRequirement(
+                    document, schemes, requirement, overrides, warnings, toolName, swagger2, baseUrl);
             if (plan == null) continue;
             if (plan.usable()) return plan;
             if (fallback == null) fallback = plan;
@@ -397,15 +502,29 @@ public final class OpenApiToolImportService {
         return new SecurityPlan("unsupported", JSON.createObjectNode(), false);
     }
 
-    private static SecurityPlan securityPlanForRequirement(JsonNode document, JsonNode schemes, JsonNode requirement,
-                                                           JsonNode overrides, List<String> warnings, String toolName,
-                                                           boolean swagger2, String baseUrl) {
+    private static SecurityPlan securityPlanForRequirement(
+            JsonNode document,
+            JsonNode schemes,
+            JsonNode requirement,
+            JsonNode overrides,
+            List<String> warnings,
+            String toolName,
+            boolean swagger2,
+            String baseUrl) {
         ArrayList<SchemePlan> resolved = new ArrayList<>();
         var fields = requirement.fields();
         while (fields.hasNext()) {
             var entry = fields.next();
-            SecurityPlan plan = securityPlanForScheme(document, schemes, entry.getKey(), entry.getValue(), overrides,
-                    warnings, toolName, swagger2, baseUrl);
+            SecurityPlan plan = securityPlanForScheme(
+                    document,
+                    schemes,
+                    entry.getKey(),
+                    entry.getValue(),
+                    overrides,
+                    warnings,
+                    toolName,
+                    swagger2,
+                    baseUrl);
             if (plan == null) {
                 warnings.add(toolName + ": security scheme '" + entry.getKey()
                         + "' could not be resolved; this security alternative is unusable");
@@ -429,7 +548,9 @@ public final class OpenApiToolImportService {
                 String location = firstText(plan.authConfig(), "in", "location");
                 String name = firstText(plan.authConfig(), "name", "header", "parameter");
                 if (location == null) location = "header";
-                if (name != null && !apiKeyTargets.add(location.toLowerCase(Locale.ROOT) + "\u0000" + name.toLowerCase(Locale.ROOT))) {
+                if (name != null
+                        && !apiKeyTargets.add(
+                                location.toLowerCase(Locale.ROOT) + "\u0000" + name.toLowerCase(Locale.ROOT))) {
                     warnings.add(toolName + ": composite security repeats API key target '" + location + ":" + name
                             + "'; imported Tool is disabled");
                     usable = false;
@@ -441,7 +562,8 @@ public final class OpenApiToolImportService {
             value.set("auth_config", copyObject(plan.authConfig()));
         }
         if (authorizationHeaderSchemes > 1) {
-            warnings.add(toolName + ": composite security requires multiple Authorization-header schemes; imported Tool is disabled");
+            warnings.add(toolName
+                    + ": composite security requires multiple Authorization-header schemes; imported Tool is disabled");
             usable = false;
         }
         ObjectNode config = JSON.createObjectNode();
@@ -449,12 +571,20 @@ public final class OpenApiToolImportService {
         return new SecurityPlan("composite", config, usable);
     }
 
-    private static SecurityPlan securityPlanForScheme(JsonNode document, JsonNode schemes, String schemeName,
-                                                       JsonNode requiredScopes, JsonNode overrides, List<String> warnings,
-                                                       String toolName, boolean swagger2, String baseUrl) {
+    private static SecurityPlan securityPlanForScheme(
+            JsonNode document,
+            JsonNode schemes,
+            String schemeName,
+            JsonNode requiredScopes,
+            JsonNode overrides,
+            List<String> warnings,
+            String toolName,
+            boolean swagger2,
+            String baseUrl) {
         JsonNode override = overrides != null && overrides.isObject() ? overrides.get(schemeName) : null;
         if (override != null && !override.isObject()) {
-            warnings.add(toolName + ": auth_overrides['" + schemeName + "'] must be an object; secured Tool remains disabled");
+            warnings.add(toolName + ": auth_overrides['" + schemeName
+                    + "'] must be an object; secured Tool remains disabled");
             return new SecurityPlan("unsupported", JSON.createObjectNode(), false);
         }
         if (override != null) {
@@ -471,11 +601,21 @@ public final class OpenApiToolImportService {
             }
             JsonNode authConfig = override.get("auth_config");
             if (authConfig == null) authConfig = override.get("config");
-            authConfig = mergeOAuthClientCredentialsMetadata(document, schemes, schemeName, requiredScopes,
-                    authType, authConfig, warnings, toolName, swagger2, baseUrl);
+            authConfig = mergeOAuthClientCredentialsMetadata(
+                    document,
+                    schemes,
+                    schemeName,
+                    requiredScopes,
+                    authType,
+                    authConfig,
+                    warnings,
+                    toolName,
+                    swagger2,
+                    baseUrl);
             boolean usable = hasUsableAuth(authType, authConfig);
-            if (!usable) warnings.add(toolName + ": auth override for scheme '" + schemeName
-                    + "' is incomplete; imported Tool remains disabled");
+            if (!usable)
+                warnings.add(toolName + ": auth override for scheme '" + schemeName
+                        + "' is incomplete; imported Tool remains disabled");
             return new SecurityPlan(authType, copyObject(authConfig), usable);
         }
         JsonNode scheme = schemes.get(schemeName);
@@ -488,7 +628,8 @@ public final class OpenApiToolImportService {
             String location = text(scheme, "in");
             putIfText(config, "name", name);
             putIfText(config, "in", location);
-            if ("header".equalsIgnoreCase(location) && name != null
+            if ("header".equalsIgnoreCase(location)
+                    && name != null
                     && PROTECTED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
                 warnings.add(toolName + ": security scheme '" + schemeName + "' targets protected header '" + name
                         + "'; imported Tool is disabled until an explicit safe auth override is configured");
@@ -513,8 +654,8 @@ public final class OpenApiToolImportService {
                 ObjectNode config = JSON.createObjectNode();
                 if (tokenUrl != null) config.put("token_url", tokenUrl);
                 ArrayNode scopes = config.putArray("scopes");
-                boolean validScopes = appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
-                        warnings, toolName, schemeName);
+                boolean validScopes = appendRequiredScopes(
+                        scopes, requiredScopes, clientCredentials.path("scopes"), warnings, toolName, schemeName);
                 if (!validScopes) {
                     warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName
                             + "' has an invalid required-scope declaration; imported Tool is disabled");
@@ -523,13 +664,15 @@ public final class OpenApiToolImportService {
                     warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName
                             + "' has no resolvable tokenUrl; imported Tool is disabled");
                 } else {
-                    warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName
-                            + "' requires client_id/client_secret; imported Tool is disabled until credentials are configured");
+                    warnings.add(
+                            toolName + ": OAuth client credentials scheme '" + schemeName
+                                    + "' requires client_id/client_secret; imported Tool is disabled until credentials are configured");
                 }
                 return new SecurityPlan("oauth_client_credentials", config, false);
             }
-            warnings.add(toolName + ": OAuth2 scheme '" + schemeName
-                    + "' does not expose a supported clientCredentials flow; imported Tool is disabled until an auth override is configured");
+            warnings.add(
+                    toolName + ": OAuth2 scheme '" + schemeName
+                            + "' does not expose a supported clientCredentials flow; imported Tool is disabled until an auth override is configured");
             return new SecurityPlan("bearer", JSON.createObjectNode(), false);
         }
         if ("openIdConnect".equals(type)
@@ -541,17 +684,23 @@ public final class OpenApiToolImportService {
         return null;
     }
 
-    private static JsonNode mergeOAuthClientCredentialsMetadata(JsonNode document, JsonNode schemes,
-                                                                 String schemeName, JsonNode requiredScopes,
-                                                                 String authType, JsonNode authConfig,
-                                                                 List<String> warnings, String toolName,
-                                                                 boolean swagger2, String baseUrl) {
+    private static JsonNode mergeOAuthClientCredentialsMetadata(
+            JsonNode document,
+            JsonNode schemes,
+            String schemeName,
+            JsonNode requiredScopes,
+            String authType,
+            JsonNode authConfig,
+            List<String> warnings,
+            String toolName,
+            boolean swagger2,
+            String baseUrl) {
         String normalized = authType == null ? "" : authType.trim().toLowerCase(Locale.ROOT);
         if (!("oauth_client_credentials".equals(normalized) || "client_credentials".equals(normalized))) {
             return authConfig;
         }
-        JsonNode scheme = resolveObjectRef(document, schemes.get(schemeName), warnings,
-                toolName + " security scheme " + schemeName);
+        JsonNode scheme = resolveObjectRef(
+                document, schemes.get(schemeName), warnings, toolName + " security scheme " + schemeName);
         if (scheme == null || !scheme.isObject() || !"oauth2".equals(text(scheme, "type"))) return authConfig;
         JsonNode clientCredentials = swagger2
                 ? ("application".equalsIgnoreCase(text(scheme, "flow")) ? scheme : null)
@@ -561,23 +710,24 @@ public final class OpenApiToolImportService {
         ObjectNode merged = JSON.createObjectNode();
         String tokenUrl = resolveOAuthUrl(text(clientCredentials, "tokenUrl"), baseUrl);
         if (tokenUrl != null) merged.put("token_url", tokenUrl);
-        boolean explicitTokenUrl = authConfig != null && authConfig.isObject()
-                && firstText(authConfig, "token_url") != null;
-        boolean trustedByOperator = authConfig != null && authConfig.isObject()
+        boolean explicitTokenUrl =
+                authConfig != null && authConfig.isObject() && firstText(authConfig, "token_url") != null;
+        boolean trustedByOperator = authConfig != null
+                && authConfig.isObject()
                 && authConfig.path("trust_token_url").asBoolean(false);
         boolean crossOrigin = tokenUrl != null && !sameOrigin(tokenUrl, baseUrl);
         boolean insecureTransport = tokenUrl != null && !isHttps(tokenUrl);
         if (tokenUrl != null && !explicitTokenUrl && !trustedByOperator && (crossOrigin || insecureTransport)) {
             merged.put("_clever_token_url_requires_trust", true);
-            String reason = crossOrigin && insecureTransport ? "cross-origin, non-HTTPS"
+            String reason = crossOrigin && insecureTransport
+                    ? "cross-origin, non-HTTPS"
                     : crossOrigin ? "cross-origin" : "non-HTTPS";
             warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName + "' uses a " + reason
                     + " tokenUrl; imported Tool remains disabled until auth_overrides explicitly sets token_url or "
                     + "trust_token_url=true");
         }
         ArrayNode scopes = merged.putArray("scopes");
-        appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
-                warnings, toolName, schemeName);
+        appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"), warnings, toolName, schemeName);
         if (authConfig != null && authConfig.isObject()) merged.setAll((ObjectNode) authConfig);
         if (explicitTokenUrl || trustedByOperator) merged.remove("_clever_token_url_requires_trust");
         return merged;
@@ -589,20 +739,27 @@ public final class OpenApiToolImportService {
         if (config == null || !config.isObject()) return false;
         return switch (type) {
             case "bearer" -> firstText(config, "token", "access_token", "value") != null;
-            case "basic" -> firstText(config, "username", "user") != null && firstText(config, "password", "pass") != null;
-            case "api_key", "apikey" -> firstText(config, "name", "header") != null
-                    && firstText(config, "value", "key", "token") != null;
+            case "basic" ->
+                firstText(config, "username", "user") != null && firstText(config, "password", "pass") != null;
+            case "api_key", "apikey" ->
+                firstText(config, "name", "header") != null && firstText(config, "value", "key", "token") != null;
             case "oauth_client_credentials", "client_credentials" -> hasUsableClientCredentials(config);
             case "composite" -> {
                 JsonNode schemes = config.get("schemes");
                 if (schemes == null || !schemes.isArray() || schemes.isEmpty()) yield false;
                 boolean all = true;
                 for (JsonNode scheme : schemes) {
-                    if (!scheme.isObject()) { all = false; break; }
+                    if (!scheme.isObject()) {
+                        all = false;
+                        break;
+                    }
                     String childType = firstText(scheme, "auth_type", "type");
                     JsonNode childConfig = scheme.get("auth_config");
                     if (childConfig == null) childConfig = scheme.get("config");
-                    if (childType == null || !hasUsableAuth(childType, childConfig)) { all = false; break; }
+                    if (childType == null || !hasUsableAuth(childType, childConfig)) {
+                        all = false;
+                        break;
+                    }
                 }
                 yield all;
             }
@@ -624,7 +781,8 @@ public final class OpenApiToolImportService {
         try {
             URI left = URI.create(candidate);
             URI right = URI.create(baseUrl);
-            if (!left.isAbsolute() || !right.isAbsolute() || left.getHost() == null || right.getHost() == null) return false;
+            if (!left.isAbsolute() || !right.isAbsolute() || left.getHost() == null || right.getHost() == null)
+                return false;
             return left.getScheme().equalsIgnoreCase(right.getScheme())
                     && left.getHost().equalsIgnoreCase(right.getHost())
                     && effectivePort(left) == effectivePort(right);
@@ -652,20 +810,28 @@ public final class OpenApiToolImportService {
             URI candidate = URI.create(raw);
             if (!candidate.isAbsolute()) {
                 if (baseUrl == null || baseUrl.isBlank()) return null;
-                candidate = URI.create(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/").resolve(candidate);
+                candidate = URI.create(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/")
+                        .resolve(candidate);
             }
             candidate = candidate.normalize();
-            if (candidate.getHost() == null || !("http".equalsIgnoreCase(candidate.getScheme())
-                    || "https".equalsIgnoreCase(candidate.getScheme()))
-                    || candidate.getRawUserInfo() != null || candidate.getRawFragment() != null) return null;
+            if (candidate.getHost() == null
+                    || !("http".equalsIgnoreCase(candidate.getScheme())
+                            || "https".equalsIgnoreCase(candidate.getScheme()))
+                    || candidate.getRawUserInfo() != null
+                    || candidate.getRawFragment() != null) return null;
             return candidate.toASCIIString();
         } catch (Exception ignored) {
             return null;
         }
     }
 
-    private static boolean appendRequiredScopes(ArrayNode target, JsonNode requiredScopes, JsonNode declaredScopes,
-                                                List<String> warnings, String toolName, String schemeName) {
+    private static boolean appendRequiredScopes(
+            ArrayNode target,
+            JsonNode requiredScopes,
+            JsonNode declaredScopes,
+            List<String> warnings,
+            String toolName,
+            String schemeName) {
         if (requiredScopes == null || requiredScopes.isNull()) return true;
         if (!requiredScopes.isArray()) {
             warnings.add(toolName + ": OAuth security requirement for '" + schemeName + "' has invalid scopes");
@@ -680,21 +846,23 @@ public final class OpenApiToolImportService {
             String value = scope.asText().trim();
             target.add(value);
             if (declaredScopes != null && declaredScopes.isObject() && !declaredScopes.has(value)) {
-                warnings.add(toolName + ": OAuth required scope '" + value + "' is not declared by scheme '" + schemeName + "'");
+                warnings.add(toolName + ": OAuth required scope '" + value + "' is not declared by scheme '"
+                        + schemeName + "'");
             }
         }
         return valid;
     }
 
-    private static List<JsonNode> mergedParameters(JsonNode document, JsonNode pathParameters, JsonNode operationParameters,
-                                                    List<String> warnings) {
+    private static List<JsonNode> mergedParameters(
+            JsonNode document, JsonNode pathParameters, JsonNode operationParameters, List<String> warnings) {
         LinkedHashMap<String, JsonNode> merged = new LinkedHashMap<>();
         addParameters(document, pathParameters, merged, warnings);
         addParameters(document, operationParameters, merged, warnings);
         return List.copyOf(merged.values());
     }
 
-    private static void addParameters(JsonNode document, JsonNode values, Map<String, JsonNode> target, List<String> warnings) {
+    private static void addParameters(
+            JsonNode document, JsonNode values, Map<String, JsonNode> target, List<String> warnings) {
         if (!values.isArray()) return;
         for (JsonNode raw : values) {
             JsonNode parameter = resolveObjectRef(document, raw, warnings, "parameter");
@@ -705,8 +873,8 @@ public final class OpenApiToolImportService {
         }
     }
 
-    private static ObjectNode referencedDefs(JsonNode input, JsonNode output, ObjectNode allDefs,
-                                             List<String> warnings, String context) {
+    private static ObjectNode referencedDefs(
+            JsonNode input, JsonNode output, ObjectNode allDefs, List<String> warnings, String context) {
         ObjectNode selected = JSON.createObjectNode();
         if (allDefs == null || allDefs.isEmpty()) return selected;
         LinkedHashSet<String> pending = new LinkedHashSet<>();
@@ -754,11 +922,14 @@ public final class OpenApiToolImportService {
     }
 
     private static ObjectNode buildDefs(JsonNode document, boolean swagger2, List<String> warnings) {
-        JsonNode schemas = swagger2 ? document.path("definitions") : document.path("components").path("schemas");
+        JsonNode schemas = swagger2
+                ? document.path("definitions")
+                : document.path("components").path("schemas");
         ObjectNode defs = JSON.createObjectNode();
         if (!schemas.isObject()) return defs;
-        schemas.fields().forEachRemaining(entry -> defs.set(entry.getKey(),
-                safeSchema(entry.getValue(), swagger2, warnings, "schema " + entry.getKey())));
+        schemas.fields()
+                .forEachRemaining(entry -> defs.set(
+                        entry.getKey(), safeSchema(entry.getValue(), swagger2, warnings, "schema " + entry.getKey())));
         return defs;
     }
 
@@ -803,45 +974,66 @@ public final class OpenApiToolImportService {
     }
 
     private static boolean isAbsoluteUri(String value) {
-        try { return URI.create(value).isAbsolute(); } catch (Exception ignored) { return false; }
+        try {
+            return URI.create(value).isAbsolute();
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
-    private static ParameterSerialization parameterSerialization(JsonNode parameter, String location,
-                                                                  List<String> warnings, String toolName,
-                                                                  String parameterName) {
+    private static ParameterSerialization parameterSerialization(
+            JsonNode parameter, String location, List<String> warnings, String toolName, String parameterName) {
         String defaultStyle = ("query".equals(location) || "cookie".equals(location) || "formData".equals(location))
-                ? "form" : "simple";
+                ? "form"
+                : "simple";
         String style = text(parameter, "style");
         Boolean collectionExplode = null;
         String collectionFormat = text(parameter, "collectionFormat");
         if (style == null && collectionFormat != null) {
             switch (collectionFormat) {
-                case "multi" -> { style = "form"; collectionExplode = true; }
-                case "csv" -> { style = defaultStyle; collectionExplode = false; }
+                case "multi" -> {
+                    style = "form";
+                    collectionExplode = true;
+                }
+                case "csv" -> {
+                    style = defaultStyle;
+                    collectionExplode = false;
+                }
                 case "ssv" -> {
-                    if ("query".equals(location) || "formData".equals(location)) { style = "spaceDelimited"; collectionExplode = false; }
-                    else warnings.add(toolName + ": " + location + " parameter '" + parameterName
-                            + "' uses Swagger collectionFormat=ssv; falling back to csv/simple serialization");
+                    if ("query".equals(location) || "formData".equals(location)) {
+                        style = "spaceDelimited";
+                        collectionExplode = false;
+                    } else
+                        warnings.add(toolName + ": " + location + " parameter '" + parameterName
+                                + "' uses Swagger collectionFormat=ssv; falling back to csv/simple serialization");
                 }
                 case "pipes" -> {
-                    if ("query".equals(location) || "formData".equals(location)) { style = "pipeDelimited"; collectionExplode = false; }
-                    else warnings.add(toolName + ": " + location + " parameter '" + parameterName
-                            + "' uses Swagger collectionFormat=pipes; falling back to csv/simple serialization");
+                    if ("query".equals(location) || "formData".equals(location)) {
+                        style = "pipeDelimited";
+                        collectionExplode = false;
+                    } else
+                        warnings.add(toolName + ": " + location + " parameter '" + parameterName
+                                + "' uses Swagger collectionFormat=pipes; falling back to csv/simple serialization");
                 }
-                case "tsv" -> warnings.add(toolName + ": parameter '" + parameterName
-                        + "' uses Swagger collectionFormat=tsv, which is not represented by OpenAPI 3 serialization; falling back to csv/form");
-                default -> warnings.add(toolName + ": parameter '" + parameterName
-                        + "' uses unsupported Swagger collectionFormat=" + collectionFormat + "; falling back to defaults");
+                case "tsv" ->
+                    warnings.add(
+                            toolName + ": parameter '" + parameterName
+                                    + "' uses Swagger collectionFormat=tsv, which is not represented by OpenAPI 3 serialization; falling back to csv/form");
+                default ->
+                    warnings.add(
+                            toolName + ": parameter '" + parameterName + "' uses unsupported Swagger collectionFormat="
+                                    + collectionFormat + "; falling back to defaults");
             }
         }
         if (style == null) style = defaultStyle;
-        Set<String> allowed = switch (location) {
-            case "path" -> Set.of("simple", "label", "matrix");
-            case "query", "formData" -> Set.of("form", "spaceDelimited", "pipeDelimited", "deepObject");
-            case "header" -> Set.of("simple");
-            case "cookie" -> Set.of("form");
-            default -> Set.of(defaultStyle);
-        };
+        Set<String> allowed =
+                switch (location) {
+                    case "path" -> Set.of("simple", "label", "matrix");
+                    case "query", "formData" -> Set.of("form", "spaceDelimited", "pipeDelimited", "deepObject");
+                    case "header" -> Set.of("simple");
+                    case "cookie" -> Set.of("form");
+                    default -> Set.of(defaultStyle);
+                };
         if (!allowed.contains(style)) {
             warnings.add(toolName + ": " + location + " parameter '" + parameterName + "' uses unsupported style="
                     + style + "; falling back to " + defaultStyle);
@@ -849,19 +1041,21 @@ public final class OpenApiToolImportService {
             collectionExplode = null;
         }
         boolean defaultExplode = "form".equals(style);
-        boolean explode = parameter.has("explode") ? parameter.path("explode").asBoolean(defaultExplode)
+        boolean explode = parameter.has("explode")
+                ? parameter.path("explode").asBoolean(defaultExplode)
                 : collectionExplode != null ? collectionExplode : defaultExplode;
         if ("deepObject".equals(style) && !explode) {
             warnings.add(toolName + ": query parameter '" + parameterName
                     + "' uses deepObject with explode=false; OpenAPI deepObject is treated as explode=true");
             explode = true;
         }
-        boolean allowReserved = "query".equals(location) && parameter.path("allowReserved").asBoolean(false);
+        boolean allowReserved =
+                "query".equals(location) && parameter.path("allowReserved").asBoolean(false);
         return new ParameterSerialization(style, explode, allowReserved);
     }
 
-    private static void putParameterMapping(ObjectNode mapping, String argument, String wireName,
-                                            ParameterSerialization serialization) {
+    private static void putParameterMapping(
+            ObjectNode mapping, String argument, String wireName, ParameterSerialization serialization) {
         ObjectNode spec = mapping.putObject(argument);
         spec.put("name", wireName);
         spec.put("style", serialization.style());
@@ -893,7 +1087,9 @@ public final class OpenApiToolImportService {
         JsonNode properties = node.get("properties");
         if (properties != null && properties.isObject()) {
             ObjectNode copy = JSON.createObjectNode();
-            properties.fields().forEachRemaining(entry -> copy.set(entry.getKey(), normalizeSchema(entry.getValue(), swagger2)));
+            properties
+                    .fields()
+                    .forEachRemaining(entry -> copy.set(entry.getKey(), normalizeSchema(entry.getValue(), swagger2)));
             node.set("properties", copy);
         }
         if (node.has("items")) node.set("items", normalizeSchema(node.get("items"), swagger2));
@@ -906,21 +1102,27 @@ public final class OpenApiToolImportService {
             }
         }
         JsonNode additional = node.get("additionalProperties");
-        if (additional != null && additional.isObject()) node.set("additionalProperties", normalizeSchema(additional, swagger2));
+        if (additional != null && additional.isObject())
+            node.set("additionalProperties", normalizeSchema(additional, swagger2));
     }
 
     private static void normalizeNullable(ObjectNode schema) {
-        boolean nullable = schema.path("nullable").asBoolean(schema.path("x-nullable").asBoolean(false));
+        boolean nullable =
+                schema.path("nullable").asBoolean(schema.path("x-nullable").asBoolean(false));
         schema.remove("nullable");
         schema.remove("x-nullable");
         if (!nullable) return;
         JsonNode type = schema.get("type");
         if (type != null && type.isTextual()) {
-            ArrayNode types = JSON.createArrayNode(); types.add(type.asText()); types.add("null"); schema.set("type", types);
+            ArrayNode types = JSON.createArrayNode();
+            types.add(type.asText());
+            types.add("null");
+            schema.set("type", types);
             return;
         }
         if (type != null && type.isArray()) {
-            boolean hasNull = false; for (JsonNode value : type) if ("null".equals(value.asText())) hasNull = true;
+            boolean hasNull = false;
+            for (JsonNode value : type) if ("null".equals(value.asText())) hasNull = true;
             if (!hasNull) ((ArrayNode) type).add("null");
             return;
         }
@@ -990,7 +1192,8 @@ public final class OpenApiToolImportService {
             var siblings = value.fields();
             while (siblings.hasNext()) {
                 var sibling = siblings.next();
-                if (!"$ref".equals(sibling.getKey())) merged.set(sibling.getKey(), sibling.getValue().deepCopy());
+                if (!"$ref".equals(sibling.getKey()))
+                    merged.set(sibling.getKey(), sibling.getValue().deepCopy());
             }
             return merged;
         }
@@ -998,17 +1201,29 @@ public final class OpenApiToolImportService {
     }
 
     private static JsonNode pointer(JsonNode root, String pointer) {
-        try { return root.at(pointer); } catch (Exception ignored) { return null; }
+        try {
+            return root.at(pointer);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
-    private static String resolveBaseUrl(JsonNode document, JsonNode pathItem, JsonNode operation, String override,
-                                         String documentBaseUri, boolean swagger2, List<String> warnings) {
+    private static String resolveBaseUrl(
+            JsonNode document,
+            JsonNode pathItem,
+            JsonNode operation,
+            String override,
+            String documentBaseUri,
+            boolean swagger2,
+            List<String> warnings) {
         if (override != null && !override.isBlank()) return absoluteHttpUrl(override, "base_url override");
         if (swagger2) {
             String host = text(document, "host");
             if (host == null) return null;
-            String scheme = document.path("schemes").isArray() && !document.path("schemes").isEmpty()
-                    ? document.path("schemes").get(0).asText("https") : "https";
+            String scheme = document.path("schemes").isArray()
+                            && !document.path("schemes").isEmpty()
+                    ? document.path("schemes").get(0).asText("https")
+                    : "https";
             String basePath = text(document, "basePath");
             return absoluteHttpUrl(scheme + "://" + host + (basePath == null ? "" : basePath), "Swagger base URL");
         }
@@ -1039,11 +1254,14 @@ public final class OpenApiToolImportService {
         if (raw == null || raw.isBlank() || documentBaseUri == null || documentBaseUri.isBlank()) return null;
         try {
             URI base = URI.create(documentBaseUri);
-            if (!base.isAbsolute() || base.getHost() == null
+            if (!base.isAbsolute()
+                    || base.getHost() == null
                     || !("http".equalsIgnoreCase(base.getScheme()) || "https".equalsIgnoreCase(base.getScheme()))
-                    || base.getRawUserInfo() != null || base.getRawFragment() != null) return null;
+                    || base.getRawUserInfo() != null
+                    || base.getRawFragment() != null) return null;
             URI resolved = base.resolve(raw);
-            if (resolved.getHost() == null || resolved.getRawQuery() != null || resolved.getRawFragment() != null) return null;
+            if (resolved.getHost() == null || resolved.getRawQuery() != null || resolved.getRawFragment() != null)
+                return null;
             return resolved.toASCIIString();
         } catch (Exception ignored) {
             return null;
@@ -1067,8 +1285,11 @@ public final class OpenApiToolImportService {
     private static String absoluteHttpUrl(String raw, String field) {
         try {
             URI uri = URI.create(raw);
-            if (!isAbsoluteHttp(raw) || uri.getHost() == null || uri.getRawUserInfo() != null
-                    || uri.getRawQuery() != null || uri.getRawFragment() != null) throw new IllegalArgumentException();
+            if (!isAbsoluteHttp(raw)
+                    || uri.getHost() == null
+                    || uri.getRawUserInfo() != null
+                    || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null) throw new IllegalArgumentException();
             return stripTrailingSlash(raw);
         } catch (Exception e) {
             throw new IllegalArgumentException(field + " must be an absolute http/https URL");
@@ -1078,8 +1299,11 @@ public final class OpenApiToolImportService {
     private static boolean isAbsoluteHttp(String raw) {
         try {
             URI uri = URI.create(raw);
-            return uri.getHost() != null && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()));
-        } catch (Exception e) { return false; }
+            return uri.getHost() != null
+                    && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String joinUrl(String baseUrl, String path) {
@@ -1097,7 +1321,9 @@ public final class OpenApiToolImportService {
             URI uri = URI.create(raw);
             if (uri.getHost() == null) return null;
             return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
-        } catch (Exception e) { return null; }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static JsonNode swaggerParameterSchema(JsonNode parameter) {
@@ -1105,7 +1331,17 @@ public final class OpenApiToolImportService {
         JsonNode schema = parameter.get("schema");
         if (schema != null) return schema;
         ObjectNode result = JSON.createObjectNode();
-        for (String key : List.of("type", "format", "items", "enum", "default", "minimum", "maximum", "minLength", "maxLength", "pattern")) {
+        for (String key : List.of(
+                "type",
+                "format",
+                "items",
+                "enum",
+                "default",
+                "minimum",
+                "maximum",
+                "minLength",
+                "maxLength",
+                "pattern")) {
             if (parameter.has(key)) result.set(key, parameter.get(key).deepCopy());
         }
         return result;
@@ -1119,26 +1355,34 @@ public final class OpenApiToolImportService {
     }
 
     private static String chooseContentType(JsonNode content) {
-        for (String preferred : List.of("application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain")) {
+        for (String preferred :
+                List.of("application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain")) {
             if (content.has(preferred)) return preferred;
         }
         return content.fieldNames().next();
     }
 
-    private static void addDefaultBodyEncoding(JsonNode document, JsonNode sourceSchema, ObjectNode normalizedSchema,
-                                               String contentType, ObjectNode encoding, List<String> warnings,
-                                               String toolName) {
+    private static void addDefaultBodyEncoding(
+            JsonNode document,
+            JsonNode sourceSchema,
+            ObjectNode normalizedSchema,
+            String contentType,
+            ObjectNode encoding,
+            List<String> warnings,
+            String toolName) {
         String lower = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
         if (!lower.startsWith("application/x-www-form-urlencoded") && !lower.startsWith("multipart/form-data")) return;
 
         JsonNode schemaForProperties = sourceSchema;
         if (schemaForProperties != null && schemaForProperties.isObject() && schemaForProperties.has("$ref")) {
-            JsonNode resolved = resolveObjectRef(document, schemaForProperties, warnings, toolName + " request body schema");
+            JsonNode resolved =
+                    resolveObjectRef(document, schemaForProperties, warnings, toolName + " request body schema");
             if (resolved != null) schemaForProperties = resolved;
         }
         JsonNode sourceProperties = schemaForProperties == null ? null : schemaForProperties.get("properties");
         JsonNode normalizedProperties = normalizedSchema.get("properties");
-        JsonNode properties = sourceProperties != null && sourceProperties.isObject() ? sourceProperties : normalizedProperties;
+        JsonNode properties =
+                sourceProperties != null && sourceProperties.isObject() ? sourceProperties : normalizedProperties;
         if (properties == null || !properties.isObject()) return;
 
         var fields = properties.fields();
@@ -1158,7 +1402,8 @@ public final class OpenApiToolImportService {
     private static String defaultMultipartContentType(JsonNode schema) {
         if (schema == null || !schema.isObject()) return "text/plain";
         String format = text(schema, "format");
-        if ("binary".equals(format) || "byte".equals(format) || "base64".equals(format)) return "application/octet-stream";
+        if ("binary".equals(format) || "byte".equals(format) || "base64".equals(format))
+            return "application/octet-stream";
         String type = text(schema, "type");
         if ("object".equals(type)) return "application/json";
         if ("array".equals(type)) {
@@ -1196,12 +1441,17 @@ public final class OpenApiToolImportService {
                 style = "form";
             }
             metadata.put("style", style);
-            metadata.put("explode", value.has("explode") ? value.path("explode").asBoolean("form".equals(style)) : "form".equals(style));
+            metadata.put(
+                    "explode",
+                    value.has("explode")
+                            ? value.path("explode").asBoolean("form".equals(style))
+                            : "form".equals(style));
             if (value.path("allowReserved").asBoolean(false)) metadata.put("allow_reserved", true);
             putIfText(metadata, "content_type", text(value, "contentType"));
             if (value.path("headers").isObject() && !value.path("headers").isEmpty()) {
-                warnings.add(toolName + ": requestBody encoding headers for '" + entry.getKey()
-                        + "' are not synthesized because OpenAPI Header Objects describe schemas, not credential values");
+                warnings.add(
+                        toolName + ": requestBody encoding headers for '" + entry.getKey()
+                                + "' are not synthesized because OpenAPI Header Objects describe schemas, not credential values");
             }
         }
         return result;
@@ -1217,8 +1467,10 @@ public final class OpenApiToolImportService {
     }
 
     private static String firstMediaType(JsonNode primary, JsonNode fallback, String defaultValue) {
-        if (primary != null && primary.isArray() && !primary.isEmpty()) return primary.get(0).asText(defaultValue);
-        if (fallback != null && fallback.isArray() && !fallback.isEmpty()) return fallback.get(0).asText(defaultValue);
+        if (primary != null && primary.isArray() && !primary.isEmpty())
+            return primary.get(0).asText(defaultValue);
+        if (fallback != null && fallback.isArray() && !fallback.isEmpty())
+            return fallback.get(0).asText(defaultValue);
         return defaultValue;
     }
 
@@ -1241,7 +1493,8 @@ public final class OpenApiToolImportService {
         do {
             String suffix = "_" + index++;
             String base = candidate.length() + suffix.length() <= 128
-                    ? candidate : candidate.substring(0, Math.max(1, 128 - suffix.length()));
+                    ? candidate
+                    : candidate.substring(0, Math.max(1, 128 - suffix.length()));
             value = base + suffix;
         } while (used.contains(value));
         return value;
@@ -1284,28 +1537,93 @@ public final class OpenApiToolImportService {
         target.add(value);
     }
 
-    private record NodeFrame(JsonNode node, int depth, boolean exit) { }
+    private record NodeFrame(JsonNode node, int depth, boolean exit) {}
 
-    public record Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
-                          ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,
-                          Set<String> includeOperations, Set<String> excludeOperations,
-                          Set<String> includeTags, Set<String> excludeTags, String documentBaseUri) {
-        public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
-                       ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,
-                       Set<String> includeOperations, Set<String> excludeOperations,
-                       Set<String> includeTags, Set<String> excludeTags) {
-            this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough,
-                    maxTools, includeOperations, excludeOperations, includeTags, excludeTags, null);
-        }
-        public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
-                       ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools) {
-            this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough,
-                    maxTools, Set.of(), Set.of(), Set.of(), Set.of(), null);
+    public record Options(
+            String baseUrlOverride,
+            String namePrefix,
+            boolean includeDeprecated,
+            JsonNode authOverrides,
+            ArrayNode tags,
+            Long timeoutMs,
+            boolean exposePassthrough,
+            int maxTools,
+            Set<String> includeOperations,
+            Set<String> excludeOperations,
+            Set<String> includeTags,
+            Set<String> excludeTags,
+            String documentBaseUri) {
+        public Options(
+                String baseUrlOverride,
+                String namePrefix,
+                boolean includeDeprecated,
+                JsonNode authOverrides,
+                ArrayNode tags,
+                Long timeoutMs,
+                boolean exposePassthrough,
+                int maxTools,
+                Set<String> includeOperations,
+                Set<String> excludeOperations,
+                Set<String> includeTags,
+                Set<String> excludeTags) {
+            this(
+                    baseUrlOverride,
+                    namePrefix,
+                    includeDeprecated,
+                    authOverrides,
+                    tags,
+                    timeoutMs,
+                    exposePassthrough,
+                    maxTools,
+                    includeOperations,
+                    excludeOperations,
+                    includeTags,
+                    excludeTags,
+                    null);
         }
 
-        public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
-                       ArrayNode tags, Long timeoutMs, boolean exposePassthrough) {
-            this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough, 2048);
+        public Options(
+                String baseUrlOverride,
+                String namePrefix,
+                boolean includeDeprecated,
+                JsonNode authOverrides,
+                ArrayNode tags,
+                Long timeoutMs,
+                boolean exposePassthrough,
+                int maxTools) {
+            this(
+                    baseUrlOverride,
+                    namePrefix,
+                    includeDeprecated,
+                    authOverrides,
+                    tags,
+                    timeoutMs,
+                    exposePassthrough,
+                    maxTools,
+                    Set.of(),
+                    Set.of(),
+                    Set.of(),
+                    Set.of(),
+                    null);
+        }
+
+        public Options(
+                String baseUrlOverride,
+                String namePrefix,
+                boolean includeDeprecated,
+                JsonNode authOverrides,
+                ArrayNode tags,
+                Long timeoutMs,
+                boolean exposePassthrough) {
+            this(
+                    baseUrlOverride,
+                    namePrefix,
+                    includeDeprecated,
+                    authOverrides,
+                    tags,
+                    timeoutMs,
+                    exposePassthrough,
+                    2048);
         }
 
         public Options {
@@ -1320,24 +1638,33 @@ public final class OpenApiToolImportService {
             if (documentBaseUri != null && !documentBaseUri.isBlank()) {
                 try {
                     URI base = URI.create(documentBaseUri);
-                    if (!base.isAbsolute() || base.getHost() == null
-                            || !("http".equalsIgnoreCase(base.getScheme()) || "https".equalsIgnoreCase(base.getScheme()))
-                            || base.getRawUserInfo() != null || base.getRawFragment() != null) throw new IllegalArgumentException();
+                    if (!base.isAbsolute()
+                            || base.getHost() == null
+                            || !("http".equalsIgnoreCase(base.getScheme())
+                                    || "https".equalsIgnoreCase(base.getScheme()))
+                            || base.getRawUserInfo() != null
+                            || base.getRawFragment() != null) throw new IllegalArgumentException();
                     documentBaseUri = base.toASCIIString();
                 } catch (Exception invalid) {
-                    throw new IllegalArgumentException("document_base_url must be an absolute http/https URI without user-info or fragment");
+                    throw new IllegalArgumentException(
+                            "document_base_url must be an absolute http/https URI without user-info or fragment");
                 }
             } else documentBaseUri = null;
             if (timeoutMs != null && timeoutMs <= 0) throw new IllegalArgumentException("timeout_ms must be positive");
-            if (maxTools <= 0 || maxTools > 10_000) throw new IllegalArgumentException("max_tools must be between 1 and 10000");
+            if (maxTools <= 0 || maxTools > 10_000)
+                throw new IllegalArgumentException("max_tools must be between 1 and 10000");
         }
-        public static Options defaults() { return new Options(null, "", false, null, null, null, true, 2048); }
+
+        public static Options defaults() {
+            return new Options(null, "", false, null, null, null, true, 2048);
+        }
 
         private static Set<String> immutableSelectors(Set<String> raw, String field) {
             if (raw == null || raw.isEmpty()) return Set.of();
             LinkedHashSet<String> result = new LinkedHashSet<>();
             for (String value : raw) {
-                if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must contain non-empty strings");
+                if (value == null || value.isBlank())
+                    throw new IllegalArgumentException(field + " must contain non-empty strings");
                 if (result.size() >= 10_000) throw new IllegalArgumentException(field + " exceeds 10000 entries");
                 result.add(value.trim());
             }
@@ -1345,26 +1672,75 @@ public final class OpenApiToolImportService {
         }
     }
 
-    public record ToolDefinition(String name, String displayName, String url, String requestType, String description,
-                                 JsonNode headers, JsonNode inputSchema, JsonNode outputSchema, JsonNode annotations,
-                                 JsonNode tags, String authType, JsonNode authConfig, Long timeoutMs,
-                                 String baseUrl, String pathTemplate, JsonNode queryMapping, JsonNode headerMapping,
-                                 JsonNode cookieMapping, String bodyMode, String bodyArgument, String bodyContentType,
-                                 boolean exposePassthrough, JsonNode allowlist, boolean enabled) {
+    public record ToolDefinition(
+            String name,
+            String displayName,
+            String url,
+            String requestType,
+            String description,
+            JsonNode headers,
+            JsonNode inputSchema,
+            JsonNode outputSchema,
+            JsonNode annotations,
+            JsonNode tags,
+            String authType,
+            JsonNode authConfig,
+            Long timeoutMs,
+            String baseUrl,
+            String pathTemplate,
+            JsonNode queryMapping,
+            JsonNode headerMapping,
+            JsonNode cookieMapping,
+            String bodyMode,
+            String bodyArgument,
+            String bodyContentType,
+            boolean exposePassthrough,
+            JsonNode allowlist,
+            boolean enabled) {
         ToolDefinition withName(String value) {
-            return new ToolDefinition(value, displayName, url, requestType, description, headers, inputSchema, outputSchema,
-                    annotations, tags, authType, authConfig, timeoutMs, baseUrl, pathTemplate, queryMapping, headerMapping,
-                    cookieMapping, bodyMode, bodyArgument, bodyContentType, exposePassthrough, allowlist, enabled);
+            return new ToolDefinition(
+                    value,
+                    displayName,
+                    url,
+                    requestType,
+                    description,
+                    headers,
+                    inputSchema,
+                    outputSchema,
+                    annotations,
+                    tags,
+                    authType,
+                    authConfig,
+                    timeoutMs,
+                    baseUrl,
+                    pathTemplate,
+                    queryMapping,
+                    headerMapping,
+                    cookieMapping,
+                    bodyMode,
+                    bodyArgument,
+                    bodyContentType,
+                    exposePassthrough,
+                    allowlist,
+                    enabled);
         }
     }
 
-    public record Result(String version, String title, List<ToolDefinition> tools, List<String> warnings) { }
-    private record ParameterSerialization(String style, boolean explode, boolean allowReserved) { }
+    public record Result(String version, String title, List<ToolDefinition> tools, List<String> warnings) {}
+
+    private record ParameterSerialization(String style, boolean explode, boolean allowReserved) {}
+
     private record BodySpec(String mode, String argument, String contentType) {
-        static BodySpec none() { return new BodySpec("none", null, null); }
+        static BodySpec none() {
+            return new BodySpec("none", null, null);
+        }
     }
+
     private record SecurityPlan(String authType, JsonNode authConfig, boolean usable) {
-        static SecurityPlan open() { return new SecurityPlan(null, JSON.createObjectNode(), true); }
+        static SecurityPlan open() {
+            return new SecurityPlan(null, JSON.createObjectNode(), true);
+        }
     }
-    private record SchemePlan(String name, SecurityPlan plan) { }
+
+    private record SchemePlan(String name, SecurityPlan plan) {}
 }

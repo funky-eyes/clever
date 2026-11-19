@@ -15,8 +15,10 @@ public final class GrpcReflectionService {
             GrpcDiscoverySnapshot snapshot = client.discover(service);
             return save(snapshot);
         } catch (GrpcReflectionException failure) {
-            try { save(GrpcDiscoverySnapshot.unreachable(service.id(), service.version(), System.currentTimeMillis())); }
-            catch (Exception ignored) { }
+            try {
+                save(GrpcDiscoverySnapshot.unreachable(service.id(), service.version(), System.currentTimeMillis()));
+            } catch (Exception ignored) {
+            }
             throw failure;
         }
     }
@@ -29,6 +31,9 @@ public final class GrpcReflectionService {
 
     public void refreshBestEffort(GrpcServiceRecord service) {
         if (service == null || !service.enabled() || !service.reflectionEnabled()) return;
-        try { refresh(service); } catch (Exception ignored) { }
+        try {
+            refresh(service);
+        } catch (Exception ignored) {
+        }
     }
 }

@@ -21,7 +21,10 @@ public record SubscriptionFilter(
     }
 
     public boolean empty() {
-        return !toolsListChanged && !promptsListChanged && !resourcesListChanged
-                && resourceSubscriptions.isEmpty() && taskIds.isEmpty();
+        return !toolsListChanged
+                && !promptsListChanged
+                && !resourcesListChanged
+                && resourceSubscriptions.isEmpty()
+                && taskIds.isEmpty();
     }
 }

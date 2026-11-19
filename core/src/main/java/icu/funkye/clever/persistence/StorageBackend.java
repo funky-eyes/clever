@@ -6,7 +6,9 @@ package icu.funkye.clever.persistence;
  */
 public interface StorageBackend extends AutoCloseable {
     String backendType();
+
     String dialect();
+
     StoreRegistry stores();
 
     @Override

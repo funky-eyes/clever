@@ -46,8 +46,11 @@ public record PasswordPolicySettings(
     private static int integer(Map<String, String> env, String name, int fallback) {
         String value = nonBlank(env.get(name));
         if (value == null) return fallback;
-        try { return Integer.parseInt(value); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be an integer", e);
+        }
     }
 
     private static boolean bool(Map<String, String> env, String name, boolean fallback) {

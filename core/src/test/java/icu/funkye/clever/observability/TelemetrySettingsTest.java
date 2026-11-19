@@ -1,10 +1,11 @@
 package icu.funkye.clever.observability;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TelemetrySettingsTest {
     @Test
@@ -41,12 +42,12 @@ class TelemetrySettingsTest {
     @Test
     void rejectsCredentialsAndQueryParametersInExporterEndpoint() {
         assertThatThrownBy(() -> TelemetrySettings.from(Map.of(
-                "CLEVER_OTEL_ENABLED", "true",
-                "CLEVER_OTEL_TRACES_ENDPOINT", "https://user:password@collector.example/v1/traces")))
+                        "CLEVER_OTEL_ENABLED", "true",
+                        "CLEVER_OTEL_TRACES_ENDPOINT", "https://user:password@collector.example/v1/traces")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> TelemetrySettings.from(Map.of(
-                "CLEVER_OTEL_ENABLED", "true",
-                "CLEVER_OTEL_TRACES_ENDPOINT", "https://collector.example/v1/traces?token=secret")))
+                        "CLEVER_OTEL_ENABLED", "true",
+                        "CLEVER_OTEL_TRACES_ENDPOINT", "https://collector.example/v1/traces?token=secret")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -65,11 +66,14 @@ class TelemetrySettingsTest {
 
     @Test
     void rejectsStructuralOrHeaderInjectionValues() {
-        assertThatThrownBy(() -> TelemetrySettings.from(Map.of(
-                "CLEVER_OTEL_ENABLED", "true", "CLEVER_OTEL_HEADERS", "content-type=text/plain")))
+        assertThatThrownBy(() -> TelemetrySettings.from(
+                        Map.of("CLEVER_OTEL_ENABLED", "true", "CLEVER_OTEL_HEADERS", "content-type=text/plain")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> TelemetrySettings.from(Map.of(
-                "CLEVER_OTEL_ENABLED", "true", "CLEVER_OTEL_HEADERS", "authorization=Bearer%0d%0aX-Evil%3Ayes")))
+                        "CLEVER_OTEL_ENABLED",
+                        "true",
+                        "CLEVER_OTEL_HEADERS",
+                        "authorization=Bearer%0d%0aX-Evil%3Ayes")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -81,8 +85,8 @@ class TelemetrySettingsTest {
                 "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "gzip"));
         assertThat(settings.gzip()).isTrue();
 
-        assertThatThrownBy(() -> TelemetrySettings.from(Map.of(
-                "CLEVER_OTEL_ENABLED", "true", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "grpc")))
+        assertThatThrownBy(() -> TelemetrySettings.from(
+                        Map.of("CLEVER_OTEL_ENABLED", "true", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "grpc")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("http/json");
     }

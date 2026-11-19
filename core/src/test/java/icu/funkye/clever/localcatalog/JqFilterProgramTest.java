@@ -1,9 +1,9 @@
 package icu.funkye.clever.localcatalog;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import org.junit.jupiter.api.Test;
 
 class JqFilterProgramTest {
     @Test
@@ -20,8 +20,10 @@ class JqFilterProgramTest {
     @Test
     void rejectsInvalidOrDangerousProgramsBeforePersistence() {
         assertThatThrownBy(() -> JqFilterProgram.validateForStorage(".["))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("valid jq 1.6");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid jq 1.6");
         assertThatThrownBy(() -> JqFilterProgram.validateForStorage("env | keys"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("disabled builtin");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("disabled builtin");
     }
 }

@@ -16,5 +16,8 @@ public record ApiTokenRecord(
         permissions = Set.copyOf(permissions);
         teams = teams == null ? null : Set.copyOf(teams);
     }
-    public boolean revoked() { return revokedAt != null; }
+
+    public boolean revoked() {
+        return revokedAt != null;
+    }
 }

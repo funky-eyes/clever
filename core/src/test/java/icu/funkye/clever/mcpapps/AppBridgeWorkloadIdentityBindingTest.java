@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -16,6 +14,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -25,7 +25,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeWorkloadIdentityBindingTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -54,8 +55,7 @@ class AppBridgeWorkloadIdentityBindingTest {
 
         GatewayResponse humanOnly = fixture.api.rpcAuthorized(rpc(appId, humanOnly(), ping()));
         assertThat(humanOnly.status()).isEqualTo(404);
-        assertThat(JSON.readTree(humanOnly.body()).path("detail").asText())
-                .isEqualTo("AppBridge session not found");
+        assertThat(JSON.readTree(humanOnly.body()).path("detail").asText()).isEqualTo("AppBridge session not found");
         assertThat(fixture.scopedFactoryCalls.get()).isEqualTo(factoryCallsAfterAllowedPing);
         assertThat(factoryCallsAfterCreate).isEqualTo(1);
     }
@@ -73,8 +73,7 @@ class AppBridgeWorkloadIdentityBindingTest {
         GatewayResponse delegated = fixture.api.rpcAuthorized(rpc(appId, delegated("workload-a"), ping()));
 
         assertThat(delegated.status()).isEqualTo(404);
-        assertThat(JSON.readTree(delegated.body()).path("detail").asText())
-                .isEqualTo("AppBridge session not found");
+        assertThat(JSON.readTree(delegated.body()).path("detail").asText()).isEqualTo("AppBridge session not found");
         assertThat(fixture.scopedFactoryCalls.get()).isEqualTo(factoryCallsAfterCreate);
     }
 
@@ -84,61 +83,120 @@ class AppBridgeWorkloadIdentityBindingTest {
         AppBridgeSessionService sessions = new AppBridgeSessionService(policy, store, Duration.ofMinutes(15));
         AtomicInteger scopedFactoryCalls = new AtomicInteger();
         ScopedService scoped = new ScopedService();
-        AppBridgeApi api = new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), serverStore(), policy, sessions,
+        AppBridgeApi api = new AppBridgeApi(
+                TestAuthFactory.unauthenticatedOnly(),
+                serverStore(),
+                policy,
+                sessions,
                 ignored -> {
                     scopedFactoryCalls.incrementAndGet();
                     return scoped;
-                }, () -> NOW);
+                },
+                () -> NOW);
         return new Fixture(api, store, scopedFactoryCalls);
     }
 
     private static Principal delegated(String workloadId) {
         UserIdentity user = new UserIdentity("user-1", "user", "user@example.test", "Test User");
-        WorkloadIdentity workload = new WorkloadIdentity(
-                workloadId, WorkloadKind.AGENT, workloadId, Set.of("server-1"));
-        return new Principal("user-1", CredentialType.SESSION,
-                Set.of("resources.read", "servers.use"), Map.of(), Set.of(), false, user, workload);
+        WorkloadIdentity workload =
+                new WorkloadIdentity(workloadId, WorkloadKind.AGENT, workloadId, Set.of("server-1"));
+        return new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of("resources.read", "servers.use"),
+                Map.of(),
+                Set.of(),
+                false,
+                user,
+                workload);
     }
 
     private static Principal humanOnly() {
         UserIdentity user = new UserIdentity("user-1", "user", "user@example.test", "Test User");
-        return new Principal("user-1", CredentialType.SESSION,
-                Set.of("resources.read", "servers.use"), Map.of(), Set.of(), false, user, null);
+        return new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of("resources.read", "servers.use"),
+                Map.of(),
+                Set.of(),
+                false,
+                user,
+                null);
     }
 
     private static GatewayRequest createRequest(Principal principal) {
-        return request("/appbridge/sessions", "host-1",
-                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of(), principal);
+        return request(
+                "/appbridge/sessions",
+                "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}",
+                Map.of(),
+                principal);
     }
 
     private static GatewayRequest rpc(String appId, Principal principal, String body) {
-        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body,
-                Map.of("id", appId), principal);
+        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body, Map.of("id", appId), principal);
     }
 
     private static String ping() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}";
     }
 
-    private static GatewayRequest request(String path, String hostSessionId, String body,
-                                          Map<String, String> pathParams, Principal principal) {
-        return new GatewayRequest("POST", path, null,
-                Map.of("Mcp-Session-Id", List.of(hostSessionId)), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), pathParams).withPrincipal(principal);
+    private static GatewayRequest request(
+            String path, String hostSessionId, String body, Map<String, String> pathParams, Principal principal) {
+        return new GatewayRequest(
+                        "POST",
+                        path,
+                        null,
+                        Map.of("Mcp-Session-Id", List.of(hostSessionId)),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        pathParams)
+                .withPrincipal(principal);
     }
 
     private static ServerStore serverStore() {
-        ServerRecord server = new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of(), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of(),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
@@ -194,18 +252,24 @@ class AppBridgeWorkloadIdentityBindingTest {
         public synchronized Optional<AppBridgeSession> findActive(
                 String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
         }
 
         @Override
-        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                                        AppBridgeLifecycleState expected,
-                                                        AppBridgeLifecycleState target, long now) {
+        public synchronized boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)
                     || session.lifecycleState() != expected) return false;
@@ -213,7 +277,14 @@ class AppBridgeWorkloadIdentityBindingTest {
             return true;
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

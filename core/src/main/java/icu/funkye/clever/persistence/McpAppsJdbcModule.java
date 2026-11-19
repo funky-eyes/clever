@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.mcpapps.AppBridgeSessionStore;
 import icu.funkye.clever.mcpapps.JdbcAppBridgeSessionStore;
+
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -12,14 +13,19 @@ import java.util.Locale;
 
 /** Runtime store and schema ownership for MCP Apps. The historical AppBridge table remains a core migration. */
 public final class McpAppsJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "mcp_apps"; }
+    @Override
+    public String id() {
+        return "mcp_apps";
+    }
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
         return List.of(
-                new JdbcMigration(1, "persist MCP Apps AppBridge lifecycle state",
-                        McpAppsJdbcModule::addLifecycleState),
-                new JdbcMigration(2, "bind MCP Apps AppBridge sessions to workload identity",
+                new JdbcMigration(
+                        1, "persist MCP Apps AppBridge lifecycle state", McpAppsJdbcModule::addLifecycleState),
+                new JdbcMigration(
+                        2,
+                        "bind MCP Apps AppBridge sessions to workload identity",
                         McpAppsJdbcModule::addWorkloadBinding));
     }
 
@@ -29,8 +35,8 @@ public final class McpAppsJdbcModule implements JdbcStoreModule, JdbcMigrationMo
     }
 
     private static void addLifecycleState(Connection connection) throws SQLException {
-        ensureColumn(connection, "clever_appbridge_session", "lifecycle_state",
-                "VARCHAR(32) NOT NULL DEFAULT 'created'");
+        ensureColumn(
+                connection, "clever_appbridge_session", "lifecycle_state", "VARCHAR(32) NOT NULL DEFAULT 'created'");
     }
 
     private static void addWorkloadBinding(Connection connection) throws SQLException {

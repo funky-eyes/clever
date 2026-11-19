@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -22,6 +20,8 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -30,7 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeToolCapabilityClosureTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -41,14 +42,29 @@ class AppBridgeToolCapabilityClosureTest {
         ToolRecord teamATool = teamTool();
         ServerRecord server = server(teamATool.id());
         RegistryMcpGatewayService registry = new RegistryMcpGatewayService(
-                new FixedRegistry(teamATool), null, disabledTasks(), null, server,
-                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
+                new FixedRegistry(teamATool),
+                null,
+                disabledTasks(),
+                null,
+                server,
+                null,
+                null,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                null,
+                new McpAppsPolicy(true));
         InMemorySessionStore sessionStore = new InMemorySessionStore();
         McpAppsPolicy policy = new McpAppsPolicy(true);
         AppBridgeSessionService sessions = new AppBridgeSessionService(policy, sessionStore, Duration.ofMinutes(15));
         AppBridgeScopedMcpService scoped = new CapabilityScopedService(registry);
-        AppBridgeApi api = new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), serverStore(server), policy,
-                sessions, ignored -> scoped, () -> NOW);
+        AppBridgeApi api = new AppBridgeApi(
+                TestAuthFactory.unauthenticatedOnly(),
+                serverStore(server),
+                policy,
+                sessions,
+                ignored -> scoped,
+                () -> NOW);
 
         Principal split = new Principal(
                 "user-1",
@@ -77,16 +93,22 @@ class AppBridgeToolCapabilityClosureTest {
 
     private static JsonNode initialize(AppBridgeApi api, Principal principal) throws Exception {
         GatewayResponse created = api.createAuthorized(request(
-                "/appbridge/sessions", "host-1",
-                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of(), principal));
+                "/appbridge/sessions",
+                "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}",
+                Map.of(),
+                principal));
         assertThat(created.status()).isEqualTo(201);
         String appId = JSON.readTree(created.body()).path("appSessionId").asText();
         GatewayResponse initialized = api.rpcAuthorized(request(
-                "/appbridge/sessions/" + appId + "/rpc", "host-1",
+                "/appbridge/sessions/" + appId + "/rpc",
+                "host-1",
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
                         + "\"protocolVersion\":\"2026-01-26\","
                         + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
-                        + "\"appCapabilities\":{}}}", Map.of("id", appId), principal));
+                        + "\"appCapabilities\":{}}}",
+                Map.of("id", appId),
+                principal));
         assertThat(initialized.status()).isEqualTo(200);
         JsonNode body = JSON.readTree(initialized.body());
         assertThat(body.has("result")).isTrue();
@@ -96,34 +118,84 @@ class AppBridgeToolCapabilityClosureTest {
     private static ToolRecord teamTool() {
         ObjectNode meta = JSON.createObjectNode();
         meta.putObject("ui").putArray("visibility").add("app");
-        return new ToolRecord("tool-1", "g1", "team-a-helper", null,
-                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
-                Visibility.TEAM, "team-a", "system", 1, 1, 0);
+        return new ToolRecord(
+                "tool-1",
+                "g1",
+                "team-a-helper",
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                meta,
+                true,
+                Visibility.TEAM,
+                "team-a",
+                "system",
+                1,
+                1,
+                0);
     }
 
     private static ServerRecord server(String toolId) {
-        return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "system", Set.of(toolId), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        return new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "system",
+                Set.of(toolId),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
     }
 
     private static ServerStore serverStore(ServerRecord server) {
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
-    private static GatewayRequest request(String path, String hostSessionId, String body,
-                                          Map<String, String> pathParams, Principal principal) {
-        return new GatewayRequest("POST", path, null,
-                Map.of("Mcp-Session-Id", List.of(hostSessionId)), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), pathParams).withPrincipal(principal);
+    private static GatewayRequest request(
+            String path, String hostSessionId, String body, Map<String, String> pathParams, Principal principal) {
+        return new GatewayRequest(
+                        "POST",
+                        path,
+                        null,
+                        Map.of("Mcp-Session-Id", List.of(hostSessionId)),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        pathParams)
+                .withPrincipal(principal);
     }
 
     private static final class CapabilityScopedService implements AppBridgeScopedMcpService {
@@ -177,25 +249,34 @@ class AppBridgeToolCapabilityClosureTest {
     private static final class InMemorySessionStore implements AppBridgeSessionStore {
         private final Map<String, AppBridgeSession> values = new LinkedHashMap<>();
 
-        @Override public synchronized AppBridgeSession create(AppBridgeSession session) {
+        @Override
+        public synchronized AppBridgeSession create(AppBridgeSession session) {
             values.put(session.id(), session);
             return session;
         }
 
-        @Override public synchronized Optional<AppBridgeSession> findActive(
+        @Override
+        public synchronized Optional<AppBridgeSession> findActive(
                 String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
         }
 
-        @Override public synchronized boolean transitionLifecycle(
-                String id, String principalSubject, String mcpSessionId,
-                AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now) {
+        @Override
+        public synchronized boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)
                     || session.lifecycleState() != expected) return false;
@@ -203,58 +284,174 @@ class AppBridgeToolCapabilityClosureTest {
             return true;
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 
     private static final class FixedRegistry implements RegistryStore {
         private final ToolRecord tool;
 
-        private FixedRegistry(ToolRecord tool) { this.tool = tool; }
+        private FixedRegistry(ToolRecord tool) {
+            this.tool = tool;
+        }
 
-        @Override public List<GatewayRecord> listGateways() { return List.of(gateway()); }
-        @Override public Optional<GatewayRecord> getGateway(String id) {
+        @Override
+        public List<GatewayRecord> listGateways() {
+            return List.of(gateway());
+        }
+
+        @Override
+        public Optional<GatewayRecord> getGateway(String id) {
             return "g1".equals(id) ? Optional.of(gateway()) : Optional.empty();
         }
-        @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public boolean deleteGateway(String id) { return false; }
-        @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
-                                              List<ResourceRecord> resources, List<PromptRecord> prompts) {}
-        @Override public List<ToolRecord> listTools() { return List.of(tool); }
-        @Override public List<ToolRecord> listTools(boolean includeInactive) { return List.of(tool); }
-        @Override public Optional<ToolRecord> getTool(String id) {
+
+        @Override
+        public GatewayRecord createGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public GatewayRecord updateGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean deleteGateway(String id) {
+            return false;
+        }
+
+        @Override
+        public void replaceSnapshot(
+                String gatewayId, List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) {}
+
+        @Override
+        public List<ToolRecord> listTools() {
+            return List.of(tool);
+        }
+
+        @Override
+        public List<ToolRecord> listTools(boolean includeInactive) {
+            return List.of(tool);
+        }
+
+        @Override
+        public Optional<ToolRecord> getTool(String id) {
             return tool.id().equals(id) ? Optional.of(tool) : Optional.empty();
         }
-        @Override public List<ResourceRecord> listResources() { return List.of(); }
-        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
-        @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
-        @Override public List<PromptRecord> listPrompts() { return List.of(); }
-        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
-        @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
-        @Override public List<ToolRecord> findToolsByName(String name) {
+
+        @Override
+        public List<ResourceRecord> listResources() {
+            return List.of();
+        }
+
+        @Override
+        public List<ResourceRecord> listResources(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<ResourceRecord> getResource(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts() {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<PromptRecord> getPrompt(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<ToolRecord> findToolsByName(String name) {
             return tool.name().equals(name) ? List.of(tool) : List.of();
         }
-        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
-        @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+
+        @Override
+        public List<ResourceRecord> findResourcesByUri(String uri) {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> findPromptsByName(String name) {
+            return List.of();
+        }
 
         private static GatewayRecord gateway() {
-            return new GatewayRecord("g1", "g1", "http://example.test/mcp", "streamable-http", "open", null,
-                    true, Visibility.PUBLIC, null, "system", Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+            return new GatewayRecord(
+                    "g1",
+                    "g1",
+                    "http://example.test/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    "system",
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0);
         }
     }
 
     private static TaskStore disabledTasks() {
         return new TaskStore() {
-            @Override public boolean available() { return false; }
-            @Override public TaskBinding create(TaskBinding value) { throw new UnsupportedOperationException(); }
-            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
-            @Override public boolean delete(String id) { return false; }
-            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-            @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+            @Override
+            public boolean available() {
+                return false;
+            }
+
+            @Override
+            public TaskBinding create(TaskBinding value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Optional<TaskBinding> get(String id) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
+
+            @Override
+            public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+                return false;
+            }
+
+            @Override
+            public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+            @Override
+            public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void updateStatusFingerprint(String id, String fingerprint, long now) {}
         };
     }
 }

@@ -31,8 +31,17 @@ public record WorkloadRecord(
     }
 
     /** Compatibility constructor. Existing callers default to no Virtual Server access. */
-    public WorkloadRecord(String id, WorkloadKind kind, String name, Set<String> permissions, Set<String> teams,
-                          boolean enabled, String createdBy, long createdAt, long updatedAt, long version) {
+    public WorkloadRecord(
+            String id,
+            WorkloadKind kind,
+            String name,
+            Set<String> permissions,
+            Set<String> teams,
+            boolean enabled,
+            String createdBy,
+            long createdAt,
+            long updatedAt,
+            long version) {
         this(id, kind, name, permissions, teams, Set.of(), enabled, createdBy, createdAt, updatedAt, version);
     }
 

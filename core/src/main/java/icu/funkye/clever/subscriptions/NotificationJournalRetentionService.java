@@ -1,5 +1,8 @@
 package icu.funkye.clever.subscriptions;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Executors;
@@ -7,8 +10,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Bounded background retention for the durable notification journal.
@@ -31,9 +32,13 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
     private final AtomicBoolean started = new AtomicBoolean();
 
     public NotificationJournalRetentionService(NotificationJournal journal, Duration retention) {
-        this(journal, retention,
+        this(
+                journal,
+                retention,
                 defaultInterval(retention),
-                DEFAULT_BATCH_SIZE, DEFAULT_MAX_BATCHES_PER_RUN, System::currentTimeMillis);
+                DEFAULT_BATCH_SIZE,
+                DEFAULT_MAX_BATCHES_PER_RUN,
+                System::currentTimeMillis);
     }
 
     NotificationJournalRetentionService(
@@ -56,15 +61,21 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
         this.maxBatchesPerRun = maxBatchesPerRun;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
-                .daemon(true).name("clever-notification-retention").unstarted(task));
+                .daemon(true)
+                .name("clever-notification-retention")
+                .unstarted(task));
     }
 
     public void start() {
         if (!started.compareAndSet(false, true)) return;
         long delayNanos = toNanosSaturated(interval);
         scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayNanos, TimeUnit.NANOSECONDS);
-        LOG.info("Notification journal retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}",
-                retention, interval, batchSize, maxBatchesPerRun);
+        LOG.info(
+                "Notification journal retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}",
+                retention,
+                interval,
+                batchSize,
+                maxBatchesPerRun);
     }
 
     int runOnce() throws Exception {
@@ -77,7 +88,8 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
         for (int batch = 0; batch < maxBatchesPerRun; batch++) {
             int deleted = journal.deleteOlderThan(cutoff, batchSize);
             if (deleted < 0 || deleted > batchSize) {
-                throw new IllegalStateException("Notification journal returned invalid retention delete count: " + deleted);
+                throw new IllegalStateException(
+                        "Notification journal returned invalid retention delete count: " + deleted);
             }
             total += deleted;
             if (deleted < batchSize) break;

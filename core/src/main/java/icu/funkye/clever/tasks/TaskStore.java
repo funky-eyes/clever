@@ -5,7 +5,9 @@ import java.util.Optional;
 
 public interface TaskStore {
     /** Whether this store can safely persist opaque upstream task handles. */
-    default boolean available() { return true; }
+    default boolean available() {
+        return true;
+    }
 
     TaskBinding create(TaskBinding binding) throws Exception;
 
@@ -30,8 +32,7 @@ public interface TaskStore {
     default boolean deleteExpiredIfUnleased(String id, long now) throws Exception {
         TaskBinding binding = get(id).orElse(null);
         if (binding == null || binding.expiresAt() == null || binding.expiresAt() > now) return false;
-        if (binding.pollLeaseOwner() != null
-                && (binding.pollLeaseUntil() == null || binding.pollLeaseUntil() >= now)) {
+        if (binding.pollLeaseOwner() != null && (binding.pollLeaseUntil() == null || binding.pollLeaseUntil() >= now)) {
             return false;
         }
         return delete(id);
@@ -64,7 +65,9 @@ public interface TaskStore {
      * Delete at most {@code limit} task bindings whose finite TTL has elapsed.
      * Implementations must leave unlimited tasks ({@code expiresAt == null}) untouched.
      */
-    default int deleteExpired(long now, int limit) throws Exception { return 0; }
+    default int deleteExpired(long now, int limit) throws Exception {
+        return 0;
+    }
 
     /** Claim an in-flight poll lease only when the task is due. Expired leases can be stolen by another replica. */
     boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception;
@@ -82,23 +85,15 @@ public interface TaskStore {
      * owner must match the active lease. This serializes subscription polling against explicit tasks/get refreshes.
      */
     default boolean updateRuntimeHintsIfNewer(
-            String id,
-            long upstreamUpdatedAt,
-            Long expiresAt,
-            Long pollIntervalMs,
-            long now,
-            String leaseOwner) throws Exception {
+            String id, long upstreamUpdatedAt, Long expiresAt, Long pollIntervalMs, long now, String leaseOwner)
+            throws Exception {
         updateRuntimeHints(id, expiresAt, pollIntervalMs, now);
         return true;
     }
 
     default boolean updateRuntimeHintsIfNewer(
-            String id,
-            Instant upstreamUpdatedAt,
-            Long expiresAt,
-            Long pollIntervalMs,
-            long now,
-            String leaseOwner) throws Exception {
+            String id, Instant upstreamUpdatedAt, Long expiresAt, Long pollIntervalMs, long now, String leaseOwner)
+            throws Exception {
         return updateRuntimeHintsIfNewer(
                 id, upstreamUpdatedAt.toEpochMilli(), expiresAt, pollIntervalMs, now, leaseOwner);
     }
@@ -119,8 +114,7 @@ public interface TaskStore {
      * Update the observed Task fingerprint only while the caller still owns the poll lease.
      * The default preserves non-JDBC stores that do not implement durable lease fencing.
      */
-    default boolean updateStatusFingerprint(
-            String id, String owner, String fingerprint, long now) throws Exception {
+    default boolean updateStatusFingerprint(String id, String owner, String fingerprint, long now) throws Exception {
         updateStatusFingerprint(id, fingerprint, now);
         return true;
     }
@@ -130,11 +124,7 @@ public interface TaskStore {
      * observation that produced this fingerprint.
      */
     default boolean updateStatusFingerprint(
-            String id,
-            String owner,
-            Instant expectedUpstreamUpdatedAt,
-            String fingerprint,
-            long now) throws Exception {
+            String id, String owner, Instant expectedUpstreamUpdatedAt, String fingerprint, long now) throws Exception {
         return updateStatusFingerprint(id, owner, fingerprint, now);
     }
 }

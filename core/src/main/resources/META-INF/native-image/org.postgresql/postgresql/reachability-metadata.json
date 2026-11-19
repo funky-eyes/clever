@@ -1,7 +1,5 @@
 {
-  "resources": [
-    {
-      "glob": "org/postgresql/driverconfig.properties"
-    }
-  ]
+  "resources" : [ {
+    "glob" : "org/postgresql/driverconfig.properties"
+  } ]
 }

@@ -1,9 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
@@ -21,12 +17,17 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpAppsUnlistedResourceRoutingTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -91,12 +92,14 @@ class McpAppsUnlistedResourceRoutingTest {
         ResourceRecord explicit = resource("resource-1", "gateway-1", true);
         ToolRecord linked = tool("tool-2", "gateway-2", URI);
         RegistryMcpGatewayService service = service(
-                new FixedRegistry(List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(linked), List.of(explicit)),
+                new FixedRegistry(
+                        List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(linked), List.of(explicit)),
                 server(Set.of(linked.id()), Set.of(explicit.id())));
 
         assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
     }
 
     @Test
@@ -107,10 +110,11 @@ class McpAppsUnlistedResourceRoutingTest {
         RegistryMcpGatewayService service = service(
                 new FixedRegistry(List.of(gateway("gateway-1"), restricted), List.of(staleLinked), List.of(explicit)),
                 server(Set.of(staleLinked.id()), Set.of(explicit.id())));
-        Principal principal = new Principal("user-1", CredentialType.API_TOKEN,
-                Set.of("resources.read"), Set.of(), false);
+        Principal principal =
+                new Principal("user-1", CredentialType.API_TOKEN, Set.of("resources.read"), Set.of(), false);
 
-        assertThatCode(() -> service.validateAppResourceAccess(URI, request(principal))).doesNotThrowAnyException();
+        assertThatCode(() -> service.validateAppResourceAccess(URI, request(principal)))
+                .doesNotThrowAnyException();
     }
 
     @Test
@@ -118,24 +122,38 @@ class McpAppsUnlistedResourceRoutingTest {
         ToolRecord first = tool("tool-1", "gateway-1", URI);
         ToolRecord second = tool("tool-2", "gateway-2", URI);
         RegistryMcpGatewayService service = service(
-                new FixedRegistry(List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(first, second), List.of()),
+                new FixedRegistry(
+                        List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(first, second), List.of()),
                 server(Set.of(first.id(), second.id()), Set.of()));
 
         assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
     }
 
     private static void assertUnknown(RegistryMcpGatewayService service) {
         assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
     }
 
     private static RegistryMcpGatewayService service(RegistryStore store, ServerRecord server) {
-        return new RegistryMcpGatewayService(store, null, disabledTasks(), null, server,
-                null, null, null, null, PlatformRuntimeMetrics.disabled(), null,
-                new McpAppsPolicy(true), PluginPipeline.disabled());
+        return new RegistryMcpGatewayService(
+                store,
+                null,
+                disabledTasks(),
+                null,
+                server,
+                null,
+                null,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                null,
+                new McpAppsPolicy(true),
+                PluginPipeline.disabled());
     }
 
     private static ToolRecord tool(String id, String gatewayId, String resourceUri) {
@@ -143,14 +161,40 @@ class McpAppsUnlistedResourceRoutingTest {
         ObjectNode ui = meta.putObject("ui");
         ui.put("resourceUri", resourceUri);
         ui.putArray("visibility").add("model");
-        return new ToolRecord(id, gatewayId, "tool-" + id, null,
-                JSON.createObjectNode().put("type", "object"), null, null, meta,
-                true, Visibility.PUBLIC, null, "bootstrap", 1, 1, 1);
+        return new ToolRecord(
+                id,
+                gatewayId,
+                "tool-" + id,
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                meta,
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                1,
+                1,
+                1);
     }
 
     private static ResourceRecord resource(String id, String gatewayId, boolean enabled) {
-        return new ResourceRecord(id, gatewayId, URI, id, null, McpAppsPolicy.RESOURCE_MIME_TYPE,
-                null, enabled, Visibility.PUBLIC, null, "bootstrap", 1, 1, 1);
+        return new ResourceRecord(
+                id,
+                gatewayId,
+                URI,
+                id,
+                null,
+                McpAppsPolicy.RESOURCE_MIME_TYPE,
+                null,
+                enabled,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                1,
+                1,
+                1);
     }
 
     private static GatewayRecord gateway(String id) {
@@ -158,13 +202,45 @@ class McpAppsUnlistedResourceRoutingTest {
     }
 
     private static GatewayRecord gateway(String id, Visibility visibility, String teamId, String ownerId) {
-        return new GatewayRecord(id, id, "http://example.test/mcp", "streamable_http", "open", null, true,
-                visibility, teamId, ownerId, Map.of(), List.of(), 1, 1, 1, 1, 0, 0);
+        return new GatewayRecord(
+                id,
+                id,
+                "http://example.test/mcp",
+                "streamable_http",
+                "open",
+                null,
+                true,
+                visibility,
+                teamId,
+                ownerId,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                1,
+                0,
+                0);
     }
 
     private static ServerRecord server(Set<String> toolIds, Set<String> resourceIds) {
-        return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", toolIds, resourceIds, Set.of(), Set.of(), 1, 1, 1);
+        return new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                toolIds,
+                resourceIds,
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
     }
 
     private static GatewayRequest request() {
@@ -172,21 +248,54 @@ class McpAppsUnlistedResourceRoutingTest {
     }
 
     private static GatewayRequest request(Principal principal) {
-        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null, Map.of(), new byte[0],
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions/bridge-1/rpc",
+                        null,
+                        Map.of(),
+                        new byte[0],
+                        new InetSocketAddress("127.0.0.1", 1234))
+                .withPrincipal(principal);
     }
 
     private static TaskStore disabledTasks() {
         return new TaskStore() {
-            @Override public boolean available() { return false; }
-            @Override public TaskBinding create(TaskBinding value) { throw new UnsupportedOperationException(); }
-            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
-            @Override public boolean delete(String id) { return false; }
-            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-            @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+            @Override
+            public boolean available() {
+                return false;
+            }
+
+            @Override
+            public TaskBinding create(TaskBinding value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Optional<TaskBinding> get(String id) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
+
+            @Override
+            public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+                return false;
+            }
+
+            @Override
+            public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+            @Override
+            public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void updateStatusFingerprint(String id, String fingerprint, long now) {}
         };
     }
 
@@ -201,41 +310,98 @@ class McpAppsUnlistedResourceRoutingTest {
             this.resources = List.copyOf(resources);
         }
 
-        @Override public List<GatewayRecord> listGateways() { return gateways; }
-        @Override public Optional<GatewayRecord> getGateway(String id) {
+        @Override
+        public List<GatewayRecord> listGateways() {
+            return gateways;
+        }
+
+        @Override
+        public Optional<GatewayRecord> getGateway(String id) {
             return gateways.stream().filter(gateway -> gateway.id().equals(id)).findFirst();
         }
-        @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public boolean deleteGateway(String id) { return false; }
-        @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
-                                              List<ResourceRecord> resources, List<PromptRecord> prompts) {}
-        @Override public List<ToolRecord> listTools() {
+
+        @Override
+        public GatewayRecord createGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public GatewayRecord updateGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean deleteGateway(String id) {
+            return false;
+        }
+
+        @Override
+        public void replaceSnapshot(
+                String gatewayId, List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) {}
+
+        @Override
+        public List<ToolRecord> listTools() {
             return tools.stream().filter(ToolRecord::enabled).toList();
         }
-        @Override public List<ToolRecord> listTools(boolean includeInactive) {
+
+        @Override
+        public List<ToolRecord> listTools(boolean includeInactive) {
             return includeInactive ? tools : listTools();
         }
-        @Override public Optional<ToolRecord> getTool(String id) {
+
+        @Override
+        public Optional<ToolRecord> getTool(String id) {
             return tools.stream().filter(tool -> tool.id().equals(id)).findFirst();
         }
-        @Override public List<ResourceRecord> listResources() {
+
+        @Override
+        public List<ResourceRecord> listResources() {
             return resources.stream().filter(ResourceRecord::enabled).toList();
         }
-        @Override public List<ResourceRecord> listResources(boolean includeInactive) {
+
+        @Override
+        public List<ResourceRecord> listResources(boolean includeInactive) {
             return includeInactive ? resources : listResources();
         }
-        @Override public Optional<ResourceRecord> getResource(String id) {
-            return resources.stream().filter(resource -> resource.id().equals(id)).findFirst();
+
+        @Override
+        public Optional<ResourceRecord> getResource(String id) {
+            return resources.stream()
+                    .filter(resource -> resource.id().equals(id))
+                    .findFirst();
         }
-        @Override public List<PromptRecord> listPrompts() { return List.of(); }
-        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
-        @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
-        @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
-        @Override public List<ResourceRecord> findResourcesByUri(String uri) {
-            return resources.stream().filter(ResourceRecord::enabled)
-                    .filter(resource -> resource.uri().equals(uri)).toList();
+
+        @Override
+        public List<PromptRecord> listPrompts() {
+            return List.of();
         }
-        @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+
+        @Override
+        public List<PromptRecord> listPrompts(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<PromptRecord> getPrompt(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<ToolRecord> findToolsByName(String name) {
+            return List.of();
+        }
+
+        @Override
+        public List<ResourceRecord> findResourcesByUri(String uri) {
+            return resources.stream()
+                    .filter(ResourceRecord::enabled)
+                    .filter(resource -> resource.uri().equals(uri))
+                    .toList();
+        }
+
+        @Override
+        public List<PromptRecord> findPromptsByName(String name) {
+            return List.of();
+        }
     }
 }

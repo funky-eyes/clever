@@ -1,12 +1,13 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.util.List;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpResultSemanticsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -114,39 +115,48 @@ class McpResultSemanticsTest {
         task.put("ttlMs", 60_000);
 
         ObjectNode params = JSON.createObjectNode();
-        ObjectNode capabilities = params.putObject("_meta")
-                .putObject("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode capabilities = params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities");
 
         assertThatThrownBy(() -> McpResultSemantics.requireResultCapabilities("tools/call", params, task))
                 .isInstanceOf(McpServiceException.class)
                 .satisfies(error -> {
                     McpServiceException protocol = (McpServiceException) error;
                     assertThat(protocol.code()).isEqualTo(-32021);
-                    assertThat(protocol.data().path("requiredCapabilities")
-                            .path("extensions").path("io.modelcontextprotocol/tasks").isObject()).isTrue();
+                    assertThat(protocol.data()
+                                    .path("requiredCapabilities")
+                                    .path("extensions")
+                                    .path("io.modelcontextprotocol/tasks")
+                                    .isObject())
+                            .isTrue();
                 });
 
-        ObjectNode taskCapability = capabilities.putObject("extensions")
-                .putObject("io.modelcontextprotocol/tasks");
+        ObjectNode taskCapability = capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         McpResultSemantics.requireResultCapabilities("tools/call", params, task);
 
         taskCapability.put("unsupported", true);
         assertThatThrownBy(() -> McpResultSemantics.requireResultCapabilities("tools/call", params, task))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32021));
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32021));
     }
 
     @Test
     void validatesCoreContentBlockAndResourceUnionShapes() throws Exception {
         ObjectNode resourceRead = JSON.createObjectNode().put("resultType", "complete");
-        resourceRead.putArray("contents").addObject()
+        resourceRead
+                .putArray("contents")
+                .addObject()
                 .put("uri", "demo://resource")
                 .put("text", "hello")
                 .put("blob", "aGVsbG8=");
         McpResultSemantics.validateMethodResultShape("resources/read", resourceRead);
 
         ObjectNode relativeResource = JSON.createObjectNode().put("resultType", "complete");
-        relativeResource.putArray("contents").addObject().put("uri", "relative/path").put("text", "bad");
+        relativeResource
+                .putArray("contents")
+                .addObject()
+                .put("uri", "relative/path")
+                .put("text", "bad");
         assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/read", relativeResource))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("absolute URI");
@@ -163,7 +173,9 @@ class McpResultSemanticsTest {
                 .hasMessageContaining("mimeType");
 
         ObjectNode resourceLink = JSON.createObjectNode().put("resultType", "complete");
-        resourceLink.putArray("content").addObject()
+        resourceLink
+                .putArray("content")
+                .addObject()
                 .put("type", "resource_link")
                 .put("uri", "demo://linked")
                 .put("name", "linked")
@@ -172,8 +184,7 @@ class McpResultSemanticsTest {
 
         ObjectNode fractionalLinkSize = resourceLink.deepCopy();
         ((ObjectNode) fractionalLinkSize.path("content").get(0)).put("size", 0.5);
-        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
-                "tools/call", fractionalLinkSize))
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/call", fractionalLinkSize))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("size must be an integer");
 
@@ -231,10 +242,9 @@ class McpResultSemanticsTest {
                 .hasMessageContaining("extension identifier");
 
         ObjectNode badTaskSettings = result.deepCopy();
-        ((ObjectNode) badTaskSettings.path("capabilities").path("extensions")
-                .path("io.modelcontextprotocol/tasks")).put("unsupported", true);
-        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
-                "server/discover", badTaskSettings))
+        ((ObjectNode) badTaskSettings.path("capabilities").path("extensions").path("io.modelcontextprotocol/tasks"))
+                .put("unsupported", true);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("server/discover", badTaskSettings))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("io.modelcontextprotocol/tasks")
                 .hasMessageContaining("empty object");
@@ -283,7 +293,9 @@ class McpResultSemanticsTest {
                 .hasMessageContaining("theme");
 
         ObjectNode resources = JSON.createObjectNode().put("resultType", "complete");
-        ObjectNode resource = resources.putArray("resources").addObject()
+        ObjectNode resource = resources
+                .putArray("resources")
+                .addObject()
                 .put("uri", "demo://resource")
                 .put("name", "resource");
         ObjectNode annotations = resource.putObject("annotations");
@@ -300,7 +312,8 @@ class McpResultSemanticsTest {
 
         ObjectNode badAudience = resources.deepCopy();
         ((ObjectNode) badAudience.path("resources").get(0).path("annotations"))
-                .putArray("audience").add("system");
+                .putArray("audience")
+                .add("system");
         assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/list", badAudience))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("audience");
@@ -309,14 +322,15 @@ class McpResultSemanticsTest {
     @Test
     void resultServerInfoMustMatchImplementationShapeWhenPresent() throws Exception {
         ObjectNode valid = JSON.createObjectNode().put("resultType", "complete");
-        ObjectNode serverInfo = valid.putObject("_meta")
-                .putObject("io.modelcontextprotocol/serverInfo");
+        ObjectNode serverInfo = valid.putObject("_meta").putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "server");
         serverInfo.put("title", "Display Server");
         serverInfo.put("version", "1.0");
         serverInfo.put("description", "Test implementation");
         serverInfo.put("websiteUrl", "https://example.test/");
-        serverInfo.putArray("icons").addObject()
+        serverInfo
+                .putArray("icons")
+                .addObject()
                 .put("src", "https://example.test/icon.png")
                 .put("mimeType", "image/png")
                 .put("theme", "light");
@@ -329,7 +343,8 @@ class McpResultSemanticsTest {
                 .hasMessageContaining("serverInfo");
 
         ObjectNode missingVersion = JSON.createObjectNode().put("resultType", "complete");
-        missingVersion.putObject("_meta")
+        missingVersion
+                .putObject("_meta")
                 .putObject("io.modelcontextprotocol/serverInfo")
                 .put("name", "server");
         assertThatThrownBy(() -> McpResultSemantics.validateResultMeta(missingVersion))
@@ -359,14 +374,18 @@ class McpResultSemanticsTest {
                 .hasMessageContaining("inputSchema");
 
         ObjectNode badOutputDialect = tools.deepCopy();
-        ((ObjectNode) badOutputDialect.path("tools").get(0)).putObject("outputSchema").put("$schema", 42);
+        ((ObjectNode) badOutputDialect.path("tools").get(0))
+                .putObject("outputSchema")
+                .put("$schema", 42);
         assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/list", badOutputDialect))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("outputSchema")
                 .hasMessageContaining("$schema");
 
         ObjectNode resources = JSON.createObjectNode().put("resultType", "complete");
-        resources.putArray("resources").addObject()
+        resources
+                .putArray("resources")
+                .addObject()
                 .put("uri", "demo://resource")
                 .put("name", "resource")
                 .put("size", -1);
@@ -375,27 +394,28 @@ class McpResultSemanticsTest {
 
         ObjectNode fractionalResourceSize = resources.deepCopy();
         ((ObjectNode) fractionalResourceSize.path("resources").get(0)).put("size", 0.5);
-        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
-                "resources/list", fractionalResourceSize))
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/list", fractionalResourceSize))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("size must be an integer");
 
         ObjectNode missingResourceName = JSON.createObjectNode().put("resultType", "complete");
         missingResourceName.putArray("resources").addObject().put("uri", "demo://resource");
-        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
-                "resources/list", missingResourceName))
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/list", missingResourceName))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("name");
 
         ObjectNode templates = JSON.createObjectNode().put("resultType", "complete");
-        templates.putArray("resourceTemplates").addObject()
+        templates
+                .putArray("resourceTemplates")
+                .addObject()
                 .put("uriTemplate", "demo://resource/{id}")
                 .put("name", "template");
         McpResultSemantics.validateMethodResultShape("resources/templates/list", templates);
 
         ObjectNode prompts = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode prompt = prompts.putArray("prompts").addObject().put("name", "prompt");
-        prompt.putArray("arguments").addObject()
+        prompt.putArray("arguments")
+                .addObject()
                 .put("name", "city")
                 .put("description", "City")
                 .put("required", true);
@@ -445,11 +465,23 @@ class McpResultSemanticsTest {
                 .satisfies(error -> {
                     McpServiceException protocol = (McpServiceException) error;
                     assertThat(protocol.code()).isEqualTo(-32021);
-                    assertThat(protocol.data().path("requiredCapabilities").path("elicitation").path("form").isObject())
+                    assertThat(protocol.data()
+                                    .path("requiredCapabilities")
+                                    .path("elicitation")
+                                    .path("form")
+                                    .isObject())
                             .isTrue();
-                    assertThat(protocol.data().path("requiredCapabilities").path("sampling").path("tools").isObject())
+                    assertThat(protocol.data()
+                                    .path("requiredCapabilities")
+                                    .path("sampling")
+                                    .path("tools")
+                                    .isObject())
                             .isTrue();
-                    assertThat(protocol.data().path("requiredCapabilities").path("roots").isObject()).isTrue();
+                    assertThat(protocol.data()
+                                    .path("requiredCapabilities")
+                                    .path("roots")
+                                    .isObject())
+                            .isTrue();
                 });
     }
 
@@ -463,8 +495,7 @@ class McpResultSemanticsTest {
         requests.putObject("roots").put("method", "roots/list");
 
         ObjectNode params = JSON.createObjectNode();
-        ObjectNode capabilities = params.putObject("_meta")
-                .putObject("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode capabilities = params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities");
         capabilities.putObject("elicitation");
         capabilities.putObject("sampling").putObject("tools");
         capabilities.putObject("roots");
@@ -474,9 +505,7 @@ class McpResultSemanticsTest {
 
     @Test
     void taskInputRequestsUseTheSameCapabilityGate() {
-        ObjectNode task = JSON.createObjectNode()
-                .put("resultType", "complete")
-                .put("status", "input_required");
+        ObjectNode task = JSON.createObjectNode().put("resultType", "complete").put("status", "input_required");
         task.putObject("inputRequests")
                 .putObject("roots")
                 .put("method", "roots/list")
@@ -489,26 +518,30 @@ class McpResultSemanticsTest {
                 .satisfies(error -> {
                     McpServiceException protocol = (McpServiceException) error;
                     assertThat(protocol.code()).isEqualTo(-32021);
-                    assertThat(protocol.data().path("requiredCapabilities").path("roots").isObject()).isTrue();
+                    assertThat(protocol.data()
+                                    .path("requiredCapabilities")
+                                    .path("roots")
+                                    .isObject())
+                            .isTrue();
                 });
     }
 
     @Test
     void validatesEmbeddedRequestMethodSpecificEnvelopes() {
         ObjectNode missingSamplingParams = inputRequiredOnly();
-        missingSamplingParams.putObject("inputRequests")
-                .putObject("sample")
-                .put("method", "sampling/createMessage");
+        missingSamplingParams.putObject("inputRequests").putObject("sample").put("method", "sampling/createMessage");
 
         ObjectNode missingSamplingFields = inputRequiredOnly();
-        missingSamplingFields.putObject("inputRequests")
+        missingSamplingFields
+                .putObject("inputRequests")
                 .putObject("sample")
                 .put("method", "sampling/createMessage")
                 .putObject("params")
                 .putArray("messages");
 
         ObjectNode malformedForm = inputRequiredOnly();
-        ObjectNode formParams = malformedForm.putObject("inputRequests")
+        ObjectNode formParams = malformedForm
+                .putObject("inputRequests")
                 .putObject("confirm")
                 .put("method", "elicitation/create")
                 .putObject("params");
@@ -516,7 +549,8 @@ class McpResultSemanticsTest {
         formParams.putObject("requestedSchema").put("type", "object");
 
         ObjectNode malformedUrl = inputRequiredOnly();
-        ObjectNode urlParams = malformedUrl.putObject("inputRequests")
+        ObjectNode urlParams = malformedUrl
+                .putObject("inputRequests")
                 .putObject("login")
                 .put("method", "elicitation/create")
                 .putObject("params");
@@ -524,8 +558,7 @@ class McpResultSemanticsTest {
         urlParams.put("mode", "url");
         urlParams.put("url", 42);
 
-        for (ObjectNode result : List.of(
-                missingSamplingParams, missingSamplingFields, malformedForm, malformedUrl)) {
+        for (ObjectNode result : List.of(missingSamplingParams, missingSamplingFields, malformedForm, malformedUrl)) {
             assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", result))
                     .as(result.toString())
                     .isInstanceOf(McpServiceException.class)
@@ -545,8 +578,7 @@ class McpResultSemanticsTest {
         McpResultSemantics.validateInputRequiredResult("tools/call", valid);
 
         ObjectNode invalid = valid.deepCopy();
-        ((ObjectNode) invalid.path("inputRequests").path("roots").path("params").path("_meta"))
-                .put("bad//key", true);
+        ((ObjectNode) invalid.path("inputRequests").path("roots").path("params").path("_meta")).put("bad//key", true);
         assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", invalid))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("roots/list params._meta");
@@ -557,9 +589,8 @@ class McpResultSemanticsTest {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
 
-        ObjectNode urlParams = requests.putObject("login")
-                .put("method", "elicitation/create")
-                .putObject("params");
+        ObjectNode urlParams =
+                requests.putObject("login").put("method", "elicitation/create").putObject("params");
         urlParams.put("message", "sign in");
         urlParams.put("mode", "url");
         urlParams.put("url", "https://example.com/login");
@@ -598,9 +629,7 @@ class McpResultSemanticsTest {
         ObjectNode toolResult = assistant.withArray("content").addObject();
         toolResult.put("type", "tool_result");
         toolResult.put("toolUseId", "call-1");
-        toolResult.putArray("content").addObject()
-                .put("type", "text")
-                .put("text", "sunny");
+        toolResult.putArray("content").addObject().put("type", "text").put("text", "sunny");
         toolResult.put("structuredContent", 42);
         toolResult.put("isError", false);
 
@@ -618,48 +647,67 @@ class McpResultSemanticsTest {
         McpResultSemantics.validateInputRequiredResult("tools/call", result);
 
         ObjectNode fractionalMaxTokens = result.deepCopy();
-        ((ObjectNode) fractionalMaxTokens.path("inputRequests").path("sample").path("params"))
-                .put("maxTokens", 64.5);
-        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
-                "tools/call", fractionalMaxTokens))
+        ((ObjectNode) fractionalMaxTokens.path("inputRequests").path("sample").path("params")).put("maxTokens", 64.5);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", fractionalMaxTokens))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("maxTokens")
                 .hasMessageContaining("integer");
 
         ObjectNode badRole = result.deepCopy();
-        ((ObjectNode) badRole.path("inputRequests").path("sample").path("params")
-                .path("messages").get(0)).put("role", "system");
+        ((ObjectNode) badRole.path("inputRequests")
+                        .path("sample")
+                        .path("params")
+                        .path("messages")
+                        .get(0))
+                .put("role", "system");
         assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", badRole))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("message role");
 
         ObjectNode badToolChoice = result.deepCopy();
-        ((ObjectNode) badToolChoice.path("inputRequests").path("sample").path("params")
-                .path("toolChoice")).put("mode", "sometimes");
+        ((ObjectNode) badToolChoice
+                        .path("inputRequests")
+                        .path("sample")
+                        .path("params")
+                        .path("toolChoice"))
+                .put("mode", "sometimes");
         assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", badToolChoice))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("toolChoice.mode");
 
         ObjectNode badSamplingToolTitle = result.deepCopy();
-        ((ObjectNode) badSamplingToolTitle.path("inputRequests").path("sample").path("params")
-                .path("tools").get(0)).put("title", 42);
-        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
-                "tools/call", badSamplingToolTitle))
+        ((ObjectNode) badSamplingToolTitle
+                        .path("inputRequests")
+                        .path("sample")
+                        .path("params")
+                        .path("tools")
+                        .get(0))
+                .put("title", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", badSamplingToolTitle))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("title");
 
         ObjectNode badSamplingOutputDialect = result.deepCopy();
-        ((ObjectNode) badSamplingOutputDialect.path("inputRequests").path("sample").path("params")
-                .path("tools").get(0)).putObject("outputSchema").put("$schema", 42);
-        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
-                "tools/call", badSamplingOutputDialect))
+        ((ObjectNode) badSamplingOutputDialect
+                        .path("inputRequests")
+                        .path("sample")
+                        .path("params")
+                        .path("tools")
+                        .get(0))
+                .putObject("outputSchema")
+                .put("$schema", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", badSamplingOutputDialect))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("outputSchema")
                 .hasMessageContaining("$schema");
 
         ObjectNode badPriority = result.deepCopy();
-        ((ObjectNode) badPriority.path("inputRequests").path("sample").path("params")
-                .path("modelPreferences")).put("speedPriority", 1.1);
+        ((ObjectNode) badPriority
+                        .path("inputRequests")
+                        .path("sample")
+                        .path("params")
+                        .path("modelPreferences"))
+                .put("speedPriority", 1.1);
         assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", badPriority))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("speedPriority");
@@ -669,108 +717,135 @@ class McpResultSemanticsTest {
     void elicitationEmbeddedRequestValidatesRestrictedPrimitiveSchemas() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
-        ObjectNode params = requests.putObject("form")
-                .put("method", "elicitation/create")
-                .putObject("params");
+        ObjectNode params =
+                requests.putObject("form").put("method", "elicitation/create").putObject("params");
         params.put("message", "Fill in details");
         ObjectNode schema = params.putObject("requestedSchema");
         schema.put("type", "object");
         schema.put("$schema", "https://json-schema.org/draft/2020-12/schema");
         ObjectNode properties = schema.putObject("properties");
 
-        properties.putObject("email")
+        properties
+                .putObject("email")
                 .put("type", "string")
                 .put("format", "email")
                 .put("minLength", 1)
                 .put("default", "a@example.test");
 
-        properties.putObject("count")
+        properties
+                .putObject("count")
                 .put("type", "integer")
                 .put("minimum", -1.5)
                 .put("maximum", 10.5)
                 .put("default", 2);
 
-        properties.putObject("enabled")
-                .put("type", "boolean")
-                .put("default", true);
+        properties.putObject("enabled").put("type", "boolean").put("default", true);
 
         ObjectNode color = properties.putObject("color");
         color.put("type", "string");
-        color.putArray("oneOf")
-                .addObject().put("const", "red").put("title", "Red");
-        color.withArray("oneOf")
-                .addObject().put("const", "blue").put("title", "Blue");
+        color.putArray("oneOf").addObject().put("const", "red").put("title", "Red");
+        color.withArray("oneOf").addObject().put("const", "blue").put("title", "Blue");
 
         ObjectNode tags = properties.putObject("tags");
         tags.put("type", "array");
         tags.put("minItems", 0);
-        tags.putObject("items").put("type", "string")
-                .putArray("enum").add("a").add("b");
+        tags.putObject("items").put("type", "string").putArray("enum").add("a").add("b");
         tags.putArray("default").add("a");
         schema.putArray("required").add("email");
 
         McpResultSemantics.validateInputRequiredResult("tools/call", result);
 
         ObjectNode titledMultiWithExtensionEnum = result.deepCopy();
-        ObjectNode extendedTags = (ObjectNode) titledMultiWithExtensionEnum.path("inputRequests").path("form")
-                .path("params").path("requestedSchema").path("properties").path("tags");
+        ObjectNode extendedTags = (ObjectNode) titledMultiWithExtensionEnum
+                .path("inputRequests")
+                .path("form")
+                .path("params")
+                .path("requestedSchema")
+                .path("properties")
+                .path("tags");
         ObjectNode extendedItems = (ObjectNode) extendedTags.get("items");
         extendedItems.remove("type");
         extendedItems.remove("enum");
-        extendedItems.putArray("anyOf")
-                .addObject().put("const", "a").put("title", "A");
-        extendedItems.withArray("anyOf")
-                .addObject().put("const", "b").put("title", "B");
+        extendedItems.putArray("anyOf").addObject().put("const", "a").put("title", "A");
+        extendedItems.withArray("anyOf").addObject().put("const", "b").put("title", "B");
         // Schema objects are open. This extra enum field does not invalidate the titled-anyOf union branch.
         extendedItems.putArray("enum").add("extension-metadata");
         McpResultSemantics.validateInputRequiredResult("tools/call", titledMultiWithExtensionEnum);
 
         ObjectNode untitledMultiWithMalformedExtensionAnyOf = result.deepCopy();
-        ObjectNode untitledItems = (ObjectNode) untitledMultiWithMalformedExtensionAnyOf.path("inputRequests")
-                .path("form").path("params").path("requestedSchema").path("properties").path("tags").path("items");
+        ObjectNode untitledItems = (ObjectNode) untitledMultiWithMalformedExtensionAnyOf
+                .path("inputRequests")
+                .path("form")
+                .path("params")
+                .path("requestedSchema")
+                .path("properties")
+                .path("tags")
+                .path("items");
         untitledItems.putArray("anyOf").addObject().put("const", 1);
-        McpResultSemantics.validateInputRequiredResult(
-                "tools/call", untitledMultiWithMalformedExtensionAnyOf);
+        McpResultSemantics.validateInputRequiredResult("tools/call", untitledMultiWithMalformedExtensionAnyOf);
 
         ObjectNode fractionalMinLength = result.deepCopy();
-        ((ObjectNode) fractionalMinLength.path("inputRequests").path("form").path("params")
-                .path("requestedSchema").path("properties").path("email"))
+        ((ObjectNode) fractionalMinLength
+                        .path("inputRequests")
+                        .path("form")
+                        .path("params")
+                        .path("requestedSchema")
+                        .path("properties")
+                        .path("email"))
                 .put("minLength", 1.5);
-        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
-                "tools/call", fractionalMinLength))
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", fractionalMinLength))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("minLength")
                 .hasMessageContaining("integer");
 
         ObjectNode fractionalMinItems = result.deepCopy();
-        ((ObjectNode) fractionalMinItems.path("inputRequests").path("form").path("params")
-                .path("requestedSchema").path("properties").path("tags"))
+        ((ObjectNode) fractionalMinItems
+                        .path("inputRequests")
+                        .path("form")
+                        .path("params")
+                        .path("requestedSchema")
+                        .path("properties")
+                        .path("tags"))
                 .put("minItems", 0.5);
-        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
-                "tools/call", fractionalMinItems))
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", fractionalMinItems))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("minItems")
                 .hasMessageContaining("integer");
 
         ObjectNode nestedObject = result.deepCopy();
-        ((ObjectNode) nestedObject.path("inputRequests").path("form").path("params")
-                .path("requestedSchema").path("properties"))
-                .putObject("nested").put("type", "object");
+        ((ObjectNode) nestedObject
+                        .path("inputRequests")
+                        .path("form")
+                        .path("params")
+                        .path("requestedSchema")
+                        .path("properties"))
+                .putObject("nested")
+                .put("type", "object");
         assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", nestedObject))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("type must be string, number, integer, boolean, or array enum");
 
         ObjectNode openStringSchema = result.deepCopy();
-        ((ObjectNode) openStringSchema.path("inputRequests").path("form").path("params")
-                .path("requestedSchema").path("properties").path("color")
-                .path("oneOf").get(0)).put("const", 1);
+        ((ObjectNode) openStringSchema
+                        .path("inputRequests")
+                        .path("form")
+                        .path("params")
+                        .path("requestedSchema")
+                        .path("properties")
+                        .path("color")
+                        .path("oneOf")
+                        .get(0))
+                .put("const", 1);
         // Ordinary StringSchema is an overlapping open branch of PrimitiveSchemaDefinition.anyOf, so malformed
         // extension-shaped oneOf metadata cannot invalidate an otherwise valid type=string schema.
         McpResultSemantics.validateInputRequiredResult("tools/call", openStringSchema);
 
         ObjectNode relativeUrl = inputRequiredOnly();
-        ObjectNode url = relativeUrl.putObject("inputRequests").putObject("url")
-                .put("method", "elicitation/create").putObject("params");
+        ObjectNode url = relativeUrl
+                .putObject("inputRequests")
+                .putObject("url")
+                .put("method", "elicitation/create")
+                .putObject("params");
         url.put("mode", "url");
         url.put("message", "Open");
         url.put("url", "relative/path");
@@ -783,9 +858,7 @@ class McpResultSemanticsTest {
     void retryValidationPreservesOpaqueStateAndValidatesBareResponses() throws Exception {
         ObjectNode params = JSON.createObjectNode();
         params.put("requestState", "  opaque\u0000state  ");
-        params.putObject("inputResponses")
-                .putObject("answer")
-                .put("action", "accept");
+        params.putObject("inputResponses").putObject("answer").put("action", "accept");
 
         McpResultSemantics.validateRetryParams("tools/call", params);
         assertThat(params.path("requestState").asText()).isEqualTo("  opaque\u0000state  ");
@@ -826,9 +899,8 @@ class McpResultSemanticsTest {
     }
 
     private static void putValidFormElicitation(ObjectNode requests, String key) {
-        ObjectNode params = requests.putObject(key)
-                .put("method", "elicitation/create")
-                .putObject("params");
+        ObjectNode params =
+                requests.putObject(key).put("method", "elicitation/create").putObject("params");
         params.put("message", "continue?");
         ObjectNode schema = params.putObject("requestedSchema");
         schema.put("type", "object");
@@ -836,9 +908,8 @@ class McpResultSemanticsTest {
     }
 
     private static ObjectNode putValidSampling(ObjectNode requests, String key) {
-        ObjectNode params = requests.putObject(key)
-                .put("method", "sampling/createMessage")
-                .putObject("params");
+        ObjectNode params =
+                requests.putObject(key).put("method", "sampling/createMessage").putObject("params");
         params.putArray("messages");
         params.put("maxTokens", 64);
         return params;

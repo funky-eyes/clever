@@ -4,13 +4,14 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,14 +26,18 @@ class ManagementAuditSupportTest {
         String requestSecret = "request-secret-123";
         String responseSecret = "response-secret-456";
         GatewayRequest request = new GatewayRequest(
-                "POST", "/tokens", null,
+                "POST",
+                "/tokens",
+                null,
                 Map.of("user-agent", List.of("test-agent")),
                 ("{\"name\":\"ci-token\",\"client_secret\":\"" + requestSecret + "\"}")
                         .getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 12345), Map.of(), Principal.bootstrap());
-        GatewayResponse response = GatewayResponse.json(201,
-                "{\"token\":{\"id\":\"token-1\",\"name\":\"ci-token\"},\"access_token\":\""
-                        + responseSecret + "\"}");
+                new InetSocketAddress("127.0.0.1", 12345),
+                Map.of(),
+                Principal.bootstrap());
+        GatewayResponse response = GatewayResponse.json(
+                201,
+                "{\"token\":{\"id\":\"token-1\",\"name\":\"ci-token\"},\"access_token\":\"" + responseSecret + "\"}");
 
         ManagementAuditSupport.record(audit, request, AuditAction.CREATE, "api_token", "tokens.create", response);
 
@@ -52,10 +57,21 @@ class ManagementAuditSupportTest {
         CapturingStore store = new CapturingStore();
         AuditTrailService audit = new AuditTrailService(store, null, PlatformRuntimeMetrics.disabled());
         GatewayRequest request = new GatewayRequest(
-                "DELETE", "/gateways/gateway-1", null, Map.of(), new byte[0], null,
-                Map.of("id", "gateway-1"), Principal.bootstrap());
+                "DELETE",
+                "/gateways/gateway-1",
+                null,
+                Map.of(),
+                new byte[0],
+                null,
+                Map.of("id", "gateway-1"),
+                Principal.bootstrap());
 
-        ManagementAuditSupport.record(audit, request, AuditAction.DELETE, "gateway", "gateways.delete",
+        ManagementAuditSupport.record(
+                audit,
+                request,
+                AuditAction.DELETE,
+                "gateway",
+                "gateways.delete",
                 GatewayResponse.json(403, "{\"detail\":\"sensitive backend explanation\"}"));
 
         AuditRecord record = store.records.getFirst();

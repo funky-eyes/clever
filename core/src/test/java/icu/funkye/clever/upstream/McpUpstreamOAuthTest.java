@@ -1,8 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -14,8 +11,11 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
-import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -28,8 +28,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamOAuthTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -49,8 +50,11 @@ class McpUpstreamOAuthTest {
             upstreamAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             JsonNode request = JSON.readTree(exchange.getRequestBody());
             String id = request.path("id").asText();
-            json(exchange, 200, "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                    + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
+            json(
+                    exchange,
+                    200,
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                            + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
         });
         server.start();
 
@@ -60,16 +64,34 @@ class McpUpstreamOAuthTest {
         oauth.put("token_url", "http://localhost:" + port + "/token");
         oauth.put("client_id", "client");
         oauth.put("client_secret", "secret");
-        GatewayRecord gateway = new GatewayRecord("g1", "gateway", "http://localhost:" + port + "/mcp",
-                "STREAMABLEHTTP", "oauth", oauth, true, Visibility.PRIVATE, null, "owner",
-                Map.of("Authorization", "Bearer stale"), List.of(), 1L, 1L, 1L, 0, 0, 0);
+        GatewayRecord gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                "http://localhost:" + port + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of("Authorization", "Bearer stale"),
+                List.of(),
+                1L,
+                1L,
+                1L,
+                0,
+                0,
+                0);
 
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        McpUpstreamClient client = new McpUpstreamClient(
-                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
+        GatewayOAuthTokenProvider oauthProvider =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        McpUpstreamClient client =
+                new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
 
         JsonNode result = client.invoke(gateway, "tools/list");
         assertThat(result.path("resultType").asText()).isEqualTo("complete");
@@ -87,8 +109,10 @@ class McpUpstreamOAuthTest {
             int request = tokenRequests.incrementAndGet();
             exchangedSubject.set(parseForm(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8))
                     .get("subject_token"));
-            json(exchange, 200, "{\"access_token\":\"exchanged-" + request
-                    + "\",\"token_type\":\"Bearer\",\"expires_in\":300}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"exchanged-" + request + "\",\"token_type\":\"Bearer\",\"expires_in\":300}");
         });
         server.createContext("/mcp", exchange -> {
             upstreamAuthorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
@@ -99,8 +123,11 @@ class McpUpstreamOAuthTest {
             }
             JsonNode payload = JSON.readTree(exchange.getRequestBody());
             String id = payload.path("id").asText();
-            json(exchange, 200, "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                    + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
+            json(
+                    exchange,
+                    200,
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                            + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
         });
         server.start();
 
@@ -111,23 +138,47 @@ class McpUpstreamOAuthTest {
         oauth.put("client_id", "client");
         oauth.put("client_secret", "secret");
         oauth.put("target_audience", "https://downstream.example/mcp");
-        GatewayRecord gateway = new GatewayRecord("g1", "gateway", "http://localhost:" + port + "/mcp",
-                "STREAMABLEHTTP", "oauth", oauth, true, Visibility.PRIVATE, null, "owner",
-                Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+        GatewayRecord gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                "http://localhost:" + port + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of(),
+                List.of(),
+                1L,
+                1L,
+                1L,
+                0,
+                0,
+                0);
 
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauthProvider =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
         List<SpanData> spans = new ArrayList<>();
         TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
         McpUpstreamClient client = new McpUpstreamClient(
-                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider,
-                PlatformRuntimeMetrics.disabled(), tracer);
+                http,
+                Duration.ofSeconds(2),
+                1024 * 1024,
+                policy,
+                oauthProvider,
+                PlatformRuntimeMetrics.disabled(),
+                tracer);
         String jwt = jwt("user-1");
         Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
-        GatewayRequest inbound = new GatewayRequest("POST", "/mcp", null,
-                Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null).withPrincipal(principal);
+        GatewayRequest inbound = new GatewayRequest(
+                        "POST", "/mcp", null, Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null)
+                .withPrincipal(principal);
 
         JsonNode result = client.invoke(gateway, "tools/list", inbound);
         assertThat(result.path("resultType").asText()).isEqualTo("complete");
@@ -140,9 +191,9 @@ class McpUpstreamOAuthTest {
         assertThat(spans.get(0).events()).isEmpty();
         assertThat(spans.get(1).events()).hasSize(1);
         assertThat(spans.get(1).events().getFirst().name()).isEqualTo("retry");
-        assertThat(spans.get(1).events().getFirst().attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
-                "retry.reason", "oauth_token_exchange_401",
-                "retry.attempt", 2L));
+        assertThat(spans.get(1).events().getFirst().attributes())
+                .containsExactlyInAnyOrderEntriesOf(
+                        Map.of("retry.reason", "oauth_token_exchange_401", "retry.attempt", 2L));
     }
 
     @Test
@@ -154,8 +205,10 @@ class McpUpstreamOAuthTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             tokenRequests.incrementAndGet();
-            json(exchange, 200, "{\"access_token\":\"one-time-exchanged\","
-                    + "\"token_type\":\"Bearer\",\"expires_in\":300}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"one-time-exchanged\"," + "\"token_type\":\"Bearer\",\"expires_in\":300}");
         });
         server.createContext("/mcp", exchange -> {
             upstreamAttempts.incrementAndGet();
@@ -174,49 +227,70 @@ class McpUpstreamOAuthTest {
         oauth.put("client_secret", "secret");
         oauth.put("target_audience", "https://downstream.example/mcp");
         GatewayRecord gateway = new GatewayRecord(
-                "mrtr-gateway", "mrtr", "http://localhost:" + port + "/mcp",
-                "STREAMABLEHTTP", "oauth", oauth, true,
-                Visibility.PRIVATE, null, "owner",
-                Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+                "mrtr-gateway",
+                "mrtr",
+                "http://localhost:" + port + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of(),
+                List.of(),
+                1L,
+                1L,
+                1L,
+                0,
+                0,
+                0);
 
         HttpClient http = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NEVER).build();
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        McpUpstreamClient client = new McpUpstreamClient(
-                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
+        GatewayOAuthTokenProvider oauthProvider =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        McpUpstreamClient client =
+                new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
         String jwt = jwt("user-1");
-        Principal principal = new Principal(
-                "user-1", CredentialType.SESSION, Set.of("tools.execute"), Set.of(), false);
+        Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of("tools.execute"), Set.of(), false);
         GatewayRequest inbound = new GatewayRequest(
-                "POST", "/mcp", null,
-                Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null)
+                        "POST", "/mcp", null, Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null)
                 .withPrincipal(principal);
-        ObjectNode params = JSON.createObjectNode()
-                .put("name", "interactive").put("requestState", "one-use-upstream-state");
+        ObjectNode params =
+                JSON.createObjectNode().put("name", "interactive").put("requestState", "one-use-upstream-state");
         params.putObject("arguments").put("id", 123);
         params.putObject("inputResponses").putObject("roots-1").putArray("roots");
         params.putObject("_meta")
-                .putObject("io.modelcontextprotocol/clientCapabilities").putObject("roots");
+                .putObject("io.modelcontextprotocol/clientCapabilities")
+                .putObject("roots");
 
         assertThatThrownBy(() -> client.invokeSingleAttempt(
-                gateway, "tools/call", "interactive", params, inbound, null,
-                authorizationChecks::incrementAndGet))
+                        gateway,
+                        "tools/call",
+                        "interactive",
+                        params,
+                        inbound,
+                        null,
+                        authorizationChecks::incrementAndGet))
                 .isInstanceOf(Exception.class);
         assertThat(upstreamAttempts).hasValue(1);
         assertThat(tokenRequests).hasValue(1);
         assertThat(authorizationChecks).hasValue(1);
-        assertThat(upstreamAuth.get()).isEqualTo("Bearer one-time-exchanged")
-                .doesNotContain(jwt);
+        assertThat(upstreamAuth.get()).isEqualTo("Bearer one-time-exchanged").doesNotContain(jwt);
     }
 
     private static String jwt(String subject) {
-        String header = Base64.getUrlEncoder().withoutPadding()
+        String header = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8));
-        String payload = Base64.getUrlEncoder().withoutPadding()
+        String payload = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString(("{\"sub\":\"" + subject + "\"}").getBytes(StandardCharsets.UTF_8));
-        String sig = Base64.getUrlEncoder().withoutPadding().encodeToString("signature".getBytes(StandardCharsets.UTF_8));
+        String sig =
+                Base64.getUrlEncoder().withoutPadding().encodeToString("signature".getBytes(StandardCharsets.UTF_8));
         return header + "." + payload + "." + sig;
     }
 
@@ -225,7 +299,8 @@ class McpUpstreamOAuthTest {
         for (String pair : raw.split("&")) {
             if (pair.isBlank()) continue;
             String[] parts = pair.split("=", 2);
-            result.put(java.net.URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
+            result.put(
+                    java.net.URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
                     java.net.URLDecoder.decode(parts.length == 1 ? "" : parts[1], StandardCharsets.UTF_8));
         }
         return result;

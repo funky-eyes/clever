@@ -1,12 +1,11 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -20,7 +19,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Real signed-JWT acceptance for the OIDC aud/azp client-identity binding. */
 class OidcAuthorizedPartyBindingTest {
@@ -59,61 +60,75 @@ class OidcAuthorizedPartyBindingTest {
         try {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
             String issuer = base + "/issuer";
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-                    .followRedirects(HttpClient.Redirect.NEVER).build();
-            OidcAuthenticator auth = new OidcAuthenticator(
-                    issuer, CLIENT_ID, URI.create(base + "/jwks"), Duration.ofSeconds(3), client);
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(2))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build();
+            OidcAuthenticator auth =
+                    new OidcAuthenticator(issuer, CLIENT_ID, URI.create(base + "/jwks"), Duration.ofSeconds(3), client);
 
-            assertThat(auth.verify(token(signingKey, issuer, CLIENT_ID, null)).subject()).isEqualTo("test-user");
-            assertThat(auth.verify(token(signingKey, issuer, CLIENT_ID, CLIENT_ID)).subject()).isEqualTo("test-user");
-            assertThat(auth.verify(token(signingKey, issuer, audiences(CLIENT_ID), null)).subject()).isEqualTo("test-user");
-            assertThat(auth.verify(token(signingKey, issuer,
-                    audiences(CLIENT_ID, OTHER_CLIENT), CLIENT_ID)).subject()).isEqualTo("test-user");
+            assertThat(auth.verify(token(signingKey, issuer, CLIENT_ID, null)).subject())
+                    .isEqualTo("test-user");
+            assertThat(auth.verify(token(signingKey, issuer, CLIENT_ID, CLIENT_ID))
+                            .subject())
+                    .isEqualTo("test-user");
+            assertThat(auth.verify(token(signingKey, issuer, audiences(CLIENT_ID), null))
+                            .subject())
+                    .isEqualTo("test-user");
+            assertThat(auth.verify(token(signingKey, issuer, audiences(CLIENT_ID, OTHER_CLIENT), CLIENT_ID))
+                            .subject())
+                    .isEqualTo("test-user");
 
             // The correct aud alone is insufficient when another client is the authorized party.
-            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
-                    audiences(CLIENT_ID, OTHER_CLIENT), OTHER_CLIENT)))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
-            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
-                    audiences(CLIENT_ID, OTHER_CLIENT), null)))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
-            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
-                    CLIENT_ID, OTHER_CLIENT)))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+            assertThatThrownBy(() ->
+                            auth.verify(token(signingKey, issuer, audiences(CLIENT_ID, OTHER_CLIENT), OTHER_CLIENT)))
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessageContaining("azp");
+            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, audiences(CLIENT_ID, OTHER_CLIENT), null)))
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessageContaining("azp");
+            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, CLIENT_ID, OTHER_CLIENT)))
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessageContaining("azp");
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, CLIENT_ID, "")))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessageContaining("azp");
 
             // A present azp must be a single client-id string, not another JSON type.
             for (com.fasterxml.jackson.databind.JsonNode invalidAzp : new com.fasterxml.jackson.databind.JsonNode[] {
-                    JSON.getNodeFactory().nullNode(),
-                    JSON.getNodeFactory().numberNode(42),
-                    JSON.getNodeFactory().booleanNode(true),
-                    audiences(CLIENT_ID),
-                    JSON.createObjectNode().put("client", CLIENT_ID)
+                JSON.getNodeFactory().nullNode(),
+                JSON.getNodeFactory().numberNode(42),
+                JSON.getNodeFactory().booleanNode(true),
+                audiences(CLIENT_ID),
+                JSON.createObjectNode().put("client", CLIENT_ID)
             }) {
-                assertThatThrownBy(() -> auth.verify(tokenWithAzpNode(signingKey, issuer,
-                        audiences(CLIENT_ID, OTHER_CLIENT), invalidAzp)))
-                        .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+                assertThatThrownBy(() -> auth.verify(
+                                tokenWithAzpNode(signingKey, issuer, audiences(CLIENT_ID, OTHER_CLIENT), invalidAzp)))
+                        .isInstanceOf(AuthenticationException.class)
+                        .hasMessageContaining("azp");
             }
 
             // Even a single-audience token must reject a present but malformed azp.
             for (com.fasterxml.jackson.databind.JsonNode invalidAzp : new com.fasterxml.jackson.databind.JsonNode[] {
-                    JSON.getNodeFactory().nullNode(),
-                    JSON.getNodeFactory().numberNode(42),
-                    JSON.getNodeFactory().booleanNode(false),
-                    audiences(CLIENT_ID),
-                    JSON.createObjectNode().put("client", CLIENT_ID)
+                JSON.getNodeFactory().nullNode(),
+                JSON.getNodeFactory().numberNode(42),
+                JSON.getNodeFactory().booleanNode(false),
+                audiences(CLIENT_ID),
+                JSON.createObjectNode().put("client", CLIENT_ID)
             }) {
-                assertThatThrownBy(() -> auth.verify(tokenWithAzpNode(signingKey, issuer,
-                        JSON.getNodeFactory().textNode(CLIENT_ID), invalidAzp)))
-                        .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+                assertThatThrownBy(() -> auth.verify(tokenWithAzpNode(
+                                signingKey, issuer, JSON.getNodeFactory().textNode(CLIENT_ID), invalidAzp)))
+                        .isInstanceOf(AuthenticationException.class)
+                        .hasMessageContaining("azp");
             }
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, CLIENT_ID, "   ")))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessageContaining("azp");
 
             // This never relaxes the separate mandatory audience check.
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, OTHER_CLIENT, CLIENT_ID)))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("audience");
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessageContaining("audience");
         } finally {
             server.stop(0);
         }
@@ -129,15 +144,22 @@ class OidcAuthorizedPartyBindingTest {
         return token(signingKey, issuer, JSON.getNodeFactory().textNode(audience), azp);
     }
 
-    private static String token(KeyPair signingKey, String issuer,
-                                com.fasterxml.jackson.databind.JsonNode audience, String azp) throws Exception {
-        return tokenWithAzpNode(signingKey, issuer, audience,
+    private static String token(
+            KeyPair signingKey, String issuer, com.fasterxml.jackson.databind.JsonNode audience, String azp)
+            throws Exception {
+        return tokenWithAzpNode(
+                signingKey,
+                issuer,
+                audience,
                 azp == null ? null : JSON.getNodeFactory().textNode(azp));
     }
 
-    private static String tokenWithAzpNode(KeyPair signingKey, String issuer,
-                                           com.fasterxml.jackson.databind.JsonNode audience,
-                                           com.fasterxml.jackson.databind.JsonNode azp) throws Exception {
+    private static String tokenWithAzpNode(
+            KeyPair signingKey,
+            String issuer,
+            com.fasterxml.jackson.databind.JsonNode audience,
+            com.fasterxml.jackson.databind.JsonNode azp)
+            throws Exception {
         ObjectNode header = JSON.createObjectNode();
         header.put("alg", "RS256");
         header.put("kid", "azp-test-key");
@@ -149,8 +171,8 @@ class OidcAuthorizedPartyBindingTest {
         if (azp != null) claims.set("azp", azp);
         claims.put("iat", Instant.now().minusSeconds(10).getEpochSecond());
         claims.put("exp", Instant.now().plusSeconds(300).getEpochSecond());
-        String signingInput = B64.encodeToString(JSON.writeValueAsBytes(header))
-                + "." + B64.encodeToString(JSON.writeValueAsBytes(claims));
+        String signingInput = B64.encodeToString(JSON.writeValueAsBytes(header)) + "."
+                + B64.encodeToString(JSON.writeValueAsBytes(claims));
         Signature signer = Signature.getInstance("SHA256withRSA");
         signer.initSign(signingKey.getPrivate());
         signer.update(signingInput.getBytes(StandardCharsets.US_ASCII));
@@ -159,7 +181,7 @@ class OidcAuthorizedPartyBindingTest {
 
     private static String encodeUnsigned(BigInteger number) {
         byte[] signed = number.toByteArray();
-        return B64.encodeToString(signed.length > 1 && signed[0] == 0
-                ? Arrays.copyOfRange(signed, 1, signed.length) : signed);
+        return B64.encodeToString(
+                signed.length > 1 && signed[0] == 0 ? Arrays.copyOfRange(signed, 1, signed.length) : signed);
     }
 }

@@ -13,7 +13,9 @@ public record McpAppsSettings(
     private static final Duration MAX_SESSION_TTL = Duration.ofMinutes(30);
 
     public McpAppsSettings {
-        if (sessionTtl == null || sessionTtl.isZero() || sessionTtl.isNegative()
+        if (sessionTtl == null
+                || sessionTtl.isZero()
+                || sessionTtl.isNegative()
                 || sessionTtl.compareTo(MAX_SESSION_TTL) > 0) {
             throw new IllegalArgumentException("MCP Apps session TTL must be > 0 and <= 30 minutes");
         }
@@ -52,7 +54,10 @@ public record McpAppsSettings(
     private static int integer(String name, int fallback) {
         String value = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (value == null || value.isBlank()) return fallback;
-        try { return Integer.parseInt(value.trim()); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be an integer", e);
+        }
     }
 }

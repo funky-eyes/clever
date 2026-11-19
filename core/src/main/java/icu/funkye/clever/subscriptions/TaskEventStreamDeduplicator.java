@@ -1,6 +1,7 @@
 package icu.funkye.clever.subscriptions;
 
 import icu.funkye.clever.tasks.TaskStatusFingerprint;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -22,8 +23,7 @@ final class TaskEventStreamDeduplicator {
     }
 
     boolean alreadySent(NotificationEvent event, String fingerprint) {
-        return fingerprint != null
-                && Objects.equals(lastDelivered.get(event.entityId()), fingerprint);
+        return fingerprint != null && Objects.equals(lastDelivered.get(event.entityId()), fingerprint);
     }
 
     void markSent(NotificationEvent event, String fingerprint) {

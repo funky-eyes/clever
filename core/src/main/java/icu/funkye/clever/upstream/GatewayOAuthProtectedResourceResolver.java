@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.GatewayRecord;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -36,15 +37,31 @@ final class GatewayOAuthProtectedResourceResolver {
     private final Duration cacheTtl;
     private final ConcurrentHashMap<String, CachedMetadata> cache = new ConcurrentHashMap<>();
 
-    GatewayOAuthProtectedResourceResolver(HttpClient client, Duration requestTimeout, int maxResponseBytes,
-                                           int maxRetries, UpstreamTargetPolicy targetPolicy, CleverConfig config) {
-        this(client, requestTimeout, maxResponseBytes, maxRetries, targetPolicy,
-                config.oauthProtectedResourceMetadataEnabled(), config.oauthProtectedResourceMetadataCacheTtl());
+    GatewayOAuthProtectedResourceResolver(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            CleverConfig config) {
+        this(
+                client,
+                requestTimeout,
+                maxResponseBytes,
+                maxRetries,
+                targetPolicy,
+                config.oauthProtectedResourceMetadataEnabled(),
+                config.oauthProtectedResourceMetadataCacheTtl());
     }
 
-    GatewayOAuthProtectedResourceResolver(HttpClient client, Duration requestTimeout, int maxResponseBytes,
-                                           int maxRetries, UpstreamTargetPolicy targetPolicy,
-                                           boolean enabled, Duration cacheTtl) {
+    GatewayOAuthProtectedResourceResolver(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            boolean enabled,
+            Duration cacheTtl) {
         this.client = client;
         this.requestTimeout = requestTimeout;
         this.maxResponseBytes = maxResponseBytes;
@@ -130,28 +147,29 @@ final class GatewayOAuthProtectedResourceResolver {
             response = getWithRetries(target);
         } catch (IOException e) {
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
-                throw new McpServiceException(-32001,
-                        "OAuth resource metadata response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
+                throw new McpServiceException(
+                        -32001, "OAuth resource metadata response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
             }
             throw e;
         }
         String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() != 200) {
-            throw new McpServiceException(-32001,
-                    "OAuth Protected Resource Metadata discovery failed with HTTP " + response.statusCode());
+            throw new McpServiceException(
+                    -32001, "OAuth Protected Resource Metadata discovery failed with HTTP " + response.statusCode());
         }
         JsonNode node = parseJsonObject(body);
         String returnedResource = requiredText(node, "resource", "OAuth Protected Resource Metadata has no resource");
         // RFC 9728 3.3 requires exact equality. For challenge-selected metadata this is the URL used to access the
         // protected resource; for well-known discovery it is the resource identifier used to construct the URL.
         if (!resource.toString().equals(returnedResource)) {
-            throw new McpServiceException(-32001,
+            throw new McpServiceException(
+                    -32001,
                     "OAuth Protected Resource Metadata resource does not match the Gateway resource identifier");
         }
         List<String> authorizationServers = stringArray(node.get("authorization_servers"), "authorization_servers");
         if (authorizationServers.isEmpty()) {
-            throw new McpServiceException(-32001,
-                    "OAuth Protected Resource Metadata must advertise at least one authorization server");
+            throw new McpServiceException(
+                    -32001, "OAuth Protected Resource Metadata must advertise at least one authorization server");
         }
         ArrayList<String> canonicalIssuers = new ArrayList<>();
         for (String candidate : authorizationServers) {
@@ -159,10 +177,11 @@ final class GatewayOAuthProtectedResourceResolver {
             if (!canonicalIssuers.contains(canonical)) canonicalIssuers.add(canonical);
         }
         List<String> scopes = stringArray(node.get("scopes_supported"), "scopes_supported");
-        ProtectedResourceMetadata metadata = new ProtectedResourceMetadata(returnedResource,
-                List.copyOf(canonicalIssuers), scopes, metadataUri.toString(), challengeSelected);
-        cache.put(resource.toString(), new CachedMetadata(metadata,
-                safeAdd(Instant.now().getEpochSecond(), cacheTtl.toSeconds())));
+        ProtectedResourceMetadata metadata = new ProtectedResourceMetadata(
+                returnedResource, List.copyOf(canonicalIssuers), scopes, metadataUri.toString(), challengeSelected);
+        cache.put(
+                resource.toString(),
+                new CachedMetadata(metadata, safeAdd(Instant.now().getEpochSecond(), cacheTtl.toSeconds())));
         return metadata;
     }
 
@@ -173,7 +192,8 @@ final class GatewayOAuthProtectedResourceResolver {
         effective.put("_clever_prm_metadata_url", metadata.metadataUrl());
         // RFC 8707/MCP requires the protected MCP resource as the resource parameter. Preserve an operator's explicit
         // resource/audience/omit_resource compatibility settings; otherwise use the exact validated RFC 9728 resource.
-        if (effective.get("resource") == null && optionalText(effective, "audience") == null
+        if (effective.get("resource") == null
+                && optionalText(effective, "audience") == null
                 && !effective.path("omit_resource").asBoolean(false)) {
             effective.put("resource", metadata.resource());
         }
@@ -191,14 +211,18 @@ final class GatewayOAuthProtectedResourceResolver {
 
     private static String selectAuthorizationServer(List<String> authorizationServers) throws McpServiceException {
         if (authorizationServers.size() == 1) return authorizationServers.getFirst();
-        throw new McpServiceException(-32001,
+        throw new McpServiceException(
+                -32001,
                 "OAuth Protected Resource Metadata advertises multiple authorization servers; configure oauth_config.issuer explicitly");
     }
 
     static URI resourceIdentifier(GatewayRecord gateway) throws McpServiceException {
         try {
             URI uri = URI.create(gateway.url());
-            if (!uri.isAbsolute() || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+            if (!uri.isAbsolute()
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getFragment() != null
                     || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
                 throw new IllegalArgumentException();
             }
@@ -215,7 +239,8 @@ final class GatewayOAuthProtectedResourceResolver {
             // Build from raw authority/path/query text so existing percent-encoding is preserved exactly. Passing
             // getRawPath()/getRawQuery() into the multi-argument URI constructor would encode '%' a second time.
             String base = resource.getScheme() + "://" + resource.getRawAuthority();
-            StringBuilder pathSpecificText = new StringBuilder(base).append(WELL_KNOWN).append(path);
+            StringBuilder pathSpecificText =
+                    new StringBuilder(base).append(WELL_KNOWN).append(path);
             if (resource.getRawQuery() != null) pathSpecificText.append('?').append(resource.getRawQuery());
             URI pathSpecific = URI.create(pathSpecificText.toString());
             URI root = URI.create(base + WELL_KNOWN);
@@ -240,7 +265,8 @@ final class GatewayOAuthProtectedResourceResolver {
             if (i >= header.length() || header.charAt(i) != '=') continue;
             i++;
             while (i < header.length() && Character.isWhitespace(header.charAt(i))) i++;
-            if (i >= header.length()) throw new McpServiceException(-32001, "Invalid OAuth resource_metadata challenge");
+            if (i >= header.length())
+                throw new McpServiceException(-32001, "Invalid OAuth resource_metadata challenge");
             if (header.charAt(i) == '"') {
                 StringBuilder value = new StringBuilder();
                 boolean escaped = false;
@@ -260,7 +286,8 @@ final class GatewayOAuthProtectedResourceResolver {
                 throw new McpServiceException(-32001, "Invalid quoted OAuth resource_metadata challenge");
             }
             int end = i;
-            while (end < header.length() && header.charAt(end) != ',' && !Character.isWhitespace(header.charAt(end))) end++;
+            while (end < header.length() && header.charAt(end) != ',' && !Character.isWhitespace(header.charAt(end)))
+                end++;
             return header.substring(i, end);
         }
         return null;
@@ -273,7 +300,8 @@ final class GatewayOAuthProtectedResourceResolver {
                     .timeout(requestTimeout)
                     .version(HttpClient.Version.HTTP_2)
                     .header("accept", "application/json")
-                    .GET().build();
+                    .GET()
+                    .build();
             last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
@@ -284,7 +312,10 @@ final class GatewayOAuthProtectedResourceResolver {
     private static URI validateAbsoluteHttpUri(String raw, String message) throws McpServiceException {
         try {
             URI uri = URI.create(raw);
-            if (!uri.isAbsolute() || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+            if (!uri.isAbsolute()
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getFragment() != null
                     || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
                 throw new IllegalArgumentException();
             }
@@ -306,13 +337,13 @@ final class GatewayOAuthProtectedResourceResolver {
 
     private static List<String> stringArray(JsonNode value, String field) throws McpServiceException {
         if (value == null || value.isNull()) return List.of();
-        if (!value.isArray()) throw new McpServiceException(-32001,
-                "OAuth Protected Resource Metadata " + field + " must be an array");
+        if (!value.isArray())
+            throw new McpServiceException(-32001, "OAuth Protected Resource Metadata " + field + " must be an array");
         LinkedHashSet<String> result = new LinkedHashSet<>();
         for (JsonNode item : value) {
             if (!item.isTextual() || item.asText().isBlank()) {
-                throw new McpServiceException(-32001,
-                        "OAuth Protected Resource Metadata " + field + " contains an invalid value");
+                throw new McpServiceException(
+                        -32001, "OAuth Protected Resource Metadata " + field + " contains an invalid value");
             }
             result.add(item.asText().trim());
         }
@@ -338,21 +369,31 @@ final class GatewayOAuthProtectedResourceResolver {
         return value == null ? fallback : value;
     }
 
-    private static boolean retryable(int status) { return status == 429 || status >= 500; }
-
-    private static long safeAdd(long left, long right) {
-        try { return Math.addExact(left, right); }
-        catch (ArithmeticException e) { return Long.MAX_VALUE; }
+    private static boolean retryable(int status) {
+        return status == 429 || status >= 500;
     }
 
-    record ProtectedResourceMetadata(String resource, List<String> authorizationServers, List<String> scopesSupported,
-                                     String metadataUrl, boolean challengeSelected) {
+    private static long safeAdd(long left, long right) {
+        try {
+            return Math.addExact(left, right);
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    record ProtectedResourceMetadata(
+            String resource,
+            List<String> authorizationServers,
+            List<String> scopesSupported,
+            String metadataUrl,
+            boolean challengeSelected) {
         ProtectedResourceMetadata {
             authorizationServers = List.copyOf(authorizationServers == null ? List.of() : authorizationServers);
             scopesSupported = List.copyOf(scopesSupported == null ? List.of() : scopesSupported);
         }
     }
 
-    record ResolvedChallenge(ProtectedResourceMetadata metadata, String issuer) { }
-    private record CachedMetadata(ProtectedResourceMetadata metadata, long expiresAt) { }
+    record ResolvedChallenge(ProtectedResourceMetadata metadata, String issuer) {}
+
+    private record CachedMetadata(ProtectedResourceMetadata metadata, long expiresAt) {}
 }

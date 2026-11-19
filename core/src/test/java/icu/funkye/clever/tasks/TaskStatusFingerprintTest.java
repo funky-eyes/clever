@@ -1,16 +1,17 @@
 package icu.funkye.clever.tasks;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TaskStatusFingerprintTest {
     @Test
@@ -38,10 +39,12 @@ class TaskStatusFingerprintTest {
 
     @Test
     void transportMetadataDoesNotChangeTaskStateFingerprint() throws Exception {
-        JsonNode a = JSON.readTree("""
+        JsonNode a = JSON.readTree(
+                """
                 {"taskId":"t1","status":"working","resultType":"task","_meta":{"trace":"one"}}
                 """);
-        JsonNode b = JSON.readTree("""
+        JsonNode b = JSON.readTree(
+                """
                 {"_meta":{"trace":"two"},"status":"working","taskId":"t1","resultType":"complete"}
                 """);
         assertThat(TaskStatusFingerprint.of(a)).isEqualTo(TaskStatusFingerprint.of(b));
@@ -50,7 +53,8 @@ class TaskStatusFingerprintTest {
 
     @Test
     void nestedMetadataRemainsPartOfTaskState() throws Exception {
-        JsonNode a = JSON.readTree("""
+        JsonNode a = JSON.readTree(
+                """
                 {
                   "taskId":"t1",
                   "status":"input_required",
@@ -66,7 +70,8 @@ class TaskStatusFingerprintTest {
                   }
                 }
                 """);
-        JsonNode sameStateDifferentEnvelope = JSON.readTree("""
+        JsonNode sameStateDifferentEnvelope = JSON.readTree(
+                """
                 {
                   "taskId":"t1",
                   "status":"input_required",
@@ -82,7 +87,8 @@ class TaskStatusFingerprintTest {
                   }
                 }
                 """);
-        JsonNode changedNestedMetadata = JSON.readTree("""
+        JsonNode changedNestedMetadata = JSON.readTree(
+                """
                 {
                   "taskId":"t1",
                   "status":"input_required",
@@ -99,15 +105,14 @@ class TaskStatusFingerprintTest {
                 }
                 """);
 
-        assertThat(TaskStatusFingerprint.of(a))
-                .isEqualTo(TaskStatusFingerprint.of(sameStateDifferentEnvelope));
-        assertThat(TaskStatusFingerprint.of(a))
-                .isNotEqualTo(TaskStatusFingerprint.of(changedNestedMetadata));
+        assertThat(TaskStatusFingerprint.of(a)).isEqualTo(TaskStatusFingerprint.of(sameStateDifferentEnvelope));
+        assertThat(TaskStatusFingerprint.of(a)).isNotEqualTo(TaskStatusFingerprint.of(changedNestedMetadata));
     }
 
     @Test
     void streamingHashMatchesPreviouslyPersistedCanonicalBytes() throws Exception {
-        JsonNode task = JSON.readTree("""
+        JsonNode task = JSON.readTree(
+                """
                 {
                   "taskId":"abc",
                   "resultType":"complete",
@@ -121,11 +126,15 @@ class TaskStatusFingerprintTest {
                   }
                 }
                 """);
-        String canonical = """
+        String canonical =
+                """
                 {"inputRequests":{"confirm":{"method":"roots/list","params":{"_meta":{"vendor/state":"ok"}}}},"status":"input_required","taskId":"abc"}
-                """.trim();
-        String oldFingerprint = "A:" + HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+                """
+                        .trim();
+        String oldFingerprint = "A:"
+                + HexFormat.of()
+                        .formatHex(MessageDigest.getInstance("SHA-256")
+                                .digest(canonical.getBytes(StandardCharsets.UTF_8)));
 
         // The streaming implementation must produce exactly the same hash as
         // existing JDBC rows; a hash change would replay cross-replica notifications.
@@ -155,7 +164,8 @@ class TaskStatusFingerprintTest {
         b.put("taskId", "t1");
         b.put("resultType", "task");
         b.putObject("_meta").put("trace", "replica-b");
-        assertThat(TaskStatusFingerprint.of(a)).isEqualTo(TaskStatusFingerprint.of(b))
+        assertThat(TaskStatusFingerprint.of(a))
+                .isEqualTo(TaskStatusFingerprint.of(b))
                 .startsWith("T:");
 
         ((ObjectNode) b.path("result").path("content").get(0)).put("text", payload + "changed");

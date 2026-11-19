@@ -4,9 +4,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /** Secure-by-default process settings for downstream identity propagation. */
-public record IdentityPropagationSettings(
-        boolean mcpMetaEnabled,
-        IdentityPropagationCodec.HeaderMode headerMode) {
+public record IdentityPropagationSettings(boolean mcpMetaEnabled, IdentityPropagationCodec.HeaderMode headerMode) {
 
     public static final String MCP_META_ENV = "CLEVER_IDENTITY_PROPAGATION_MCP_META";
     public static final String HEADERS_ENV = "CLEVER_IDENTITY_PROPAGATION_HEADERS";
@@ -33,8 +31,9 @@ public record IdentityPropagationSettings(
                     case "clever" -> IdentityPropagationCodec.HeaderMode.CLEVER;
                     case "forwarded", "x-forwarded" -> IdentityPropagationCodec.HeaderMode.FORWARDED_COMPATIBILITY;
                     case "both" -> IdentityPropagationCodec.HeaderMode.BOTH;
-                    default -> throw new IllegalArgumentException(
-                            HEADERS_ENV + " must be one of off, clever, forwarded, both");
+                    default ->
+                        throw new IllegalArgumentException(
+                                HEADERS_ENV + " must be one of off, clever, forwarded, both");
                 };
         return new IdentityPropagationSettings(meta, headers);
     }

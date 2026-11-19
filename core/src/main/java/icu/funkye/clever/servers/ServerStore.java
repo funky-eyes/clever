@@ -5,16 +5,19 @@ import java.util.Optional;
 
 public interface ServerStore {
     List<ServerRecord> list() throws Exception;
+
     Optional<ServerRecord> get(String id) throws Exception;
+
     ServerRecord create(ServerRecord server) throws Exception;
+
     ServerRecord update(ServerRecord server) throws Exception;
 
     /**
      * Persist a Server only if the child entities still match the authorization snapshots captured by
      * ServerRegistryService. Stores without a transactional persistence fence may retain the legacy behavior.
      */
-    default ServerRecord create(
-            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
+    default ServerRecord create(ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots)
+            throws Exception {
         return create(server);
     }
 
@@ -22,8 +25,8 @@ public interface ServerStore {
      * Update a Server only if the child entities still match the authorization snapshots captured by
      * ServerRegistryService. Stores without a transactional persistence fence may retain the legacy behavior.
      */
-    default ServerRecord update(
-            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
+    default ServerRecord update(ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots)
+            throws Exception {
         return update(server);
     }
 
@@ -31,7 +34,9 @@ public interface ServerStore {
      * Whether Server updates enqueue protocol-visible invalidations transactionally before commit.
      * Management uses this only to suppress the legacy post-commit best-effort publisher.
      */
-    default boolean supportsTransactionalNotificationOutbox() { return false; }
+    default boolean supportsTransactionalNotificationOutbox() {
+        return false;
+    }
 
     boolean delete(String id) throws Exception;
 

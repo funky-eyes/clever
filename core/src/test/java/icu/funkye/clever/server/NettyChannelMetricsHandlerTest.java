@@ -1,10 +1,10 @@
 package icu.funkye.clever.server;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class NettyChannelMetricsHandlerTest {
     @Test

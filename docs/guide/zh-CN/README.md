@@ -12,8 +12,10 @@ Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
-| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
+
+JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行取得 Connector/J 并放入 `libs/`。Native 仅支持 PostgreSQL：未将 Connector/J 随原生程序分发，是因为其独立的再分发授权尚未确认；H2 则不在此 PostgreSQL-only 发行范围内。这是发行选择，并非 GraalVM 不支持。两种安装包的 PostgreSQL、安全默认值以及配置文件和环境变量优先级一致；直接运行 Native 可执行文件时需显式配置 PostgreSQL。
 
 > 目前是候选发行包格式。JVM RC 通过不代表 Native GA，也不自动允许公开发布；正式公开发行前还必须获得项目批准的 LICENSE 和 NOTICE。
 
@@ -22,7 +24,7 @@ Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网�
 下载适用于目标平台、已通过校验的压缩包。使用 Native 版本时，将下面命令中的 `jvm` 改为 `aot`。
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
 cd "clever-$VERSION-jvm-linux-amd64"
 ./bin/clever run

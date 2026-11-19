@@ -1,9 +1,9 @@
 package icu.funkye.clever.server;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import org.junit.jupiter.api.Test;
 
 class RequestTargetParserTest {
 
@@ -32,11 +32,7 @@ class RequestTargetParserTest {
 
     @Test
     void literalFragmentIsRejectedBeforeQueryStringDecoderCanTruncateTheRoute() {
-        for (String target : new String[] {
-                "/mcp#fragment",
-                "/mcp?x=1#fragment",
-                "/appbridge/sessions#ignored"
-        }) {
+        for (String target : new String[] {"/mcp#fragment", "/mcp?x=1#fragment", "/appbridge/sessions#ignored"}) {
             assertThatThrownBy(() -> RequestTargetParser.parse(target))
                     .as(target)
                     .isInstanceOf(IllegalArgumentException.class)
@@ -47,9 +43,9 @@ class RequestTargetParserTest {
     @Test
     void emptyAndMalformedPercentEncodedTargetsAreRejected() {
         for (String target : new String[] {
-                "", "   ", "?x=1",
-                "/mcp%", "/mcp%2", "/mcp%GG",
-                "/mcp?x=%", "/mcp?x=%2", "/mcp?x=%GG"
+            "", "   ", "?x=1",
+            "/mcp%", "/mcp%2", "/mcp%GG",
+            "/mcp?x=%", "/mcp?x=%2", "/mcp?x=%GG"
         }) {
             assertThatThrownBy(() -> RequestTargetParser.parse(target))
                     .as(target)

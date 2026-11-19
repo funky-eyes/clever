@@ -2,15 +2,16 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.PluginRuntimeStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Savepoint;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import javax.sql.DataSource;
 
 /** JDBC-backed authoritative runtime plugin state; every snapshot is shared by all Clever replicas. */
 public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
@@ -55,8 +56,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
     public Snapshot clearPluginMode(String pluginName, String actor) throws Exception {
         String name = plugin(pluginName);
         return mutate(connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(
-                    "DELETE FROM clever_plugin_runtime_mode WHERE LOWER(plugin_name)=?")) {
+            try (PreparedStatement statement =
+                    connection.prepareStatement("DELETE FROM clever_plugin_runtime_mode WHERE LOWER(plugin_name)=?")) {
                 statement.setString(1, name.toLowerCase(Locale.ROOT));
                 statement.executeUpdate();
             }
@@ -96,8 +97,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
         }
         Map<String, PluginMode> modes = new LinkedHashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT plugin_name,mode,updated_at FROM clever_plugin_runtime_mode ORDER BY plugin_name");
-             ResultSet rows = statement.executeQuery()) {
+                        "SELECT plugin_name,mode,updated_at FROM clever_plugin_runtime_mode ORDER BY plugin_name");
+                ResultSet rows = statement.executeQuery()) {
             while (rows.next()) {
                 modes.put(rows.getString(1).toLowerCase(Locale.ROOT), PluginMode.parse(rows.getString(2)));
                 version = Math.max(version, rows.getLong(3));
@@ -108,7 +109,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
 
     private static void upsertGlobal(Connection connection, boolean enabled, String actor) throws SQLException {
         long now = System.currentTimeMillis();
-        try (PreparedStatement update = connection.prepareStatement("""
+        try (PreparedStatement update = connection.prepareStatement(
+                """
                 UPDATE clever_plugin_runtime_global
                    SET globally_enabled=?,updated_at=?,updated_by=? WHERE runtime_key=?
                 """)) {
@@ -119,7 +121,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
             if (update.executeUpdate() == 1) return;
         }
         Savepoint savepoint = connection.setSavepoint();
-        try (PreparedStatement insert = connection.prepareStatement("""
+        try (PreparedStatement insert = connection.prepareStatement(
+                """
                 INSERT INTO clever_plugin_runtime_global(runtime_key,globally_enabled,updated_at,updated_by)
                 VALUES (?,?,?,?)
                 """)) {
@@ -130,7 +133,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
             insert.executeUpdate();
         } catch (SQLException race) {
             connection.rollback(savepoint);
-            try (PreparedStatement update = connection.prepareStatement("""
+            try (PreparedStatement update = connection.prepareStatement(
+                    """
                     UPDATE clever_plugin_runtime_global
                        SET globally_enabled=?,updated_at=?,updated_by=? WHERE runtime_key=?
                     """)) {
@@ -146,7 +150,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
     private static void upsertMode(Connection connection, String pluginName, PluginMode mode, String actor)
             throws SQLException {
         long now = System.currentTimeMillis();
-        try (PreparedStatement update = connection.prepareStatement("""
+        try (PreparedStatement update = connection.prepareStatement(
+                """
                 UPDATE clever_plugin_runtime_mode SET mode=?,updated_at=?,updated_by=?
                  WHERE LOWER(plugin_name)=?
                 """)) {
@@ -157,7 +162,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
             if (update.executeUpdate() == 1) return;
         }
         Savepoint savepoint = connection.setSavepoint();
-        try (PreparedStatement insert = connection.prepareStatement("""
+        try (PreparedStatement insert = connection.prepareStatement(
+                """
                 INSERT INTO clever_plugin_runtime_mode(plugin_name,mode,updated_at,updated_by) VALUES (?,?,?,?)
                 """)) {
             insert.setString(1, pluginName);
@@ -167,7 +173,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
             insert.executeUpdate();
         } catch (SQLException race) {
             connection.rollback(savepoint);
-            try (PreparedStatement update = connection.prepareStatement("""
+            try (PreparedStatement update = connection.prepareStatement(
+                    """
                     UPDATE clever_plugin_runtime_mode SET mode=?,updated_at=?,updated_by=?
                      WHERE LOWER(plugin_name)=?
                     """)) {
@@ -194,5 +201,7 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
     }
 
     @FunctionalInterface
-    private interface SqlMutation { void apply(Connection connection) throws Exception; }
+    private interface SqlMutation {
+        void apply(Connection connection) throws Exception;
+    }
 }

@@ -1,8 +1,8 @@
 package icu.funkye.clever.audit;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AuditRecordFingerprintTest {
     @Test
@@ -20,9 +20,26 @@ class AuditRecordFingerprintTest {
     }
 
     private static AuditRecord record(String id, long timestamp, String context) {
-        return new AuditRecord(id, timestamp, "corr-" + id, AuditAction.UPDATE,
-                "gateway", "g-" + id, "gateway-" + id, "u1", "u1@example.test", null,
-                "127.0.0.1", "test", "/gateways/g-" + id, "PUT", "session",
-                "restricted", false, true, null, context);
+        return new AuditRecord(
+                id,
+                timestamp,
+                "corr-" + id,
+                AuditAction.UPDATE,
+                "gateway",
+                "g-" + id,
+                "gateway-" + id,
+                "u1",
+                "u1@example.test",
+                null,
+                "127.0.0.1",
+                "test",
+                "/gateways/g-" + id,
+                "PUT",
+                "session",
+                "restricted",
+                false,
+                true,
+                null,
+                context);
     }
 }

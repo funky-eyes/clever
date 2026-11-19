@@ -1,8 +1,8 @@
 package icu.funkye.clever.observability;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -11,7 +11,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class OtlpHttpTraceExporterTest {
     @Test
@@ -30,7 +31,8 @@ class OtlpHttpTraceExporterTest {
 
         String json = OtlpHttpTraceExporter.encodeJson("clever", List.of(span));
 
-        assertThat(json).contains("\"service.name\"")
+        assertThat(json)
+                .contains("\"service.name\"")
                 .contains("\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"")
                 .contains("\"spanId\":\"00f067aa0ba902b7\"")
                 .contains("\"parentSpanId\":\"1111111111111111\"")
@@ -42,9 +44,10 @@ class OtlpHttpTraceExporterTest {
 
     @Test
     void encodesBoundedEventsAndLinksInOtlpJson() {
-        SpanEvent event = new SpanEvent(1_700_000_000_000_500_000L, "retry", Map.of(
-                "retry.attempt", 2,
-                "authorization", "Bearer must-not-export"));
+        SpanEvent event = new SpanEvent(
+                1_700_000_000_000_500_000L,
+                "retry",
+                Map.of("retry.attempt", 2, "authorization", "Bearer must-not-export"));
         SpanLink link = new SpanLink(
                 "11111111111111111111111111111111",
                 "2222222222222222",
@@ -109,15 +112,32 @@ class OtlpHttpTraceExporterTest {
         });
         server.start();
         try {
-            TelemetrySettings settings = new TelemetrySettings(true,
+            TelemetrySettings settings = new TelemetrySettings(
+                    true,
                     URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces"),
-                    "clever-test", 1.0, 8, 4, Duration.ofMillis(25), Duration.ofSeconds(2),
-                    1024 * 1024, 4096, false, Map.of("authorization", "Bearer collector-secret"));
+                    "clever-test",
+                    1.0,
+                    8,
+                    4,
+                    Duration.ofMillis(25),
+                    Duration.ofSeconds(2),
+                    1024 * 1024,
+                    4096,
+                    false,
+                    Map.of("authorization", "Bearer collector-secret"));
             PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
             OtlpHttpTraceExporter exporter = new OtlpHttpTraceExporter(settings, metrics);
-            exporter.export(new SpanData("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", null, null,
-                    "shutdown-test", TelemetryTracer.SPAN_KIND_INTERNAL, 1000L, 2000L,
-                    Map.of("rpc.system", "mcp"), false));
+            exporter.export(new SpanData(
+                    "4bf92f3577b34da6a3ce929d0e0e4736",
+                    "00f067aa0ba902b7",
+                    null,
+                    null,
+                    "shutdown-test",
+                    TelemetryTracer.SPAN_KIND_INTERNAL,
+                    1000L,
+                    2000L,
+                    Map.of("rpc.system", "mcp"),
+                    false));
 
             exporter.close();
 

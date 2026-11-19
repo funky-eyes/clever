@@ -1,12 +1,13 @@
 package icu.funkye.clever.observability;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TelemetryTracerTest {
     @Test
@@ -18,10 +19,14 @@ class TelemetryTracerTest {
                 "tracestate", List.of("vendor=value")));
 
         try (TelemetryTracer.SpanScope server = tracer.startServerSpan(request, "POST", "/mcp")) {
-            assertThat(server.traceparent()).startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-").endsWith("-01");
-            try (TelemetryTracer.SpanScope client = tracer.startClientSpan(
-                    "MCP tools/list", Map.of("rpc.system", "mcp", "rpc.method", "tools/list"))) {
-                assertThat(client.traceparent()).startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-").endsWith("-01");
+            assertThat(server.traceparent())
+                    .startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+                    .endsWith("-01");
+            try (TelemetryTracer.SpanScope client =
+                    tracer.startClientSpan("MCP tools/list", Map.of("rpc.system", "mcp", "rpc.method", "tools/list"))) {
+                assertThat(client.traceparent())
+                        .startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+                        .endsWith("-01");
             }
         }
 
@@ -38,8 +43,8 @@ class TelemetryTracerTest {
     void localSamplingCapCanTurnRemoteSampledTraceIntoPropagationOnly() {
         RecordingExporter exporter = new RecordingExporter();
         TelemetryTracer tracer = new TelemetryTracer(true, 0.0, exporter);
-        GatewayRequest request = request(Map.of("traceparent", List.of(
-                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")));
+        GatewayRequest request =
+                request(Map.of("traceparent", List.of("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")));
 
         try (TelemetryTracer.SpanScope server = tracer.startServerSpan(request, "POST", "/mcp")) {
             assertThat(server.traceparent()).endsWith("-00");
@@ -83,7 +88,8 @@ class TelemetryTracerTest {
         SpanData exported = exporter.spans.getFirst();
         assertThat(exported.events()).hasSize(16);
         assertThat(exported.events()).allSatisfy(event -> assertThat(event.attributes())
-                .containsKey("retry.attempt").doesNotContainKey("authorization"));
+                .containsKey("retry.attempt")
+                .doesNotContainKey("authorization"));
         assertThat(exported.links()).hasSize(1);
         assertThat(exported.links().getFirst().traceId()).isEqualTo("11111111111111111111111111111111");
         assertThat(exported.links().getFirst().spanId()).isEqualTo("2222222222222222");
@@ -98,8 +104,8 @@ class TelemetryTracerTest {
     void propagationOnlySpanIgnoresEventAndLinkEnrichment() {
         RecordingExporter exporter = new RecordingExporter();
         TelemetryTracer tracer = new TelemetryTracer(true, 0.0, exporter);
-        GatewayRequest request = request(Map.of("traceparent", List.of(
-                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")));
+        GatewayRequest request =
+                request(Map.of("traceparent", List.of("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")));
 
         try (TelemetryTracer.SpanScope span = tracer.startServerSpan(request, "POST", "/mcp")) {
             span.addEvent("retry", Map.of("retry.attempt", 1));
@@ -114,11 +120,13 @@ class TelemetryTracerTest {
         RecordingExporter exporter = new RecordingExporter();
         TelemetryTracer tracer = new TelemetryTracer(true, 1.0, exporter);
 
-        try (TelemetryTracer.SpanScope span = tracer.startClientSpan("test", Map.of(
-                "rpc.system", "mcp",
-                "authorization", "Bearer secret",
-                "gateway.id", "private-id",
-                "http.request.method", "POST"))) {}
+        try (TelemetryTracer.SpanScope span = tracer.startClientSpan(
+                "test",
+                Map.of(
+                        "rpc.system", "mcp",
+                        "authorization", "Bearer secret",
+                        "gateway.id", "private-id",
+                        "http.request.method", "POST"))) {}
 
         assertThat(exporter.spans.getFirst().attributes())
                 .containsEntry("rpc.system", "mcp")
@@ -132,6 +140,10 @@ class TelemetryTracerTest {
 
     private static final class RecordingExporter implements TraceSpanExporter {
         private final List<SpanData> spans = new ArrayList<>();
-        @Override public void export(SpanData span) { spans.add(span); }
+
+        @Override
+        public void export(SpanData span) {
+            spans.add(span);
+        }
     }
 }

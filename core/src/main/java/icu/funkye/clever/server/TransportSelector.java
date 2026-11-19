@@ -22,17 +22,22 @@ public final class TransportSelector {
     public static TransportSelection select() {
         if (isLinux() && IoUring.isAvailable()) {
             LOG.info("Selected Netty io_uring transport");
-            return new TransportSelection("io_uring", IoUringIoHandler.newFactory(),
-                    IoUringServerSocketChannel.class, IoUringDatagramChannel.class);
+            return new TransportSelection(
+                    "io_uring",
+                    IoUringIoHandler.newFactory(),
+                    IoUringServerSocketChannel.class,
+                    IoUringDatagramChannel.class);
         }
         if (isLinux() && Epoll.isAvailable()) {
-            LOG.info("Selected Netty epoll transport; io_uring unavailable: {}", unavailableCause(IoUring.unavailabilityCause()));
-            return new TransportSelection("epoll", EpollIoHandler.newFactory(),
-                    EpollServerSocketChannel.class, EpollDatagramChannel.class);
+            LOG.info(
+                    "Selected Netty epoll transport; io_uring unavailable: {}",
+                    unavailableCause(IoUring.unavailabilityCause()));
+            return new TransportSelection(
+                    "epoll", EpollIoHandler.newFactory(), EpollServerSocketChannel.class, EpollDatagramChannel.class);
         }
         LOG.info("Selected Netty NIO transport; native transports unavailable");
-        return new TransportSelection("nio", NioIoHandler.newFactory(),
-                NioServerSocketChannel.class, NioDatagramChannel.class);
+        return new TransportSelection(
+                "nio", NioIoHandler.newFactory(), NioServerSocketChannel.class, NioDatagramChannel.class);
     }
 
     private static boolean isLinux() {

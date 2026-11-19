@@ -1,42 +1,75 @@
 package icu.funkye.clever.plugins;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class PluginRegistryTest {
     @Test
     void discoveryIsOrderedAndSearchableWithoutConfigurationExposure() {
-        CleverPlugin later = plugin("Audit", PluginMode.PERMISSIVE, 50, Set.of(PluginHook.HTTP_POST_REQUEST), Set.of("audit"));
-        CleverPlugin first = plugin("PII Filter", PluginMode.ENFORCE, 10, Set.of(PluginHook.TOOL_PRE_INVOKE), Set.of("security", "pii"));
+        CleverPlugin later =
+                plugin("Audit", PluginMode.PERMISSIVE, 50, Set.of(PluginHook.HTTP_POST_REQUEST), Set.of("audit"));
+        CleverPlugin first = plugin(
+                "PII Filter", PluginMode.ENFORCE, 10, Set.of(PluginHook.TOOL_PRE_INVOKE), Set.of("security", "pii"));
         PluginRegistry registry = new PluginRegistry(true, List.of(later, first));
 
         assertThat(registry.plugins()).extracting(PluginDescriptor::name).containsExactly("PII Filter", "Audit");
-        assertThat(registry.search("filter", null, null, null)).extracting(PluginDescriptor::name).containsExactly("PII Filter");
-        assertThat(registry.search(null, PluginMode.PERMISSIVE, null, null)).extracting(PluginDescriptor::name).containsExactly("Audit");
-        assertThat(registry.search(null, null, PluginHook.TOOL_PRE_INVOKE, "PII")).extracting(PluginDescriptor::name).containsExactly("PII Filter");
+        assertThat(registry.search("filter", null, null, null))
+                .extracting(PluginDescriptor::name)
+                .containsExactly("PII Filter");
+        assertThat(registry.search(null, PluginMode.PERMISSIVE, null, null))
+                .extracting(PluginDescriptor::name)
+                .containsExactly("Audit");
+        assertThat(registry.search(null, null, PluginHook.TOOL_PRE_INVOKE, "PII"))
+                .extracting(PluginDescriptor::name)
+                .containsExactly("PII Filter");
     }
 
     @Test
     void disabledPluginIsReportedDisabled() {
-        PluginRegistry registry = new PluginRegistry(false,
-                List.of(plugin("Off", PluginMode.DISABLED, 1, Set.of(), Set.of())));
+        PluginRegistry registry =
+                new PluginRegistry(false, List.of(plugin("Off", PluginMode.DISABLED, 1, Set.of(), Set.of())));
         assertThat(registry.globallyEnabled()).isFalse();
         assertThat(registry.plugins().getFirst().status()).isEqualTo("disabled");
     }
 
-    private static CleverPlugin plugin(String name, PluginMode mode, int priority, Set<PluginHook> hooks, Set<String> tags) {
+    private static CleverPlugin plugin(
+            String name, PluginMode mode, int priority, Set<PluginHook> hooks, Set<String> tags) {
         return new CleverPlugin() {
-            public String name() { return name; }
-            public String description() { return name + " plugin"; }
-            public String author() { return "clever"; }
-            public String version() { return "1.0.0"; }
-            public PluginMode mode() { return mode; }
-            public int priority() { return priority; }
-            public Set<PluginHook> hooks() { return hooks; }
-            public Set<String> tags() { return tags; }
+            public String name() {
+                return name;
+            }
+
+            public String description() {
+                return name + " plugin";
+            }
+
+            public String author() {
+                return "clever";
+            }
+
+            public String version() {
+                return "1.0.0";
+            }
+
+            public PluginMode mode() {
+                return mode;
+            }
+
+            public int priority() {
+                return priority;
+            }
+
+            public Set<PluginHook> hooks() {
+                return hooks;
+            }
+
+            public Set<String> tags() {
+                return tags;
+            }
         };
     }
 }

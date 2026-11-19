@@ -1,12 +1,10 @@
 package icu.funkye.clever.mcpapps;
 
-import icu.funkye.clever.CleverVersion;
-
-import java.io.IOException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -18,6 +16,8 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+
+import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -49,13 +49,22 @@ public final class AppBridgeApi {
     private final ScopedServiceFactory scopedServices;
     private final LongSupplier clock;
 
-    public AppBridgeApi(AuthService auth, ServerStore servers, McpAppsPolicy policy,
-                        AppBridgeSessionService sessions, ScopedServiceFactory scopedServices) {
+    public AppBridgeApi(
+            AuthService auth,
+            ServerStore servers,
+            McpAppsPolicy policy,
+            AppBridgeSessionService sessions,
+            ScopedServiceFactory scopedServices) {
         this(auth, servers, policy, sessions, scopedServices, System::currentTimeMillis);
     }
 
-    AppBridgeApi(AuthService auth, ServerStore servers, McpAppsPolicy policy,
-                 AppBridgeSessionService sessions, ScopedServiceFactory scopedServices, LongSupplier clock) {
+    AppBridgeApi(
+            AuthService auth,
+            ServerStore servers,
+            McpAppsPolicy policy,
+            AppBridgeSessionService sessions,
+            ScopedServiceFactory scopedServices,
+            LongSupplier clock) {
         this.auth = Objects.requireNonNull(auth, "auth");
         this.servers = Objects.requireNonNull(servers, "servers");
         this.policy = Objects.requireNonNull(policy, "policy");
@@ -120,7 +129,8 @@ public final class AppBridgeApi {
         if (descriptors.size() == 1) {
             JsonNode descriptor = descriptors.get(0);
             try {
-                policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
+                policy.validateUiResource(
+                        resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
             } catch (IllegalArgumentException e) {
                 return ApiSecurity.error(400, e.getMessage());
             }
@@ -143,8 +153,8 @@ public final class AppBridgeApi {
 
         AppBridgeSession session;
         try {
-            session = sessions.create(principalSubject, workloadId, hostSessionId,
-                    server.id(), resourceUri, clock.getAsLong());
+            session = sessions.create(
+                    principalSubject, workloadId, hostSessionId, server.id(), resourceUri, clock.getAsLong());
         } catch (IllegalArgumentException e) {
             // Defense in depth for non-request bindings that changed after the adapter-level validation above.
             return ApiSecurity.error(400, e.getMessage());
@@ -160,8 +170,11 @@ public final class AppBridgeApi {
     GatewayResponse rpcAuthorized(GatewayRequest request) throws Exception {
         if (!policy.enabled()) return ApiSecurity.error(404, "MCP Apps is disabled");
         ObjectNode body;
-        try { body = parseObject(request); }
-        catch (IllegalArgumentException e) { return rpcError(null, -32600, e.getMessage()); }
+        try {
+            body = parseObject(request);
+        } catch (IllegalArgumentException e) {
+            return rpcError(null, -32600, e.getMessage());
+        }
         JsonNode id = body.get("id");
         if (!"2.0".equals(body.path("jsonrpc").asText())) return rpcError(id, -32600, "Invalid JSON-RPC envelope");
         if (id != null && !(id.isTextual() || id.isNumber())) {
@@ -203,7 +216,8 @@ public final class AppBridgeApi {
         // Check before lookup so permission revocation cannot become a session-existence oracle. Notifications are
         // one-way after envelope recognition, so authorization failure is represented only by stopping execution.
         if (!principal.hasPermission("resources.read")) {
-            return notification ? emptyNotificationResponse()
+            return notification
+                    ? emptyNotificationResponse()
                     : ApiSecurity.error(403, "Missing permission: resources.read");
         }
         if (!notification && "tools/call".equals(method) && !principal.hasPermission("tools.read")) {
@@ -211,7 +225,8 @@ public final class AppBridgeApi {
         }
         String requiredPermission = notification ? null : permissionFor(method);
         if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
-            // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence oracle.
+            // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence
+            // oracle.
             return ApiSecurity.error(403, "Missing permission: " + requiredPermission);
         }
 
@@ -229,8 +244,7 @@ public final class AppBridgeApi {
         }
         Optional<AppBridgeSession> resolved;
         try {
-            resolved = sessions.resolve(appSessionId, principalSubject, workloadId,
-                    hostSessionId, clock.getAsLong());
+            resolved = sessions.resolve(appSessionId, principalSubject, workloadId, hostSessionId, clock.getAsLong());
         } catch (IllegalArgumentException e) {
             return notification ? emptyNotificationResponse() : ApiSecurity.error(400, e.getMessage());
         } catch (Exception e) {
@@ -238,8 +252,7 @@ public final class AppBridgeApi {
             throw e;
         }
         if (resolved.isEmpty()) {
-            return notification ? emptyNotificationResponse()
-                    : ApiSecurity.error(404, "AppBridge session not found");
+            return notification ? emptyNotificationResponse() : ApiSecurity.error(404, "AppBridge session not found");
         }
         AppBridgeSession session = resolved.orElseThrow();
 
@@ -281,8 +294,7 @@ public final class AppBridgeApi {
             // the state remains CREATED, so the caller still cannot enter the interactive phase.
             return emptyNotificationResponse();
         }
-        if (requiresInitializedLifecycle(method)
-                && session.lifecycleState() != AppBridgeLifecycleState.INITIALIZED) {
+        if (requiresInitializedLifecycle(method) && session.lifecycleState() != AppBridgeLifecycleState.INITIALIZED) {
             if (notification) return emptyNotificationResponse();
             return rpcError(id, -32600, "AppBridge session is not initialized");
         }
@@ -300,18 +312,22 @@ public final class AppBridgeApi {
             return switch (method) {
                 case "ui/initialize" -> {
                     // The envelope and stable handshake capability shapes were validated before any authorization/store
-                    // work. Win/confirm the lifecycle CAS before consulting discovery so a stale cross-replica initialize
-                    // cannot read the APP tool catalog. Only publish INITIALIZE_READY after all fallible discovery succeeds.
+                    // work. Win/confirm the lifecycle CAS before consulting discovery so a stale cross-replica
+                    // initialize
+                    // cannot read the APP tool catalog. Only publish INITIALIZE_READY after all fallible discovery
+                    // succeeds.
                     ObjectNode result = initializeResult(params);
                     Optional<AppBridgeSession> started = sessions.beginInitialization(session, clock.getAsLong());
                     if (started.isEmpty()) {
                         yield rpcError(id, -32600, "AppBridge session cannot be initialized");
                     }
-                    if (principal.hasPermission("tools.read") && principal.hasPermission("tools.execute")
+                    if (principal.hasPermission("tools.read")
+                            && principal.hasPermission("tools.execute")
                             && !scoped.listAppTools(request).isEmpty()) {
                         ((ObjectNode) result.get("hostCapabilities")).putObject("serverTools");
                     }
-                    if (sessions.markInitializationReady(started.orElseThrow(), clock.getAsLong()).isEmpty()) {
+                    if (sessions.markInitializationReady(started.orElseThrow(), clock.getAsLong())
+                            .isEmpty()) {
                         yield rpcError(id, -32600, "AppBridge session cannot be initialized");
                     }
                     yield rpcSuccess(id, result);
@@ -363,8 +379,8 @@ public final class AppBridgeApi {
         }
     }
 
-    private JsonNode readValidatedAppResource(AppBridgeScopedMcpService scoped, String uri, JsonNode params,
-                                              GatewayRequest request) throws Exception {
+    private JsonNode readValidatedAppResource(
+            AppBridgeScopedMcpService scoped, String uri, JsonNode params, GatewayRequest request) throws Exception {
         JsonNode result = scoped.readAppResource(uri, params, request);
         if (uri == null || !uri.regionMatches(true, 0, "ui://", 0, 5)) return result;
 
@@ -375,8 +391,8 @@ public final class AppBridgeApi {
         try {
             validateResourceContentShape(content);
             ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(null, content.get("_meta"));
-            policy.validateUiResource(uri, textOrNull(content, "mimeType"),
-                    extensionMetadata.isEmpty() ? null : extensionMetadata);
+            policy.validateUiResource(
+                    uri, textOrNull(content, "mimeType"), extensionMetadata.isEmpty() ? null : extensionMetadata);
         } catch (IllegalArgumentException invalid) {
             throw new McpServiceException(-32603, "AppBridge UI resource response is invalid");
         }
@@ -385,13 +401,18 @@ public final class AppBridgeApi {
 
     private static void validateInitializeParams(JsonNode params) throws McpServiceException {
         JsonNode protocolVersion = params.get("protocolVersion");
-        if (protocolVersion == null || !protocolVersion.isTextual() || protocolVersion.asText().isBlank()) {
+        if (protocolVersion == null
+                || !protocolVersion.isTextual()
+                || protocolVersion.asText().isBlank()) {
             throw new McpServiceException(-32602, "MCP Apps protocolVersion is required");
         }
         JsonNode appInfo = params.get("appInfo");
-        if (appInfo == null || !appInfo.isObject()
-                || !appInfo.path("name").isTextual() || appInfo.path("name").asText().isBlank()
-                || !appInfo.path("version").isTextual() || appInfo.path("version").asText().isBlank()) {
+        if (appInfo == null
+                || !appInfo.isObject()
+                || !appInfo.path("name").isTextual()
+                || appInfo.path("name").asText().isBlank()
+                || !appInfo.path("version").isTextual()
+                || appInfo.path("version").asText().isBlank()) {
             throw new McpServiceException(-32602, "MCP Apps appInfo must contain name and version");
         }
         JsonNode appCapabilities = params.get("appCapabilities");
@@ -411,8 +432,8 @@ public final class AppBridgeApi {
             while (fields.hasNext()) {
                 var entry = fields.next();
                 if (!entry.getValue().isObject()) {
-                    throw new McpServiceException(-32602,
-                            "MCP Apps appCapabilities.experimental values must be objects");
+                    throw new McpServiceException(
+                            -32602, "MCP Apps appCapabilities.experimental values must be objects");
                 }
             }
         }
@@ -424,21 +445,20 @@ public final class AppBridgeApi {
             }
             JsonNode listChanged = tools.get("listChanged");
             if (listChanged != null && !listChanged.isBoolean()) {
-                throw new McpServiceException(-32602,
-                        "MCP Apps appCapabilities.tools.listChanged must be boolean");
+                throw new McpServiceException(-32602, "MCP Apps appCapabilities.tools.listChanged must be boolean");
             }
         }
 
         JsonNode modes = appCapabilities.get("availableDisplayModes");
         if (modes != null) {
             if (!modes.isArray()) {
-                throw new McpServiceException(-32602,
-                        "MCP Apps appCapabilities.availableDisplayModes must be an array");
+                throw new McpServiceException(
+                        -32602, "MCP Apps appCapabilities.availableDisplayModes must be an array");
             }
             for (JsonNode mode : modes) {
                 if (!mode.isTextual() || !DISPLAY_MODES.contains(mode.asText())) {
-                    throw new McpServiceException(-32602,
-                            "MCP Apps availableDisplayModes entries must be inline, fullscreen or pip");
+                    throw new McpServiceException(
+                            -32602, "MCP Apps availableDisplayModes entries must be inline, fullscreen or pip");
                 }
             }
         }
@@ -447,8 +467,11 @@ public final class AppBridgeApi {
     private static ObjectNode initializeResult(JsonNode params) {
         ObjectNode result = JSON.createObjectNode();
         String requestedVersion = params.path("protocolVersion").asText();
-        result.put("protocolVersion", McpAppsPolicy.EXTENSION_VERSION.equals(requestedVersion)
-                ? requestedVersion : McpAppsPolicy.EXTENSION_VERSION);
+        result.put(
+                "protocolVersion",
+                McpAppsPolicy.EXTENSION_VERSION.equals(requestedVersion)
+                        ? requestedVersion
+                        : McpAppsPolicy.EXTENSION_VERSION);
         ObjectNode hostInfo = result.putObject("hostInfo");
         hostInfo.put("name", HOST_NAME);
         hostInfo.put("version", HOST_VERSION);
@@ -460,8 +483,8 @@ public final class AppBridgeApi {
         return result;
     }
 
-    private GatewayResponse beforeCreationDataPlane(AppBridgeScopedMcpService scoped, String method,
-                                                    GatewayRequest request) {
+    private GatewayResponse beforeCreationDataPlane(
+            AppBridgeScopedMcpService scoped, String method, GatewayRequest request) {
         try {
             scoped.beforeAppRequest(method, false, request);
             return null;
@@ -487,11 +510,13 @@ public final class AppBridgeApi {
 
     private ServerAccess currentServer(Principal principal, String serverId) throws Exception {
         ServerRecord server = serverId == null ? null : servers.get(serverId).orElse(null);
-        if (server == null || !server.enabled()
+        if (server == null
+                || !server.enabled()
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
             return new ServerAccess(null, ApiSecurity.error(404, "Server not found"));
         }
-        if (principal.workloadIdentity() != null && !principal.workloadIdentity().allowsServer(server.id())) {
+        if (principal.workloadIdentity() != null
+                && !principal.workloadIdentity().allowsServer(server.id())) {
             // Match /servers/{id}/mcp: a workload restriction is an existence-hiding Server fence, not merely RBAC.
             return new ServerAccess(null, ApiSecurity.error(404, "Server not found"));
         }
@@ -501,15 +526,15 @@ public final class AppBridgeApi {
         return new ServerAccess(server, null);
     }
 
-    private GatewayResponse currentSessionResource(AppBridgeScopedMcpService scoped, AppBridgeSession session,
-                                                   GatewayRequest request) {
+    private GatewayResponse currentSessionResource(
+            AppBridgeScopedMcpService scoped, AppBridgeSession session, GatewayRequest request) {
         try {
             ArrayNode descriptors = matchingResourceDescriptors(scoped.listResources(request), session.resourceUri());
             if (descriptors.size() > 1) return ApiSecurity.error(404, "AppBridge session not found");
             if (descriptors.size() == 1) {
                 JsonNode descriptor = descriptors.get(0);
-                policy.validateUiResource(session.resourceUri(), textOrNull(descriptor, "mimeType"),
-                        descriptor.get("extensionMetadata"));
+                policy.validateUiResource(
+                        session.resourceUri(), textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
             }
             // No list descriptor is valid for UI-only resources omitted per stable MCP Apps. Exact scoped resolution
             // (including Tool resourceUri linkage fallback) remains mandatory, so absence never bypasses authorization.
@@ -576,8 +601,11 @@ public final class AppBridgeApi {
         int dataLength = length - padding;
         for (int i = 0; i < dataLength; i++) {
             char ch = value.charAt(i);
-            boolean valid = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
-                    || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
+            boolean valid = (ch >= 'A' && ch <= 'Z')
+                    || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '+'
+                    || ch == '/';
             if (!valid) return false;
         }
         for (int i = dataLength; i < length; i++) if (value.charAt(i) != '=') return false;
@@ -598,16 +626,27 @@ public final class AppBridgeApi {
 
     private static boolean notificationMethod(String method) {
         return switch (method) {
-            case "notifications/message", "ui/notifications/initialized", "ui/notifications/size-changed",
-                    "ui/notifications/sandbox-proxy-ready", "ui/notifications/request-teardown" -> true;
+            case "notifications/message",
+                    "ui/notifications/initialized",
+                    "ui/notifications/size-changed",
+                    "ui/notifications/sandbox-proxy-ready",
+                    "ui/notifications/request-teardown" -> true;
             default -> false;
         };
     }
 
     private static boolean allowedMethod(String method) {
         return switch (method) {
-            case "ui/initialize", "ui/notifications/initialized", "tools/list", "tools/call", "resources/list",
-                    "resources/templates/list", "resources/read", "prompts/list", "notifications/message", "ping" -> true;
+            case "ui/initialize",
+                    "ui/notifications/initialized",
+                    "tools/list",
+                    "tools/call",
+                    "resources/list",
+                    "resources/templates/list",
+                    "resources/read",
+                    "prompts/list",
+                    "notifications/message",
+                    "ping" -> true;
             default -> false;
         };
     }
@@ -647,7 +686,9 @@ public final class AppBridgeApi {
     }
 
     private static String currentWorkloadId(Principal principal) {
-        return principal == null || principal.workloadIdentity() == null ? null : principal.workloadIdentity().id();
+        return principal == null || principal.workloadIdentity() == null
+                ? null
+                : principal.workloadIdentity().id();
     }
 
     private static String textOrNull(JsonNode node, String field) {
@@ -665,14 +706,16 @@ public final class AppBridgeApi {
 
     private static GatewayResponse rpcSuccess(JsonNode id, JsonNode result) {
         ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
-        if (id == null) body.putNull("id"); else body.set("id", id.deepCopy());
+        if (id == null) body.putNull("id");
+        else body.set("id", id.deepCopy());
         body.set("result", result == null ? JSON.nullNode() : result);
         return GatewayResponse.json(200, body.toString());
     }
 
     private static GatewayResponse rpcError(JsonNode id, int code, String message) {
         ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
-        if (id == null) body.putNull("id"); else body.set("id", id.deepCopy());
+        if (id == null) body.putNull("id");
+        else body.set("id", id.deepCopy());
         ObjectNode error = body.putObject("error");
         error.put("code", code);
         error.put("message", message == null || message.isBlank() ? "AppBridge request failed" : message);

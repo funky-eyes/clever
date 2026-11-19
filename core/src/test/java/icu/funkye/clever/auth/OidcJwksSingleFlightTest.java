@@ -1,11 +1,11 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -26,8 +26,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Coalesce concurrent JWKS refreshes without caching token identity or authorization. */
 class OidcJwksSingleFlightTest {
@@ -44,8 +45,12 @@ class OidcJwksSingleFlightTest {
         RSAPublicKey publicKey = (RSAPublicKey) keys.getPublic();
 
         ObjectNode document = JSON.createObjectNode();
-        document.putArray("keys").addObject()
-                .put("kty", "RSA").put("kid", KID).put("alg", "RS256").put("use", "sig")
+        document.putArray("keys")
+                .addObject()
+                .put("kty", "RSA")
+                .put("kid", KID)
+                .put("alg", "RS256")
+                .put("use", "sig")
                 .put("n", unsignedParameter(publicKey.getModulus().toByteArray()))
                 .put("e", unsignedParameter(publicKey.getPublicExponent().toByteArray()));
         byte[] jwks = JSON.writeValueAsBytes(document);
@@ -73,8 +78,11 @@ class OidcJwksSingleFlightTest {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
             String issuer = base + "/issuer";
             OidcAuthenticator authenticator = new OidcAuthenticator(
-                    issuer, "clever-client", URI.create(base + "/jwks"),
-                    Duration.ofSeconds(5), HttpClient.newHttpClient());
+                    issuer,
+                    "clever-client",
+                    URI.create(base + "/jwks"),
+                    Duration.ofSeconds(5),
+                    HttpClient.newHttpClient());
             String token = signedToken(keys, issuer, KID);
 
             verifyConcurrently(authenticator, token);
@@ -89,7 +97,9 @@ class OidcJwksSingleFlightTest {
             // The test constructor intentionally uses a 1-second cache TTL.
             Thread.sleep(1_200);
             verifyConcurrently(authenticator, token);
-            assertThat(requests.get()).as("concurrent requests after cache expiry").isEqualTo(2);
+            assertThat(requests.get())
+                    .as("concurrent requests after cache expiry")
+                    .isEqualTo(2);
         } finally {
             server.stop(0);
         }
@@ -123,12 +133,15 @@ class OidcJwksSingleFlightTest {
     }
 
     private static String signedToken(KeyPair keys, String issuer, String kid) throws Exception {
-        String header = B64.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
-                .put("alg", "RS256").put("kid", kid).put("typ", "JWT")));
+        String header = B64.encodeToString(JSON.writeValueAsBytes(
+                JSON.createObjectNode().put("alg", "RS256").put("kid", kid).put("typ", "JWT")));
         long now = Instant.now().getEpochSecond();
         String payload = B64.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
-                .put("iss", issuer).put("aud", "clever-client").put("sub", "concurrent-subject")
-                .put("iat", now - 10).put("exp", now + 300)));
+                .put("iss", issuer)
+                .put("aud", "clever-client")
+                .put("sub", "concurrent-subject")
+                .put("iat", now - 10)
+                .put("exp", now + 300)));
         String input = header + "." + payload;
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(keys.getPrivate());

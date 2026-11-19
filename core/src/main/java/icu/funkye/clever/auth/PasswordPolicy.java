@@ -22,7 +22,8 @@ public final class PasswordPolicy {
         if (password == null) throw new IllegalArgumentException("Password is required");
         int codePoints = Character.codePointCount(password, 0, password.length);
         if (codePoints < settings.minLength()) {
-            throw new IllegalArgumentException("Password must contain at least " + settings.minLength() + " characters");
+            throw new IllegalArgumentException(
+                    "Password must contain at least " + settings.minLength() + " characters");
         }
         if (codePoints > settings.maxLength()) {
             throw new IllegalArgumentException("Password must contain at most " + settings.maxLength() + " characters");

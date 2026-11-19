@@ -5,10 +5,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Environment-backed bounds for deleting expired durable Task routing state. */
-public record TaskCleanupSettings(
-        Duration interval,
-        int batchSize,
-        int maxBatchesPerRun) {
+public record TaskCleanupSettings(Duration interval, int batchSize, int maxBatchesPerRun) {
 
     private static final Duration MIN_INTERVAL = Duration.ofSeconds(1);
     private static final Duration MAX_INTERVAL = Duration.ofDays(1);

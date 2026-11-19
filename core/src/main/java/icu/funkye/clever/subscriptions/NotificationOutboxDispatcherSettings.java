@@ -4,10 +4,7 @@ import java.time.Duration;
 
 /** Bounded scheduling policy for durable notification outbox promotion. */
 public record NotificationOutboxDispatcherSettings(
-        Duration interval,
-        Duration statusSampleInterval,
-        int batchSize,
-        int maxBatchesPerRun) {
+        Duration interval, Duration statusSampleInterval, int batchSize, int maxBatchesPerRun) {
 
     public NotificationOutboxDispatcherSettings(Duration interval, int batchSize, int maxBatchesPerRun) {
         this(interval, Duration.ofSeconds(10), batchSize, maxBatchesPerRun);

@@ -12,8 +12,10 @@ Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロ�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
-| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
+
+JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には別途入手した Connector/J を `libs/` に配置します。Native は PostgreSQL のみをサポートします。Connector/J のネイティブ実行ファイルへの再配布権が未確認であり、H2 も PostgreSQL 限定の配布対象外だからです。これは配布方針であり、GraalVM の制限ではありません。両インストーラーの PostgreSQL・セキュリティ既定値と設定ファイル／環境変数の優先順位は同じです。Native 実行ファイルを直接起動する場合は PostgreSQL を明示的に設定してください。
 
 > 現在はリリース候補の配布形式です。JVM RC の成功は Native GA や正式公開の承認を意味しません。公開前にプロジェクトで承認された LICENSE と NOTICE が必要です。
 
@@ -22,7 +24,7 @@ Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロ�
 対象プラットフォーム向けの検証済みアーカイブを取得します。Native 版の場合は、以下の `jvm` を `aot` に置き換えてください。
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
 cd "clever-$VERSION-jvm-linux-amd64"
 ./bin/clever run

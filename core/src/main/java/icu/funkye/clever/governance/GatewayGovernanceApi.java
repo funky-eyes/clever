@@ -13,6 +13,7 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.util.ConcurrentModificationException;
 import java.util.LinkedHashSet;
 import java.util.Optional;
@@ -26,8 +27,8 @@ public final class GatewayGovernanceApi {
     private final GatewayGovernanceStore store;
     private final AuditTrailService audit;
 
-    public GatewayGovernanceApi(AuthService auth, RegistryStore gateways,
-                                GatewayGovernanceStore store, AuditTrailService audit) {
+    public GatewayGovernanceApi(
+            AuthService auth, RegistryStore gateways, GatewayGovernanceStore store, AuditTrailService audit) {
         this.auth = java.util.Objects.requireNonNull(auth, "auth");
         this.gateways = java.util.Objects.requireNonNull(gateways, "gateways");
         this.store = java.util.Objects.requireNonNull(store, "store");
@@ -35,25 +36,65 @@ public final class GatewayGovernanceApi {
     }
 
     public void register(Router router) {
-        router.get("/v1/gateway-policies/{id}",
-                ApiSecurity.globalPermission(auth, "plugins.read", this::get));
-        router.put("/v1/gateway-policies/{id}/circuit-breaker",
-                ApiSecurity.globalPermission(auth, "plugins.update", request -> audited(
-                        request, AuditAction.UPDATE, "gateway_circuit_breaker", "plugins.update", this::saveCircuitBreaker)));
-        router.delete("/v1/gateway-policies/{id}/circuit-breaker",
-                ApiSecurity.globalPermission(auth, "plugins.update", request -> audited(
-                        request, AuditAction.DELETE, "gateway_circuit_breaker", "plugins.update", this::deleteCircuitBreaker)));
-        router.get("/v1/gateway-policies/{id}/circuit-breaker/status",
+        router.get("/v1/gateway-policies/{id}", ApiSecurity.globalPermission(auth, "plugins.read", this::get));
+        router.put(
+                "/v1/gateway-policies/{id}/circuit-breaker",
+                ApiSecurity.globalPermission(
+                        auth,
+                        "plugins.update",
+                        request -> audited(
+                                request,
+                                AuditAction.UPDATE,
+                                "gateway_circuit_breaker",
+                                "plugins.update",
+                                this::saveCircuitBreaker)));
+        router.delete(
+                "/v1/gateway-policies/{id}/circuit-breaker",
+                ApiSecurity.globalPermission(
+                        auth,
+                        "plugins.update",
+                        request -> audited(
+                                request,
+                                AuditAction.DELETE,
+                                "gateway_circuit_breaker",
+                                "plugins.update",
+                                this::deleteCircuitBreaker)));
+        router.get(
+                "/v1/gateway-policies/{id}/circuit-breaker/status",
                 ApiSecurity.globalPermission(auth, "plugins.read", this::circuitStatus));
-        router.post("/v1/gateway-policies/{id}/circuit-breaker/reset",
-                ApiSecurity.globalPermission(auth, "plugins.update", request -> audited(
-                        request, AuditAction.UPDATE, "gateway_circuit_breaker", "plugins.update", this::resetCircuit)));
-        router.put("/v1/gateway-policies/{id}/headers",
-                ApiSecurity.globalPermission(auth, "plugins.update", request -> audited(
-                        request, AuditAction.UPDATE, "gateway_header_policy", "plugins.update", this::saveHeaders)));
-        router.delete("/v1/gateway-policies/{id}/headers",
-                ApiSecurity.globalPermission(auth, "plugins.update", request -> audited(
-                        request, AuditAction.DELETE, "gateway_header_policy", "plugins.update", this::deleteHeaders)));
+        router.post(
+                "/v1/gateway-policies/{id}/circuit-breaker/reset",
+                ApiSecurity.globalPermission(
+                        auth,
+                        "plugins.update",
+                        request -> audited(
+                                request,
+                                AuditAction.UPDATE,
+                                "gateway_circuit_breaker",
+                                "plugins.update",
+                                this::resetCircuit)));
+        router.put(
+                "/v1/gateway-policies/{id}/headers",
+                ApiSecurity.globalPermission(
+                        auth,
+                        "plugins.update",
+                        request -> audited(
+                                request,
+                                AuditAction.UPDATE,
+                                "gateway_header_policy",
+                                "plugins.update",
+                                this::saveHeaders)));
+        router.delete(
+                "/v1/gateway-policies/{id}/headers",
+                ApiSecurity.globalPermission(
+                        auth,
+                        "plugins.update",
+                        request -> audited(
+                                request,
+                                AuditAction.DELETE,
+                                "gateway_header_policy",
+                                "plugins.update",
+                                this::deleteHeaders)));
     }
 
     private GatewayResponse get(GatewayRequest request) throws Exception {
@@ -73,8 +114,10 @@ public final class GatewayGovernanceApi {
     private GatewayResponse saveCircuitBreaker(GatewayRequest request) throws Exception {
         String gatewayId = requireGateway(request);
         ObjectNode body = objectBody(request);
-        GatewayGovernanceStore.CircuitBreakerPolicy defaults = GatewayGovernanceStore.CircuitBreakerPolicy.defaults(gatewayId);
-        GatewayGovernanceStore.CircuitBreakerPolicy current = store.circuitBreakerPolicy(gatewayId).orElse(defaults);
+        GatewayGovernanceStore.CircuitBreakerPolicy defaults =
+                GatewayGovernanceStore.CircuitBreakerPolicy.defaults(gatewayId);
+        GatewayGovernanceStore.CircuitBreakerPolicy current =
+                store.circuitBreakerPolicy(gatewayId).orElse(defaults);
         GatewayGovernanceStore.CircuitBreakerPolicy desired = new GatewayGovernanceStore.CircuitBreakerPolicy(
                 gatewayId,
                 booleanValue(body, "enabled", current.enabled()),
@@ -82,10 +125,11 @@ public final class GatewayGovernanceApi {
                 intValue(body, "success_threshold", current.successThreshold()),
                 intValue(body, "open_seconds", current.openSeconds()),
                 intValue(body, "half_open_max_probes", current.halfOpenMaxProbes()),
-                0L, 0L);
+                0L,
+                0L);
         try {
-            GatewayGovernanceStore.CircuitBreakerPolicy saved = store.saveCircuitBreakerPolicy(
-                    desired, nullableLong(body, "version"));
+            GatewayGovernanceStore.CircuitBreakerPolicy saved =
+                    store.saveCircuitBreakerPolicy(desired, nullableLong(body, "version"));
             return GatewayResponse.json(200, circuitJson(saved).toString());
         } catch (ConcurrentModificationException conflict) {
             return ApiSecurity.error(409, conflict.getMessage());
@@ -96,7 +140,8 @@ public final class GatewayGovernanceApi {
         String gatewayId = requireGateway(request);
         try {
             boolean deleted = store.deleteCircuitBreakerPolicy(gatewayId, queryVersion(request));
-            return deleted ? GatewayResponse.json(200, "{\"deleted\":true}")
+            return deleted
+                    ? GatewayResponse.json(200, "{\"deleted\":true}")
                     : ApiSecurity.error(404, "Circuit-breaker policy not found");
         } catch (ConcurrentModificationException conflict) {
             return ApiSecurity.error(409, conflict.getMessage());
@@ -105,13 +150,15 @@ public final class GatewayGovernanceApi {
 
     private GatewayResponse circuitStatus(GatewayRequest request) throws Exception {
         String gatewayId = requireGateway(request);
-        return GatewayResponse.json(200, circuitStateJson(store.circuitSnapshot(gatewayId)).toString());
+        return GatewayResponse.json(
+                200, circuitStateJson(store.circuitSnapshot(gatewayId)).toString());
     }
 
     private GatewayResponse resetCircuit(GatewayRequest request) throws Exception {
         String gatewayId = requireGateway(request);
         store.resetCircuit(gatewayId, System.currentTimeMillis());
-        return GatewayResponse.json(200, circuitStateJson(store.circuitSnapshot(gatewayId)).toString());
+        return GatewayResponse.json(
+                200, circuitStateJson(store.circuitSnapshot(gatewayId)).toString());
     }
 
     private GatewayResponse saveHeaders(GatewayRequest request) throws Exception {
@@ -119,11 +166,10 @@ public final class GatewayGovernanceApi {
         ObjectNode body = objectBody(request);
         Set<String> passthrough = headerSet(body.get("passthrough_headers"), true);
         Set<String> remove = headerSet(body.get("remove_headers"), false);
-        GatewayGovernanceStore.HeaderPolicy desired = new GatewayGovernanceStore.HeaderPolicy(
-                gatewayId, passthrough, remove, 0L, 0L);
+        GatewayGovernanceStore.HeaderPolicy desired =
+                new GatewayGovernanceStore.HeaderPolicy(gatewayId, passthrough, remove, 0L, 0L);
         try {
-            GatewayGovernanceStore.HeaderPolicy saved = store.saveHeaderPolicy(
-                    desired, nullableLong(body, "version"));
+            GatewayGovernanceStore.HeaderPolicy saved = store.saveHeaderPolicy(desired, nullableLong(body, "version"));
             return GatewayResponse.json(200, headerJson(saved).toString());
         } catch (ConcurrentModificationException conflict) {
             return ApiSecurity.error(409, conflict.getMessage());
@@ -134,15 +180,17 @@ public final class GatewayGovernanceApi {
         String gatewayId = requireGateway(request);
         try {
             boolean deleted = store.deleteHeaderPolicy(gatewayId, queryVersion(request));
-            return deleted ? GatewayResponse.json(200, "{\"deleted\":true}")
+            return deleted
+                    ? GatewayResponse.json(200, "{\"deleted\":true}")
                     : ApiSecurity.error(404, "Header policy not found");
         } catch (ConcurrentModificationException conflict) {
             return ApiSecurity.error(409, conflict.getMessage());
         }
     }
 
-    private GatewayResponse audited(GatewayRequest request, AuditAction action, String type,
-                                    String permission, Handler handler) throws Exception {
+    private GatewayResponse audited(
+            GatewayRequest request, AuditAction action, String type, String permission, Handler handler)
+            throws Exception {
         GatewayResponse response = handler.handle(request);
         ManagementAuditSupport.record(audit, request, action, type, permission, response);
         return response;
@@ -238,10 +286,15 @@ public final class GatewayGovernanceApi {
     private static Long queryVersion(GatewayRequest request) {
         String value = request.queryParam("version");
         if (value == null || value.isBlank()) return null;
-        try { return Long.parseLong(value); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException("version must be an integer"); }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("version must be an integer");
+        }
     }
 
     @FunctionalInterface
-    private interface Handler { GatewayResponse handle(GatewayRequest request) throws Exception; }
+    private interface Handler {
+        GatewayResponse handle(GatewayRequest request) throws Exception;
+    }
 }

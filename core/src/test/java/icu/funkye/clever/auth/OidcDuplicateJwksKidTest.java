@@ -1,12 +1,11 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,7 +18,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** A JWKS kid is a unique key selector, not an order-dependent overwrite slot. */
 class OidcDuplicateJwksKidTest {
@@ -60,32 +61,37 @@ class OidcDuplicateJwksKidTest {
         ArrayNode keys = document.putArray("keys");
         addKey(keys, "duplicate", one);
         addKey(keys, "duplicate", two);
-        withServer(document, (auth, issuer) ->
-                assertThatThrownBy(() -> auth.verify(signed(signer, issuer, "duplicate")))
+        withServer(
+                document, (auth, issuer) -> assertThatThrownBy(() -> auth.verify(signed(signer, issuer, "duplicate")))
                         .isInstanceOf(AuthenticationException.class)
                         .hasMessageContaining("duplicate signing key ids"));
     }
 
     private static void addKey(ArrayNode keys, String kid, KeyPair pair) {
         RSAPublicKey publicKey = (RSAPublicKey) pair.getPublic();
-        keys.addObject().put("kty", "RSA").put("alg", "RS256").put("use", "sig")
+        keys.addObject()
+                .put("kty", "RSA")
+                .put("alg", "RS256")
+                .put("use", "sig")
                 .put("kid", kid)
                 .put("n", unsigned(publicKey.getModulus().toByteArray()))
                 .put("e", unsigned(publicKey.getPublicExponent().toByteArray()));
     }
 
     private static String unsigned(byte[] bytes) {
-        return B64.encodeToString(bytes[0] == 0
-                ? Arrays.copyOfRange(bytes, 1, bytes.length) : bytes);
+        return B64.encodeToString(bytes[0] == 0 ? Arrays.copyOfRange(bytes, 1, bytes.length) : bytes);
     }
 
     private static String signed(KeyPair pair, String issuer, String kid) throws Exception {
-        String header = B64.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
-                .put("alg", "RS256").put("kid", kid).put("typ", "JWT")));
+        String header = B64.encodeToString(JSON.writeValueAsBytes(
+                JSON.createObjectNode().put("alg", "RS256").put("kid", kid).put("typ", "JWT")));
         long now = Instant.now().getEpochSecond();
         String payload = B64.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
-                .put("iss", issuer).put("aud", "clever-client")
-                .put("sub", "test-subject").put("iat", now - 10).put("exp", now + 300)));
+                .put("iss", issuer)
+                .put("aud", "clever-client")
+                .put("sub", "test-subject")
+                .put("iat", now - 10)
+                .put("exp", now + 300)));
         String input = header + "." + payload;
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(pair.getPrivate());
@@ -109,8 +115,11 @@ class OidcDuplicateJwksKidTest {
         try {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
             OidcAuthenticator auth = new OidcAuthenticator(
-                    base + "/issuer", "clever-client", URI.create(base + "/jwks"),
-                    Duration.ofSeconds(3), HttpClient.newHttpClient());
+                    base + "/issuer",
+                    "clever-client",
+                    URI.create(base + "/jwks"),
+                    Duration.ofSeconds(3),
+                    HttpClient.newHttpClient());
             assertion.check(auth, base + "/issuer");
         } finally {
             server.stop(0);

@@ -1,9 +1,10 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class HttpMediaTypesTest {
 
@@ -22,9 +23,7 @@ class HttpMediaTypesTest {
     @Test
     void acceptsSseWithTheSameStrictParameterGrammar() {
         for (String value : List.of(
-                "text/event-stream",
-                "Text/Event-Stream; charset=utf-8",
-                "text/event-stream; profile=\"a,b;c\"")) {
+                "text/event-stream", "Text/Event-Stream; charset=utf-8", "text/event-stream; profile=\"a,b;c\"")) {
             assertThat(HttpMediaTypes.isTextEventStream(value)).as(value).isTrue();
         }
         for (String value : List.of(

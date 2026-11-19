@@ -16,5 +16,6 @@ public interface LocalCredentialStore {
             String expectedPasswordHash,
             String newPasswordHash,
             long updatedAtEpochMillis,
-            long revokedAtEpochSeconds) throws Exception;
+            long revokedAtEpochSeconds)
+            throws Exception;
 }

@@ -6,8 +6,11 @@ import java.util.Optional;
 /** Durable boundary for locally authored tools/resources/prompts, independent from federated Gateway snapshots. */
 public interface LocalCatalogStore {
     List<LocalToolRecord> listTools(boolean includeInactive) throws Exception;
+
     Optional<LocalToolRecord> getTool(String id) throws Exception;
+
     Optional<LocalToolRecord> findToolByName(String name) throws Exception;
+
     LocalToolRecord createTool(LocalToolRecord tool) throws Exception;
 
     /** Create one Tool and durably enqueue its catalog invalidation in the same transaction when supported. */
@@ -41,11 +44,16 @@ public interface LocalCatalogStore {
     }
 
     /** Whether the specialized single-Tool methods above provide transactional notification durability. */
-    default boolean supportsTransactionalToolNotifications() { return false; }
+    default boolean supportsTransactionalToolNotifications() {
+        return false;
+    }
 
     List<LocalResourceRecord> listResources(boolean includeInactive) throws Exception;
+
     Optional<LocalResourceRecord> getResource(String id) throws Exception;
+
     Optional<LocalResourceRecord> findResourceByUri(String uri) throws Exception;
+
     LocalResourceRecord createResource(LocalResourceRecord resource) throws Exception;
 
     /** Create one Resource and durably enqueue its catalog invalidation in the same transaction when supported. */
@@ -56,8 +64,8 @@ public interface LocalCatalogStore {
     LocalResourceRecord updateResource(LocalResourceRecord resource, long expectedVersion) throws Exception;
 
     /** Update one Resource and durably enqueue its catalog invalidation in the same transaction when supported. */
-    default LocalResourceRecord updateResourceAndEnqueueNotification(
-            LocalResourceRecord resource, long expectedVersion) throws Exception {
+    default LocalResourceRecord updateResourceAndEnqueueNotification(LocalResourceRecord resource, long expectedVersion)
+            throws Exception {
         return updateResource(resource, expectedVersion);
     }
 
@@ -74,11 +82,16 @@ public interface LocalCatalogStore {
         return deleteResourceIfVersion(resource.id(), resource.version());
     }
 
-    default boolean supportsTransactionalResourceNotifications() { return false; }
+    default boolean supportsTransactionalResourceNotifications() {
+        return false;
+    }
 
     List<LocalPromptRecord> listPrompts(boolean includeInactive) throws Exception;
+
     Optional<LocalPromptRecord> getPrompt(String id) throws Exception;
+
     Optional<LocalPromptRecord> findPromptByName(String name) throws Exception;
+
     LocalPromptRecord createPrompt(LocalPromptRecord prompt) throws Exception;
 
     /** Create one Prompt and durably enqueue its catalog invalidation in the same transaction when supported. */
@@ -89,8 +102,8 @@ public interface LocalCatalogStore {
     LocalPromptRecord updatePrompt(LocalPromptRecord prompt, long expectedVersion) throws Exception;
 
     /** Update one Prompt and durably enqueue its catalog invalidation in the same transaction when supported. */
-    default LocalPromptRecord updatePromptAndEnqueueNotification(
-            LocalPromptRecord prompt, long expectedVersion) throws Exception {
+    default LocalPromptRecord updatePromptAndEnqueueNotification(LocalPromptRecord prompt, long expectedVersion)
+            throws Exception {
         return updatePrompt(prompt, expectedVersion);
     }
 
@@ -107,5 +120,7 @@ public interface LocalCatalogStore {
         return deletePromptIfVersion(prompt.id(), prompt.version());
     }
 
-    default boolean supportsTransactionalPromptNotifications() { return false; }
+    default boolean supportsTransactionalPromptNotifications() {
+        return false;
+    }
 }

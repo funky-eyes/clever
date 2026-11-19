@@ -1,28 +1,29 @@
 package icu.funkye.clever.registry;
 
-import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
-import icu.funkye.clever.config.CleverConfig;
-import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
-import icu.funkye.clever.upstream.McpUpstreamClient;
-import icu.funkye.clever.upstream.UpstreamTestAccess;
-import icu.funkye.clever.upstream.UpstreamTargetPolicy;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.security.SecretCipher;
-import java.sql.Connection;
-import java.sql.ResultSet;
-import java.sql.Statement;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import icu.funkye.clever.upstream.UpstreamTestAccess;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
@@ -32,23 +33,38 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcRegistryStoreRefreshTest {
     @Test
     void staticCredentialIsEncryptedAtRestAndRoundTripsOnlyThroughStore() throws Exception {
         String secret = "catalog-super-secret-token";
-        GatewayRecord gateway = new GatewayRecord("credential-gateway", "credential-gateway",
-                "https://8.8.8.8/mcp", "streamable-http", "static-bearer", null, true,
-                Visibility.PRIVATE, null, "owner-1", Map.of("Authorization", "Bearer " + secret), List.of(),
-                10, 10, 0, 0, 0, 0);
+        GatewayRecord gateway = new GatewayRecord(
+                "credential-gateway",
+                "credential-gateway",
+                "https://8.8.8.8/mcp",
+                "streamable-http",
+                "static-bearer",
+                null,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                Map.of("Authorization", "Bearer " + secret),
+                List.of(),
+                10,
+                10,
+                0,
+                0,
+                0,
+                0);
         store.createGateway(gateway);
 
         String raw;
         try (Connection c = dataSource.getConnection();
-             var ps = c.prepareStatement("SELECT add_headers_enc FROM clever_gateway WHERE id=?")) {
+                var ps = c.prepareStatement("SELECT add_headers_enc FROM clever_gateway WHERE id=?")) {
             ps.setString(1, gateway.id());
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -63,18 +79,32 @@ class JdbcRegistryStoreRefreshTest {
 
     @Test
     void previewGatewayMetadataNeverDecryptsUpstreamCredentialsOrHeaders() throws Exception {
-        GatewayRecord gateway = new GatewayRecord("preview-secret-projection", "preview-secret",
-                "https://private.example.test/mcp", "streamable-http", "static-bearer", null, true,
-                Visibility.PRIVATE, null, "owner-1",
-                Map.of("Authorization", "Bearer secret-value"), List.of(),
-                10L, 10L, 0L, 0, 0, 0);
+        GatewayRecord gateway = new GatewayRecord(
+                "preview-secret-projection",
+                "preview-secret",
+                "https://private.example.test/mcp",
+                "streamable-http",
+                "static-bearer",
+                null,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                Map.of("Authorization", "Bearer secret-value"),
+                List.of(),
+                10L,
+                10L,
+                0L,
+                0,
+                0,
+                0);
         store.createGateway(gateway);
 
         // Deliberately make both encrypted fields unreadable. A full Gateway
         // hydration fails; the metadata-only Preview SQL must not touch either.
         try (Connection c = dataSource.getConnection();
-             var ps = c.prepareStatement(
-                     "UPDATE clever_gateway SET oauth_config_enc=?,add_headers_enc=? WHERE id=?")) {
+                var ps = c.prepareStatement(
+                        "UPDATE clever_gateway SET oauth_config_enc=?,add_headers_enc=? WHERE id=?")) {
             ps.setString(1, "invalid-oauth-envelope");
             ps.setString(2, "invalid-header-envelope");
             ps.setString(3, gateway.id());
@@ -84,7 +114,8 @@ class JdbcRegistryStoreRefreshTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("secret envelope");
 
-        GatewayPreviewMetadata preview = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
+        GatewayPreviewMetadata preview =
+                store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
         assertThat(preview.id()).isEqualTo(gateway.id());
         assertThat(preview.name()).isEqualTo(gateway.name());
         assertThat(preview.enabled()).isTrue();
@@ -96,28 +127,55 @@ class JdbcRegistryStoreRefreshTest {
 
     @Test
     void directProxyModeRoundTripsAndUsesNonSecretPreviewMetadata() throws Exception {
-        GatewayRecord gateway = new GatewayRecord("mode-proxy", "mode-proxy",
-                "https://example.test/mcp", "streamable-http", "open", null, true,
-                Visibility.PUBLIC, null, "owner-1", Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        GatewayRecord gateway = new GatewayRecord(
+                "mode-proxy",
+                "mode-proxy",
+                "https://example.test/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                "owner-1",
+                Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0,
+                GatewayMode.DIRECT_PROXY);
         store.createGateway(gateway);
-        assertThat(store.getGateway(gateway.id()).orElseThrow().mode())
-                .isEqualTo(GatewayMode.DIRECT_PROXY);
-        GatewayPreviewMetadata metadata = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
+        assertThat(store.getGateway(gateway.id()).orElseThrow().mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
+        GatewayPreviewMetadata metadata =
+                store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
         assertThat(metadata.mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
         assertThat(metadata.name()).isEqualTo(gateway.name());
         GatewayRecord incompatibleLegacyUpdate = new GatewayRecord(
-                gateway.id(), gateway.name(), gateway.url(), gateway.transport(),
-                gateway.authType(), gateway.oauthConfig(), gateway.enabled(),
-                gateway.visibility(), gateway.teamId(), gateway.ownerId(),
-                gateway.addHeaders(), gateway.removeHeaders(),
-                gateway.createdAt(), gateway.updatedAt() + 1, gateway.version(),
-                gateway.toolCount(), gateway.promptCount(), gateway.resourceCount());
+                gateway.id(),
+                gateway.name(),
+                gateway.url(),
+                gateway.transport(),
+                gateway.authType(),
+                gateway.oauthConfig(),
+                gateway.enabled(),
+                gateway.visibility(),
+                gateway.teamId(),
+                gateway.ownerId(),
+                gateway.addHeaders(),
+                gateway.removeHeaders(),
+                gateway.createdAt(),
+                gateway.updatedAt() + 1,
+                gateway.version(),
+                gateway.toolCount(),
+                gateway.promptCount(),
+                gateway.resourceCount());
         assertThatThrownBy(() -> store.updateGateway(incompatibleLegacyUpdate))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("mode cannot be changed");
-        assertThat(store.getGateway(gateway.id()).orElseThrow().mode())
-                .isEqualTo(GatewayMode.DIRECT_PROXY);
+        assertThat(store.getGateway(gateway.id()).orElseThrow().mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
     }
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -133,8 +191,9 @@ class JdbcRegistryStoreRefreshTest {
         config.setMaximumPoolSize(2);
         dataSource = new HikariDataSource(config);
         new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.POSTGRESQL).migrate();
-        store = new JdbcRegistryStore(dataSource, SecretCipher.fromBase64(Optional.of(
-                Base64.getEncoder().encodeToString(new byte[32]))));
+        store = new JdbcRegistryStore(
+                dataSource,
+                SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32]))));
     }
 
     @AfterEach
@@ -150,8 +209,7 @@ class JdbcRegistryStoreRefreshTest {
         ToolRecord tool = tool("Referenced tool", 100, 100, 1);
         ResourceRecord resource = resource("resource-1", "demo://one", 100, 100, 1);
         PromptRecord prompt = prompt("prompt-1", "hello", 100, 100, 1);
-        store.replaceSnapshot(
-                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
         createServerAssociations(tool.id(), resource.id(), prompt.id());
 
         store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
@@ -175,20 +233,53 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(tombstonedPrompt.version());
 
         ToolRecord recoveredTool = new ToolRecord(
-                tool.id(), tool.gatewayId(), tool.name(), "Recovered tool",
-                tool.inputSchema(), tool.outputSchema(), tool.annotations(), tool.meta(), tool.descriptor(),
-                true, tool.visibility(), tool.teamId(), tool.ownerId(),
-                tool.createdAt(), 500, tool.version());
+                tool.id(),
+                tool.gatewayId(),
+                tool.name(),
+                "Recovered tool",
+                tool.inputSchema(),
+                tool.outputSchema(),
+                tool.annotations(),
+                tool.meta(),
+                tool.descriptor(),
+                true,
+                tool.visibility(),
+                tool.teamId(),
+                tool.ownerId(),
+                tool.createdAt(),
+                500,
+                tool.version());
         ResourceRecord recoveredResource = new ResourceRecord(
-                resource.id(), resource.gatewayId(), resource.uri(), resource.name(), resource.description(),
-                resource.mimeType(), resource.meta(), resource.descriptor(), true,
-                resource.visibility(), resource.teamId(), resource.ownerId(),
-                resource.createdAt(), 500, resource.version());
+                resource.id(),
+                resource.gatewayId(),
+                resource.uri(),
+                resource.name(),
+                resource.description(),
+                resource.mimeType(),
+                resource.meta(),
+                resource.descriptor(),
+                true,
+                resource.visibility(),
+                resource.teamId(),
+                resource.ownerId(),
+                resource.createdAt(),
+                500,
+                resource.version());
         PromptRecord recoveredPrompt = new PromptRecord(
-                prompt.id(), prompt.gatewayId(), prompt.name(), prompt.description(), prompt.arguments(),
-                prompt.meta(), prompt.descriptor(), true,
-                prompt.visibility(), prompt.teamId(), prompt.ownerId(),
-                prompt.createdAt(), 500, prompt.version());
+                prompt.id(),
+                prompt.gatewayId(),
+                prompt.name(),
+                prompt.description(),
+                prompt.arguments(),
+                prompt.meta(),
+                prompt.descriptor(),
+                true,
+                prompt.visibility(),
+                prompt.teamId(),
+                prompt.ownerId(),
+                prompt.createdAt(),
+                500,
+                prompt.version());
 
         store.replaceSnapshot(
                 gateway.id(), List.of(recoveredTool), List.of(recoveredResource), List.of(recoveredPrompt));
@@ -196,7 +287,8 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getTool(tool.id()).orElseThrow().enabled()).isTrue();
         assertThat(store.getTool(tool.id()).orElseThrow().version()).isEqualTo(tombstonedTool.version() + 1);
         assertThat(store.getResource(resource.id()).orElseThrow().enabled()).isTrue();
-        assertThat(store.getResource(resource.id()).orElseThrow().version()).isEqualTo(tombstonedResource.version() + 1);
+        assertThat(store.getResource(resource.id()).orElseThrow().version())
+                .isEqualTo(tombstonedResource.version() + 1);
         assertThat(store.getPrompt(prompt.id()).orElseThrow().enabled()).isTrue();
         assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(tombstonedPrompt.version() + 1);
         assertThat(serverAssociationCount()).isEqualTo(3);
@@ -223,8 +315,7 @@ class JdbcRegistryStoreRefreshTest {
         ToolRecord tool = tool("Unreferenced tool", 100, 100, 1);
         ResourceRecord resource = resource("resource-delete", "demo://delete", 100, 100, 1);
         PromptRecord prompt = prompt("prompt-delete", "delete-me", 100, 100, 1);
-        store.replaceSnapshot(
-                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
 
         store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
 
@@ -238,9 +329,7 @@ class JdbcRegistryStoreRefreshTest {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
 
-        var toolDescriptor = JSON.createObjectNode()
-                .put("name", "demo")
-                .put("title", "Display title");
+        var toolDescriptor = JSON.createObjectNode().put("name", "demo").put("title", "Display title");
         toolDescriptor.putObject("inputSchema").put("type", "object");
         toolDescriptor.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
 
@@ -251,21 +340,57 @@ class JdbcRegistryStoreRefreshTest {
                 .put("size", 123);
         resourceDescriptor.putObject("annotations").put("priority", 0.7);
 
-        var promptDescriptor = JSON.createObjectNode()
-                .put("name", "hello")
-                .put("title", "Prompt title");
+        var promptDescriptor = JSON.createObjectNode().put("name", "hello").put("title", "Prompt title");
         promptDescriptor.putArray("arguments");
 
         ToolRecord tool = new ToolRecord(
-                "tool-descriptor", gateway.id(), "demo", "demo",
-                JSON.createObjectNode().put("type", "object"), null, null, null, toolDescriptor,
-                true, Visibility.PUBLIC, null, null, 100, 100, 1);
+                "tool-descriptor",
+                gateway.id(),
+                "demo",
+                "demo",
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                null,
+                toolDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                100,
+                100,
+                1);
         ResourceRecord resource = new ResourceRecord(
-                "resource-descriptor", gateway.id(), "demo://one", "one", null, null,
-                null, resourceDescriptor, true, Visibility.PUBLIC, null, null, 100, 100, 1);
+                "resource-descriptor",
+                gateway.id(),
+                "demo://one",
+                "one",
+                null,
+                null,
+                null,
+                resourceDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                100,
+                100,
+                1);
         PromptRecord prompt = new PromptRecord(
-                "prompt-descriptor", gateway.id(), "hello", null, JSON.createArrayNode(),
-                null, promptDescriptor, true, Visibility.PUBLIC, null, null, 100, 100, 1);
+                "prompt-descriptor",
+                gateway.id(),
+                "hello",
+                null,
+                JSON.createArrayNode(),
+                null,
+                promptDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                100,
+                100,
+                1);
 
         store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
 
@@ -275,9 +400,22 @@ class JdbcRegistryStoreRefreshTest {
 
         var changedDescriptor = toolDescriptor.deepCopy().put("title", "Changed title");
         ToolRecord descriptorOnlyChange = new ToolRecord(
-                tool.id(), gateway.id(), tool.name(), tool.description(), tool.inputSchema(),
-                tool.outputSchema(), tool.annotations(), tool.meta(), changedDescriptor,
-                true, Visibility.PUBLIC, null, null, 100, 250, 1);
+                tool.id(),
+                gateway.id(),
+                tool.name(),
+                tool.description(),
+                tool.inputSchema(),
+                tool.outputSchema(),
+                tool.annotations(),
+                tool.meta(),
+                changedDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                100,
+                250,
+                1);
         store.replaceSnapshot(gateway.id(), List.of(descriptorOnlyChange), List.of(resource), List.of(prompt));
 
         ToolRecord persisted = store.getTool(tool.id()).orElseThrow();
@@ -295,10 +433,27 @@ class JdbcRegistryStoreRefreshTest {
         oauth.put("redirect_uri", "https://clever.example/oauth/callback");
         oauth.put("client_id", "client");
         oauth.put("client_secret", "secret");
-        GatewayRecord candidate = new GatewayRecord("oauth-gateway", "oauth-gateway",
-                "https://8.8.8.8/mcp", "STREAMABLEHTTP", "oauth", oauth, true,
-                Visibility.PRIVATE, null, "owner-1", Map.of(), List.of(), 10, 10, 0, 0, 0, 0);
-        GatewayRegistryService registry = new GatewayRegistryService(store, new McpUpstreamClient(CleverConfig.fromSystem()));
+        GatewayRecord candidate = new GatewayRecord(
+                "oauth-gateway",
+                "oauth-gateway",
+                "https://8.8.8.8/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                Map.of(),
+                List.of(),
+                10,
+                10,
+                0,
+                0,
+                0,
+                0);
+        GatewayRegistryService registry =
+                new GatewayRegistryService(store, new McpUpstreamClient(CleverConfig.fromSystem()));
 
         GatewayRecord created = registry.createAndRefresh(candidate);
 
@@ -334,11 +489,25 @@ class JdbcRegistryStoreRefreshTest {
         store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
 
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
-        GatewayRecord changedUrl = new GatewayRecord(persisted.id(), persisted.name(), "https://new.example.test/mcp",
-                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
-                persisted.visibility(), persisted.teamId(), persisted.ownerId(), persisted.addHeaders(),
-                persisted.removeHeaders(), persisted.createdAt(), 500, persisted.version(), persisted.toolCount(),
-                persisted.promptCount(), persisted.resourceCount());
+        GatewayRecord changedUrl = new GatewayRecord(
+                persisted.id(),
+                persisted.name(),
+                "https://new.example.test/mcp",
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                persisted.enabled(),
+                persisted.visibility(),
+                persisted.teamId(),
+                persisted.ownerId(),
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                500,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
+                persisted.resourceCount());
         store.updateGateway(changedUrl);
 
         ToolRecord child = store.getTool(original.id()).orElseThrow();
@@ -355,10 +524,24 @@ class JdbcRegistryStoreRefreshTest {
         store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
 
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
-        GatewayRecord privateGateway = new GatewayRecord(persisted.id(), persisted.name(), persisted.url(),
-                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
-                Visibility.PRIVATE, null, "owner-1", persisted.addHeaders(), persisted.removeHeaders(),
-                persisted.createdAt(), 500, persisted.version(), persisted.toolCount(), persisted.promptCount(),
+        GatewayRecord privateGateway = new GatewayRecord(
+                persisted.id(),
+                persisted.name(),
+                persisted.url(),
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                persisted.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                500,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
                 persisted.resourceCount());
         store.updateGateway(privateGateway);
 
@@ -378,20 +561,33 @@ class JdbcRegistryStoreRefreshTest {
 
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
         GatewayRecord narrowed = new GatewayRecord(
-                persisted.id(), persisted.name(), persisted.url(), persisted.transport(),
-                persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
-                Visibility.PRIVATE, null, "owner-1",
-                persisted.addHeaders(), persisted.removeHeaders(),
-                persisted.createdAt(), 500, persisted.version(),
-                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+                persisted.id(),
+                persisted.name(),
+                persisted.url(),
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                persisted.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                500,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
+                persisted.resourceCount());
 
         GatewayRecord updated = store.updateGatewayAndEnqueueNotifications(narrowed);
         assertThat(updated.visibility()).isEqualTo(Visibility.PRIVATE);
         assertThat(store.getTool(original.id()).orElseThrow().visibility()).isEqualTo(Visibility.PRIVATE);
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT event_type,visibility,owner_id FROM clever_notification_outbox ORDER BY id")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT event_type,visibility,owner_id FROM clever_notification_outbox ORDER BY id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
             assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PUBLIC");
@@ -413,13 +609,26 @@ class JdbcRegistryStoreRefreshTest {
 
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
         GatewayRecord disabled = new GatewayRecord(
-                persisted.id(), persisted.name(), persisted.url(), persisted.transport(),
-                persisted.authType(), persisted.oauthConfig(), false,
-                persisted.visibility(), persisted.teamId(), persisted.ownerId(),
-                persisted.addHeaders(), persisted.removeHeaders(),
-                persisted.createdAt(), 500, persisted.version(),
-                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+                persisted.id(),
+                persisted.name(),
+                persisted.url(),
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                false,
+                persisted.visibility(),
+                persisted.teamId(),
+                persisted.ownerId(),
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                500,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
+                persisted.resourceCount());
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.execute("DROP TABLE clever_notification_outbox");
         }
 
@@ -439,18 +648,29 @@ class JdbcRegistryStoreRefreshTest {
         ToolRecord tool = tool("Gateway scope tool", 100, 100, 1);
         ResourceRecord resource = resource("gateway-scope-resource", "demo://gateway-scope", 100, 100, 1);
         PromptRecord prompt = prompt("gateway-scope-prompt", "gateway-scope", 100, 100, 1);
-        store.replaceSnapshot(
-                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
         createServerAssociations(tool.id(), resource.id(), prompt.id());
 
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
         GatewayRecord narrowed = new GatewayRecord(
-                persisted.id(), persisted.name(), persisted.url(),
-                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
-                Visibility.PRIVATE, null, "owner-1",
-                persisted.addHeaders(), persisted.removeHeaders(),
-                persisted.createdAt(), 500, persisted.version(),
-                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+                persisted.id(),
+                persisted.name(),
+                persisted.url(),
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                persisted.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                500,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
+                persisted.resourceCount());
 
         assertThatThrownBy(() -> store.updateGateway(narrowed))
                 .isInstanceOf(OptimisticLockException.class)
@@ -493,7 +713,10 @@ class JdbcRegistryStoreRefreshTest {
                 exchange.getResponseBody().write(payload);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                try { exchange.sendResponseHeaders(500, -1); } catch (Exception ignored) { }
+                try {
+                    exchange.sendResponseHeaders(500, -1);
+                } catch (Exception ignored) {
+                }
             } finally {
                 exchange.close();
             }
@@ -503,11 +726,24 @@ class JdbcRegistryStoreRefreshTest {
         AtomicReference<Throwable> createFailure = new AtomicReference<>();
         try {
             GatewayRecord candidate = new GatewayRecord(
-                    "concurrent-create", "concurrent-create",
+                    "concurrent-create",
+                    "concurrent-create",
                     "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
-                    "STREAMABLEHTTP", "open", null, true,
-                    Visibility.PUBLIC, null, null, Map.of(), List.of(),
-                    10, 10, 0, 0, 0, 0);
+                    "STREAMABLEHTTP",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    10,
+                    10,
+                    0,
+                    0,
+                    0,
+                    0);
             GatewayRegistryService registry = new GatewayRegistryService(store, loopbackClient());
 
             Thread creator = Thread.ofPlatform().start(() -> {
@@ -522,12 +758,24 @@ class JdbcRegistryStoreRefreshTest {
 
             GatewayRecord created = store.getGateway(candidate.id()).orElseThrow();
             GatewayRecord concurrentUpdate = new GatewayRecord(
-                    created.id(), "concurrent-update-won", created.url(),
-                    created.transport(), created.authType(), created.oauthConfig(), created.enabled(),
-                    created.visibility(), created.teamId(), created.ownerId(),
-                    created.addHeaders(), created.removeHeaders(),
-                    created.createdAt(), 20, created.version(),
-                    created.toolCount(), created.promptCount(), created.resourceCount());
+                    created.id(),
+                    "concurrent-update-won",
+                    created.url(),
+                    created.transport(),
+                    created.authType(),
+                    created.oauthConfig(),
+                    created.enabled(),
+                    created.visibility(),
+                    created.teamId(),
+                    created.ownerId(),
+                    created.addHeaders(),
+                    created.removeHeaders(),
+                    created.createdAt(),
+                    20,
+                    created.version(),
+                    created.toolCount(),
+                    created.promptCount(),
+                    created.resourceCount());
             GatewayRecord updated = store.updateGateway(concurrentUpdate);
             assertThat(updated.version()).isGreaterThan(created.version());
 
@@ -553,13 +801,11 @@ class JdbcRegistryStoreRefreshTest {
         ToolRecord tool = tool("Gateway delete tool", 100, 100, 1);
         ResourceRecord resource = resource("gateway-delete-resource", "demo://gateway-delete", 100, 100, 1);
         PromptRecord prompt = prompt("gateway-delete-prompt", "gateway-delete", 100, 100, 1);
-        store.replaceSnapshot(
-                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
         createServerAssociations(tool.id(), resource.id(), prompt.id());
 
         GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
-        assertThatThrownBy(() ->
-                store.deleteGatewayIfVersion(persistedGateway.id(), persistedGateway.version()))
+        assertThatThrownBy(() -> store.deleteGatewayIfVersion(persistedGateway.id(), persistedGateway.version()))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Gateway cannot be deleted while Virtual Server references");
 
@@ -578,14 +824,13 @@ class JdbcRegistryStoreRefreshTest {
         ToolRecord tool = tool("Gateway cascade tool", 100, 100, 1);
         ResourceRecord resource = resource("gateway-cascade-resource", "demo://gateway-cascade", 100, 100, 1);
         PromptRecord prompt = prompt("gateway-cascade-prompt", "gateway-cascade", 100, 100, 1);
-        store.replaceSnapshot(
-                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
         createServerAssociations(tool.id(), resource.id(), prompt.id());
         removeServerAssociations();
 
         GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
-        assertThat(store.deleteGatewayIfVersion(
-                persistedGateway.id(), persistedGateway.version())).isTrue();
+        assertThat(store.deleteGatewayIfVersion(persistedGateway.id(), persistedGateway.version()))
+                .isTrue();
 
         assertThat(store.getGateway(gateway.id())).isEmpty();
         assertThat(store.getTool(tool.id())).isEmpty();
@@ -600,12 +845,14 @@ class JdbcRegistryStoreRefreshTest {
         store.createGateway(gateway);
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
 
-        assertThat(store.deleteGatewayIfVersionAndEnqueueNotifications(persisted)).isTrue();
+        assertThat(store.deleteGatewayIfVersionAndEnqueueNotifications(persisted))
+                .isTrue();
         assertThat(store.getGateway(gateway.id())).isEmpty();
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT event_type,server_ids_json FROM clever_notification_outbox ORDER BY id")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT event_type,server_ids_json FROM clever_notification_outbox ORDER BY id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
             assertThat(rs.getString("server_ids_json")).isEqualTo("[]");
@@ -623,9 +870,11 @@ class JdbcRegistryStoreRefreshTest {
         store.createGateway(gateway);
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
 
-        assertThat(store.deleteGatewayIfVersion(persisted.id(), persisted.version())).isTrue();
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
+        assertThat(store.deleteGatewayIfVersion(persisted.id(), persisted.version()))
+                .isTrue();
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isZero();
         }
@@ -636,7 +885,8 @@ class JdbcRegistryStoreRefreshTest {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
         GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.execute("DROP TABLE clever_notification_outbox");
         }
 
@@ -651,16 +901,29 @@ class JdbcRegistryStoreRefreshTest {
         GatewayRecord created = store.createGateway(gateway);
 
         GatewayRecord changed = new GatewayRecord(
-                created.id(), created.name(), "https://new.example.test/mcp",
-                created.transport(), created.authType(), created.oauthConfig(), created.enabled(),
-                created.visibility(), created.teamId(), created.ownerId(),
-                created.addHeaders(), created.removeHeaders(),
-                created.createdAt(), 200, created.version(),
-                created.toolCount(), created.promptCount(), created.resourceCount());
+                created.id(),
+                created.name(),
+                "https://new.example.test/mcp",
+                created.transport(),
+                created.authType(),
+                created.oauthConfig(),
+                created.enabled(),
+                created.visibility(),
+                created.teamId(),
+                created.ownerId(),
+                created.addHeaders(),
+                created.removeHeaders(),
+                created.createdAt(),
+                200,
+                created.version(),
+                created.toolCount(),
+                created.promptCount(),
+                created.resourceCount());
         GatewayRecord updated = store.updateGateway(changed);
         assertThat(updated.version()).isGreaterThan(created.version());
 
-        assertThat(store.deleteGatewayIfVersion(created.id(), created.version())).isFalse();
+        assertThat(store.deleteGatewayIfVersion(created.id(), created.version()))
+                .isFalse();
 
         GatewayRecord persisted = store.getGateway(created.id()).orElseThrow();
         assertThat(persisted.version()).isEqualTo(updated.version());
@@ -672,28 +935,50 @@ class JdbcRegistryStoreRefreshTest {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
         ToolRecord original = tool("Original description", 100, 100, 1);
-        store.replaceSnapshotIfGatewayVersion(
-                gateway.id(), gateway.version(), List.of(original), List.of(), List.of());
+        store.replaceSnapshotIfGatewayVersion(gateway.id(), gateway.version(), List.of(original), List.of(), List.of());
 
         GatewayRecord beforeScopeChange = store.getGateway(gateway.id()).orElseThrow();
         GatewayRecord privateGateway = new GatewayRecord(
-                beforeScopeChange.id(), beforeScopeChange.name(), beforeScopeChange.url(),
-                beforeScopeChange.transport(), beforeScopeChange.authType(), beforeScopeChange.oauthConfig(),
-                beforeScopeChange.enabled(), Visibility.PRIVATE, null, "owner-1",
-                beforeScopeChange.addHeaders(), beforeScopeChange.removeHeaders(),
-                beforeScopeChange.createdAt(), 500, beforeScopeChange.version(),
-                beforeScopeChange.toolCount(), beforeScopeChange.promptCount(), beforeScopeChange.resourceCount());
+                beforeScopeChange.id(),
+                beforeScopeChange.name(),
+                beforeScopeChange.url(),
+                beforeScopeChange.transport(),
+                beforeScopeChange.authType(),
+                beforeScopeChange.oauthConfig(),
+                beforeScopeChange.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                beforeScopeChange.addHeaders(),
+                beforeScopeChange.removeHeaders(),
+                beforeScopeChange.createdAt(),
+                500,
+                beforeScopeChange.version(),
+                beforeScopeChange.toolCount(),
+                beforeScopeChange.promptCount(),
+                beforeScopeChange.resourceCount());
         GatewayRecord updatedGateway = store.updateGateway(privateGateway);
         assertThat(updatedGateway.version()).isGreaterThan(beforeScopeChange.version());
 
         ToolRecord stalePublic = new ToolRecord(
-                original.id(), original.gatewayId(), original.name(), "stale refresh",
-                original.inputSchema(), original.outputSchema(), original.annotations(), original.meta(),
-                true, Visibility.PUBLIC, null, null,
-                original.createdAt(), 700, original.version());
+                original.id(),
+                original.gatewayId(),
+                original.name(),
+                "stale refresh",
+                original.inputSchema(),
+                original.outputSchema(),
+                original.annotations(),
+                original.meta(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                original.createdAt(),
+                700,
+                original.version());
 
         assertThatThrownBy(() -> store.replaceSnapshotIfGatewayVersion(
-                gateway.id(), beforeScopeChange.version(), List.of(stalePublic), List.of(), List.of()))
+                        gateway.id(), beforeScopeChange.version(), List.of(stalePublic), List.of(), List.of()))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("changed during catalog refresh");
 
@@ -714,14 +999,22 @@ class JdbcRegistryStoreRefreshTest {
         GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
         ToolRecord changed = tool("Changed description", 100, 250, 1);
         assertThat(store.replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
-                persistedGateway, persistedGateway.version(),
-                List.of(changed), List.of(), List.of(), true, false, false)).isTrue();
+                        persistedGateway,
+                        persistedGateway.version(),
+                        List.of(changed),
+                        List.of(),
+                        List.of(),
+                        true,
+                        false,
+                        false))
+                .isTrue();
 
         ToolRecord persisted = store.getTool(original.id()).orElseThrow();
         assertThat(persisted.description()).isEqualTo("Changed description");
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT event_type,gateway_id,server_ids_json FROM clever_notification_outbox")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT event_type,gateway_id,server_ids_json FROM clever_notification_outbox")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
             assertThat(rs.getString("gateway_id")).isEqualTo(gateway.id());
@@ -738,14 +1031,21 @@ class JdbcRegistryStoreRefreshTest {
         store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
         GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.execute("DROP TABLE clever_notification_outbox");
         }
 
         ToolRecord changed = tool("Must roll back", 100, 250, 1);
         assertThatThrownBy(() -> store.replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
-                persistedGateway, persistedGateway.version(),
-                List.of(changed), List.of(), List.of(), true, false, false))
+                        persistedGateway,
+                        persistedGateway.version(),
+                        List.of(changed),
+                        List.of(),
+                        List.of(),
+                        true,
+                        false,
+                        false))
                 .isInstanceOf(Exception.class);
 
         ToolRecord persisted = store.getTool(original.id()).orElseThrow();
@@ -776,9 +1076,11 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     private void createServerAssociations(String toolId, String resourceId, String promptId) throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            s.executeUpdate("INSERT INTO clever_server(id,name,tags_json,enabled,visibility,created_at,updated_at,version) "
-                    + "VALUES ('server-1','server','[]',TRUE,'PUBLIC',1,1,1)");
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
+            s.executeUpdate(
+                    "INSERT INTO clever_server(id,name,tags_json,enabled,visibility,created_at,updated_at,version) "
+                            + "VALUES ('server-1','server','[]',TRUE,'PUBLIC',1,1,1)");
             if (toolId != null) {
                 s.executeUpdate("INSERT INTO clever_server_entity(server_id,entity_type,entity_id) "
                         + "VALUES ('server-1','tool','" + toolId + "')");
@@ -795,60 +1097,116 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     private int serverToolAssociationCount() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT COUNT(*) FROM clever_server_entity "
-                             + "WHERE server_id='server-1' AND entity_type='tool'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_server_entity "
+                        + "WHERE server_id='server-1' AND entity_type='tool'")) {
             rs.next();
             return rs.getInt(1);
         }
     }
 
     private int serverAssociationCount() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT COUNT(*) FROM clever_server_entity WHERE server_id='server-1'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_server_entity WHERE server_id='server-1'")) {
             rs.next();
             return rs.getInt(1);
         }
     }
 
     private void removeServerAssociations() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.executeUpdate("DELETE FROM clever_server_entity WHERE server_id='server-1'");
         }
     }
 
     private static McpUpstreamClient loopbackClient() {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
-        GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
-                http, Duration.ofSeconds(2), 1_048_576, 0, policy);
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        GatewayOAuthTokenProvider oauth =
+                UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(2), 1_048_576, 0, policy);
         return UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
     private static GatewayRecord gateway() {
-        return new GatewayRecord("gateway-1", "gateway", "https://example.test/mcp", "STREAMABLEHTTP", "open", null,
-                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 10, 10, 1, 0, 0, 0);
+        return new GatewayRecord(
+                "gateway-1",
+                "gateway",
+                "https://example.test/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                10,
+                10,
+                1,
+                0,
+                0,
+                0);
     }
 
     private static ToolRecord tool(String description, long createdAt, long updatedAt, long version) {
-        return new ToolRecord("tool-1", "gateway-1", "demo", description,
-                JSON.createObjectNode().put("type", "object"), null, null, null,
-                true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
+        return new ToolRecord(
+                "tool-1",
+                "gateway-1",
+                "demo",
+                description,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                createdAt,
+                updatedAt,
+                version);
     }
 
-    private static ResourceRecord resource(
-            String id, String uri, long createdAt, long updatedAt, long version) {
+    private static ResourceRecord resource(String id, String uri, long createdAt, long updatedAt, long version) {
         return new ResourceRecord(
-                id, "gateway-1", uri, id, null, "text/plain", null, null,
-                true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
+                id,
+                "gateway-1",
+                uri,
+                id,
+                null,
+                "text/plain",
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                createdAt,
+                updatedAt,
+                version);
     }
 
-    private static PromptRecord prompt(
-            String id, String name, long createdAt, long updatedAt, long version) {
+    private static PromptRecord prompt(String id, String name, long createdAt, long updatedAt, long version) {
         return new PromptRecord(
-                id, "gateway-1", name, null, JSON.createArrayNode(), null, null,
-                true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
+                id,
+                "gateway-1",
+                name,
+                null,
+                JSON.createArrayNode(),
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                createdAt,
+                updatedAt,
+                version);
     }
 }

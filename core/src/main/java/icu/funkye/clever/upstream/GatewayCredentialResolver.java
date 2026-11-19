@@ -1,6 +1,7 @@
 package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.registry.GatewayRecord;
+
 import java.net.http.HttpRequest;
 import java.util.Locale;
 import java.util.Map;
@@ -22,13 +23,16 @@ public final class GatewayCredentialResolver {
         String type = normalize(gateway.authType());
         if (STATIC_BEARER.equals(type)) {
             String value = exactCredential(gateway.addHeaders(), "Authorization");
-            if (!value.regionMatches(true, 0, "Bearer ", 0, 7) || value.substring(7).trim().isEmpty()) {
-                throw new IllegalArgumentException("static-bearer Gateway requires a non-empty Bearer Authorization credential");
+            if (!value.regionMatches(true, 0, "Bearer ", 0, 7)
+                    || value.substring(7).trim().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "static-bearer Gateway requires a non-empty Bearer Authorization credential");
             }
             rejectOtherCredentialHeaders(gateway.addHeaders(), "authorization");
         } else if (STATIC_API_KEY.equals(type)) {
             String value = exactCredential(gateway.addHeaders(), "X-API-Key");
-            if (value.isBlank()) throw new IllegalArgumentException("static-api-key Gateway requires a non-empty X-API-Key credential");
+            if (value.isBlank())
+                throw new IllegalArgumentException("static-api-key Gateway requires a non-empty X-API-Key credential");
             rejectOtherCredentialHeaders(gateway.addHeaders(), "x-api-key");
         } else if (VAULT_BEARER.equals(type) || VAULT_API_KEY.equals(type)) {
             rejectCredentialHeaders(gateway.addHeaders());
@@ -40,27 +44,38 @@ public final class GatewayCredentialResolver {
     }
 
     /** Per-user typed credentials take precedence; missing/empty values fall back to encrypted static gateway auth. */
-    public static void apply(HttpRequest.Builder builder, GatewayRecord gateway, Map<String,String> perUserHeaders) {
+    public static void apply(HttpRequest.Builder builder, GatewayRecord gateway, Map<String, String> perUserHeaders) {
         String type = normalize(gateway.authType());
-        Map<String,String> scoped = perUserHeaders == null ? Map.of() : perUserHeaders;
+        Map<String, String> scoped = perUserHeaders == null ? Map.of() : perUserHeaders;
         if (STATIC_BEARER.equals(type)) {
             String value = optionalCredential(scoped, "Authorization");
-            if (value == null) { validate(gateway); value = exactCredential(gateway.addHeaders(), "Authorization"); }
-            if (!value.regionMatches(true, 0, "Bearer ", 0, 7) || value.substring(7).trim().isEmpty())
-                throw new IllegalArgumentException("per-user static-bearer credential must be a non-empty Bearer Authorization value");
+            if (value == null) {
+                validate(gateway);
+                value = exactCredential(gateway.addHeaders(), "Authorization");
+            }
+            if (!value.regionMatches(true, 0, "Bearer ", 0, 7)
+                    || value.substring(7).trim().isEmpty())
+                throw new IllegalArgumentException(
+                        "per-user static-bearer credential must be a non-empty Bearer Authorization value");
             rejectOtherCredentialHeaders(scoped, "authorization");
             builder.setHeader("authorization", value);
         } else if (STATIC_API_KEY.equals(type)) {
             String value = optionalCredential(scoped, "X-API-Key");
-            if (value == null) { validate(gateway); value = exactCredential(gateway.addHeaders(), "X-API-Key"); }
-            if (value.isBlank()) throw new IllegalArgumentException("per-user static-api-key credential must be non-empty");
+            if (value == null) {
+                validate(gateway);
+                value = exactCredential(gateway.addHeaders(), "X-API-Key");
+            }
+            if (value.isBlank())
+                throw new IllegalArgumentException("per-user static-api-key credential must be non-empty");
             rejectOtherCredentialHeaders(scoped, "x-api-key");
             builder.setHeader("X-API-Key", value);
         } else if (VAULT_BEARER.equals(type)) {
             validate(gateway);
             String value = exactCredential(scoped, "Authorization");
-            if (!value.regionMatches(true, 0, "Bearer ", 0, 7) || value.substring(7).trim().isEmpty())
-                throw new IllegalArgumentException("vault-bearer requires a non-empty per-user Bearer Authorization credential");
+            if (!value.regionMatches(true, 0, "Bearer ", 0, 7)
+                    || value.substring(7).trim().isEmpty())
+                throw new IllegalArgumentException(
+                        "vault-bearer requires a non-empty per-user Bearer Authorization credential");
             rejectOtherCredentialHeaders(scoped, "authorization");
             builder.setHeader("authorization", value);
         } else if (VAULT_API_KEY.equals(type)) {
@@ -81,9 +96,9 @@ public final class GatewayCredentialResolver {
         return VAULT_BEARER.equals(type) || VAULT_API_KEY.equals(type);
     }
 
-    private static String optionalCredential(Map<String,String> headers, String required) {
+    private static String optionalCredential(Map<String, String> headers, String required) {
         String found = null;
-        for (Map.Entry<String,String> e : headers.entrySet()) {
+        for (Map.Entry<String, String> e : headers.entrySet()) {
             if (e.getKey().equalsIgnoreCase(required)) {
                 if (found != null) throw new IllegalArgumentException("Duplicate credential header: " + required);
                 found = e.getValue();
@@ -92,19 +107,20 @@ public final class GatewayCredentialResolver {
         return found == null || found.isBlank() ? null : found.trim();
     }
 
-    private static String exactCredential(Map<String,String> headers, String required) {
+    private static String exactCredential(Map<String, String> headers, String required) {
         String found = null;
-        for (Map.Entry<String,String> e : headers.entrySet()) {
+        for (Map.Entry<String, String> e : headers.entrySet()) {
             if (e.getKey().equalsIgnoreCase(required)) {
                 if (found != null) throw new IllegalArgumentException("Duplicate credential header: " + required);
                 found = e.getValue();
             }
         }
-        if (found == null || found.isBlank()) throw new IllegalArgumentException("Missing Gateway credential header: " + required);
+        if (found == null || found.isBlank())
+            throw new IllegalArgumentException("Missing Gateway credential header: " + required);
         return found.trim();
     }
 
-    private static void rejectCredentialHeaders(Map<String,String> headers) {
+    private static void rejectCredentialHeaders(Map<String, String> headers) {
         for (String key : headers.keySet()) {
             String lower = key.toLowerCase(Locale.ROOT);
             if ("authorization".equals(lower) || "x-api-key".equals(lower))
@@ -112,7 +128,7 @@ public final class GatewayCredentialResolver {
         }
     }
 
-    private static void rejectOtherCredentialHeaders(Map<String,String> headers, String allowedLower) {
+    private static void rejectOtherCredentialHeaders(Map<String, String> headers, String allowedLower) {
         for (String key : headers.keySet()) {
             String lower = key.toLowerCase(Locale.ROOT);
             if (("authorization".equals(lower) || "x-api-key".equals(lower)) && !allowedLower.equals(lower)) {

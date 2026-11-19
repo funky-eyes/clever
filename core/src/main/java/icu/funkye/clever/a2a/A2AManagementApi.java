@@ -7,15 +7,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserRecord;
-import icu.funkye.clever.audit.AuditAction;
-import icu.funkye.clever.audit.AuditTrailService;
-import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -26,6 +26,7 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -57,19 +58,36 @@ public final class A2AManagementApi {
     private final RegistryChangePublisher changes;
     private final AuditTrailService audit;
 
-    public A2AManagementApi(A2AAgentStore store, ServerStore servers, AuthService auth, IdentityStore identities,
-                            A2AExecutor executor, UpstreamTargetPolicy targetPolicy) {
+    public A2AManagementApi(
+            A2AAgentStore store,
+            ServerStore servers,
+            AuthService auth,
+            IdentityStore identities,
+            A2AExecutor executor,
+            UpstreamTargetPolicy targetPolicy) {
         this(store, servers, auth, identities, executor, targetPolicy, null, null);
     }
 
-    public A2AManagementApi(A2AAgentStore store, ServerStore servers, AuthService auth, IdentityStore identities,
-                            A2AExecutor executor, UpstreamTargetPolicy targetPolicy, RegistryChangePublisher changes) {
+    public A2AManagementApi(
+            A2AAgentStore store,
+            ServerStore servers,
+            AuthService auth,
+            IdentityStore identities,
+            A2AExecutor executor,
+            UpstreamTargetPolicy targetPolicy,
+            RegistryChangePublisher changes) {
         this(store, servers, auth, identities, executor, targetPolicy, changes, null);
     }
 
-    public A2AManagementApi(A2AAgentStore store, ServerStore servers, AuthService auth, IdentityStore identities,
-                            A2AExecutor executor, UpstreamTargetPolicy targetPolicy, RegistryChangePublisher changes,
-                            AuditTrailService audit) {
+    public A2AManagementApi(
+            A2AAgentStore store,
+            ServerStore servers,
+            AuthService auth,
+            IdentityStore identities,
+            A2AExecutor executor,
+            UpstreamTargetPolicy targetPolicy,
+            RegistryChangePublisher changes,
+            AuditTrailService audit) {
         this.store = store;
         this.auth = auth;
         this.identities = identities;
@@ -93,12 +111,17 @@ public final class A2AManagementApi {
         return secure(permission, null, null, delegate);
     }
 
-    private GatewayHandler secure(String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
+    private GatewayHandler secure(
+            String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
         return request -> {
             Principal principal;
-            try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()).withNoStore(); }
-            if (!principal.authenticated()) return unauthorized("Authentication required").withNoStore();
+            try {
+                principal = auth.authenticate(request);
+            } catch (AuthenticationException e) {
+                return unauthorized(e.getMessage()).withNoStore();
+            }
+            if (!principal.authenticated())
+                return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
@@ -106,11 +129,17 @@ public final class A2AManagementApi {
                 return denied.withNoStore();
             }
             GatewayResponse response;
-            try { response = delegate.handle(authenticated); }
-            catch (IllegalArgumentException e) { response = error(400, e.getMessage()); }
-            catch (IllegalStateException e) { response = error(409, e.getMessage()); }
-            catch (SecurityException e) { response = error(403, e.getMessage()); }
-            catch (Exception e) { response = error(502, "A2A operation failed"); }
+            try {
+                response = delegate.handle(authenticated);
+            } catch (IllegalArgumentException e) {
+                response = error(400, e.getMessage());
+            } catch (IllegalStateException e) {
+                response = error(409, e.getMessage());
+            } catch (SecurityException e) {
+                response = error(403, e.getMessage());
+            } catch (Exception e) {
+                response = error(502, "A2A operation failed");
+            }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
             // A2A management listings are scoped by identity, and direct Agent
             // replies may include private task data. Neither belongs in a
@@ -122,12 +151,14 @@ public final class A2AManagementApi {
     private GatewayResponse list(GatewayRequest request) throws Exception {
         boolean includeInactive = boolQuery(request, "include_inactive", false);
         String team = blank(request.queryParam("team_id"));
-        Visibility visibility = request.queryParam("visibility") == null ? null : Visibility.parse(request.queryParam("visibility"));
+        Visibility visibility =
+                request.queryParam("visibility") == null ? null : Visibility.parse(request.queryParam("visibility"));
         ArrayNode values = JSON.createArrayNode();
         for (A2AAgentRecord agent : store.list(includeInactive)) {
             if (team != null && !Objects.equals(team, agent.teamId())) continue;
             if (visibility != null && visibility != agent.visibility()) continue;
-            if (PermissionPolicy.can(request.principal(), "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())) {
+            if (PermissionPolicy.can(
+                    request.principal(), "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())) {
                 values.add(json(agent));
             }
         }
@@ -136,7 +167,9 @@ public final class A2AManagementApi {
 
     private GatewayResponse get(GatewayRequest request) throws Exception {
         A2AAgentRecord agent = findByIdOrName(request.pathParam("id"));
-        if (agent == null || !PermissionPolicy.can(request.principal(), "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())) {
+        if (agent == null
+                || !PermissionPolicy.can(
+                        request.principal(), "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())) {
             return error(404, "A2A agent not found");
         }
         return GatewayResponse.json(200, json(agent).toString());
@@ -151,7 +184,8 @@ public final class A2AManagementApi {
         String endpoint = required(body, "endpoint_url");
         validateEndpoint(endpoint);
         String agentType = text(body, "agent_type", "jsonrpc").toLowerCase(Locale.ROOT);
-        if (!Set.of("jsonrpc", "generic").contains(agentType)) throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
+        if (!Set.of("jsonrpc", "generic").contains(agentType))
+            throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
         String authType = nullable(body, "auth_type");
         JsonNode configuredAuth = authConfig(body);
         if (isNoAuth(authType) && configuredAuth != null) {
@@ -159,23 +193,41 @@ public final class A2AManagementApi {
         }
         long now = System.currentTimeMillis();
         A2AAgentRecord candidate = new A2AAgentRecord(
-                UUID.randomUUID().toString(), name, endpoint, agentType, text(body, "protocol_version", "1.0"),
-                nullable(body, "description"), strings(body.get("passthrough_headers"), "passthrough_headers"),
-                authType, configuredAuth, strings(body.get("tags"), "tags"),
-                positiveLong(body.get("timeout_ms")), enabled(body, true),
-                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0);
+                UUID.randomUUID().toString(),
+                name,
+                endpoint,
+                agentType,
+                text(body, "protocol_version", "1.0"),
+                nullable(body, "description"),
+                strings(body.get("passthrough_headers"), "passthrough_headers"),
+                authType,
+                configuredAuth,
+                strings(body.get("tags"), "tags"),
+                positiveLong(body.get("timeout_ms")),
+                enabled(body, true),
+                scope.visibility(),
+                scope.teamId(),
+                scope.ownerId(),
+                now,
+                now,
+                0);
         validateTransportConfiguration(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
-        A2AAgentRecord created = transactionalNotification
-                ? store.createAndEnqueueNotification(candidate)
-                : store.create(candidate);
+        A2AAgentRecord created =
+                transactionalNotification ? store.createAndEnqueueNotification(candidate) : store.create(candidate);
         if (!transactionalNotification) publishAgent(created);
         return GatewayResponse.json(201, json(created).toString());
     }
 
     GatewayResponse update(GatewayRequest request) throws Exception {
         A2AAgentRecord existing = findByIdOrName(request.pathParam("id"));
-        if (existing == null || !PermissionPolicy.can(request.principal(), "a2a.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
+        if (existing == null
+                || !PermissionPolicy.can(
+                        request.principal(),
+                        "a2a.update",
+                        existing.visibility(),
+                        existing.teamId(),
+                        existing.ownerId())) {
             return error(404, "A2A agent not found");
         }
         if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
@@ -189,14 +241,18 @@ public final class A2AManagementApi {
                 return error(409, "A2A agent version conflict");
             }
         }
-        Scope scope = scope(request.principal(), body, existing.visibility(), existing.teamId(), existing.ownerId(), "a2a.update");
+        Scope scope = scope(
+                request.principal(), body, existing.visibility(), existing.teamId(), existing.ownerId(), "a2a.update");
         String name = body.has("name") ? required(body, "name") : existing.name();
         Optional<A2AAgentRecord> collision = store.findByName(name);
-        if (collision.isPresent() && !collision.get().id().equals(existing.id())) return error(409, "A2A agent name already exists: " + name);
+        if (collision.isPresent() && !collision.get().id().equals(existing.id()))
+            return error(409, "A2A agent name already exists: " + name);
         String endpoint = body.has("endpoint_url") ? required(body, "endpoint_url") : existing.endpointUrl();
         validateEndpoint(endpoint);
-        String agentType = body.has("agent_type") ? required(body, "agent_type").toLowerCase(Locale.ROOT) : existing.agentType();
-        if (!Set.of("jsonrpc", "generic").contains(agentType)) throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
+        String agentType =
+                body.has("agent_type") ? required(body, "agent_type").toLowerCase(Locale.ROOT) : existing.agentType();
+        if (!Set.of("jsonrpc", "generic").contains(agentType))
+            throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
         String authType = body.has("auth_type") ? nullable(body, "auth_type") : existing.authType();
         boolean credentialSupplied = body.has("auth_config") || body.has("auth_value");
         JsonNode suppliedConfig = credentialSupplied ? authConfig(body) : null;
@@ -219,15 +275,26 @@ public final class A2AManagementApi {
             effectiveConfig = existing.authConfig();
         }
         A2AAgentRecord candidate = new A2AAgentRecord(
-                existing.id(), name, endpoint, agentType,
+                existing.id(),
+                name,
+                endpoint,
+                agentType,
                 body.has("protocol_version") ? text(body, "protocol_version", "1.0") : existing.protocolVersion(),
                 body.has("description") ? nullable(body, "description") : existing.description(),
-                body.has("passthrough_headers") ? strings(body.get("passthrough_headers"), "passthrough_headers") : existing.passthroughHeaders(),
-                authType, effectiveConfig,
+                body.has("passthrough_headers")
+                        ? strings(body.get("passthrough_headers"), "passthrough_headers")
+                        : existing.passthroughHeaders(),
+                authType,
+                effectiveConfig,
                 body.has("tags") ? strings(body.get("tags"), "tags") : existing.tags(),
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
-                enabled(body, existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
-                existing.createdAt(), System.currentTimeMillis(), existing.version());
+                enabled(body, existing.enabled()),
+                scope.visibility(),
+                scope.teamId(),
+                scope.ownerId(),
+                existing.createdAt(),
+                System.currentTimeMillis(),
+                existing.version());
         validateTransportConfiguration(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
         A2AAgentRecord updated = transactionalNotification
@@ -239,7 +306,13 @@ public final class A2AManagementApi {
 
     private GatewayResponse delete(GatewayRequest request) throws Exception {
         A2AAgentRecord existing = findByIdOrName(request.pathParam("id"));
-        if (existing == null || !PermissionPolicy.can(request.principal(), "a2a.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
+        if (existing == null
+                || !PermissionPolicy.can(
+                        request.principal(),
+                        "a2a.delete",
+                        existing.visibility(),
+                        existing.teamId(),
+                        existing.ownerId())) {
             return error(404, "A2A agent not found");
         }
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
@@ -250,7 +323,11 @@ public final class A2AManagementApi {
             return error(404, "A2A agent not found");
         }
         if (!transactionalNotification) publishAgent(existing);
-        return GatewayResponse.json(200, JSON.createObjectNode().put("message", "A2A agent deleted successfully").toString());
+        return GatewayResponse.json(
+                200,
+                JSON.createObjectNode()
+                        .put("message", "A2A agent deleted successfully")
+                        .toString());
     }
 
     GatewayResponse invoke(GatewayRequest request) throws Exception {
@@ -259,8 +336,7 @@ public final class A2AManagementApi {
         if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
         JsonNode body = parseInvokeBody(request.body());
         try {
-            return executor.invokeEnvelope(agent, body, request,
-                    () -> requireCurrentInvocation(agent, request));
+            return executor.invokeEnvelope(agent, body, request, () -> requireCurrentInvocation(agent, request));
         } catch (A2ARegistrationChangedException changed) {
             return error(409, changed.getMessage());
         }
@@ -268,16 +344,19 @@ public final class A2AManagementApi {
 
     GatewayResponse jsonrpc(GatewayRequest request) throws Exception {
         A2AAgentRecord agent = invokable(request);
-        if (agent == null) return jsonRpcError(404, -32001, "A2A Agent not found with name: " + request.pathParam("name"), null);
+        if (agent == null)
+            return jsonRpcError(404, -32001, "A2A Agent not found with name: " + request.pathParam("name"), null);
         if (!hasJsonContentType(request)) {
             return jsonRpcError(415, -32600, "Content-Type must be application/json", null);
         }
         JsonNode body;
-        try { body = parseJsonRpcBody(request.body()); }
-        catch (IOException e) { return jsonRpcError(400, -32700, "Parse error", null); }
         try {
-            return executor.invokeJsonRpc(agent, body, request, null,
-                    () -> requireCurrentInvocation(agent, request));
+            body = parseJsonRpcBody(request.body());
+        } catch (IOException e) {
+            return jsonRpcError(400, -32700, "Parse error", null);
+        }
+        try {
+            return executor.invokeJsonRpc(agent, body, request, null, () -> requireCurrentInvocation(agent, request));
         } catch (A2ARegistrationChangedException changed) {
             return jsonRpcError(409, -32003, changed.getMessage(), body == null ? null : body.get("id"));
         } catch (IllegalArgumentException e) {
@@ -292,13 +371,18 @@ public final class A2AManagementApi {
     }
 
     private static final class A2ARegistrationChangedException extends IllegalStateException {
-        A2ARegistrationChangedException() { super("A2A agent changed during invocation"); }
+        A2ARegistrationChangedException() {
+            super("A2A agent changed during invocation");
+        }
     }
 
     private A2AAgentRecord invokable(GatewayRequest request) throws Exception {
         A2AAgentRecord agent = findByIdOrName(request.pathParam("name"));
         if (agent == null || !agent.enabled()) return null;
-        return PermissionPolicy.can(request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId()) ? agent : null;
+        return PermissionPolicy.can(
+                        request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())
+                ? agent
+                : null;
     }
 
     private A2AAgentRecord findByIdOrName(String value) throws Exception {
@@ -306,8 +390,14 @@ public final class A2AManagementApi {
         return byId.isPresent() ? byId.get() : store.findByName(value).orElse(null);
     }
 
-    private Scope scope(Principal principal, ObjectNode body, Visibility current, String currentTeam, String currentOwner,
-                        String permission) throws Exception {
+    private Scope scope(
+            Principal principal,
+            ObjectNode body,
+            Visibility current,
+            String currentTeam,
+            String currentOwner,
+            String permission)
+            throws Exception {
         Visibility visibility;
         if (body.has("visibility")) {
             JsonNode suppliedVisibility = body.get("visibility");
@@ -332,7 +422,10 @@ public final class A2AManagementApi {
         if (body.has("owner_email")) {
             String value = nullable(body, "owner_email");
             if (value == null) return null;
-            return identities.findUserByLogin(value).orElseThrow(() -> new IllegalArgumentException("Unknown owner_email")).id();
+            return identities
+                    .findUserByLogin(value)
+                    .orElseThrow(() -> new IllegalArgumentException("Unknown owner_email"))
+                    .id();
         }
         return fallback;
     }
@@ -354,28 +447,50 @@ public final class A2AManagementApi {
 
     private void publishAgent(A2AAgentRecord agent) {
         if (changes == null) return;
-        try { changes.a2aAgentChanged(agent); } catch (Exception ignored) { }
+        try {
+            changes.a2aAgentChanged(agent);
+        } catch (Exception ignored) {
+        }
     }
 
     private ObjectNode json(A2AAgentRecord a) throws Exception {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", a.id()); node.put("name", a.name()); node.put("endpoint_url", a.endpointUrl());
-        node.put("agent_type", a.agentType()); node.put("protocol_version", a.protocolVersion());
-        if (a.description() == null) node.putNull("description"); else node.put("description", a.description());
+        node.put("id", a.id());
+        node.put("name", a.name());
+        node.put("endpoint_url", a.endpointUrl());
+        node.put("agent_type", a.agentType());
+        node.put("protocol_version", a.protocolVersion());
+        if (a.description() == null) node.putNull("description");
+        else node.put("description", a.description());
         node.set("passthrough_headers", JSON.valueToTree(a.passthroughHeaders()));
-        if (a.authType() == null) node.putNull("auth_type"); else node.put("auth_type", a.authType());
-        node.put("auth_configured", a.authConfig() != null && !a.authConfig().isNull() && !a.authConfig().isEmpty());
+        if (a.authType() == null) node.putNull("auth_type");
+        else node.put("auth_type", a.authType());
+        node.put(
+                "auth_configured",
+                a.authConfig() != null
+                        && !a.authConfig().isNull()
+                        && !a.authConfig().isEmpty());
         node.set("tags", JSON.valueToTree(a.tags()));
-        if (a.timeoutMs() == null) node.putNull("timeout_ms"); else node.put("timeout_ms", a.timeoutMs());
-        node.put("enabled", a.enabled()); node.put("is_active", a.enabled()); node.put("visibility", a.visibility().wireValue());
-        if (a.teamId() == null) node.putNull("team_id"); else node.put("team_id", a.teamId());
-        if (a.ownerId() == null) { node.putNull("owner_id"); node.putNull("owner_email"); }
-        else {
+        if (a.timeoutMs() == null) node.putNull("timeout_ms");
+        else node.put("timeout_ms", a.timeoutMs());
+        node.put("enabled", a.enabled());
+        node.put("is_active", a.enabled());
+        node.put("visibility", a.visibility().wireValue());
+        if (a.teamId() == null) node.putNull("team_id");
+        else node.put("team_id", a.teamId());
+        if (a.ownerId() == null) {
+            node.putNull("owner_id");
+            node.putNull("owner_email");
+        } else {
             node.put("owner_id", a.ownerId());
             Optional<UserRecord> owner = identities.findUserById(a.ownerId());
-            if (owner.isPresent() && owner.get().email() != null) node.put("owner_email", owner.get().email()); else node.putNull("owner_email");
+            if (owner.isPresent() && owner.get().email() != null)
+                node.put("owner_email", owner.get().email());
+            else node.putNull("owner_email");
         }
-        node.put("created_at", a.createdAt()); node.put("updated_at", a.updatedAt()); node.put("version", a.version());
+        node.put("created_at", a.createdAt());
+        node.put("updated_at", a.updatedAt());
+        node.put("version", a.version());
         return node;
     }
 
@@ -386,12 +501,12 @@ public final class A2AManagementApi {
      */
     private static void validateTransportConfiguration(A2AAgentRecord agent) {
         A2AExecutor.validateConfiguredAuth(agent);
-        String version = agent.protocolVersion() == null ? "" : agent.protocolVersion().trim();
+        String version =
+                agent.protocolVersion() == null ? "" : agent.protocolVersion().trim();
         if (version.length() > 32 || !version.matches("(?i)v?[0-9]+(?:\\.[0-9]+){0,2}")) {
             throw new IllegalArgumentException("protocol_version must be a numeric A2A version");
         }
-        String numeric = version.charAt(0) == 'v' || version.charAt(0) == 'V'
-                ? version.substring(1) : version;
+        String numeric = version.charAt(0) == 'v' || version.charAt(0) == 'V' ? version.substring(1) : version;
         int dot = numeric.indexOf('.');
         try {
             Integer.parseInt(dot < 0 ? numeric : numeric.substring(0, dot));
@@ -410,8 +525,10 @@ public final class A2AManagementApi {
         if (header == null || header.isEmpty()) return false;
         for (int i = 0; i < header.length(); i++) {
             char ch = header.charAt(i);
-            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                    || (ch >= '0' && ch <= '9') || ch == 0x60
+            if ((ch >= 'a' && ch <= 'z')
+                    || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == 0x60
                     || "!#$%&'*+-.^_|~".indexOf(ch) >= 0) {
                 continue;
             }
@@ -444,6 +561,7 @@ public final class A2AManagementApi {
         wrapped.put("value", value.textValue());
         return wrapped;
     }
+
     private static boolean hasJsonContentType(GatewayRequest request) {
         List<String> values = request.headerValues("content-type");
         if (values.size() != 1 || values.getFirst() == null) return false;
@@ -458,8 +576,10 @@ public final class A2AManagementApi {
         // accepts them even for application/json. Force a reporting UTF-8
         // decoder on the streaming Reader path instead, without allocating
         // a second full-size String or weakening duplicate/trailing guards.
-        try (Reader utf8 = new InputStreamReader(new ByteArrayInputStream(bytes),
-                StandardCharsets.UTF_8.newDecoder()
+        try (Reader utf8 = new InputStreamReader(
+                new ByteArrayInputStream(bytes),
+                StandardCharsets.UTF_8
+                        .newDecoder()
                         .onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT))) {
             JsonNode parsed = STRICT_A2A_REQUEST.readValue(utf8);
@@ -490,7 +610,10 @@ public final class A2AManagementApi {
         return object;
     }
 
-    private static ObjectNode body(GatewayRequest request) { return parseManagementBody(request.body()); }
+    private static ObjectNode body(GatewayRequest request) {
+        return parseManagementBody(request.body());
+    }
+
     private static String required(ObjectNode b, String f) {
         String value = nullable(b, f);
         if (value == null) throw new IllegalArgumentException(f + " is required");
@@ -504,7 +627,11 @@ public final class A2AManagementApi {
         String text = value.textValue();
         return text.isBlank() ? null : text;
     }
-    private static String text(ObjectNode b,String f,String d){String v=nullable(b,f);return v==null?d:v;}
+
+    private static String text(ObjectNode b, String f, String d) {
+        String v = nullable(b, f);
+        return v == null ? d : v;
+    }
     /** One activation contract for create and update, including the legacy is_active alias. */
     private static boolean enabled(ObjectNode body, boolean defaultValue) {
         JsonNode explicitEnabled = body.get("enabled");
@@ -515,7 +642,8 @@ public final class A2AManagementApi {
         if (legacyActive != null && !legacyActive.isBoolean()) {
             throw new IllegalArgumentException("is_active must be boolean");
         }
-        if (explicitEnabled != null && legacyActive != null
+        if (explicitEnabled != null
+                && legacyActive != null
                 && explicitEnabled.booleanValue() != legacyActive.booleanValue()) {
             throw new IllegalArgumentException("enabled and is_active must agree");
         }
@@ -523,6 +651,7 @@ public final class A2AManagementApi {
         if (legacyActive != null) return legacyActive.booleanValue();
         return defaultValue;
     }
+
     private static Long positiveLong(JsonNode value) {
         if (value == null || value.isNull()) return null;
         if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0) {
@@ -530,11 +659,45 @@ public final class A2AManagementApi {
         }
         return value.longValue();
     }
-    private static List<String> strings(JsonNode v,String f){if(v==null||v.isNull())return List.of();if(!v.isArray())throw new IllegalArgumentException(f+" must be an array");ArrayList<String> out=new ArrayList<>();for(JsonNode n:v){if(!n.isTextual()||n.asText().isBlank())throw new IllegalArgumentException(f+" must contain non-empty strings");out.add(n.asText().trim());}return List.copyOf(out);}
-    private static boolean boolQuery(GatewayRequest r,String f,boolean d){String v=r.queryParam(f);return v==null?d:Boolean.parseBoolean(v);}
-    private static String blank(String v){return v==null||v.isBlank()?null:v.trim();}
-    private static GatewayResponse error(int s,String m){return GatewayResponse.json(s,JSON.createObjectNode().put("detail",m==null?"error":m).toString());}
-    private static GatewayResponse unauthorized(String m){ObjectNode b=JSON.createObjectNode().put("detail",m==null?"Unauthorized":m);return new GatewayResponse(401,Map.of("content-type","application/json; charset=utf-8","www-authenticate","Bearer realm=\"clever-management\""),b.toString().getBytes(StandardCharsets.UTF_8));}
+
+    private static List<String> strings(JsonNode v, String f) {
+        if (v == null || v.isNull()) return List.of();
+        if (!v.isArray()) throw new IllegalArgumentException(f + " must be an array");
+        ArrayList<String> out = new ArrayList<>();
+        for (JsonNode n : v) {
+            if (!n.isTextual() || n.asText().isBlank())
+                throw new IllegalArgumentException(f + " must contain non-empty strings");
+            out.add(n.asText().trim());
+        }
+        return List.copyOf(out);
+    }
+
+    private static boolean boolQuery(GatewayRequest r, String f, boolean d) {
+        String v = r.queryParam(f);
+        return v == null ? d : Boolean.parseBoolean(v);
+    }
+
+    private static String blank(String v) {
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    private static GatewayResponse error(int s, String m) {
+        return GatewayResponse.json(
+                s,
+                JSON.createObjectNode().put("detail", m == null ? "error" : m).toString());
+    }
+
+    private static GatewayResponse unauthorized(String m) {
+        ObjectNode b = JSON.createObjectNode().put("detail", m == null ? "Unauthorized" : m);
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type",
+                        "application/json; charset=utf-8",
+                        "www-authenticate",
+                        "Bearer realm=\"clever-management\""),
+                b.toString().getBytes(StandardCharsets.UTF_8));
+    }
     // Package-visible so the malformed-request response contract has a direct regression test.
     static GatewayResponse jsonRpcError(int status, int code, String message, JsonNode id) {
         ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
@@ -547,5 +710,6 @@ public final class A2AManagementApi {
         else body.set("id", id.deepCopy());
         return GatewayResponse.json(status, body.toString());
     }
-    private record Scope(Visibility visibility,String teamId,String ownerId){}
+
+    private record Scope(Visibility visibility, String teamId, String ownerId) {}
 }

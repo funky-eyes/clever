@@ -9,6 +9,7 @@ import icu.funkye.clever.plugins.ResourcePolicyBoundary;
 import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import icu.funkye.clever.security.StaticUrlReputationPolicy;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,19 +29,59 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
     public URLReputationPlugin(Config config) {
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.policy = new StaticUrlReputationPolicy(new StaticUrlReputationPolicy.Config(
-                config.whitelistDomains(), config.allowedPatterns(), config.blockedDomains(), config.blockedPatterns(),
-                config.useHeuristicCheck(), config.entropyThreshold(), config.blockNonSecureHttp()));
+                config.whitelistDomains(),
+                config.allowedPatterns(),
+                config.blockedDomains(),
+                config.blockedPatterns(),
+                config.useHeuristicCheck(),
+                config.entropyThreshold(),
+                config.blockNonSecureHttp()));
     }
 
-    @Override public String name() { return "URLReputationPlugin"; }
-    @Override public String kind() { return "cpex_url_reputation.URLReputationPlugin"; }
-    @Override public String description() { return "Applies static allow/deny, HTTPS, entropy and Unicode reputation rules to resource URLs"; }
-    @Override public String author() { return "Clever"; }
-    @Override public String version() { return "1.0.0"; }
-    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH); }
-    @Override public Set<String> tags() { return Set.of("security", "resource", "url-reputation", "contextforge-compatible"); }
-    @Override public PluginMode mode() { return config.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED; }
-    @Override public int priority() { return 20; }
+    @Override
+    public String name() {
+        return "URLReputationPlugin";
+    }
+
+    @Override
+    public String kind() {
+        return "cpex_url_reputation.URLReputationPlugin";
+    }
+
+    @Override
+    public String description() {
+        return "Applies static allow/deny, HTTPS, entropy and Unicode reputation rules to resource URLs";
+    }
+
+    @Override
+    public String author() {
+        return "Clever";
+    }
+
+    @Override
+    public String version() {
+        return "1.0.0";
+    }
+
+    @Override
+    public Set<PluginHook> hooks() {
+        return Set.of(PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH);
+    }
+
+    @Override
+    public Set<String> tags() {
+        return Set.of("security", "resource", "url-reputation", "contextforge-compatible");
+    }
+
+    @Override
+    public PluginMode mode() {
+        return config.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED;
+    }
+
+    @Override
+    public int priority() {
+        return 20;
+    }
 
     @Override
     public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
@@ -59,9 +100,15 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
                 + decision.category().name().toLowerCase(Locale.ROOT));
     }
 
-    public record Config(boolean enabled, Set<String> whitelistDomains, List<String> allowedPatterns,
-                         Set<String> blockedDomains, List<String> blockedPatterns,
-                         boolean useHeuristicCheck, double entropyThreshold, boolean blockNonSecureHttp) {
+    public record Config(
+            boolean enabled,
+            Set<String> whitelistDomains,
+            List<String> allowedPatterns,
+            Set<String> blockedDomains,
+            List<String> blockedPatterns,
+            boolean useHeuristicCheck,
+            double entropyThreshold,
+            boolean blockNonSecureHttp) {
         public Config {
             whitelistDomains = Set.copyOf(whitelistDomains == null ? Set.of() : whitelistDomains);
             allowedPatterns = List.copyOf(allowedPatterns == null ? List.of() : allowedPatterns);

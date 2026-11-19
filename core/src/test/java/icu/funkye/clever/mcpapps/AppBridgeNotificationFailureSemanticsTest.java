@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -12,6 +10,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -20,7 +20,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeNotificationFailureSemanticsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -97,14 +98,19 @@ class AppBridgeNotificationFailureSemanticsTest {
         AtomicInteger resourceLists = new AtomicInteger();
         AtomicInteger dispatches = new AtomicInteger();
         AppBridgeScopedMcpService scoped = new AppBridgeScopedMcpService() {
-            @Override public ArrayNode listResources(GatewayRequest request) {
+            @Override
+            public ArrayNode listResources(GatewayRequest request) {
                 resourceLists.incrementAndGet();
                 return JSON.createArrayNode();
             }
-            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
+
+            @Override
+            public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
                 throw new AssertionError("notification must not read resource content");
             }
-            @Override public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
+
+            @Override
+            public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
                 dispatches.incrementAndGet();
                 throw new AssertionError("notification must not dispatch tools");
             }
@@ -125,25 +131,45 @@ class AppBridgeNotificationFailureSemanticsTest {
     }
 
     private static CountingStore storeWithLiveSession() {
-        return new CountingStore(new AppBridgeSession(
-                "bridge-1", "user-1", "host-1", "server-1", "ui://widgets/main",
-                NOW - 1_000, NOW + 60_000, AppBridgeLifecycleState.INITIALIZED), false);
+        return new CountingStore(
+                new AppBridgeSession(
+                        "bridge-1",
+                        "user-1",
+                        "host-1",
+                        "server-1",
+                        "ui://widgets/main",
+                        NOW - 1_000,
+                        NOW + 60_000,
+                        AppBridgeLifecycleState.INITIALIZED),
+                false);
     }
 
-    private static AppBridgeApi api(CountingStore store, ServerStore servers,
-                                    AppBridgeApi.ScopedServiceFactory scopedFactory) {
+    private static AppBridgeApi api(
+            CountingStore store, ServerStore servers, AppBridgeApi.ScopedServiceFactory scopedFactory) {
         McpAppsPolicy policy = new McpAppsPolicy(true);
-        return new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), servers, policy,
-                new AppBridgeSessionService(policy, store, Duration.ofMinutes(15)), scopedFactory, () -> NOW);
+        return new AppBridgeApi(
+                TestAuthFactory.unauthenticatedOnly(),
+                servers,
+                policy,
+                new AppBridgeSessionService(policy, store, Duration.ofMinutes(15)),
+                scopedFactory,
+                () -> NOW);
     }
 
     private static AppBridgeApi.ScopedServiceFactory emptyScoped(AtomicInteger creates) {
         AppBridgeScopedMcpService scoped = new AppBridgeScopedMcpService() {
-            @Override public ArrayNode listResources(GatewayRequest request) { return JSON.createArrayNode(); }
-            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
+            @Override
+            public ArrayNode listResources(GatewayRequest request) {
+                return JSON.createArrayNode();
+            }
+
+            @Override
+            public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
                 throw new UnsupportedOperationException();
             }
-            @Override public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
+
+            @Override
+            public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
                 throw new UnsupportedOperationException();
             }
         };
@@ -154,25 +180,61 @@ class AppBridgeNotificationFailureSemanticsTest {
     }
 
     private static ServerStore serverStore(boolean present, AtomicInteger gets) {
-        ServerRecord server = new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of(), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of(),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return present ? List.of(server) : List.of(); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return present ? List.of(server) : List.of();
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 gets.incrementAndGet();
                 return present && server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
     private static GatewayRequest rpc(Principal principal) {
-        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
-                Map.of("Mcp-Session-Id", List.of("host-1")), BODY.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), Map.of("id", "bridge-1"))
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions/bridge-1/rpc",
+                        null,
+                        Map.of("Mcp-Session-Id", List.of("host-1")),
+                        BODY.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        Map.of("id", "bridge-1"))
                 .withPrincipal(principal);
     }
 
@@ -195,14 +257,18 @@ class AppBridgeNotificationFailureSemanticsTest {
             this.failLookup = failLookup;
         }
 
-        @Override public AppBridgeSession create(AppBridgeSession value) { return value; }
+        @Override
+        public AppBridgeSession create(AppBridgeSession value) {
+            return value;
+        }
 
         @Override
         public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now)
                 throws Exception {
             finds++;
             if (failLookup) throw new Exception("simulated persistence failure");
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.id().equals(id)
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
@@ -210,12 +276,24 @@ class AppBridgeNotificationFailureSemanticsTest {
         }
 
         @Override
-        public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                           AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now) {
+        public boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             throw new AssertionError("notification failure paths must not transition lifecycle");
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

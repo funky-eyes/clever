@@ -34,8 +34,15 @@ public record WorkloadAuthorization(Set<String> permissions, Set<String> teams) 
 
         // Workload delegation must never retain an administrative bypass. Every operation is evaluated against
         // the effective intersection above, including a global administrator delegating to a narrow workload.
-        return new Principal(user.subject(), user.credentialType(), effectiveGlobal, effectiveTeamPermissions,
-                effectiveTeams, false, user.userIdentity(), workload);
+        return new Principal(
+                user.subject(),
+                user.credentialType(),
+                effectiveGlobal,
+                effectiveTeamPermissions,
+                effectiveTeams,
+                false,
+                user.userIdentity(),
+                workload);
     }
 
     public boolean allows(String permission, String teamId) {

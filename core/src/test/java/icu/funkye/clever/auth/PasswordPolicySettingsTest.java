@@ -1,16 +1,17 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PasswordPolicySettingsTest {
     @Test
     void defaultsPreserveExistingCleverMinimumWithoutNewComplexityRequirements() {
-        assertThat(PasswordPolicySettings.from(Map.of())).isEqualTo(
-                new PasswordPolicySettings(12, 1024, false, false, false, false));
+        assertThat(PasswordPolicySettings.from(Map.of()))
+                .isEqualTo(new PasswordPolicySettings(12, 1024, false, false, false, false));
     }
 
     @Test
@@ -27,8 +28,7 @@ class PasswordPolicySettingsTest {
 
     @Test
     void rejectsInvalidBooleanAndLengthRanges() {
-        assertThatThrownBy(() -> PasswordPolicySettings.from(Map.of(
-                "CLEVER_PASSWORD_REQUIRE_UPPERCASE", "yes")))
+        assertThatThrownBy(() -> PasswordPolicySettings.from(Map.of("CLEVER_PASSWORD_REQUIRE_UPPERCASE", "yes")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new PasswordPolicySettings(7, 128, false, false, false, false))
                 .isInstanceOf(IllegalArgumentException.class);

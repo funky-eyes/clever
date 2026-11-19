@@ -1,8 +1,9 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.tasks.TaskBinding;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -13,8 +14,8 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Types;
 import java.util.List;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TaskOwnershipJdbcMigrationTest {
     @Test
@@ -27,8 +28,7 @@ class TaskOwnershipJdbcMigrationTest {
         insertLegacyProviderTask(ds, "provider-old");
         insertLegacyGatewayTask(ds, "gateway-old");
 
-        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL,
-                List.of(new TaskOwnershipJdbcModule())).migrate();
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new TaskOwnershipJdbcModule())).migrate();
 
         assertThat(workloadOwner(ds, "clever_provider_task_binding", "provider-old"))
                 .isEqualTo(TaskBinding.LEGACY_UNKNOWN_WORKLOAD);
@@ -37,7 +37,9 @@ class TaskOwnershipJdbcMigrationTest {
         assertThat(migrationCount(ds)).isEqualTo(1);
 
         // The column stays nullable: human-only tasks created after this migration must persist SQL NULL.
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_provider_task_binding
                 (id,provider_type,provider_id,provider_task_id_enc,creator_subject,creator_workload_id,
                  source_method,required_permission,visibility,created_at,updated_at)
@@ -56,11 +58,14 @@ class TaskOwnershipJdbcMigrationTest {
             ps.setLong(11, 1L);
             ps.executeUpdate();
         }
-        assertThat(workloadOwner(ds, "clever_provider_task_binding", "provider-new-human")).isNull();
+        assertThat(workloadOwner(ds, "clever_provider_task_binding", "provider-new-human"))
+                .isNull();
     }
 
     private static void insertGateway(DataSource ds, String id) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_gateway
                 (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,created_at,updated_at,version)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -81,7 +86,9 @@ class TaskOwnershipJdbcMigrationTest {
     }
 
     private static void insertLegacyProviderTask(DataSource ds, String id) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_provider_task_binding
                 (id,provider_type,provider_id,provider_task_id_enc,creator_subject,source_method,
                  required_permission,visibility,created_at,updated_at)
@@ -102,7 +109,9 @@ class TaskOwnershipJdbcMigrationTest {
     }
 
     private static void insertLegacyGatewayTask(DataSource ds, String id) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_task_binding
                 (id,provider_type,gateway_id,upstream_task_id_enc,creator_subject,source_method,
                  required_permission,visibility,created_at,updated_at)
@@ -123,8 +132,8 @@ class TaskOwnershipJdbcMigrationTest {
     }
 
     private static String workloadOwner(DataSource ds, String table, String id) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT creator_workload_id FROM " + table + " WHERE id=?")) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT creator_workload_id FROM " + table + " WHERE id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -134,25 +143,59 @@ class TaskOwnershipJdbcMigrationTest {
     }
 
     private static int migrationCount(DataSource ds) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='task-ownership' AND version=1");
-             ResultSet rs = ps.executeQuery()) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='task-ownership' AND version=1");
+                ResultSet rs = ps.executeQuery()) {
             rs.next();
             return rs.getInt(1);
         }
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
-        @Override public Connection getConnection(String username, String password) throws SQLException {
+        @Override
+        public Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(url, "sa", "");
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
             return DriverManager.getConnection(url, username, password);
         }
-        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
-        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+
+        @Override
+        public PrintWriter getLogWriter() {
+            return DriverManager.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) {
+            DriverManager.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) {
+            DriverManager.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() {
+            return DriverManager.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) {
+            return false;
+        }
     }
 }
