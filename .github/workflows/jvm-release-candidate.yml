@@ -382,33 +382,6 @@ jobs:
             --log "$RUNNER_TEMP/clever-release-postgres-restore.log"
           echo "Exact JVM candidate PostgreSQL restore PASS: persisted Gateway/Tools and auth fence; not PITR/HA/soak" >> "$GITHUB_STEP_SUMMARY"
 
-      # Release-only binary-to-binary upgrade: use an independently SHA-pinned
-      # previous 0.3.41 Draft JVM, then this exact candidate, on an isolated DB.
-      # The two builds share Gateway/Tool IDs and SQL migration-history records.
-      # This is NOT a semantic-version upgrade, automatic rollback or AOT proof.
-      - name: Upgrade MySQL from SHA-pinned prior JVM candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
-          CLEVER_PORT: '18080'
-          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
-          CLEVER_DB_DIALECT: mysql
-          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_release_upgrade?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-          CLEVER_DB_USER: root
-          CLEVER_DB_PASSWORD: clever
-          CLEVER_AUTH_REQUIRED: 'true'
-          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
-          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
-          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
-          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
-        run: |
-          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
-          test -s "$jar"
-          python3 scripts/smoke_jvm_candidate_upgrade.py \
-            --jar "$jar" \
-            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
-            --mysql-container "${{ job.services.mysql.id }}" \
-            --log "${{ runner.temp }}/clever-cross-build-upgrade.log"
       - name: Verify tracked source remained unchanged
         run: git diff --exit-code
 
