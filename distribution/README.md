@@ -33,7 +33,7 @@ One user-facing service and configuration contract supports two runtimes.
       meta/manifest.properties
       data/ logs/ run/
 
-**PostgreSQL is the default JVM distribution database.** Even if no private
+**PostgreSQL is the default distribution database and the only Native database.** Even if no private
 `conf/clever.env` has been installed, the packaged `bin/clever` launcher
 exports `CLEVER_DB_DIALECT=postgresql` and
 `CLEVER_DB_URL=jdbc:postgresql://127.0.0.1:5432/clever`, with username
@@ -45,7 +45,7 @@ without the distribution launcher retains the zero-config H2 fallback;
 that is not an HA or production database. PostgreSQL JDBC is already included in the shaded JVM
 JAR and needs no external driver installation.
 
-**MySQL is optional, and Connector/J is not redistributed.** As with
+**MySQL is optional on the JVM only, and Connector/J is not redistributed.** As with
 Apache Seata's external JDBC driver convention, the JVM archive contains an
 empty `libs/` directory. After extracting the archive, independently obtain
 a compatible Connector/J 9.7.0 JAR under its own license and place it there:
@@ -83,8 +83,8 @@ Oracle's separate rights or override GPLv2/Universal FOSS Exception.
 An operator controls what they install into `libs/`; do not make
 this directory writable by untrusted users. Real MySQL CI still tests
 login/MCP/HTTP3/failover with a separately resolved test driver. Native
-Image/AOT is not part of the JVM GA claim and does not dynamically load
-`libs/` JARs.
+Image/AOT does not include MySQL or H2 drivers and does not dynamically load
+`libs/` JARs; use PostgreSQL with the Native package.
 
 No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
 JAVA_HOME or CLEVER_JAVA. The common launcher now checks the **selected**

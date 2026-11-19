@@ -29,13 +29,6 @@
       }
     },
     {
-      "condition": {
-        "typeReached": "org.h2.util.MathUtils"
-      },
-      "type": "sun.security.provider.SecureRandom",
-      "allPublicConstructors": true
-    },
-    {
       "type": "icu.funkye.clever.server.NettyChannelMetricsHandler"
     },
     {

@@ -15,15 +15,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
-      mysql:
-        image: mysql:8.4
+      postgres:
+        image: postgres:16
         env:
-          MYSQL_ROOT_PASSWORD: clever
-          MYSQL_DATABASE: clever_native
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+          POSTGRES_DB: clever_native
         ports:
-          - 3306:3306
+          - 5432:5432
         options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -pclever"
+          --health-cmd "pg_isready -U clever -d clever_native"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -71,11 +72,11 @@ jobs:
             printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
           done
 
-      - name: Smoke native executable against real MySQL
+      - name: Smoke native executable against real PostgreSQL
         env:
-          CLEVER_DB_DIALECT: mysql
-          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-          CLEVER_DB_USER: root
+          CLEVER_DB_DIALECT: postgresql
+          CLEVER_DB_URL: jdbc:postgresql://127.0.0.1:5432/clever_native
+          CLEVER_DB_USER: clever
           CLEVER_DB_PASSWORD: clever
           CLEVER_AUTH_REQUIRED: 'true'
           CLEVER_SMOKE_SESSION_LOGIN: 'true'

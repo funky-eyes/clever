@@ -247,6 +247,14 @@
               <imageName>clever</imageName>
               <mainClass>icu.funkye.clever.CleverApplication</mainClass>
               <fallback>false</fallback>
+              <!-- Never feed the shaded JVM JAR (which contains H2) back into Native Image. -->
+              <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+              <!-- Native distributions support PostgreSQL only. JVM storage
+                   dependencies and the externally supplied MySQL driver remain unchanged. -->
+              <exclusions>
+                <exclusion><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></exclusion>
+                <exclusion><groupId>com.h2database</groupId><artifactId>h2</artifactId></exclusion>
+              </exclusions>
               <metadataRepository>
                 <enabled>true</enabled>
               </metadataRepository>
