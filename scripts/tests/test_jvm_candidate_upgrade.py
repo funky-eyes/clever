@@ -574,26 +574,18 @@ class UpgradeGateTest(unittest.TestCase):
     def test_restart_changing_persisted_catalog_blocks_release(self):
         self.exercise_two_builds(restart_rows_drift=True)
 
-    def test_workflow_calls_exact_upgrade_without_new_native_build(self):
+    def test_first_ga_workflows_keep_restore_without_draft_upgrade_gate(self):
         for filename in ("jvm-release-candidate.yml", "release-candidate.yml"):
             source = (ROOT / ".github" / "workflows" / filename).read_text()
-            step = "      - name: Upgrade MySQL from SHA-pinned prior JVM candidate"
-            self.assertEqual(source.count(step), 1)
-            body = source.split(step, 1)[1].split("\n      - name:", 1)[0]
-            self.assertIn("python3 scripts/smoke_jvm_candidate_upgrade.py", body)
-            self.assertIn("GH_TOKEN: " + chr(36) + "{{ github.token }}", body)
-            self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", body)
-            self.assertIn("job.services.mysql.id", body)
-            self.assertIn("CLEVER_DB_URL: " + gate.UPGRADE_DB_URL, body)
-            self.assertNotIn("continue-on-error", body)
-            self.assertLess(source.index("scripts/smoke_mysql_backup_restore.py"),
-                            source.index("scripts/smoke_jvm_candidate_upgrade.py"))
+            self.assertNotIn("scripts/smoke_jvm_candidate_upgrade.py", source)
+            self.assertIn("scripts/smoke_mysql_backup_restore.py", source)
+            self.assertIn("scripts/smoke_jvm_restart.py", source)
             if filename == "release-candidate.yml":
-                self.assertLess(source.index("scripts/smoke_jvm_candidate_upgrade.py"),
+                self.assertLess(source.index("scripts/smoke_mysql_backup_restore.py"),
                                 source.index("      - name: Build exact Native Image"))
                 self.assertEqual(source.count("run: ./scripts/build-native.sh"), 1)
             else:
-                self.assertIn("--launcher", body)
+                self.assertIn("scripts/smoke_postgres_backup_restore.py", source)
                 self.assertNotIn("run: ./scripts/build-native.sh", source)
 
 
