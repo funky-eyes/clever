@@ -38,7 +38,7 @@ public record McpAppsSettings(
     }
 
     private static boolean bool(String name, boolean fallback) {
-        return parseBooleanSetting(name, System.getenv(name), fallback);
+        return parseBooleanSetting(name, icu.funkye.clever.config.RuntimeSettings.getenv(name), fallback);
     }
 
     static boolean parseBooleanSetting(String name, String value, boolean fallback) {
@@ -50,7 +50,7 @@ public record McpAppsSettings(
     }
 
     private static int integer(String name, int fallback) {
-        String value = System.getenv(name);
+        String value = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (value == null || value.isBlank()) return fallback;
         try { return Integer.parseInt(value.trim()); }
         catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }

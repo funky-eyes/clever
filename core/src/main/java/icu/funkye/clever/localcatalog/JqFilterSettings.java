@@ -15,7 +15,7 @@ public record JqFilterSettings(Duration timeout, int workers, int maxOutputBytes
         }
     }
 
-    public static JqFilterSettings fromSystem() { return from(System.getenv()); }
+    public static JqFilterSettings fromSystem() { return from(icu.funkye.clever.config.RuntimeSettings.getenv()); }
 
     static JqFilterSettings from(Map<String, String> env) {
         long timeoutMs = number(env, "CLEVER_JQ_FILTER_TIMEOUT_MS", 2000);

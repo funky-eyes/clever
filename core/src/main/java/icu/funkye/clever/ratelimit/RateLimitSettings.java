@@ -24,7 +24,7 @@ public record RateLimitSettings(boolean enabled, int requests, Duration window, 
         boolean enabled = bool("CLEVER_MCP_RATE_LIMIT_ENABLED", false);
         int requests = integer("CLEVER_MCP_RATE_LIMIT_REQUESTS", 600);
         long windowSeconds = longValue("CLEVER_MCP_RATE_LIMIT_WINDOW_SECONDS", 60L);
-        RateLimitScope scope = RateLimitScope.parse(System.getenv("CLEVER_MCP_RATE_LIMIT_SCOPE"));
+        RateLimitScope scope = RateLimitScope.parse(icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_MCP_RATE_LIMIT_SCOPE"));
         return new RateLimitSettings(enabled, requests, Duration.ofSeconds(windowSeconds), scope);
     }
 
@@ -38,7 +38,7 @@ public record RateLimitSettings(boolean enabled, int requests, Duration window, 
     }
 
     private static boolean bool(String name, boolean fallback) {
-        return parseBooleanSetting(name, System.getenv(name), fallback);
+        return parseBooleanSetting(name, icu.funkye.clever.config.RuntimeSettings.getenv(name), fallback);
     }
 
     static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
@@ -49,14 +49,14 @@ public record RateLimitSettings(boolean enabled, int requests, Duration window, 
     }
 
     private static int integer(String name, int fallback) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return fallback;
         try { return Integer.parseInt(raw.trim()); }
         catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }
     }
 
     private static long longValue(String name, long fallback) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return fallback;
         try { return Long.parseLong(raw.trim()); }
         catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }

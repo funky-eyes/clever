@@ -175,7 +175,7 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
     }
 
     private static boolean booleanEnv(String name, boolean fallback) {
-        return parseBooleanSetting(name, System.getenv(name), fallback);
+        return parseBooleanSetting(name, icu.funkye.clever.config.RuntimeSettings.getenv(name), fallback);
     }
 
     static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
@@ -186,7 +186,7 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
     }
 
     private static Set<String> csvEnv(String name) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return Set.of();
         LinkedHashSet<String> out = new LinkedHashSet<>();
         for (String value : raw.split(",")) if (!value.isBlank()) out.add(value.trim());

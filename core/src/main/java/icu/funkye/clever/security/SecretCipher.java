@@ -36,7 +36,7 @@ public final class SecretCipher {
         KeyEntry active = entry(configuredKey.orElseThrow(), "CLEVER_ENCRYPTION_KEY");
         ArrayList<KeyEntry> readers = new ArrayList<>();
         readers.add(active);
-        String previous = System.getenv("CLEVER_ENCRYPTION_PREVIOUS_KEYS");
+        String previous = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_ENCRYPTION_PREVIOUS_KEYS");
         if (previous != null && !previous.isBlank()) {
             for (String raw : previous.split(",")) {
                 if (raw == null || raw.isBlank()) continue;

@@ -4,16 +4,18 @@
 
 Clever は Java 25 / Netty ベースの AI・MCP ゲートウェイです。JDBC ベースのコントロールプレーンと MCP `2026-07-28` のデータプレーンを備え、Redis の実行時依存を必要としない ContextForge 型のゲートウェイ用途を想定しています。
 
-**リリース状況：** `0.3.41` のソースツリーは開発／リリース候補のベースラインであり、**GA リリースとして宣言されていません**。JVM JAR と Native Image は、それぞれ対象コミットの厳密な成果物に対して独立した検証が必要です。[現在の状態](docs/CURRENT_STATE.md)と[リリース・検証](docs/README.ja-JP.md#リリースと検証)を参照してください。
+**リリース状況：** `0.3.42` のソースツリーは開発／リリース候補のベースラインであり、**GA リリースとして宣言されていません**。JVM JAR と Native Image は、それぞれ対象コミットの厳密な成果物に対して独立した検証が必要です。[現在の状態](docs/CURRENT_STATE.md)と[リリース・検証](docs/README.ja-JP.md#リリースと検証)を参照してください。
 
 ## クイックスタート
 
 **GraalVM JDK 25**（CI は GraalVM 25.4 系列）と Maven を使用してください。Maven のマルチモジュールビルドは `--release 25` でコンパイルします。
 
+毎回環境変数を設定せずにログインを構成するには、`distribution/conf/clever.properties.example` を作業ディレクトリの `application.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` を設定します。環境変数はファイルより優先されます。
+
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.41.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
 設定なしで使える H2 データベースは**開発専用**です。本番デプロイ時はデータベース、暗号化キー、認証情報、TLS を明示的に設定してください。[設定](docs/CONFIGURATION.md)と[ストレージ](docs/STORAGE.md)を参照し、開発インスタンスを本番サービスとして公開しないでください。

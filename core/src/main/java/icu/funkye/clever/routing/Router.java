@@ -1,5 +1,6 @@
 package icu.funkye.clever.routing;
 
+import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.PluginPipeline;
@@ -97,6 +98,13 @@ public final class Router {
                 span.setHttpStatus(status, false);
                 metrics.observeHttp(method, routeTemplate, status, started);
                 return response;
+            } catch (AuthenticationStoreUnavailableException unavailable) {
+                span.markError();
+                span.setHttpStatus(503, false);
+                metrics.observeHttp(method, routeTemplate, 503, started);
+                String body = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                        .put("detail", unavailable.getMessage()).toString();
+                return GatewayResponse.json(503, body).withNoStore();
             } catch (Exception | Error failure) {
                 span.markError();
                 span.setHttpStatus(500, false);

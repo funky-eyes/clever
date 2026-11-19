@@ -45,7 +45,7 @@ public final class IdentityPropagationSigner {
     }
 
     public static IdentityPropagationSigner fromSystem() {
-        return fromEnvironment(System.getenv(), () -> Instant.now().getEpochSecond());
+        return fromEnvironment(icu.funkye.clever.config.RuntimeSettings.getenv(), () -> Instant.now().getEpochSecond());
     }
 
     /** Programmatic equivalent of the environment configuration, useful for explicit runtime wiring. */

@@ -32,7 +32,7 @@ public record VaultCredentialSettings(
         boolean enabled = bool("CLEVER_VAULT_CREDENTIALS_ENABLED", false);
         String raw = value("CLEVER_VAULT_ADDR", "http://127.0.0.1:8200");
         URI address = enabled ? URI.create(raw.trim()) : URI.create("http://127.0.0.1:8200");
-        return new VaultCredentialSettings(enabled, address, System.getenv("CLEVER_VAULT_TOKEN"),
+        return new VaultCredentialSettings(enabled, address, icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_VAULT_TOKEN"),
                 value("CLEVER_VAULT_NAMESPACE", ""), value("CLEVER_VAULT_KV_MOUNT", "secret"),
                 value("CLEVER_VAULT_KV_PATH_PREFIX", "contextforge/oauth"),
                 Duration.ofMillis(integer("CLEVER_VAULT_CONNECT_TIMEOUT_MS", 3000)),
@@ -41,13 +41,13 @@ public record VaultCredentialSettings(
     }
 
     private static String value(String key, String fallback) {
-        String v = System.getenv(key); return v == null || v.isBlank() ? fallback : v.trim();
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key); return v == null || v.isBlank() ? fallback : v.trim();
     }
     private static int integer(String key, int fallback) {
-        String v = System.getenv(key); return v == null || v.isBlank() ? fallback : Integer.parseInt(v.trim());
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key); return v == null || v.isBlank() ? fallback : Integer.parseInt(v.trim());
     }
     private static boolean bool(String key, boolean fallback) {
-        return parseBooleanSetting(key, System.getenv(key), fallback);
+        return parseBooleanSetting(key, icu.funkye.clever.config.RuntimeSettings.getenv(key), fallback);
     }
     static boolean parseBooleanSetting(String key, String raw, boolean fallback) {
         if (raw == null || raw.isBlank()) return fallback;

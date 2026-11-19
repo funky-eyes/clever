@@ -153,7 +153,7 @@ class NativeAuthenticationContractTest(unittest.TestCase):
                 "Smoke packaged JVM artifact on GraalVM 25",
                 "Verify JVM crash recovery before Native compilation",
                 "Verify isolated MySQL backup restoration on JVM archive",
-                "Smoke Native Image against fresh MySQL"):
+                "Smoke Native Image against fresh PostgreSQL"):
             with self.subTest(step=step_name):
                 body = required_step(release, step_name)
                 self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", body)

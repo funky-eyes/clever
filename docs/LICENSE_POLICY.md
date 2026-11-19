@@ -88,7 +88,8 @@ option remains for legacy CI/deployments but is not required for normal
 `libs/` installation. This avoids shipping Oracle's GPLv2 driver with Clever's cumulative
 project-owned license; it does not confer any rights to use or redistribute
 Connector/J. Integration CI uses the driver solely as an independently resolved
-test dependency. This scope does not make Native Image/AOT GA-ready.
+test dependency. Native Image excludes Connector/J and H2 and supports PostgreSQL
+only; its other third-party dependencies still require independent review.
 
 ## Build and distribution invariants
 

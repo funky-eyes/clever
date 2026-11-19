@@ -290,28 +290,28 @@ public record CleverConfig(
     }
 
     private static String value(String key, String fallback) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isBlank() ? fallback : v.trim();
     }
 
     private static Optional<String> optionalValue(String key) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isBlank() ? Optional.empty() : Optional.of(v.trim());
     }
 
 
     private static Optional<String> optionalSecret(String key) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isEmpty() ? Optional.empty() : Optional.of(v);
     }
 
     private static int intValue(String key, int fallback) {
-        String v = System.getenv(key);
+        String v = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return v == null || v.isBlank() ? fallback : Integer.parseInt(v.trim());
     }
 
     private static boolean boolValue(String key, boolean fallback) {
-        return parseBooleanSetting(key, System.getenv(key), fallback);
+        return parseBooleanSetting(key, icu.funkye.clever.config.RuntimeSettings.getenv(key), fallback);
     }
 
     /**
@@ -339,7 +339,7 @@ public record CleverConfig(
 
     private static boolean boolValueAny(boolean fallback, String... keys) {
         for (String key : keys) {
-            String value = System.getenv(key);
+            String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
             if (value != null && !value.isBlank()) return parseBooleanSetting(key, value, fallback);
         }
         return fallback;
@@ -347,19 +347,19 @@ public record CleverConfig(
 
     private static Set<String> csvAny(String... keys) {
         for (String key : keys) {
-            String value = System.getenv(key);
+            String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
             if (value != null && !value.isBlank()) return csvValue(value);
         }
         return Set.of();
     }
 
     private static Set<String> csv(String key) {
-        String value = System.getenv(key);
+        String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         return value == null || value.isBlank() ? Set.of() : csvValue(value);
     }
 
     private static List<String> csvList(String key, List<String> fallback) {
-        String value = System.getenv(key);
+        String value = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         if (value == null || value.isBlank()) return List.copyOf(fallback);
         return Arrays.stream(value.split(","))
                 .map(String::trim)

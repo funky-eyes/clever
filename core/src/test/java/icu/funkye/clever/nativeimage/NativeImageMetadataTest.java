@@ -26,14 +26,6 @@ class NativeImageMetadataTest {
     }
 
     @Test
-    void h2SecureRandomProviderConstructorIsRegisteredForNativeRuntime() throws IOException {
-        String metadata = resource("reachability-metadata.json");
-        assertTrue(metadata.contains("sun.security.provider.SecureRandom"));
-        assertTrue(metadata.contains("org.h2.util.MathUtils"));
-        assertTrue(metadata.contains("allPublicConstructors"));
-    }
-
-    @Test
     void runtimeResourcesNeededByClosedWorldBuildAreRegistered() throws IOException {
         String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("META-INF/services/**"));
@@ -52,6 +44,49 @@ class NativeImageMetadataTest {
         assertTrue(metadata.contains("java.net.Inet4Address"));
         assertTrue(metadata.contains("getByAddress"));
         assertTrue(metadata.contains("byte[]"));
+    }
+
+    @Test
+    void postgresqlOptionalDriverConfigurationLookupIsRegistered() throws IOException {
+        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
+                "META-INF/native-image/org.postgresql/postgresql/reachability-metadata.json"));
+        assertEquals(1, metadata.path("resources").size());
+        assertEquals("org/postgresql/driverconfig.properties",
+                metadata.path("resources").get(0).path("glob").asText());
+    }
+
+    @Test
+    void nettyQuicServerCallbacksAreAvailableToTheHandlerMask() throws Exception {
+        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
+                "META-INF/native-image/io.netty/netty-codec-classes-quic/reachability-metadata.json"));
+        JsonNode entry = metadata.path("reflection").get(0);
+        assertEquals(1, metadata.path("reflection").size());
+        assertEquals("io.netty.handler.codec.quic.QuicheQuicServerCodec", entry.path("type").asText());
+        assertTrue(entry.path("allPublicMethods").asBoolean());
+        Class<?> serverCodec = Class.forName(entry.path("type").asText(), false, getClass().getClassLoader());
+        assertEquals("io.netty.handler.codec.quic.QuicheQuicCodec",
+                serverCodec.getMethod("channelRead", io.netty.channel.ChannelHandlerContext.class, Object.class)
+                        .getDeclaringClass().getName());
+    }
+
+    @Test
+    void http3ConnectionAndStreamHandlersHaveScopedNativeMetadata() throws Exception {
+        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
+                "META-INF/native-image/io.netty/netty-codec-http3/reachability-metadata.json"));
+        JsonNode handlers = metadata.path("reflection");
+        assertEquals(10, handlers.size());
+        for (JsonNode handler : handlers) {
+            assertTrue(handler.path("type").asText().startsWith("io.netty.handler.codec.http3."));
+            assertTrue(handler.path("allPublicMethods").asBoolean());
+            Class.forName(handler.path("type").asText(), false, getClass().getClassLoader());
+        }
+        assertTrue(metadata.toString().contains("Http3ServerConnectionHandler"));
+        assertTrue(metadata.toString().contains("Http3UnidirectionalStreamInboundServerHandler"));
+        String application = resource("reachability-metadata.json");
+        assertTrue(application.contains("icu.funkye.clever.server.Http3Server$1"));
+        assertTrue(application.contains("icu.funkye.clever.server.Http3Server$1$1"));
+        Class.forName("icu.funkye.clever.server.Http3Server$1", false, getClass().getClassLoader());
+        Class.forName("icu.funkye.clever.server.Http3Server$1$1", false, getClass().getClassLoader());
     }
 
     @Test

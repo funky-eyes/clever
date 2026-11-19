@@ -61,7 +61,7 @@ public record TelemetrySettings(
     }
 
     public static TelemetrySettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static TelemetrySettings from(Map<String, String> env) {

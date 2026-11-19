@@ -5,3 +5,7 @@
 .vscode/
 *.iml
 .DS_Store
+/application.properties
+/conf/clever.properties
+/distribution/conf/clever.properties
+/distribution/conf/clever.env

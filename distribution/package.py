@@ -102,6 +102,7 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
     files: dict[str, bytes] = {
         "bin/clever": (ROOT / "distribution/bin/clever").read_bytes(),
         "conf/clever.env.example": (ROOT / "distribution/conf/clever.env.example").read_bytes(),
+        "conf/clever.properties.example": (ROOT / "distribution/conf/clever.properties.example").read_bytes(),
         "README.md": (
             "# Clever JVM/AOT distribution\n\n"
             "Usage guides / 使用文档 / 利用ガイド / 사용 가이드 / 使用文件:\n\n"

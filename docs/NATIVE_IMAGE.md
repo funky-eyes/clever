@@ -5,7 +5,7 @@
 ## Code and dependency rules
 
 1. Prefer direct calls, explicit registries, generated code and Java `ServiceLoader` over unrestricted runtime reflection/scanning. Review all new reflection, dynamic proxies, resources, serialization, JNI, dynamic loading and class initialization.
-2. Keep JVM/Native transport, authentication, storage and security behavior identical. **Do not disable HTTP/3 or relax runtime checks to turn the Native gate green.**
+2. Keep JVM/Native transport, authentication and security behavior identical, and preserve PostgreSQL storage behavior across both. Native supports PostgreSQL only; MySQL and H2 remain JVM-only. **Do not disable HTTP/3 or relax runtime checks to turn the Native gate green.**
 3. Review `core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json` and JNI resources for Clever-owned dynamic behavior. Keep third-party fixes in narrowly scoped dependency metadata; tracing-agent output is discovery input, not blanket registration.
 4. Every new runtime-dynamic call site must be reviewed against `scripts/native-image-dynamic-features.expected` and the inventory script. Runtime resource metadata covers service descriptors, SQL, Logback and bundled Console assets.
 5. Netty **4.2.19.Final** is the reviewed minimum in this release line. All Netty dependencies and platform-native QUIC classifiers must resolve consistently through the root `netty.version`. Maven profile activation must not silently omit the Linux/macOS QUIC artifacts.
@@ -32,7 +32,7 @@ Requires GraalVM JDK 25 with `native-image` and Maven. This is for targeted diag
 
 - Verify frozen POM versions, source/tree/SHA, dependency policy, provenance and checksums.
 - Run real MySQL/JVM acceptance, exercise the **packaged JAR** with `scripts/smoke-native.sh` in JVM mode, then compile Native once from the exact candidate.
-- Start the **produced executable** under `-XX:MissingRegistrationReportingMode=Exit` with a fresh MySQL schema and ephemeral JWT/bootstrap/QUIC credentials; validate actual formatted Logback startup.
+- Start the **produced executable** under `-XX:MissingRegistrationReportingMode=Exit` with a fresh PostgreSQL database and ephemeral JWT/bootstrap/QUIC credentials; validate actual formatted Logback startup.
 - Test TLS peer/hostname verification, QUIC handshake with ALPN `h3`, anonymous/invalid Bearer **401**, authenticated health/MCP discovery/list/call, real local/federated/OpenAPI tools, session login/JTI/logout/revocation and Console assets.
 - Use pinned `aioquic==1.3.0` as the independent HTTP/3 client. A UDP bind, a static metadata pass or a packaged-JVM handshake is **not** sufficient Native runtime proof.
 - Independently verify shaded-JAR Java 25 entry point, expected Linux-amd64 ELF executable and artifact provenance; publish **identical validated bytes**, with no rebuild after acceptance.

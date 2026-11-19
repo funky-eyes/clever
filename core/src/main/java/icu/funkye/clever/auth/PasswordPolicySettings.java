@@ -28,7 +28,7 @@ public record PasswordPolicySettings(
     }
 
     public static PasswordPolicySettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static PasswordPolicySettings from(Map<String, String> env) {

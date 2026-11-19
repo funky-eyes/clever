@@ -59,7 +59,7 @@ public final class WorkloadCredentialService {
         try {
             record = credentials.find(parsed.id()).orElse(null);
         } catch (Exception e) {
-            throw new AuthenticationException("Workload credential catalog unavailable");
+            throw new AuthenticationStoreUnavailableException("Workload credential catalog unavailable");
         }
         if (record == null || !constantTimeHash(record.secretHash(), presentedHash) || !record.activeAt(nowEpochSecond)) {
             throw new AuthenticationException("Invalid workload credential");
@@ -71,7 +71,7 @@ public final class WorkloadCredentialService {
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("Workload identity catalog unavailable");
+            throw new AuthenticationStoreUnavailableException("Workload identity catalog unavailable");
         }
     }
 

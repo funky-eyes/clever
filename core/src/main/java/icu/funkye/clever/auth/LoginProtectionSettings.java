@@ -25,7 +25,7 @@ public record LoginProtectionSettings(
     }
 
     public static LoginProtectionSettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static LoginProtectionSettings from(Map<String, String> env) {
