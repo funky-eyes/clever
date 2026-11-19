@@ -9,10 +9,18 @@ Requires **GraalVM JDK 25**, Maven and the pinned frontend toolchain through Mav
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.41.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
 For a manually provisioned MySQL database, use the [storage runbook](STORAGE.md). PostgreSQL acceptance tests are available in the [Storage Matrix](../.github/workflows/storage-matrix.yml); do not treat H2 as a production database.
+
+## Properties and environment
+
+Direct JAR and Native launches read `conf/clever.properties` when present, otherwise `application.properties` in the working directory. `CLEVER_CONFIG_FILE` selects one explicit file instead; a missing or unreadable selected file prevents startup. Installed distributions run from their installation directory and include `conf/clever.properties.example` as a starting point.
+
+Use UTF-8 Java properties syntax. For example, `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password` correspond to `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, and `CLEVER_BOOTSTRAP_ADMIN_PASSWORD`. Uppercase environment-style keys are also accepted in the file. Environment variables override file values; defaults apply last. Legacy environment aliases retain their existing precedence. In installed distributions, `conf/clever.env` is still sourced as shell code, so assignments in that file become part of the effective environment and can override inherited environment variables. Launcher-only settings such as `CLEVER_JAVA` and `CLEVER_MYSQL_DRIVER_JAR` remain environment or `clever.env` settings.
+
+Use your own stable JWT signing secret and initial administrator password, and protect any properties file that contains credentials. The committed example contains no real secrets.
 
 ## Core settings
 

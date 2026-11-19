@@ -47,7 +47,7 @@ public record AuditRetentionSettings(
     }
 
     public static AuditRetentionSettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static AuditRetentionSettings from(Map<String, String> env) {

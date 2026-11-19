@@ -4,16 +4,18 @@
 
 Clever는 Java 25 / Netty 기반 AI 및 MCP 게이트웨이입니다. JDBC 기반 제어 플레인과 MCP `2026-07-28` 데이터 플레인을 사용하며, 런타임에 Redis를 요구하지 않는 ContextForge 유형의 게이트웨이 사용 사례를 위해 설계되었습니다.
 
-**릴리스 상태:** `0.3.41` 소스 트리는 개발/릴리스 후보 기준선이며 **GA로 선언된 릴리스가 아닙니다.** JVM JAR와 Native Image는 각각 정확한 후보 산출물을 기준으로 별도의 검증 관문을 통과해야 합니다. [현재 상태](docs/CURRENT_STATE.md) 및 [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)을 참고하세요.
+**릴리스 상태:** `0.3.42` 소스 트리는 개발/릴리스 후보 기준선이며 **GA로 선언된 릴리스가 아닙니다.** JVM JAR와 Native Image는 각각 정확한 후보 산출물을 기준으로 별도의 검증 관문을 통과해야 합니다. [현재 상태](docs/CURRENT_STATE.md) 및 [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)을 참고하세요.
 
 ## 빠른 시작
 
 **GraalVM JDK 25**(CI에서는 GraalVM 25.4 계열 사용)와 Maven을 사용하세요. Maven 멀티 모듈 빌드는 `--release 25`로 컴파일합니다.
 
+매번 환경 변수를 내보내지 않고 로그인하려면 `distribution/conf/clever.properties.example`을 작업 디렉터리의 `application.properties`로 복사하고 `clever.jwt.secret`, `clever.bootstrap.admin.username`, `clever.bootstrap.admin.password`를 설정하세요. 환경 변수가 파일 설정보다 우선합니다.
+
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.41.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
 설정 없이 사용할 수 있는 H2 데이터베이스는 **개발 전용**입니다. 실제 배포에서는 데이터베이스, 암호화 키, 인증 자격 증명 및 TLS를 명시적으로 구성하세요. [설정](docs/CONFIGURATION.md)과 [스토리지](docs/STORAGE.md)를 먼저 읽고, 개발 인스턴스를 운영 서비스로 외부에 노출하지 마세요.

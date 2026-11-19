@@ -13,7 +13,7 @@ public final class ExternalMcpPluginSettings {
     private ExternalMcpPluginSettings() {}
 
     public static List<CleverPlugin> fromSystem(McpUpstreamClient upstream) {
-        return parse(System.getenv("CLEVER_EXTERNAL_MCP_PLUGINS_JSON"), upstream);
+        return parse(icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_EXTERNAL_MCP_PLUGINS_JSON"), upstream);
     }
 
     static List<CleverPlugin> parse(String raw, McpUpstreamClient upstream) {

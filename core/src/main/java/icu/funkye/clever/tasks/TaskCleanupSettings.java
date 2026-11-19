@@ -27,7 +27,7 @@ public record TaskCleanupSettings(
     }
 
     public static TaskCleanupSettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static TaskCleanupSettings from(Map<String, String> env) {

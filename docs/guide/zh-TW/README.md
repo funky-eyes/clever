@@ -1,5 +1,9 @@
 # Clever 部署與使用指南
 
+## 設定檔
+
+將 `conf/clever.properties.example` 複製為 `conf/clever.properties`，設定 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接執行 JAR 時可在工作目錄使用 `application.properties`；`CLEVER_CONFIG_FILE` 可指定其他檔案。`CLEVER_JWT_SECRET` 等環境變數優先於檔案設定，其次使用內建預設值。含有密鑰的檔案應設定適當權限。原有 `conf/clever.env` 仍受支援。
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 閘道。本文介紹 JVM 與 AOT（Native Image）兩種完整部署套件；兩者共用目錄結構與管理腳本。

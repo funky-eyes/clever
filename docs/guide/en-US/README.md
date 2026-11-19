@@ -1,5 +1,9 @@
 # Clever deployment and usage guide
 
+## Configuration files
+
+Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `application.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guide covers the installable JVM and AOT (Native Image) distributions. Both use the same directory layout and launcher.

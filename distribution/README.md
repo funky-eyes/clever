@@ -1,5 +1,9 @@
 # Clever binary distributions (JVM / GraalVM AOT)
 
+## Properties configuration
+
+Copy `conf/clever.properties.example` to `conf/clever.properties` for either JVM or AOT. `CLEVER_CONFIG_FILE` selects another file; a direct JAR or binary run also discovers `application.properties` in its working directory. Environment variables override corresponding properties, followed by the distribution defaults. Keep configuration files containing secrets private. The existing `conf/clever.env` shell file remains supported.
+
 Usage guides: [简体中文](../docs/guide/zh-CN/README.md) · [English](../docs/guide/en-US/README.md) · [日本語](../docs/guide/ja-JP/README.md) · [한국어](../docs/guide/ko-KR/README.md) · [繁體中文](../docs/guide/zh-TW/README.md).
 
 

@@ -54,7 +54,7 @@ public final class PluginRegistry {
     }
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional,
                                                      PluginRuntimeStore runtimeStore) {
-        boolean enabled = parseBooleanSetting("CLEVER_PLUGINS_ENABLED", System.getenv("CLEVER_PLUGINS_ENABLED"), true);
+        boolean enabled = parseBooleanSetting("CLEVER_PLUGINS_ENABLED", icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_PLUGINS_ENABLED"), true);
         List<CleverPlugin> installed = new ArrayList<>(ServiceLoader.load(CleverPlugin.class).stream()
                 .map(ServiceLoader.Provider::get).toList());
         for (CleverPlugin plugin : additional) installed.add(Objects.requireNonNull(plugin, "additional plugin"));

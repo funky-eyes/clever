@@ -20,7 +20,7 @@ public record IdentityPropagationSettings(
     }
 
     public static IdentityPropagationSettings fromSystem() {
-        return fromEnvironment(System.getenv());
+        return fromEnvironment(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static IdentityPropagationSettings fromEnvironment(Map<String, String> environment) {

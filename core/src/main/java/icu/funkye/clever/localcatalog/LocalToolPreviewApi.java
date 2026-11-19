@@ -134,8 +134,8 @@ public final class LocalToolPreviewApi {
                                                  ServerStore servers, AuthService auth, McpAppsPolicy mcpApps,
                                                  PluginPipeline plugins, A2AAgentStore a2aAgents,
                                                  GrpcMcpToolProvider grpcTools) {
-        String raw = System.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
-        if (raw == null || raw.isBlank()) raw = System.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
+        if (raw == null || raw.isBlank()) raw = icu.funkye.clever.config.RuntimeSettings.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
         return new LocalToolPreviewApi(catalog, registry, servers, auth, mcpApps,
                 "true".equalsIgnoreCase(raw), plugins, a2aAgents, grpcTools);
     }

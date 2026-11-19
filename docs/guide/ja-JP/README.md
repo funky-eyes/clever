@@ -1,5 +1,9 @@
 # Clever デプロイと利用ガイド
 
+## 設定ファイル
+
+`conf/clever.properties.example` を `conf/clever.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` などを設定します。JAR を直接実行する場合は作業ディレクトリの `application.properties` を使用できます。`CLEVER_CONFIG_FILE` で別のファイルを指定できます。`CLEVER_JWT_SECRET` などの環境変数はファイル設定より優先され、最後に組み込み既定値が適用されます。秘密情報を含むファイルの権限を保護してください。従来の `conf/clever.env` も利用できます。
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロールプレーンを備えた MCP ゲートウェイです。JVM 版と AOT（Native Image）版は、共通のディレクトリ構成と運用スクリプトを使用します。

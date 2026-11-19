@@ -33,7 +33,7 @@ public record PasswordResetSettings(
         }
     }
 
-    public static PasswordResetSettings fromSystem() { return from(System.getenv()); }
+    public static PasswordResetSettings fromSystem() { return from(icu.funkye.clever.config.RuntimeSettings.getenv()); }
 
     static PasswordResetSettings from(Map<String, String> env) {
         Objects.requireNonNull(env, "env");

@@ -1,0 +1,13 @@
+# Copy to conf/clever.properties and protect it if it contains credentials.
+# Environment variables override these values. All settings use the same
+# names as CLEVER_* variables, expressed as lowercase dotted properties.
+clever.host=127.0.0.1
+clever.port=8080
+clever.auth.required=true
+# Supply a stable secret of at least 32 characters and your own password.
+# clever.jwt.secret=replace-with-your-own-stable-secret
+# clever.bootstrap.admin.username=admin
+# clever.bootstrap.admin.password=replace-with-your-own-password
+# clever.db.url=jdbc:postgresql://127.0.0.1:5432/clever
+# clever.db.user=clever
+# clever.db.password=replace-with-your-own-password

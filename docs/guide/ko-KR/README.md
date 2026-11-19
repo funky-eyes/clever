@@ -1,5 +1,9 @@
 # Clever 배포 및 사용 가이드
 
+## 설정 파일
+
+`conf/clever.properties.example`을 `conf/clever.properties`로 복사하고 `clever.jwt.secret`, `clever.bootstrap.admin.username`, `clever.bootstrap.admin.password` 등을 설정합니다. JAR를 직접 실행할 때는 작업 디렉터리의 `application.properties`를 사용할 수 있습니다. `CLEVER_CONFIG_FILE`로 다른 파일을 지정할 수 있습니다. `CLEVER_JWT_SECRET` 등의 환경 변수가 파일 설정보다 우선하며, 마지막으로 기본값이 적용됩니다. 비밀 정보가 포함된 파일의 권한을 보호하세요. 기존 `conf/clever.env`도 지원합니다.
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 사용하는 MCP 게이트웨이입니다. JVM 및 AOT(Native Image) 배포 패키지는 동일한 디렉터리 구조와 운영 스크립트를 공유합니다.

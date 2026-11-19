@@ -37,7 +37,7 @@ public record NotificationOutboxDispatcherSettings(
     }
 
     private static int intValue(String key, int fallback) {
-        String raw = System.getenv(key);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(key);
         if (raw == null || raw.isBlank()) return fallback;
         try {
             return Integer.parseInt(raw.trim());

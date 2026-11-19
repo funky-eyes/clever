@@ -222,7 +222,7 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     }
 
     private static boolean booleanEnv(String name, boolean fallback) {
-        return parseBooleanSetting(name, System.getenv(name), fallback);
+        return parseBooleanSetting(name, icu.funkye.clever.config.RuntimeSettings.getenv(name), fallback);
     }
 
     static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
@@ -233,14 +233,14 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     }
 
     private static int integerEnv(String name, int fallback) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return fallback;
         try { return Integer.parseInt(raw.trim()); }
         catch (NumberFormatException invalid) { throw new IllegalArgumentException(name + " must be an integer"); }
     }
 
     private static Set<String> csvEnv(String name) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return Set.of();
         LinkedHashSet<String> out = new LinkedHashSet<>();
         for (String value : raw.split(",")) if (!value.isBlank()) out.add(value.trim());
@@ -253,7 +253,7 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     }
 
     private static List<ContentFilter> filtersEnv(String name) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return List.of();
         try {
             JsonNode root = JSON.readTree(raw);

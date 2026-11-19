@@ -97,7 +97,7 @@ public final class AuthService {
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("OIDC identity store unavailable");
+                throw new AuthenticationStoreUnavailableException("OIDC identity store unavailable");
             }
         }
         if ("session".equals(claims.tokenUse())) {
@@ -112,7 +112,7 @@ public final class AuthService {
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("Session catalog or identity store unavailable");
+                throw new AuthenticationStoreUnavailableException("Session catalog or identity store unavailable");
             }
         }
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");
@@ -124,7 +124,7 @@ public final class AuthService {
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("API token catalog unavailable");
+            throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
         }
         long now = Instant.now().getEpochSecond();
         if (record.revoked() || record.expiresAt() <= now) throw new AuthenticationException("API token revoked or expired");
@@ -166,7 +166,7 @@ public final class AuthService {
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("API token identity authorization unavailable");
+            throw new AuthenticationStoreUnavailableException("API token identity authorization unavailable");
         }
     }
 

@@ -26,9 +26,9 @@ public record DirectProxySettings(boolean enabled, boolean tasksEnabled, boolean
 
     public static DirectProxySettings fromSystem() {
         return new DirectProxySettings(
-                parseEnabled(System.getenv("CLEVER_DIRECT_PROXY_ENABLED")),
-                parseTasksEnabled(System.getenv("CLEVER_DIRECT_PROXY_TASKS_ENABLED")),
-                parseMrtrEnabled(System.getenv("CLEVER_DIRECT_PROXY_MRTR_ENABLED")));
+                parseEnabled(icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_DIRECT_PROXY_ENABLED")),
+                parseTasksEnabled(icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_DIRECT_PROXY_TASKS_ENABLED")),
+                parseMrtrEnabled(icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_DIRECT_PROXY_MRTR_ENABLED")));
     }
 
     static boolean parseMrtrEnabled(String raw) {

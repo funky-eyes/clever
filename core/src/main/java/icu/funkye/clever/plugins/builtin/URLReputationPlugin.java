@@ -83,7 +83,7 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
     }
 
     private static boolean booleanEnv(String name, boolean fallback) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return fallback;
         if ("true".equalsIgnoreCase(raw.trim())) return true;
         if ("false".equalsIgnoreCase(raw.trim())) return false;
@@ -91,7 +91,7 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
     }
 
     private static double doubleEnv(String name, double fallback) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return fallback;
         try {
             return Double.parseDouble(raw.trim());
@@ -101,7 +101,7 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
     }
 
     private static Set<String> csvEnv(String name) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return Set.of();
         LinkedHashSet<String> values = new LinkedHashSet<>();
         for (String value : raw.split(",")) if (!value.isBlank()) values.add(value.trim());
@@ -109,7 +109,7 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
     }
 
     private static List<String> patternsEnv(String name) {
-        String raw = System.getenv(name);
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv(name);
         if (raw == null || raw.isBlank()) return List.of();
         try {
             JsonNode root = JSON.readTree(raw);
