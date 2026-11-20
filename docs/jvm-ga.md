@@ -3,7 +3,7 @@
 This document governs **GraalVM 25 JVM / shaded JAR GA only**. It does not claim Native Image GA.
 The independent `JVM Release Candidate` and original `Release Candidate` workflows guard different deliverables.
 
-**UI scope:** The current console exposes interactive login, bearer credentials and Gateway management. Migrating all of these widgets to Ant Design does not imply that every backend MCP/OAuth/A2A/Plugin API has a corresponding graphical page. Other management capabilities remain API-first until explicitly implemented and accepted.
+**UI scope:** The console includes multiple management workflows; implementation and acceptance status are tracked in [Console parity and acceptance status](CONSOLE_PARITY_STATUS.md). Menu presence or migrating widgets to Ant Design does not establish full frontend acceptance or backend/UI parity.
 
 ## Proposed first JVM GA feature boundary (review required)
 
@@ -17,11 +17,11 @@ before making a public GA claim. The authoritative changing acceptance state is
 | --- | --- |
 | Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL (**PostgreSQL** is the installed JVM default; MySQL requires an **independently supplied Connector/J 9.7.0** placed in operator-only `libs/`, with no extra driver path setting). The Clever JVM bundle must not include the GPLv2 MySQL driver. Evidence must be tied to the **final** release SHA, not this provisional statement. |
 | Operations | Exact-candidate startup, package/provenance, real SQL migration, JWT revocation, bounded two-JVM failure recovery and **documented** backup/upgrade limits. Multi-host load/soak and release-owner SLO acceptance remain blocked by [#86](https://github.com/funky-eyes/clever/issues/86). |
-| Console | Login and Gateway administration that is actually implemented/tested. Unimplemented backend-feature pages remain API-first; complete ContextForge UI parity is **not** promised. |
+| Console | The current user-requested frontend acceptance and supported management workflows must be completed and verified as tracked in [Console parity and acceptance status](CONSOLE_PARITY_STATUS.md); menus and API routes alone are not acceptance evidence. |
 | Explicit optional features | `CLEVER_DIRECT_PROXY_ENABLED`, `CLEVER_DIRECT_PROXY_TASKS_ENABLED`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED` and `CLEVER_MCP_APPS_ENABLED` default **false** in code. MRTR does not activate merely because its SQL table exists. Rate limiting also defaults off; external MCP plugins require explicit JSON configuration. Do not silently expand the GA promise by enabling these. |
 | OAuth/DCR feature decision | `CleverConfig.fromSystem()` **still** defaults OAuth discovery, protected-resource metadata, DCR, and DCR auto-registration to `true` for direct source/JAR compatibility. Both packaged JVM and Native `bin/clever` launchers instead default those four switches (and OIDC JIT) to `false` unless explicitly configured. Owners should review the effective configuration and validate optional flows and compatibility before opting in. |
 | External IdP Bearer and OIDC integration | **External IdP-issued API Access Token acceptance is NOT a first JVM GA prerequisite.** ContextForge itself keeps this integration default-off (and requires per-provider opt-in); our packaged JVM must not advertise such support. `CLEVER_OIDC_ISSUER`/`CLEVER_OIDC_AUDIENCE` are absent by default; packaged-JVM OIDC JIT defaults off. The current optional generic RS256 Bearer fallback does **not** implement a standards-compliant, purpose-separated OAuth resource-server profile, so enabling it requires separate scope and security testing. Without such tests, leave this profile unconfigured in the GA deployment. |
-| Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
+| Out of scope for initial JVM GA | AOT/Native Image binaries, guaranteed cross-semver upgrade or downgrade/automatic rollback, and any production capacity/availability claim beyond measured evidence. |
 
 **Fail-closed configuration invariant:** Java 25 startup now rejects malformed
 boolean environment values (for example `CLEVER_AUTH_REQUIRED=treu`)
@@ -84,6 +84,7 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 3. Require both automatic jobs green on one exact SHA: `GraalVM 25 JVM and Native Static Checks` and `Storage Matrix`.
 4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `bin/clever` (empty-`libs/` PostgreSQL via `java -jar`, user-supplied MySQL driver via validated classpath), Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
 5. Finish and document release-grade upgrade, restart/recovery, failure-mode and configuration compatibility checks.
+6. Prepare the mandatory [comparison against Context Forge's published performance results](MCP_PERFORMANCE_BASELINE_2026-11-20.md#mandatory-context-forge-comparison-and-pass-criteria) and an isolated Clever test environment. After the candidate is frozen and built, benchmark that exact JVM candidate and independently review its report against a verifiable published reference. Missing or inconclusive results block GA, even when automated tests and release workflows are green; no on-site paired Context Forge run or identical hardware is required.
 
 ## Freeze the version
 
@@ -171,6 +172,6 @@ The verifier rejects unexpected files, symlinks, missing checksums, wrong identi
 
 The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
 
-For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, and require the exact-candidate workflow to be green. Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
+For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, require the exact-candidate workflow to be green, and independently review the passing [Context Forge MCP comparison](MCP_PERFORMANCE_BASELINE_2026-11-20.md#mandatory-context-forge-comparison-and-pass-criteria) for that exact candidate. The performance comparison is an additional release gate; the present workflow does not automatically execute or attest it. Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.

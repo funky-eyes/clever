@@ -1,5 +1,6 @@
 package icu.funkye.clever.mcp;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -14,6 +15,7 @@ import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCapability;
 
@@ -22,7 +24,8 @@ public final class McpGatewayHandler implements GatewayHandler {
     static final String SERVER_VERSION = CleverVersion.VERSION;
     private static final int CACHE_TTL_MS = 0;
     private static final int PLUGIN_POLICY_DENIED = -32004;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     private final McpRequestValidator validator = new McpRequestValidator(JSON, PROTOCOL_VERSION);
     private final McpGatewayService service;
@@ -32,6 +35,7 @@ public final class McpGatewayHandler implements GatewayHandler {
     private final String serverId;
     private final PlatformRuntimeMetrics metrics;
     private final PluginPipeline plugins;
+    private final McpSnapshotAccess snapshotAccess;
 
     public McpGatewayHandler() {
         this(McpGatewayService.empty(JSON), null, false);
@@ -72,6 +76,18 @@ public final class McpGatewayHandler implements GatewayHandler {
             String serverId,
             PlatformRuntimeMetrics metrics,
             PluginPipeline plugins) {
+        this(service, authService, authRequired, subscriptions, serverId, metrics, plugins, null);
+    }
+
+    public McpGatewayHandler(
+            McpGatewayService service,
+            AuthService authService,
+            boolean authRequired,
+            SubscriptionService subscriptions,
+            String serverId,
+            PlatformRuntimeMetrics metrics,
+            PluginPipeline plugins,
+            McpSnapshotAccess snapshotAccess) {
         this.service = service;
         this.authService = authService;
         this.authRequired = authRequired;
@@ -79,17 +95,25 @@ public final class McpGatewayHandler implements GatewayHandler {
         this.serverId = serverId;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
+        this.snapshotAccess = snapshotAccess;
     }
 
     @Override
     public GatewayResponse handle(GatewayRequest request) {
         long started = metrics.startTimer();
-        if (authService != null) {
+        if (authService != null || snapshotAccess != null) {
             Principal principal;
             try {
-                principal = authService.authenticate(request);
+                principal = snapshotAccess == null
+                        ? authService.authenticate(request)
+                        : snapshotAccess.current(request).principal();
             } catch (AuthenticationException e) {
                 return observed("other", "client_error", started, unauthorized(e.getMessage()));
+            } catch (SnapshotUnavailableException e) {
+                return observed("other", "internal_error", started, snapshotUnavailable());
+            } catch (Exception e) {
+                if (snapshotAccess == null && e instanceof RuntimeException runtime) throw runtime;
+                return observed("other", "internal_error", started, snapshotUnavailable());
             }
             if (authRequired && !principal.authenticated()) {
                 return observed("other", "client_error", started, unauthorized("Authentication required"));
@@ -284,6 +308,10 @@ public final class McpGatewayHandler implements GatewayHandler {
                                         .toString()));
             }
             return observed(method, "success", started, GatewayResponse.json(200, response.toString()));
+        } catch (SnapshotUnavailableException e) {
+            return observed(method, "internal_error", started, snapshotUnavailable());
+        } catch (AuthenticationException e) {
+            return observed(method, "client_error", started, unauthorized(e.getMessage()));
         } catch (McpServiceException e) {
             ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
@@ -451,6 +479,10 @@ public final class McpGatewayHandler implements GatewayHandler {
                         "content-type", "application/json; charset=utf-8",
                         "www-authenticate", "Bearer realm=\"clever-mcp\""),
                 body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static GatewayResponse snapshotUnavailable() {
+        return GatewayResponse.json(503, "{\"detail\":\"Data-plane snapshot unavailable\"}");
     }
 
     private static GatewayResponse forbidden(String message) {

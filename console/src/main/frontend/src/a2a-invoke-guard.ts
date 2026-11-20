@@ -42,20 +42,19 @@ export function createA2AInvokeGuard(storage: SessionStore | null = sessionStore
 // A page transition, identity change or reload in this tab cannot silently clear an unresolved call.
 export const a2aInvokeGuard = createA2AInvokeGuard();
 
-/** Empty or unserialisable responses cannot establish what the Agent returned. */
+/** Preserve the exact upstream response text, including numbers outside JS precision. */
 export function displayA2AInvocation(value: unknown): string {
   if (typeof value === 'string' && value.trim()) return value;
-  if (value && typeof value === 'object') {
-    const result = JSON.stringify(value, null, 2);
-    if (typeof result === 'string' && result) return result;
-  }
   throw new Error('invalid_invoke_response');
 }
 
-/** Shape only: /invoke creates its request ID on the server, so correlation cannot be verified here. */
+/** Shape only: parsing a copy never changes the displayed response or verifies the request ID. */
 export function isA2AInvocationSuccess(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const envelope = value as Record<string, unknown>;
+  if (typeof value !== 'string') return false;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return false; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const envelope = parsed as Record<string, unknown>;
   return envelope.jsonrpc === '2.0' && typeof envelope.id === 'string' && envelope.id.length > 0
     && Object.hasOwn(envelope, 'result') && !Object.hasOwn(envelope, 'error');
 }

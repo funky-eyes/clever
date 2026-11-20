@@ -73,6 +73,9 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.security.SecretMaintenance;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.snapshot.ShadowSnapshotSettings;
+import icu.funkye.clever.snapshot.ShadowSnapshotSource;
 import icu.funkye.clever.subscriptions.NotificationJournal;
 import icu.funkye.clever.subscriptions.NotificationJournalRetentionService;
 import icu.funkye.clever.subscriptions.NotificationOutboxDispatcher;
@@ -162,6 +165,7 @@ final class ApplicationComponents {
         StorageBackend storage =
                 lifecycle.own(STORAGE, StorageBackendFactory.open(config, secretCipher, platformMetrics));
         StoreRegistry stores = storage.stores();
+        openShadowSnapshot(ShadowSnapshotSettings.fromSystem(), stores, lifecycle);
         RegistryStore store = stores.require(RegistryStore.class);
         ServerStore serverStore = stores.require(ServerStore.class);
         LocalCatalogStore localCatalog = stores.find(LocalCatalogStore.class).orElse(null);
@@ -199,6 +203,18 @@ final class ApplicationComponents {
                 notificationOutboxDispatcher,
                 notificationJournalRetention,
                 registryChanges);
+    }
+
+    static BoundedSnapshot<Object> openShadowSnapshot(
+            ShadowSnapshotSettings settings, StoreRegistry stores, ApplicationLifecycle lifecycle) throws Exception {
+        if (!settings.enabled()) return null;
+        ShadowSnapshotSource source = stores.find(ShadowSnapshotSource.class).orElse(null);
+        if (source == null) throw new IllegalStateException("Shadow snapshot source is unavailable");
+        BoundedSnapshot<Object> snapshot = lifecycle.own(
+                SHADOW_SNAPSHOT,
+                new BoundedSnapshot<>(source::load, settings.refreshInterval(), settings.maxStaleness()));
+        snapshot.start();
+        return snapshot;
     }
 
     static Identity openIdentity(Core core, ApplicationLifecycle lifecycle) throws Exception {

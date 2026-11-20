@@ -156,6 +156,14 @@ public final class GrpcMcpToolProvider {
         return invoker.invokeUnary(binding.service(), binding.snapshot(), binding.method(), arguments);
     }
 
+    public JsonNode invoke(
+            Binding binding,
+            JsonNode arguments,
+            icu.funkye.clever.upstream.McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        return invoker.invokeUnary(binding.service(), binding.snapshot(), binding.method(), arguments, beforeDispatch);
+    }
+
     private Optional<GrpcDiscoverySnapshot> freshSnapshot(GrpcServiceRecord service) throws Exception {
         Optional<GrpcDiscoverySnapshot> snapshot = store.discovery(service.id());
         if (snapshot.isEmpty()) return Optional.empty();

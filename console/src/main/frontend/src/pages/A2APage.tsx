@@ -100,7 +100,7 @@ export function A2APage({ api, authenticated, t }: Props) {
   async function invoke(fields: Invocation) {
     const signal = lifecycle.current?.signal;
     if (!signal || signal.aborted || busy || !target || a2aInvokeGuard.blocked()) return;
-    let payload: Record<string, unknown>;
+    let payload: string;
     try { payload = invokePayload(fields.method, fields.parameters); }
     catch { setError(t('a2aInvalidParameters')); return; }
     const ticket = a2aInvokeGuard.begin();
@@ -108,7 +108,7 @@ export function A2APage({ api, authenticated, t }: Props) {
     pendingInvoke.current = ticket;
     setBusy(true); setError(null); setResponse(null);
     try {
-      const result = await api('/a2a/' + encodeURIComponent(target.name) + '/invoke', { method: 'POST', body: JSON.stringify(payload), signal });
+      const result = await api('/a2a/' + encodeURIComponent(target.name) + '/invoke', { method: 'POST', body: payload, signal });
       const text = displayA2AInvocation(result);
       if (!signal.aborted) {
         if (isA2AInvocationSuccess(result)) a2aInvokeGuard.succeeded(ticket);

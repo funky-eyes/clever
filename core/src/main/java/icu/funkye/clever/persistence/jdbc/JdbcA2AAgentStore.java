@@ -328,7 +328,7 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
         return i;
     }
 
-    private A2AAgentRecord read(ResultSet rs) throws Exception {
+    A2AAgentRecord read(ResultSet rs) throws Exception {
         long timeout = rs.getLong("timeout_ms");
         Long timeoutMs = rs.wasNull() ? null : timeout;
         return new A2AAgentRecord(

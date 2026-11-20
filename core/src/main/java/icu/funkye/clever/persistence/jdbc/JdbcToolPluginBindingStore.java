@@ -292,7 +292,7 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
         return List.copyOf(out);
     }
 
-    private static Binding read(ResultSet row) throws SQLException {
+    static Binding read(ResultSet row) throws SQLException {
         return new Binding(
                 row.getString("id"),
                 row.getString("team_id"),

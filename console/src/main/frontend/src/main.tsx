@@ -23,6 +23,7 @@ import { RegistryPage } from './pages/RegistryPage';
 import { ObservabilityPage } from './pages/ObservabilityPage';
 import { WorkloadsPage } from './pages/WorkloadsPage';
 import { ImportExportPage } from './pages/ImportExportPage';
+import { wantsRawApiResponse } from './raw-response';
 import { PasswordPage } from './pages/PasswordPage';
 import { PasswordRecovery } from './pages/PasswordRecovery';
 import { consumeResetToken } from './password-data';
@@ -64,9 +65,10 @@ function Console({ locale, onLocaleChange }: {
     });
     if (response.status === 204) return null;
     const raw = await response.text();
-    // Audit export fingerprints describe the original records, including 64-bit values.
-    // Preserve the response bytes' UTF-8 text for download instead of reserializing JSON.
-    if (response.ok && (init.method ?? 'GET').toUpperCase() === 'GET' && path.startsWith('/audit/export?')) return raw;
+    // Export documents and A2A replies can contain 64-bit or precise decimal values.
+    // Retain successful response text for the corresponding page to inspect or save.
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (response.ok && wantsRawApiResponse(path, method)) return raw;
     let body: unknown = null;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
     if (!response.ok) {

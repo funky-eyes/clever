@@ -203,7 +203,7 @@ public final class JdbcWorkloadStore implements WorkloadStore {
         return i;
     }
 
-    private static WorkloadRecord read(ResultSet rs) throws Exception {
+    static WorkloadRecord read(ResultSet rs) throws Exception {
         String teamsJson = rs.getString("teams_json");
         Set<String> teams = teamsJson == null ? null : JSON.readValue(teamsJson, STRING_SET);
         String serversJson = rs.getString("servers_json");

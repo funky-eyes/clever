@@ -263,16 +263,20 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
             ps.setString(1, serviceId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return Optional.empty();
-                return Optional.of(new GrpcDiscoverySnapshot(
-                        rs.getString("service_id"),
-                        rs.getLong("config_version"),
-                        rs.getBoolean("reachable"),
-                        rs.getInt("service_count"),
-                        JSON.readValue(rs.getString("methods_json"), METHOD_LIST),
-                        rs.getString("descriptor_set_b64"),
-                        rs.getLong("last_reflection")));
+                return Optional.of(readDiscovery(rs));
             }
         }
+    }
+
+    static GrpcDiscoverySnapshot readDiscovery(ResultSet rs) throws Exception {
+        return new GrpcDiscoverySnapshot(
+                rs.getString("service_id"),
+                rs.getLong("config_version"),
+                rs.getBoolean("reachable"),
+                rs.getInt("service_count"),
+                JSON.readValue(rs.getString("methods_json"), METHOD_LIST),
+                rs.getString("descriptor_set_b64"),
+                rs.getLong("last_reflection"));
     }
 
     @Override
@@ -455,7 +459,7 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
         return i;
     }
 
-    private GrpcServiceRecord read(ResultSet rs) throws Exception {
+    GrpcServiceRecord read(ResultSet rs) throws Exception {
         return new GrpcServiceRecord(
                 rs.getString("id"),
                 rs.getString("name"),

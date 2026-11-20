@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
@@ -14,6 +15,7 @@ import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
@@ -95,7 +97,7 @@ public final class DirectProxyMcpDispatcher {
             throw new McpServiceException(-32602, "Direct-proxy tools/call params are invalid");
         }
         JsonNode rawArguments = params.get("arguments");
-        if (rawArguments != null && !rawArguments.isNull() && !rawArguments.isObject()) {
+        if (rawArguments != null && !rawArguments.isObject()) {
             throw new McpServiceException(-32602, "tools/call arguments must be an object");
         }
         // An upstream MRTR requestState is an opaque bearer for an existing interactive
@@ -139,7 +141,7 @@ public final class DirectProxyMcpDispatcher {
             }
         }
         if (definition == null) throw new McpServiceException(-32601, "Unknown Tool");
-        JsonNode arguments = rawArguments == null || rawArguments.isNull() ? JSON.createObjectNode() : rawArguments;
+        JsonNode arguments = rawArguments == null ? JSON.createObjectNode() : rawArguments;
         McpHeaderCodec.validateToolCall(definition, arguments, request);
         RegistryMcpGatewayService.validateGeneratedToolArguments(definition, arguments, "Direct-proxy");
         GatewayRequest trustedHeaders = McpHeaderCodec.prepareModelToolCall(definition, arguments, request);
@@ -167,21 +169,17 @@ public final class DirectProxyMcpDispatcher {
         // already-consumed, one-use interactive continuation.
         JsonNode result;
         if (interactiveRetry) {
-            try {
-                result = upstream.invokeSingleAttempt(
-                        target.gateway(),
-                        "tools/call",
-                        name,
-                        forwarded,
-                        trustedHeaders,
-                        target.metadata().teamId(),
-                        beforeAttempt);
-            } catch (Exception upstreamFailure) {
-                // The remote error text (or exception detail) may reflect the
-                // private upstream requestState. Never put it in a client-facing
-                // JSON-RPC error. The consumed local handle cannot be retried.
-                throw new McpServiceException(-32001, "Direct-proxy interactive upstream attempt failed");
-            }
+            ObjectNode continuation = forwarded;
+            result = invokeInteractiveAttempt(
+                    beforeAttempt,
+                    checked -> upstream.invokeSingleAttempt(
+                            target.gateway(),
+                            "tools/call",
+                            name,
+                            continuation,
+                            trustedHeaders,
+                            target.metadata().teamId(),
+                            checked));
         } else {
             result = upstream.invoke(
                     target.gateway(),
@@ -244,6 +242,37 @@ public final class DirectProxyMcpDispatcher {
             throw new McpServiceException(-32603, "Direct-proxy interactive Tool results are not enabled");
         }
         return result;
+    }
+
+    @FunctionalInterface
+    interface InteractiveAttempt {
+        JsonNode invoke(McpUpstreamClient.PreDispatchAuthorizationCheck check) throws Exception;
+    }
+
+    /** Redact remote failures; preserve only known rejections from this attempt's own fence. */
+    static JsonNode invokeInteractiveAttempt(
+            McpUpstreamClient.PreDispatchAuthorizationCheck check, InteractiveAttempt attempt) throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Exception> fenceRejection =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        McpUpstreamClient.PreDispatchAuthorizationCheck tracked = () -> {
+            try {
+                check.check();
+            } catch (Exception failure) {
+                if (failure instanceof SnapshotUnavailableException
+                        || failure instanceof AuthenticationException
+                        || (failure instanceof McpServiceException mcp && mcp.code() == -32003)) {
+                    fenceRejection.set(failure);
+                }
+                throw failure;
+            }
+        };
+        try {
+            return attempt.invoke(tracked);
+        } catch (Exception failure) {
+            if (failure == fenceRejection.get()) throw failure;
+            // Upstream error details may include the consumed private requestState.
+            throw new McpServiceException(-32001, "Direct-proxy interactive upstream attempt failed");
+        }
     }
 
     private void cancelUnboundTaskBestEffort(Target target, GatewayRequest request, JsonNode result) {

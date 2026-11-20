@@ -60,9 +60,11 @@ export function agentPayload(fields: AgentFields, existing?: Agent): Record<stri
   return payload;
 }
 
-export function invokePayload(method: string | undefined, text: string): Record<string, unknown> {
+export function invokePayload(method: string | undefined, text: string): string {
   let parameters: unknown;
   try { parameters = JSON.parse(text); } catch { throw new Error('invalid_parameters'); }
   if (parameters === null || typeof parameters !== 'object') throw new Error('invalid_parameters');
-  return { ...(method?.trim() ? { method: method.trim() } : {}), parameters };
+  // Embed only a single validated JSON value; serializing the parsed copy would round numbers.
+  const name = method?.trim();
+  return `{${name ? `"method":${JSON.stringify(name)},` : ''}"parameters":${text}}`;
 }

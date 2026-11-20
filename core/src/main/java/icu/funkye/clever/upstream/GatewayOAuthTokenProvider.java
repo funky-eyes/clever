@@ -166,15 +166,27 @@ public final class GatewayOAuthTokenProvider {
      */
     ResolvedAccessToken resolveAccessToken(GatewayRecord gateway, Principal principal, String inboundAuthorization)
             throws Exception {
+        return resolveAccessToken(gateway, principal, inboundAuthorization, null);
+    }
+
+    ResolvedAccessToken resolveAccessToken(
+            GatewayRecord gateway,
+            Principal principal,
+            String inboundAuthorization,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        DispatchGuard guard = new DispatchGuard(beforeDispatch);
+        guard.check();
         JsonNode config = oauthConfig(gateway);
         String grantType = text(config, "grant_type", "client_credentials").toLowerCase(Locale.ROOT);
         return switch (grantType) {
             case "client_credentials" ->
                 new ResolvedAccessToken(
-                        clientCredentials(gateway, clientResolver.resolve(gateway, config, false)), null);
+                        clientCredentials(gateway, clientResolver.resolve(gateway, config, false, guard::check), guard),
+                        null);
             case "authorization_code" ->
-                new ResolvedAccessToken(authorizationCodeToken(gateway, config, principal), null);
-            case "token-exchange" -> tokenExchange(gateway, config, principal, inboundAuthorization);
+                new ResolvedAccessToken(authorizationCodeToken(gateway, config, principal, guard), null);
+            case "token-exchange" -> tokenExchange(gateway, config, principal, inboundAuthorization, guard);
             default -> throw new McpServiceException(-32001, "Unsupported Gateway OAuth grant_type");
         };
     }
@@ -378,6 +390,16 @@ public final class GatewayOAuthTokenProvider {
     public void handleUnauthorizedChallenge(
             GatewayRecord gateway, Principal principal, HttpHeaders headers, String rejectedAccessToken)
             throws Exception {
+        handleUnauthorizedChallenge(gateway, principal, headers, rejectedAccessToken, null);
+    }
+
+    public void handleUnauthorizedChallenge(
+            GatewayRecord gateway,
+            Principal principal,
+            HttpHeaders headers,
+            String rejectedAccessToken,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         JsonNode config = oauthConfig(gateway);
         if (!"authorization_code".equalsIgnoreCase(text(config, "grant_type", "client_credentials"))) {
             // RFC 9728 metadata can also accompany a service-credential rejection. Clever has no interactive
@@ -385,7 +407,7 @@ public final class GatewayOAuthTokenProvider {
             return;
         }
         Optional<GatewayOAuthProtectedResourceResolver.ResolvedChallenge> challenge =
-                protectedResourceResolver.resolveChallenge(gateway, headers);
+                protectedResourceResolver.resolveChallenge(gateway, headers, beforeDispatch);
         if (challenge.isEmpty()) return;
         String configuredIssuer = GatewayOAuthProtectedResourceResolver.selectedIssuer(config);
         if (principal == null
@@ -450,20 +472,25 @@ public final class GatewayOAuthTokenProvider {
         return new AuthorizationStatus(true, expired, refreshable, token.expiresAt(), token.scopes());
     }
 
-    private String clientCredentials(GatewayRecord gateway, JsonNode config) throws Exception {
+    private String clientCredentials(GatewayRecord gateway, JsonNode config, DispatchGuard guard) throws Exception {
         List<FormField> fields = new ArrayList<>();
         fields.add(new FormField("grant_type", "client_credentials"));
         String scope = scope(config.get("scopes"));
         if (!scope.isBlank()) fields.add(new FormField("scope", scope));
         addAudienceAndResources(fields, gateway, config);
 
-        TokenEndpointResponse response = tokenRequest(gateway, config, fields);
+        TokenEndpointResponse response = tokenRequest(gateway, config, fields, guard);
         if (!response.success()) throw tokenFailure(response, false);
         return requireAccessToken(response.body());
     }
 
     private ResolvedAccessToken tokenExchange(
-            GatewayRecord gateway, JsonNode config, Principal principal, String inboundAuthorization) throws Exception {
+            GatewayRecord gateway,
+            JsonNode config,
+            Principal principal,
+            String inboundAuthorization,
+            DispatchGuard guard)
+            throws Exception {
         metrics.tokenExchangeAccess();
         validateTokenExchangeConfig(config);
         SubjectToken subject = resolveSubjectToken(gateway, config, principal, inboundAuthorization);
@@ -471,7 +498,9 @@ public final class GatewayOAuthTokenProvider {
         GatewayOAuthTokenExchangeCache.Key key = GatewayOAuthTokenExchangeCache.key(
                 gateway.id(), subject.userId(), audience, subject.token(), tokenExchangeConfiguration(config));
         GatewayOAuthTokenExchangeCache.Value value = tokenExchangeCache.getOrExchange(
-                key, () -> exchangeSubjectTokenDistributed(gateway, config, subject, audience, key));
+                key,
+                () -> exchangeSubjectTokenDistributed(gateway, config, subject, audience, key, guard),
+                guard::rejected);
         return new ResolvedAccessToken(value.accessToken(), key);
     }
 
@@ -521,10 +550,11 @@ public final class GatewayOAuthTokenProvider {
             JsonNode config,
             SubjectToken subject,
             String audience,
-            GatewayOAuthTokenExchangeCache.Key key)
+            GatewayOAuthTokenExchangeCache.Key key,
+            DispatchGuard guard)
             throws Exception {
         if (!distributedExchangeCacheAvailable()) {
-            return exchangeSubjectToken(gateway, config, subject.token(), audience);
+            return exchangeSubjectToken(gateway, config, subject.token(), audience, guard);
         }
 
         long now = Instant.now().getEpochSecond();
@@ -558,7 +588,7 @@ public final class GatewayOAuthTokenProvider {
             if (existing != null) return existing;
 
             GatewayOAuthTokenExchangeCache.Value exchanged =
-                    exchangeSubjectToken(gateway, config, subject.token(), audience);
+                    exchangeSubjectToken(gateway, config, subject.token(), audience, guard);
             long savedAt = Instant.now().getEpochSecond();
             if (!GatewayOAuthTokenExchangeCache.cacheable(exchanged, savedAt)) return exchanged;
             GatewayOAuthExchangeToken durable = new GatewayOAuthExchangeToken(
@@ -685,7 +715,8 @@ public final class GatewayOAuthTokenProvider {
     }
 
     private GatewayOAuthTokenExchangeCache.Value exchangeSubjectToken(
-            GatewayRecord gateway, JsonNode config, String subjectToken, String audience) throws Exception {
+            GatewayRecord gateway, JsonNode config, String subjectToken, String audience, DispatchGuard guard)
+            throws Exception {
         try {
             List<FormField> fields = new ArrayList<>();
             fields.add(new FormField("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"));
@@ -699,7 +730,7 @@ public final class GatewayOAuthTokenProvider {
             String scopes = scope(config.get("scopes"));
             if (!scopes.isBlank()) fields.add(new FormField("scope", scopes));
 
-            TokenEndpointResponse response = tokenRequest(gateway, config, fields);
+            TokenEndpointResponse response = tokenRequest(gateway, config, fields, guard);
             if (!response.success()) throw tokenExchangeFailure(response);
             String accessToken = requireAccessToken(response.body());
             String tokenType = optionalText(response.body(), "token_type");
@@ -720,7 +751,7 @@ public final class GatewayOAuthTokenProvider {
             metrics.exchangeSucceeded();
             return value;
         } catch (Exception e) {
-            metrics.exchangeFailed();
+            if (!guard.rejected(e)) metrics.exchangeFailed();
             throw e;
         }
     }
@@ -829,8 +860,8 @@ public final class GatewayOAuthTokenProvider {
         }
     }
 
-    private String authorizationCodeToken(GatewayRecord gateway, JsonNode config, Principal principal)
-            throws Exception {
+    private String authorizationCodeToken(
+            GatewayRecord gateway, JsonNode config, Principal principal, DispatchGuard guard) throws Exception {
         requireStore();
         if (principal == null
                 || !principal.authenticated()
@@ -839,7 +870,7 @@ public final class GatewayOAuthTokenProvider {
             throw authorizationRequired(gateway);
         }
         String userId = principal.subject();
-        config = protectedResourceResolver.resolveForAuthorization(gateway, config);
+        config = protectedResourceResolver.resolveForAuthorization(gateway, config, guard::check);
         String expectedIssuer = GatewayOAuthProtectedResourceResolver.selectedIssuer(config);
         GatewayOAuthToken current = store.findToken(gateway.id(), userId).orElse(null);
         if (current == null) throw authorizationRequired(gateway);
@@ -854,7 +885,7 @@ public final class GatewayOAuthTokenProvider {
             throw new McpServiceException(
                     -32001, "OAuth credential changed while issuer validation was in progress; retry the request");
         }
-        config = clientResolver.resolve(gateway, config, false);
+        config = clientResolver.resolve(gateway, config, false, guard::check);
 
         long now = Instant.now().getEpochSecond();
         if (freshBeyondSkew(current, now)) return current.accessToken();
@@ -898,7 +929,7 @@ public final class GatewayOAuthTokenProvider {
             fields.add(new FormField("grant_type", "refresh_token"));
             fields.add(new FormField("refresh_token", current.refreshToken()));
             addAudienceAndResources(fields, gateway, config);
-            TokenEndpointResponse response = tokenRequest(gateway, config, fields);
+            TokenEndpointResponse response = tokenRequest(gateway, config, fields, guard);
             if (!response.success()) {
                 if (isInvalidGrant(response.body())) {
                     if (store.deleteTokenIfRefreshLease(
@@ -983,11 +1014,40 @@ public final class GatewayOAuthTokenProvider {
 
     private TokenEndpointResponse tokenRequest(GatewayRecord gateway, JsonNode config, List<FormField> baseFields)
             throws Exception {
+        return tokenRequest(gateway, config, baseFields, null);
+    }
+
+    private TokenEndpointResponse tokenRequest(
+            GatewayRecord gateway, JsonNode config, List<FormField> baseFields, DispatchGuard guard) throws Exception {
         List<OAuthTokenEndpointClient.FormField> fields = new ArrayList<>(baseFields.size());
         for (FormField field : baseFields)
             fields.add(new OAuthTokenEndpointClient.FormField(field.name(), field.value()));
-        OAuthTokenEndpointClient.Response response = tokenEndpointClient.request(config, fields);
+        OAuthTokenEndpointClient.Response response =
+                tokenEndpointClient.request(config, fields, guard == null ? null : guard::check);
         return new TokenEndpointResponse(response.status(), response.body());
+    }
+
+    private static final class DispatchGuard {
+        private final McpUpstreamClient.PreDispatchAuthorizationCheck check;
+        private Exception rejection;
+
+        private DispatchGuard(McpUpstreamClient.PreDispatchAuthorizationCheck check) {
+            this.check = check;
+        }
+
+        private void check() throws Exception {
+            if (check == null) return;
+            try {
+                check.check();
+            } catch (Exception failure) {
+                rejection = failure;
+                throw failure;
+            }
+        }
+
+        private boolean rejected(Throwable failure) {
+            return rejection == failure;
+        }
     }
 
     private GatewayOAuthToken tokenFromResponse(

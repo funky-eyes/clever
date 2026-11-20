@@ -47,6 +47,12 @@ final class GatewayOAuthTokenExchangeCache {
     }
 
     Value getOrExchange(Key key, ExchangeOperation operation) throws Exception {
+        return getOrExchange(key, operation, ignored -> false);
+    }
+
+    Value getOrExchange(
+            Key key, ExchangeOperation operation, java.util.function.Predicate<Throwable> notUpstreamFailure)
+            throws Exception {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(operation, "operation");
         long nowMillis = System.currentTimeMillis();
@@ -95,8 +101,10 @@ final class GatewayOAuthTokenExchangeCache {
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (Throwable failure) {
-            trimIfNeeded();
-            negativeUntil.put(key, safeAddMillis(nowMillis, negativeTtlMillis));
+            if (!notUpstreamFailure.test(failure)) {
+                trimIfNeeded();
+                negativeUntil.put(key, safeAddMillis(nowMillis, negativeTtlMillis));
+            }
             mine.completeExceptionally(failure);
             return rethrow(failure);
         } finally {

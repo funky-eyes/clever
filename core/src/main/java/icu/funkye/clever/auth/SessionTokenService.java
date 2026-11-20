@@ -75,15 +75,7 @@ public final class SessionTokenService {
         SessionTokenRecord record =
                 store.find(claims.jti()).orElseThrow(() -> new AuthenticationException("Unknown session"));
         long now = epochSeconds.getAsLong();
-        if (record.revoked() || record.expiresAt() <= now) {
-            throw new AuthenticationException("Session revoked or expired");
-        }
-        if (!record.jti().equals(claims.jti())
-                || !record.userId().equals(claims.subject())
-                || record.issuedAt() != claims.issuedAt()
-                || record.expiresAt() != claims.expiresAt()) {
-            throw new AuthenticationException("Session claims do not match the authoritative catalog");
-        }
+        SessionTokenValidation.requireMatchingActive(record, claims, now);
         return record;
     }
 

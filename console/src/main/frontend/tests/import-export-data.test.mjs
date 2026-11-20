@@ -1,8 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createImportApplyGuard, exportTypes, hasCompletedAt, isTerminalImport, parseObject, parseSelections, readImportResult, readImportResultForMode } from '../src/import-export-data.ts';
+import { buildConfigurationImport, createImportApplyGuard, exportTypes, hasCompletedAt, isTerminalImport, parseObject, parseSelections, readConfigurationExport, readImportResult, readImportResultForMode } from '../src/import-export-data.ts';
+import { isRawConfigurationExport } from '../src/raw-response.ts';
 
 const identity = () => {};
+
+test('configuration export routes preserve raw JSON while unrelated routes keep normal API semantics', () => {
+  assert.equal(isRawConfigurationExport('/export?include_dependencies=true', 'GET'), true);
+  assert.equal(isRawConfigurationExport('/export/selective?include_dependencies=false', 'POST'), true);
+  for (const [path, method] of [['/export?include_dependencies=true', 'POST'], ['/export/selective?x=1', 'GET'],
+    ['/export/status?x=1', 'GET'], ['/audit/export?x=1', 'GET'], ['/export-extra?x=1', 'GET']]) {
+    assert.equal(isRawConfigurationExport(path, method), false);
+  }
+  const raw = '{\n "entities": {"tools": [{"input_schema": {"const": 9007199254740993, "minimum": 0.123456789012345678901}}]}\n}';
+  assert.equal(readConfigurationExport(raw), raw);
+  for (const invalid of [null, {}, '', '[]', 'null', '{"x":1} trailing']) assert.throws(() => readConfigurationExport(invalid));
+});
+
+test('configuration import envelope keeps original content for preview and apply without JSON injection', () => {
+  const raw = '{ "entities": {"tools":[{"input_schema":{"const":9007199254740993,"minimum":0.123456789012345678901},"description":"}, \\"dry_run\\":false \\u4e2d"}]}}';
+  // Validate the fixture independently so the string-escaping case is realistic JSON.
+  assert.doesNotThrow(() => JSON.parse(raw));
+  for (const dryRun of [true, false]) {
+    const body = buildConfigurationImport(raw, dryRun, 'skip', { tools: ['tool/甲', 'a"b'] });
+    assert.ok(body.includes('"import_data":' + raw));
+    assert.ok(body.includes('9007199254740993'));
+    assert.ok(body.includes('0.123456789012345678901'));
+    const envelope = JSON.parse(body);
+    assert.equal(envelope.dry_run, dryRun);
+    assert.equal(envelope.conflict_strategy, 'skip');
+    assert.deepEqual(envelope.selected_entities, { tools: ['tool/甲', 'a"b'] });
+    assert.equal(envelope.import_data.entities.tools[0].description, '}, "dry_run":false 中');
+  }
+  for (const raw of ['[]', 'null', '{"x":1},"dry_run":false', '{"x":1} trailing']) {
+    assert.throws(() => buildConfigurationImport(raw, true, 'skip'));
+  }
+});
 
 function memoryStorage() {
   const values = new Map();

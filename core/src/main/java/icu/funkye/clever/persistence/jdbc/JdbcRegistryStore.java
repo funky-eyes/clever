@@ -1,6 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
@@ -34,9 +34,8 @@ import java.util.Optional;
 import java.util.Set;
 
 public final class JdbcRegistryStore implements RegistryStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private static final ObjectMapper JSON =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final String GATEWAY_SELECT =
             """
             SELECT g.*,
@@ -797,33 +796,7 @@ public final class JdbcRegistryStore implements RegistryStore {
     }
 
     private GatewayRecord readGateway(ResultSet rs) throws Exception {
-        String encrypted = rs.getString("add_headers_enc");
-        Map<String, String> addHeaders = Map.of();
-        if (encrypted != null && !encrypted.isBlank()) {
-            addHeaders = JSON.readValue(secretCipher.decrypt(encrypted), STRING_MAP);
-        }
-        List<String> removeHeaders = JSON.readValue(rs.getString("remove_headers_json"), STRING_LIST);
-        JsonNode oauthConfig = decryptedJson(rs.getString("oauth_config_enc"));
-        return new GatewayRecord(
-                rs.getString("id"),
-                rs.getString("name"),
-                rs.getString("url"),
-                rs.getString("transport"),
-                rs.getString("auth_type"),
-                oauthConfig,
-                rs.getBoolean("enabled"),
-                Visibility.parse(rs.getString("visibility")),
-                rs.getString("team_id"),
-                rs.getString("owner_id"),
-                addHeaders,
-                removeHeaders,
-                rs.getLong("created_at"),
-                rs.getLong("updated_at"),
-                rs.getLong("version"),
-                rs.getInt("tool_count"),
-                rs.getInt("prompt_count"),
-                rs.getInt("resource_count"),
-                GatewayMode.parse(rs.getString("gateway_mode")));
+        return JdbcRegistryRowMapper.readGateway(rs, secretCipher);
     }
 
     private void bindGateway(PreparedStatement ps, GatewayRecord gateway) throws Exception {
@@ -854,11 +827,6 @@ public final class JdbcRegistryStore implements RegistryStore {
     private String encryptedJson(JsonNode value) throws Exception {
         if (value == null || value.isNull() || value.isEmpty()) return null;
         return secretCipher.encrypt(JSON.writeValueAsString(value));
-    }
-
-    private JsonNode decryptedJson(String encrypted) throws Exception {
-        if (encrypted == null || encrypted.isBlank()) return null;
-        return JSON.readTree(secretCipher.decrypt(encrypted));
     }
 
     private static void syncTools(Connection c, String gatewayId, List<ToolRecord> tools) throws Exception {
@@ -1060,46 +1028,53 @@ public final class JdbcRegistryStore implements RegistryStore {
         return result;
     }
 
-    private static boolean sameToolContent(ToolRecord left, ToolRecord right) {
+    private static boolean sameToolContent(ToolRecord left, ToolRecord right) throws Exception {
         return Objects.equals(left.gatewayId(), right.gatewayId())
                 && Objects.equals(left.name(), right.name())
                 && Objects.equals(left.description(), right.description())
-                && Objects.equals(left.inputSchema(), right.inputSchema())
-                && Objects.equals(left.outputSchema(), right.outputSchema())
-                && Objects.equals(left.annotations(), right.annotations())
-                && Objects.equals(left.meta(), right.meta())
-                && Objects.equals(left.descriptor(), right.descriptor())
+                && sameJsonContent(left.inputSchema(), right.inputSchema())
+                && sameJsonContent(left.outputSchema(), right.outputSchema())
+                && sameJsonContent(left.annotations(), right.annotations())
+                && sameJsonContent(left.meta(), right.meta())
+                && sameJsonContent(left.descriptor(), right.descriptor())
                 && left.enabled() == right.enabled()
                 && left.visibility() == right.visibility()
                 && Objects.equals(left.teamId(), right.teamId())
                 && Objects.equals(left.ownerId(), right.ownerId());
     }
 
-    private static boolean sameResourceContent(ResourceRecord left, ResourceRecord right) {
+    private static boolean sameResourceContent(ResourceRecord left, ResourceRecord right) throws Exception {
         return Objects.equals(left.gatewayId(), right.gatewayId())
                 && Objects.equals(left.uri(), right.uri())
                 && Objects.equals(left.name(), right.name())
                 && Objects.equals(left.description(), right.description())
                 && Objects.equals(left.mimeType(), right.mimeType())
-                && Objects.equals(left.meta(), right.meta())
-                && Objects.equals(left.descriptor(), right.descriptor())
+                && sameJsonContent(left.meta(), right.meta())
+                && sameJsonContent(left.descriptor(), right.descriptor())
                 && left.enabled() == right.enabled()
                 && left.visibility() == right.visibility()
                 && Objects.equals(left.teamId(), right.teamId())
                 && Objects.equals(left.ownerId(), right.ownerId());
     }
 
-    private static boolean samePromptContent(PromptRecord left, PromptRecord right) {
+    private static boolean samePromptContent(PromptRecord left, PromptRecord right) throws Exception {
         return Objects.equals(left.gatewayId(), right.gatewayId())
                 && Objects.equals(left.name(), right.name())
                 && Objects.equals(left.description(), right.description())
-                && Objects.equals(left.arguments(), right.arguments())
-                && Objects.equals(left.meta(), right.meta())
-                && Objects.equals(left.descriptor(), right.descriptor())
+                && sameJsonContent(left.arguments(), right.arguments())
+                && sameJsonContent(left.meta(), right.meta())
+                && sameJsonContent(left.descriptor(), right.descriptor())
                 && left.enabled() == right.enabled()
                 && left.visibility() == right.visibility()
                 && Objects.equals(left.teamId(), right.teamId())
                 && Objects.equals(left.ownerId(), right.ownerId());
+    }
+
+    /** Match the representation that both values would have after persistence and exact-decimal reread. */
+    private static boolean sameJsonContent(JsonNode left, JsonNode right) throws Exception {
+        if (Objects.equals(left, right)) return true;
+        if (left == null || right == null) return false;
+        return JSON.readTree(JSON.writeValueAsBytes(left)).equals(JSON.readTree(JSON.writeValueAsBytes(right)));
     }
 
     private static void deleteMissing(
@@ -1259,23 +1234,7 @@ public final class JdbcRegistryStore implements RegistryStore {
     }
 
     private static ToolRecord readTool(ResultSet rs) throws Exception {
-        return new ToolRecord(
-                rs.getString("id"),
-                rs.getString("gateway_id"),
-                rs.getString("name"),
-                rs.getString("description"),
-                parse(rs.getString("input_schema")),
-                parseNullable(rs.getString("output_schema")),
-                parseNullable(rs.getString("annotations")),
-                parseNullable(rs.getString("meta")),
-                parseNullable(rs.getString("descriptor_json")),
-                rs.getBoolean("enabled"),
-                Visibility.parse(rs.getString("visibility")),
-                rs.getString("team_id"),
-                rs.getString("owner_id"),
-                rs.getLong("created_at"),
-                rs.getLong("updated_at"),
-                rs.getLong("version"));
+        return JdbcRegistryRowMapper.readTool(rs);
     }
 
     private static ResourceRecord readResource(ResultSet rs) throws Exception {

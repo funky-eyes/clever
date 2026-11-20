@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.util.JsonFormat;
+import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
@@ -37,24 +38,42 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
             GrpcMethodDefinition definition,
             JsonNode arguments)
             throws Exception {
+        return invokeUnary(service, snapshot, definition, arguments, null);
+    }
+
+    @Override
+    public JsonNode invokeUnary(
+            GrpcServiceRecord service,
+            GrpcDiscoverySnapshot snapshot,
+            GrpcMethodDefinition definition,
+            JsonNode arguments,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         PreparedCall prepared = prepare(service, snapshot, definition, arguments);
         if (definition.clientStreaming() || definition.serverStreaming()) {
             throw new IllegalArgumentException("Only unary gRPC methods are supported by this invocation path");
         }
         MethodDescriptor<DynamicMessage, DynamicMessage> rpc =
                 methodDescriptor(prepared.resolved(), MethodDescriptor.MethodType.UNARY);
-        try (GrpcChannelFactory.OpenChannel opened = channels.open(service, maxMessageBytes(service))) {
-            DynamicMessage response = ClientCalls.blockingUnaryCall(
-                    opened.calls(),
-                    rpc,
-                    CallOptions.DEFAULT.withDeadlineAfter(timeoutMs(service), TimeUnit.MILLISECONDS),
-                    prepared.request());
-            return JSON.readTree(JsonFormat.printer().print(response));
-        } catch (StatusRuntimeException e) {
-            String code = e.getStatus().getCode().name();
-            throw new GrpcInvocationException(code, "gRPC upstream returned " + code, e);
+        final GrpcChannelFactory.OpenChannel opened;
+        try {
+            opened = channels.open(service, maxMessageBytes(service));
         } catch (GrpcReflectionException e) {
             throw new GrpcInvocationException("INTERNAL", "gRPC channel setup failed", e);
+        }
+        try (opened) {
+            if (beforeDispatch != null) beforeDispatch.check();
+            try {
+                DynamicMessage response = ClientCalls.blockingUnaryCall(
+                        opened.calls(),
+                        rpc,
+                        CallOptions.DEFAULT.withDeadlineAfter(timeoutMs(service), TimeUnit.MILLISECONDS),
+                        prepared.request());
+                return JSON.readTree(JsonFormat.printer().print(response));
+            } catch (StatusRuntimeException e) {
+                String code = e.getStatus().getCode().name();
+                throw new GrpcInvocationException(code, "gRPC upstream returned " + code, e);
+            }
         }
     }
 

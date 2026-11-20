@@ -1,5 +1,6 @@
 package icu.funkye.clever.upstream;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -44,7 +45,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class McpUpstreamClient {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host",
             "content-length",
@@ -458,7 +460,8 @@ public final class McpUpstreamClient {
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
         GatewayOAuthTokenProvider.ResolvedAccessToken oauthCredential = null;
         if (oauth) {
-            oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+            oauthCredential = oauthTokenProvider.resolveAccessToken(
+                    gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
             builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
         }
 
@@ -483,8 +486,8 @@ public final class McpUpstreamClient {
                 // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
                 tokenExchangeRetried = true;
                 oauthTokenProvider.metrics().upstream401Retry();
-                oauthCredential =
-                        oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+                oauthCredential = oauthTokenProvider.resolveAccessToken(
+                        gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
                 builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
                 if (authorizationCheck != null) authorizationCheck.check();
                 response = sendGoverned(
@@ -509,7 +512,8 @@ public final class McpUpstreamClient {
                         gateway,
                         upstreamPrincipal,
                         response.headers(),
-                        oauthCredential == null ? null : oauthCredential.accessToken());
+                        oauthCredential == null ? null : oauthCredential.accessToken(),
+                        authorizationCheck);
             }
 
             JsonNode envelope;

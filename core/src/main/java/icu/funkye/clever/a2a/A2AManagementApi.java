@@ -50,6 +50,7 @@ public final class A2AManagementApi {
     // Parse every A2A JSON request strictly so duplicate fields or trailing documents cannot
     // change endpoint, auth_config, visibility or other security-sensitive management settings.
     private static final ObjectReader STRICT_A2A_REQUEST = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private final A2AAgentStore store;

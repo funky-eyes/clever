@@ -31,11 +31,16 @@ test('a late success from an aborted call cannot clear a newer uncertainty', () 
 });
 
 test('only a visible response is considered confirmed', () => {
-  assert.equal(displayA2AInvocation({ result: 'ok' }), '{\n  "result": "ok"\n}');
   assert.equal(displayA2AInvocation('agent response'), 'agent response');
-  for (const value of [undefined, null, '', '  ', true, 1]) assert.throws(() => displayA2AInvocation(value));
-  const circular = {}; circular.self = circular;
-  assert.throws(() => displayA2AInvocation(circular));
+  for (const value of [undefined, null, '', '  ', true, 1, { result: 'ok' }]) assert.throws(() => displayA2AInvocation(value));
+});
+
+test('response display preserves the original large integer and decimal while checking only an independent copy', () => {
+  const raw = ' {"jsonrpc":"2.0","id":"server-generated","result":{"large":9007199254740993123456789,"decimal":0.12345678901234567890123456789}}\n';
+  assert.equal(displayA2AInvocation(raw), raw);
+  assert.equal(isA2AInvocationSuccess(raw), true);
+  assert.match(displayA2AInvocation(raw), /9007199254740993123456789/);
+  assert.match(displayA2AInvocation(raw), /0\.12345678901234567890123456789/);
 });
 
 test('page ties dispatch, interruption and explicit review to shared guard', () => {
@@ -67,8 +72,8 @@ test('reload retains only boolean pending marker and storage errors block dispat
 
 
 test('only a plausible JSON-RPC result envelope unlocks, without claiming ID correlation', () => {
-  assert.equal(isA2AInvocationSuccess({jsonrpc:'2.0', id:'generated', result:null}), true);
-  for (const value of ['not JSON', null, [], {jsonrpc:'2.0', id:'generated', error:{code:-1,message:'error'}}, {jsonrpc:'2.0', id:'generated', result:{}, error:{}}, {jsonrpc:'2.0', result:{}}, {jsonrpc:'1.0', id:'generated', result:{}}, {jsonrpc:'2.0', id:42, result:{}}])
+  assert.equal(isA2AInvocationSuccess('{"jsonrpc":"2.0","id":"generated","result":null}'), true);
+  for (const value of ['not JSON', null, [], '{"jsonrpc":"2.0","id":"generated","error":{"code":-1,"message":"error"}}', '{"jsonrpc":"2.0","id":"generated","result":{},"error":{}}', '{"jsonrpc":"2.0","result":{}}', '{"jsonrpc":"1.0","id":"generated","result":{}}', '{"jsonrpc":"2.0","id":42,"result":{}}', '{"jsonrpc":"2.0","id":"generated","result":{}}{}'])
     assert.equal(isA2AInvocationSuccess(value), false);
   const page = readFileSync(new URL('../src/pages/A2APage.tsx', import.meta.url), 'utf8');
   assert.match(page, /if \(isA2AInvocationSuccess\(result\)\) a2aInvokeGuard\.succeeded\(ticket\)/);

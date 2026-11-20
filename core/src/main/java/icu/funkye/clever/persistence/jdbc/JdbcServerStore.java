@@ -727,8 +727,17 @@ public final class JdbcServerStore implements ServerStore {
         }
     }
 
-    private static ServerRecord read(Connection c, ResultSet rs) throws Exception {
+    static ServerRecord read(Connection c, ResultSet rs) throws Exception {
         String id = rs.getString("id");
+        return readFields(rs, id, type -> associations(c, id, type));
+    }
+
+    static ServerRecord readSnapshot(ResultSet rs, java.util.Map<String, Set<String>> associations) throws Exception {
+        String id = rs.getString("id");
+        return readFields(rs, id, type -> associations.getOrDefault(type, Set.of()));
+    }
+
+    private static ServerRecord readFields(ResultSet rs, String id, AssociationLookup associations) throws Exception {
         List<String> tags = JSON.readValue(rs.getString("tags_json"), STRING_LIST);
         return new ServerRecord(
                 id,
@@ -740,14 +749,19 @@ public final class JdbcServerStore implements ServerStore {
                 Visibility.parse(rs.getString("visibility")),
                 rs.getString("team_id"),
                 rs.getString("owner_id"),
-                associations(c, id, "tool"),
-                associations(c, id, "resource"),
-                associations(c, id, "prompt"),
-                associations(c, id, "a2a"),
-                associations(c, id, "grpc"),
+                associations.get("tool"),
+                associations.get("resource"),
+                associations.get("prompt"),
+                associations.get("a2a"),
+                associations.get("grpc"),
                 rs.getLong("created_at"),
                 rs.getLong("updated_at"),
                 rs.getLong("version"));
+    }
+
+    @FunctionalInterface
+    private interface AssociationLookup {
+        Set<String> get(String type) throws Exception;
     }
 
     private static Set<String> associations(Connection c, String serverId, String type) throws Exception {

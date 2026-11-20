@@ -119,7 +119,7 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
         }
     }
 
-    private static WorkloadCredentialRecord read(ResultSet rs) throws Exception {
+    static WorkloadCredentialRecord read(ResultSet rs) throws Exception {
         long revoked = rs.getLong("revoked_at");
         Long revokedAt = rs.wasNull() ? null : revoked;
         return new WorkloadCredentialRecord(

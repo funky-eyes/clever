@@ -1,5 +1,7 @@
 # Clever 部署與使用指南
 
+實驗性的 Gateway/Tool 快照影子模式預設關閉，只用於背景讀取，**不會減少 MCP 請求的資料庫查詢**。設定及限制見[快照影子模式](../../snapshot-shadow.md)。
+
 ## 設定檔
 
 將 `conf/clever.properties.example` 複製為 `conf/clever.properties`，設定 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接執行 JAR 時可在工作目錄使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他檔案。`CLEVER_JWT_SECRET` 等環境變數優先於檔案設定，其次使用內建預設值。含有密鑰的檔案應設定適當權限。原有 `conf/clever.env` 仍受支援。
@@ -85,6 +87,8 @@ unset CLEVER_TOKEN
 A2A 呼叫、Tool 執行或 OpenAPI 實際匯入中斷或無法確認回應時，操作可能已經執行，也可能稍後完成；重試前請核對目標系統或匯入結果，並依畫面提示確認。OpenAPI 匯入還須成功重新整理 Tool 清單後才能確認複核；預覽不會寫入資料。主控台僅在目前分頁的 `sessionStorage` 儲存布林標記，不儲存請求內容或憑證；儲存空間不可用時，相關呼叫、執行或實際匯入會被阻止。這不保證跨分頁協調，也不保證後端冪等性。
 
 主控台刪除 Gateway、A2A Agent 或虛擬伺服器時會送出畫面所見版本；版本過期會回傳 HTTP 409，請重新整理後確認。此版本保護僅適用標準 JDBC 工廠交易網域；不支援的自訂儲存會回傳 HTTP 503，主控台無法執行該刪除。既有 API 呼叫不傳版本仍保持相容。A2A 直接呼叫的 JSON-RPC 請求 ID 由伺服器產生，主控台無法核對回應 ID 是否相符；顯示回應不代表已驗證其關聯性。
+
+A2A 請求中的數值會保留其數值精度，但不保證保留指數表示法或尾隨零的原始寫法。主控台顯示上游回應原文，不重新序列化。
 
 版本前置條件無法區分已刪除的紀錄與使用相同 ID、相同版本重建的紀錄。此情況已透過虛擬伺服器管理路由重現；原始碼顯示 Gateway 與 A2A 匯入也可能出現同類情況，但這兩項尚未執行驗證。刪除可能已重建的紀錄時應謹慎。
 

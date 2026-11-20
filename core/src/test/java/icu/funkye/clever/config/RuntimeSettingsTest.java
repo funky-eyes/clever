@@ -1,5 +1,6 @@
 package icu.funkye.clever.config;
 
+import icu.funkye.clever.snapshot.ShadowSnapshotSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -13,6 +14,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RuntimeSettingsTest {
     @TempDir
     Path directory;
+
+    @Test
+    void snapshotSettingsRespectPropertiesAndEnvironmentPrecedence() throws Exception {
+        Files.writeString(
+                directory.resolve("clever.properties"),
+                "clever.snapshot.shadow.enabled=true\nclever.snapshot.max.staleness.ms=3000\n");
+        ShadowSnapshotSettings file = ShadowSnapshotSettings.from(RuntimeSettings.load(Map.of(), directory));
+        assertThat(file.enabled()).isTrue();
+        assertThat(file.maxStaleness().toMillis()).isEqualTo(3000);
+        assertThat(file.refreshInterval().toMillis()).isEqualTo(750);
+
+        ShadowSnapshotSettings overridden = ShadowSnapshotSettings.from(RuntimeSettings.load(
+                Map.of("CLEVER_SNAPSHOT_SHADOW_ENABLED", "false", "CLEVER_SNAPSHOT_MAX_STALENESS_MS", "2000"),
+                directory));
+        assertThat(overridden.enabled()).isFalse();
+        assertThat(overridden.maxStaleness().toMillis()).isEqualTo(2000);
+        assertThat(overridden.refreshInterval().toMillis()).isEqualTo(500);
+        assertThatThrownBy(() -> ShadowSnapshotSettings.from(
+                        RuntimeSettings.load(Map.of("CLEVER_SNAPSHOT_MAX_STALENESS_MS", "0"), directory)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test
     void standalonePropertiesAndEnvironmentHaveExplicitPrecedence() throws Exception {

@@ -1,5 +1,6 @@
 package icu.funkye.clever.configuration;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -18,7 +19,8 @@ import java.util.Set;
 
 /** ContextForge-compatible /export surface. Import is implemented separately to keep mutations auditable. */
 public final class ConfigurationApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private final AuthService auth;
     private final ConfigurationExportService exports;
     private final ConfigurationImportService imports;

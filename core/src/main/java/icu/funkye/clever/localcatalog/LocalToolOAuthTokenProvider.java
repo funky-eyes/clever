@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.OAuthTokenEndpointClient;
 
 import java.nio.charset.StandardCharsets;
@@ -49,6 +50,11 @@ public final class LocalToolOAuthTokenProvider {
     }
 
     public String accessToken(JsonNode config) throws Exception {
+        return accessToken(config, null);
+    }
+
+    public String accessToken(JsonNode config, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         validateConfig(config);
         String key = fingerprint(config);
         long now = Instant.now().getEpochSecond();
@@ -76,8 +82,21 @@ public final class LocalToolOAuthTokenProvider {
             }
 
             long started = metrics.startTimer();
+            Exception[] rejected = new Exception[1];
             try {
-                OAuthTokenEndpointClient.Response response = endpoint.request(config, fields);
+                OAuthTokenEndpointClient.Response response = endpoint.request(
+                        config,
+                        fields,
+                        beforeDispatch == null
+                                ? null
+                                : () -> {
+                                    try {
+                                        beforeDispatch.check();
+                                    } catch (Exception e) {
+                                        rejected[0] = e;
+                                        throw e;
+                                    }
+                                });
                 if (!response.success()) {
                     String error = response.body() != null
                                     && response.body().path("error").isTextual()
@@ -105,7 +124,7 @@ public final class LocalToolOAuthTokenProvider {
                 metrics.observeRestToolOauthTokenAcquisition("success", started);
                 return accessToken;
             } catch (Exception failure) {
-                metrics.observeRestToolOauthTokenAcquisition("error", started);
+                if (failure != rejected[0]) metrics.observeRestToolOauthTokenAcquisition("error", started);
                 throw failure;
             }
         }

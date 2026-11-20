@@ -619,10 +619,19 @@ class LocalToolExecutorTest {
                     1,
                     0);
 
-            assertThat(executor.execute(tool, JSON.createObjectNode())
+            var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+            assertThatThrownBy(() -> executor.execute(tool, JSON.createObjectNode(), () -> {
+                        throw rejection;
+                    }))
+                    .isSameAs(rejection);
+            assertThat(tokenRequests).hasValue(0);
+            assertThat(toolRequests).hasValue(0);
+            AtomicInteger checks = new AtomicInteger();
+            assertThat(executor.execute(tool, JSON.createObjectNode(), checks::incrementAndGet)
                             .path("isError")
                             .asBoolean())
                     .isFalse();
+            assertThat(checks).hasValue(2); // token endpoint, then Tool endpoint
             assertThat(executor.execute(tool, JSON.createObjectNode())
                             .path("isError")
                             .asBoolean())
@@ -736,7 +745,15 @@ class LocalToolExecutorTest {
                     1,
                     0);
 
-            var result = executor.execute(tool, JSON.createObjectNode());
+            AtomicInteger checks = new AtomicInteger();
+            var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+            assertThatThrownBy(() -> executor.execute(tool, JSON.createObjectNode(), () -> {
+                        if (checks.incrementAndGet() == 3) throw rejection;
+                    }))
+                    .isSameAs(rejection);
+            assertThat(tokenRequests).hasValue(1);
+            assertThat(toolRequests).hasValue(1);
+            var result = executor.execute(tool, JSON.createObjectNode(), () -> {});
 
             assertThat(result.path("isError").asBoolean()).isFalse();
             assertThat(tokenRequests.get()).isEqualTo(2);

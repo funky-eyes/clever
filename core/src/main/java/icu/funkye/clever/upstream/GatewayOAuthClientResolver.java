@@ -151,6 +151,15 @@ final class GatewayOAuthClientResolver {
 
     /** Returns an in-memory effective config; discovered/DCR secrets are never written back to Gateway JSON. */
     JsonNode resolve(GatewayRecord gateway, JsonNode rawConfig, boolean allowRegistration) throws Exception {
+        return resolve(gateway, rawConfig, allowRegistration, null);
+    }
+
+    JsonNode resolve(
+            GatewayRecord gateway,
+            JsonNode rawConfig,
+            boolean allowRegistration,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (rawConfig == null || !rawConfig.isObject())
             throw new McpServiceException(-32001, "OAuth Gateway has no oauth_config");
         ObjectNode effective = ((ObjectNode) rawConfig).deepCopy();
@@ -171,7 +180,7 @@ final class GatewayOAuthClientResolver {
 
         AuthorizationServerMetadata metadata = null;
         if (discoveryEnabled && authorizationCode && (missingEndpoints || missingClient)) {
-            metadata = discover(issuer);
+            metadata = discover(issuer, beforeDispatch);
             applyMetadata(effective, metadata);
         }
 
@@ -204,16 +213,20 @@ final class GatewayOAuthClientResolver {
         if (!discoveryEnabled) {
             throw new McpServiceException(-32001, "OAuth discovery must be enabled for Dynamic Client Registration");
         }
-        if (metadata == null) metadata = discover(issuer);
+        if (metadata == null) metadata = discover(issuer, beforeDispatch);
         applyMetadata(effective, metadata);
 
-        RegisteredOAuthClient registered = registerSingleFlight(gateway, issuer, effective, metadata);
+        RegisteredOAuthClient registered = registerSingleFlight(gateway, issuer, effective, metadata, beforeDispatch);
         applyRegisteredClient(effective, registered);
         return effective;
     }
 
     private RegisteredOAuthClient registerSingleFlight(
-            GatewayRecord gateway, String issuer, ObjectNode config, AuthorizationServerMetadata metadata)
+            GatewayRecord gateway,
+            String issuer,
+            ObjectNode config,
+            AuthorizationServerMetadata metadata,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         long now = Instant.now().getEpochSecond();
         RegisteredOAuthClient existing =
@@ -233,7 +246,7 @@ final class GatewayOAuthClientResolver {
         try {
             existing = store.findRegisteredClient(gateway.id(), issuer).orElse(null);
             if (usable(existing, config, Instant.now().getEpochSecond())) return existing;
-            RegisteredOAuthClient registered = register(gateway, issuer, config, metadata);
+            RegisteredOAuthClient registered = register(gateway, issuer, config, metadata, beforeDispatch);
             if (store.saveRegisteredClientIfRegistrationLease(registered, leaseId)) return registered;
             RegisteredOAuthClient successor = awaitPeerRegistration(gateway.id(), issuer, config);
             if (successor != null) return successor;
@@ -261,7 +274,11 @@ final class GatewayOAuthClientResolver {
     }
 
     private RegisteredOAuthClient register(
-            GatewayRecord gateway, String issuer, ObjectNode config, AuthorizationServerMetadata metadata)
+            GatewayRecord gateway,
+            String issuer,
+            ObjectNode config,
+            AuthorizationServerMetadata metadata,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         if (metadata.registrationEndpoint() == null) {
             throw new McpServiceException(
@@ -303,6 +320,7 @@ final class GatewayOAuthClientResolver {
         // RFC 7591 registration is not automatically retried: a lost success response can otherwise create duplicate
         // clients.
         HttpResponse<byte[]> response;
+        if (beforeDispatch != null) beforeDispatch.check();
         try {
             response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
         } catch (IOException e) {
@@ -385,20 +403,33 @@ final class GatewayOAuthClientResolver {
                 createdAt);
     }
 
-    private AuthorizationServerMetadata discover(String issuer) throws Exception {
+    private AuthorizationServerMetadata discover(
+            String issuer, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch) throws Exception {
         long now = Instant.now().getEpochSecond();
         CachedMetadata cached = metadataCache.get(issuer);
         if (cached != null && cached.expiresAt() > now) return cached.metadata();
         if (cached != null) metadataCache.remove(issuer, cached);
 
         Exception oauthFailure = null;
+        Exception[] rejected = new Exception[1];
+        McpUpstreamClient.PreDispatchAuthorizationCheck checked = beforeDispatch == null
+                ? null
+                : () -> {
+                    try {
+                        beforeDispatch.check();
+                    } catch (Exception failure) {
+                        rejected[0] = failure;
+                        throw failure;
+                    }
+                };
         for (URI discovery : discoveryUris(issuer)) {
             try {
-                AuthorizationServerMetadata metadata = fetchMetadata(issuer, discovery);
+                AuthorizationServerMetadata metadata = fetchMetadata(issuer, discovery, checked);
                 metadataCache.put(
                         issuer, new CachedMetadata(metadata, Math.addExact(now, metadataCacheTtl.toSeconds())));
                 return metadata;
             } catch (Exception e) {
+                if (e == rejected[0]) throw e;
                 if (oauthFailure == null) oauthFailure = e;
             }
         }
@@ -406,12 +437,26 @@ final class GatewayOAuthClientResolver {
         throw new McpServiceException(-32001, "Unable to discover OAuth Authorization Server metadata");
     }
 
-    private AuthorizationServerMetadata fetchMetadata(String issuer, URI discoveryUri) throws Exception {
+    private AuthorizationServerMetadata fetchMetadata(
+            String issuer, URI discoveryUri, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         URI target = targetPolicy.validate(discoveryUri.toString());
         HttpResponse<byte[]> response;
+        Exception[] rejected = new Exception[1];
+        McpUpstreamClient.PreDispatchAuthorizationCheck checked = beforeDispatch == null
+                ? null
+                : () -> {
+                    try {
+                        beforeDispatch.check();
+                    } catch (Exception failure) {
+                        rejected[0] = failure;
+                        throw failure;
+                    }
+                };
         try {
-            response = getWithRetries(target);
+            response = getWithRetries(target, checked);
         } catch (IOException e) {
+            if (e == rejected[0]) throw e;
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
                 throw new McpServiceException(-32001, "OAuth response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
             }
@@ -459,7 +504,8 @@ final class GatewayOAuthClientResolver {
                 node.path("authorization_response_iss_parameter_supported").asBoolean(false));
     }
 
-    private HttpResponse<byte[]> getWithRetries(URI target) throws Exception {
+    private HttpResponse<byte[]> getWithRetries(
+            URI target, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch) throws Exception {
         HttpResponse<byte[]> last = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             HttpRequest request = HttpRequest.newBuilder(target)
@@ -468,6 +514,7 @@ final class GatewayOAuthClientResolver {
                     .header("accept", "application/json")
                     .GET()
                     .build();
+            if (beforeDispatch != null) beforeDispatch.check();
             last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));

@@ -31,6 +31,80 @@ class McpUpstreamClientTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
+    void oauthCredentialRotationDuringPreparationRejectsTokenAndMcpDispatch() throws Exception {
+        AtomicInteger tokens = new AtomicInteger();
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokens.incrementAndGet();
+            byte[] payload = "{\"access_token\":\"fresh\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.createContext("/mcp", exchange -> {
+            calls.incrementAndGet();
+            var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+            ObjectNode response = JSON.createObjectNode().put("jsonrpc", "2.0");
+            response.set("id", request.get("id"));
+            response.putObject("result").put("resultType", "complete").putArray("content");
+            byte[] payload = response.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            ObjectNode oauth = JSON.createObjectNode()
+                    .put("grant_type", "client_credentials")
+                    .put("token_url", root + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    root + "/mcp",
+                    "streamable-http",
+                    "oauth",
+                    oauth,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            GatewayRequest inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+            ObjectNode params = JSON.createObjectNode().putObject("arguments");
+            AtomicInteger checks = new AtomicInteger();
+            var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+            var client = clientForLoopback();
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {
+                        if (checks.incrementAndGet() == 2) throw rejection;
+                    }))
+                    .isSameAs(rejection);
+            assertThat(tokens).hasValue(0);
+            assertThat(calls).hasValue(0);
+            assertThat(client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {})
+                            .path("resultType")
+                            .asText())
+                    .isEqualTo("complete");
+            assertThat(tokens).hasValue(1);
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void preDispatchCheckRunsAfterPreparingRequestAndBeforeAnyNetworkBytes() throws Exception {
         AtomicInteger network = new AtomicInteger();
         AtomicInteger checks = new AtomicInteger();

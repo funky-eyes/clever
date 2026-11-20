@@ -278,7 +278,9 @@ class McpUpstreamOAuthTest {
                 .isInstanceOf(Exception.class);
         assertThat(upstreamAttempts).hasValue(1);
         assertThat(tokenRequests).hasValue(1);
-        assertThat(authorizationChecks).hasValue(1);
+        // Validate before OAuth preparation, immediately before the token exchange, and before the
+        // one permitted MCP dispatch. None of these checks retries the one-use continuation.
+        assertThat(authorizationChecks).hasValue(3);
         assertThat(upstreamAuth.get()).isEqualTo("Bearer one-time-exchanged").doesNotContain(jwt);
     }
 

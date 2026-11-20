@@ -73,6 +73,12 @@ public final class OAuthTokenEndpointClient {
     }
 
     public Response request(JsonNode config, List<FormField> baseFields) throws Exception {
+        return request(config, baseFields, null);
+    }
+
+    public Response request(
+            JsonNode config, List<FormField> baseFields, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (config == null || !config.isObject())
             throw new McpServiceException(-32001, "OAuth configuration must be an object");
         URI tokenUri = targetPolicy.validate(requiredText(config, "token_url", "OAuth token_url is required"));
@@ -114,6 +120,8 @@ public final class OAuthTokenEndpointClient {
                     .build();
             HttpResponse<byte[]> response;
             String responseBody;
+            // Outside the transport retry catch: a rejected fence is never an upstream failure.
+            if (beforeDispatch != null) beforeDispatch.check();
             try {
                 // BodyHandlers.ofInputStream() returns as soon as headers arrive, so HttpRequest.timeout does not
                 // provide a portable full-body deadline. Keep a second explicit deadline around the bounded async

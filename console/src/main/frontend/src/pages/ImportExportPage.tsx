@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Input, Popconfirm, Select, Space, Typography, Upload } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
-import { exportTypes, hasCompletedAt, importTypes, importApplyGuard, isTerminalImport, parseObject, parseSelections, readImportResult, readImportResultForMode, type ConflictStrategy, type ImportResult } from '../import-export-data';
+import { buildConfigurationImport, exportTypes, hasCompletedAt, importTypes, importApplyGuard, isTerminalImport, parseObject, parseSelections, readConfigurationExport, readImportResult, readImportResultForMode, type ConflictStrategy, type ImportResult } from '../import-export-data';
 
 type Props = { api: (path: string, init?: RequestInit) => Promise<unknown>; authenticated: boolean; t: (key: MessageKey) => string };
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
@@ -35,7 +35,7 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
   const [applyBlocked, setApplyBlocked] = useState(() => importApplyGuard.blocked());
   const [storageAvailable, setStorageAvailable] = useState(() => importApplyGuard.storageAvailable());
   const [knownExecutionId, setKnownExecutionId] = useState(() => importApplyGuard.executionId(api));
-  const data = useRef<Record<string, unknown> | null>(null);
+  const data = useRef<string | null>(null);
   const draft = useRef(0);
   const generation = useRef(0);
   const inFlight = useRef(false);
@@ -73,9 +73,10 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
     setFileName('');
     if (file.size > MAX_FILE_SIZE) { setError(t('configFileTooLarge')); return; }
     try {
-      const parsed = parseObject(await file.text());
+      const raw = await file.text();
+      parseObject(raw);
       if (generation.current !== current || draft.current !== currentDraft) return;
-      data.current = parsed;
+      data.current = raw;
       setFileName(file.name);
     } catch { if (generation.current === current && draft.current === currentDraft) setError(t('configInvalidJson')); }
   }
@@ -97,8 +98,8 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
       }
       const body = await request((selective ? '/export/selective?' : '/export?') + params.toString(), selective ? { method: 'POST', body: JSON.stringify(selection) } : {});
       if (current !== generation.current) return;
-      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new TypeError('response');
-      const url = URL.createObjectURL(new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' }));
+      const raw = readConfigurationExport(body);
+      const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url; link.download = 'clever-configuration.json'; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 0);
@@ -116,14 +117,14 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
     let issue: number | null = null;
     try {
       const selection = parsedSelection(importSelection, true);
-      const body = { import_data: data.current, dry_run: dryRun, conflict_strategy: strategy, ...(selection ? { selected_entities: selection } : {}) };
+      const body = buildConfigurationImport(data.current, dryRun, strategy, selection);
       if (!dryRun) {
         issue = importApplyGuard.begin();
         if (issue === null) { syncApplyGuard(); return; }
         pendingApply.current = issue;
         setStatusId('');
       }
-      const raw = await request('/import', { method: 'POST', body: JSON.stringify(body) });
+      const raw = await request('/import', { method: 'POST', body });
       const parsed = readImportResultForMode(raw, dryRun);
       if (current !== generation.current) return;
       if (issue !== null) {

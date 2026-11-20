@@ -1,5 +1,7 @@
 # Clever deployment and usage guide
 
+The experimental Gateway/Tool snapshot shadow mode is disabled by default and does not reduce MCP request database queries. See [snapshot shadow mode](../../snapshot-shadow.md) for configuration and limitations.
+
 ## Configuration files
 
 Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
@@ -85,6 +87,8 @@ The console also provides gRPC registration and reflection (only unary methods a
 If an A2A invocation, Tool execution, or actual OpenAPI import is interrupted or its response cannot be confirmed, the operation may already have run or may finish later. Check the target system or import result and acknowledge the warning before retrying. For an OpenAPI import, a successful refresh of the Tool list is also required before acknowledging review; preview does not write data. The console stores only boolean markers in the current tab’s `sessionStorage`, not request contents or credentials. If storage is unavailable, the corresponding invocation, execution, or actual import is blocked. This does not guarantee coordination across tabs or backend idempotency.
 
 When deleting a Gateway, A2A Agent or virtual server, the console sends the version shown on screen. A stale version returns HTTP 409; refresh and review before trying again. This version protection is available only in the standard JDBC factory transaction domain; unsupported custom stores return HTTP 503 and the console cannot perform that delete. Existing API calls without a version remain compatible. For direct A2A calls the server generates the JSON-RPC request ID, so the console cannot verify whether the response ID matches; a displayed response is not proof of correlation.
+
+A2A request numbers retain their numeric values; exponent notation and trailing zeros need not retain their original spelling. The console displays the upstream response text without reserializing it.
 
 The version precondition does not distinguish a deleted record from a replacement with the same ID and version. This has been reproduced through the virtual-server management routes. Source inspection indicates that Gateway and A2A imports can create the same condition; those two cases have not been runtime-verified. Take care when deleting records that may have been recreated.
 

@@ -1,5 +1,6 @@
 package icu.funkye.clever.localcatalog;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -8,6 +9,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JsonSchemaOutputValidatorTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final JsonSchemaOutputValidator validator = new JsonSchemaOutputValidator();
+
+    @Test
+    void retainsPreciseBoundsAndRejectsUnboundedDecimalArithmetic() throws Exception {
+        var exact = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        var schema = exact.readTree("{\"type\":\"number\",\"minimum\":1.00000000000000000001}");
+        assertThat(validator.validate(schema, exact.readTree("1")).valid()).isFalse();
+        assertThat(validator
+                        .validate(schema, exact.readTree("1.00000000000000000001"))
+                        .valid())
+                .isTrue();
+        var multiple = exact.readTree("{\"type\":\"number\",\"multipleOf\":3}");
+        assertThat(validator.validate(multiple, exact.readTree("1e100000000")).valid())
+                .isFalse();
+        var tiny = exact.readTree("{\"type\":\"number\",\"multipleOf\":3e-100000000}");
+        assertThat(validator.validate(tiny, exact.readTree("1")).valid()).isFalse();
+        assertThat(validator
+                        .validate(exact.readTree("{\"multipleOf\":0.0001}"), exact.readTree("1.0001"))
+                        .valid())
+                .isTrue();
+    }
 
     @Test
     void validatesOpenApiStyleDefsAndCompositionWithoutReflection() throws Exception {

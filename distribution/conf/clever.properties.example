@@ -11,3 +11,6 @@ clever.auth.required=true
 # clever.db.url=jdbc:postgresql://127.0.0.1:5432/clever
 # clever.db.user=clever
 # clever.db.password=replace-with-your-own-password
+# Experimental shadow snapshot only; it does not serve MCP requests.
+# clever.snapshot.shadow.enabled=false
+# clever.snapshot.max.staleness.ms=5000

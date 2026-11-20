@@ -3,11 +3,53 @@ package icu.funkye.clever.plugins;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PluginRegistryTest {
+    @Test
+    void absentHookSkipsStoreButInstalledDisabledHookStillTracksRuntimeChanges() {
+        class RuntimeStore implements PluginRuntimeStore {
+            final AtomicInteger reads = new AtomicInteger();
+            Snapshot current = new Snapshot(true, Map.of(), 0);
+
+            public Snapshot snapshot() {
+                reads.incrementAndGet();
+                return current;
+            }
+
+            public Snapshot setGloballyEnabled(boolean enabled, String actor) {
+                return current = new Snapshot(enabled, current.modes(), current.version() + 1);
+            }
+
+            public Snapshot setPluginMode(String name, PluginMode mode, String actor) {
+                return current = new Snapshot(current.globallyEnabled(), Map.of(name, mode), current.version() + 1);
+            }
+
+            public Snapshot clearPluginMode(String name, String actor) {
+                return current = new Snapshot(current.globallyEnabled(), Map.of(), current.version() + 1);
+            }
+        }
+        RuntimeStore store = new RuntimeStore();
+        PluginRegistry registry = new PluginRegistry(
+                true,
+                List.of(plugin("gate", PluginMode.DISABLED, 1, Set.of(PluginHook.HTTP_PRE_REQUEST), Set.of())),
+                store);
+        assertThat(registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST)).isEmpty();
+        assertThat(store.reads).hasValue(0);
+        assertThat(registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST)).isEmpty();
+        store.setPluginMode("gate", PluginMode.ENFORCE, "test");
+        assertThat(registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST)).hasSize(1);
+        store.setGloballyEnabled(false, "test");
+        assertThat(registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST)).isEmpty();
+        store.setGloballyEnabled(true, "test");
+        assertThat(registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST)).hasSize(1);
+        assertThat(store.reads).hasValue(4);
+    }
+
     @Test
     void discoveryIsOrderedAndSearchableWithoutConfigurationExposure() {
         CleverPlugin later =

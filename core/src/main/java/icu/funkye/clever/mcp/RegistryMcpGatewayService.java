@@ -77,6 +77,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final McpAppsPolicy mcpApps;
     private final PluginPipeline plugins;
     private final DirectProxyMcpDispatcher directProxy;
+    private final McpSnapshotAccess snapshotAccess;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -327,7 +328,46 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             boolean directProxyEnabled,
             boolean directProxyTasksEnabled,
             DirectProxyMrtrCoordinator mrtrCoordinator) {
+        this(
+                store,
+                upstream,
+                taskStore,
+                serverStore,
+                serverScope,
+                localCatalog,
+                localToolExecutor,
+                a2aAgents,
+                a2aExecutor,
+                metrics,
+                grpcTools,
+                mcpApps,
+                plugins,
+                directProxyEnabled,
+                directProxyTasksEnabled,
+                mrtrCoordinator,
+                null);
+    }
+
+    public RegistryMcpGatewayService(
+            RegistryStore store,
+            McpUpstreamClient upstream,
+            TaskStore taskStore,
+            ServerStore serverStore,
+            ServerRecord serverScope,
+            LocalCatalogStore localCatalog,
+            LocalToolExecutor localToolExecutor,
+            A2AAgentStore a2aAgents,
+            A2AExecutor a2aExecutor,
+            PlatformRuntimeMetrics metrics,
+            GrpcMcpToolProvider grpcTools,
+            McpAppsPolicy mcpApps,
+            PluginPipeline plugins,
+            boolean directProxyEnabled,
+            boolean directProxyTasksEnabled,
+            DirectProxyMrtrCoordinator mrtrCoordinator,
+            McpSnapshotAccess snapshotAccess) {
         this.store = store;
+        this.snapshotAccess = snapshotAccess;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
         this.tasksAvailable = taskStore.available();
@@ -432,6 +472,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {
+        if (snapshotAccess != null) return listSnapshotTools(request);
         ArrayNode result = JSON.createArrayNode();
         if (directProxy.selected(request)) {
             // Gateway-level RBAC can grant tools.read within one team even
@@ -477,6 +518,92 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
         }
         return withoutAmbiguous(result, "name");
+    }
+
+    private ArrayNode listSnapshotTools(GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) {
+            throw new IllegalStateException("Direct Proxy snapshot dispatch is not implemented");
+        }
+        McpSnapshotAccess.View view = snapshotAccess.current(request);
+        Principal principal = view.principal();
+        requirePermission(principal, "tools.read");
+        var catalog = view.snapshot().catalog();
+        var discovery = catalog.discovery();
+        ServerRecord server = snapshotServer(view, principal);
+        Map<String, GatewayRecord> gateways = new java.util.LinkedHashMap<>();
+        for (GatewayRecord gateway : catalog.listGateways()) {
+            if (gateway.enabled() && gateway.mode() == GatewayMode.CATALOG) gateways.put(gateway.id(), gateway);
+        }
+        ArrayNode result = JSON.createArrayNode();
+        for (ToolRecord tool : catalog.listTools(false)) {
+            if (!gatewayAllows(gateways, tool.gatewayId(), principal, "tools.read")) continue;
+            if (server != null && !server.toolIds().contains(tool.id())) continue;
+            if (!PermissionPolicy.can(principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId()))
+                continue;
+            ObjectNode node = toolJson(tool);
+            if (modelVisible(node.path("extensionMetadata")) && McpHeaderCodec.validToolDefinition(node))
+                result.add(node);
+        }
+        if (localCatalog != null) {
+            for (var tool : discovery.localTools()) {
+                if (server != null && !server.toolIds().contains(tool.id())) continue;
+                if (!PermissionPolicy.can(principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId()))
+                    continue;
+                ObjectNode node = toolJson(tool);
+                if (modelVisible(node.path("extensionMetadata")) && McpHeaderCodec.validToolDefinition(node))
+                    result.add(node);
+            }
+        }
+        if (a2aAgents != null && principal.hasPermission("a2a.read")) {
+            for (A2AAgentRecord agent : discovery.agents()) {
+                if (server != null && !server.a2aAgentIds().contains(agent.id())) continue;
+                if (!PermissionPolicy.can(principal, "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId()))
+                    continue;
+                ObjectNode node = a2aToolJson(agent);
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+            }
+        }
+        if (grpcTools != null && principal.hasPermission("grpc.read")) {
+            var discoveries = discovery.discoveries();
+            java.util.Set<String> names = new java.util.HashSet<>();
+            int count = 0;
+            for (var service : discovery.services()) {
+                if (server != null && !server.grpcServiceIds().contains(service.id())) continue;
+                if (!PermissionPolicy.can(
+                        principal, "grpc.read", service.visibility(), service.teamId(), service.ownerId())) continue;
+                var data = discoveries.get(service.id());
+                if (data == null || !data.reachable() || data.configVersion() != service.version()) continue;
+                for (var method : data.methods()) {
+                    if (method.clientStreaming() || method.serverStreaming()) continue;
+                    if (++count > 4096)
+                        throw new IllegalStateException("gRPC MCP tool catalog exceeds the bounded method limit");
+                    String name = GrpcMcpToolProvider.toolName(service, method);
+                    if (!names.add(name)) throw new IllegalStateException("gRPC MCP tool name collision");
+                    ObjectNode node = grpcTools.toolJson(new GrpcMcpToolProvider.Binding(service, data, method, name));
+                    if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+                }
+            }
+        }
+        return withoutAmbiguous(result, "name");
+    }
+
+    private ServerRecord snapshotServer(McpSnapshotAccess.View view, Principal principal) throws McpServiceException {
+        if (serverScope == null) {
+            if (principal.workloadIdentity() != null
+                    && !principal.workloadIdentity().unrestrictedServers())
+                throw new McpServiceException(-32003, "Virtual Server access is required");
+            return null;
+        }
+        ServerRecord current = view.snapshot().catalog().discovery().servers().get(serverScope.id());
+        if (current == null
+                || !current.enabled()
+                || !PermissionPolicy.can(
+                        principal, "servers.use", current.visibility(), current.teamId(), current.ownerId())
+                || (principal.workloadIdentity() != null
+                        && !principal.workloadIdentity().allowsServer(current.id()))) {
+            throw new McpServiceException(-32003, "Virtual Server is unavailable");
+        }
+        return current;
     }
 
     @Override
@@ -588,10 +715,19 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
+        McpSnapshotAccess.View view = snapshotAccess == null ? null : snapshotAccess.current(request);
+        GatewayRequest authenticated = view == null ? request : request.withPrincipal(view.principal());
+        return callToolForAudience(name, params, authenticated, audience, view);
+    }
+
+    private JsonNode callToolForAudience(
+            String name, JsonNode params, GatewayRequest request, ToolAudience audience, McpSnapshotAccess.View view)
+            throws Exception {
         // A selected Gateway has no persistent Tool snapshot: resolve and
         // validate its current upstream schema, then invoke with a fresh
         // version-bound permission fence at each HTTP send/retry.
         if (directProxy.selected(request)) {
+            if (view != null) throw new IllegalStateException("Direct Proxy snapshot dispatch is not implemented");
             if (audience != ToolAudience.MODEL) {
                 throw new McpServiceException(-32601, "Direct Proxy is unavailable to MCP Apps");
             }
@@ -599,27 +735,44 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         requirePermission(request.principal(), "tools.execute");
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
-        Map<String, GatewayRecord> enabledGateways = enabledGateways();
-        List<ToolRecord> federated = store.findToolsByName(name).stream()
-                .filter(ToolRecord::enabled)
-                .filter(value ->
-                        gatewayAllows(enabledGateways, value.gatewayId(), request.principal(), "tools.execute"))
-                .filter(value -> audience != ToolAudience.APP
-                        || gatewayAllows(enabledGateways, value.gatewayId(), request.principal(), "tools.read"))
-                .filter(value -> inServer(value.id(), EntityKind.TOOL))
-                .filter(value -> PermissionPolicy.can(
-                        request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
-                .filter(value -> audience != ToolAudience.APP
-                        || PermissionPolicy.can(
-                                request.principal(), "tools.read", value.visibility(), value.teamId(), value.ownerId()))
-                .filter(value -> audienceVisible(audience, federatedExtensionMetadata(value)))
-                .toList();
+        ServerRecord activeServer = view == null ? serverScope : snapshotServer(view, request.principal());
+        Map<String, GatewayRecord> enabledGateways = view == null ? enabledGateways() : Map.of();
+        List<ToolRecord> federated = (view == null
+                        ? store.findToolsByName(name)
+                        : view.snapshot().catalog().findToolsByName(name))
+                .stream()
+                        .filter(ToolRecord::enabled)
+                        .filter(value -> gatewayAllowsForView(
+                                view, enabledGateways, value.gatewayId(), request.principal(), "tools.execute"))
+                        .filter(value -> audience != ToolAudience.APP
+                                || gatewayAllowsForView(
+                                        view, enabledGateways, value.gatewayId(), request.principal(), "tools.read"))
+                        .filter(value ->
+                                activeServer == null || activeServer.toolIds().contains(value.id()))
+                        .filter(value -> PermissionPolicy.can(
+                                request.principal(),
+                                "tools.execute",
+                                value.visibility(),
+                                value.teamId(),
+                                value.ownerId()))
+                        .filter(value -> audience != ToolAudience.APP
+                                || PermissionPolicy.can(
+                                        request.principal(),
+                                        "tools.read",
+                                        value.visibility(),
+                                        value.teamId(),
+                                        value.ownerId()))
+                        .filter(value -> audienceVisible(audience, federatedExtensionMetadata(value)))
+                        .toList();
         Optional<LocalToolRecord> local = localCatalog == null
                 ? Optional.empty()
-                : localCatalog
-                        .findToolByName(name)
+                : (view == null
+                                ? localCatalog.findToolByName(name)
+                                : view.snapshot().catalog().discovery().localToolsNamed(name).stream()
+                                        .findFirst())
                         .filter(LocalToolRecord::enabled)
-                        .filter(value -> inServer(value.id(), EntityKind.TOOL))
+                        .filter(value ->
+                                activeServer == null || activeServer.toolIds().contains(value.id()))
                         .filter(value -> PermissionPolicy.can(
                                 request.principal(),
                                 "tools.execute",
@@ -641,27 +794,43 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 && name.startsWith("a2a_")
                 && request.principal().hasPermission("a2a.invoke")) {
             String agentName = name.substring("a2a_".length());
-            a2a = a2aAgents
-                    .findByName(agentName)
+            a2a = (view == null
+                            ? a2aAgents.findByName(agentName)
+                            : view.snapshot().catalog().discovery().agentsNamed(agentName).stream()
+                                    .findFirst())
                     .filter(A2AAgentRecord::enabled)
-                    .filter(value -> inServer(value.id(), EntityKind.A2A))
+                    .filter(value ->
+                            activeServer == null || activeServer.a2aAgentIds().contains(value.id()))
                     .filter(value -> PermissionPolicy.can(
                             request.principal(), "a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
         }
-        Optional<GrpcMcpToolProvider.Binding> grpc = audience != ToolAudience.MODEL || grpcTools == null
-                ? Optional.empty()
-                : grpcTools
-                        .findForInvoke(name, request.principal())
-                        .filter(value -> inServer(value.service().id(), EntityKind.GRPC));
+        List<GrpcMcpToolProvider.Binding> grpcCandidates = audience != ToolAudience.MODEL || grpcTools == null
+                ? List.of()
+                : (view == null
+                                ? grpcTools.findForInvoke(name, request.principal()).stream()
+                                        .toList()
+                                : snapshotGrpcMatches(view, name, request.principal()))
+                        .stream()
+                                .filter(value -> activeServer == null
+                                        || activeServer
+                                                .grpcServiceIds()
+                                                .contains(value.service().id()))
+                                .toList();
+        Optional<GrpcMcpToolProvider.Binding> grpc = grpcCandidates.stream().findFirst();
         requireExactlyOne(
-                federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0) + (grpc.isPresent() ? 1 : 0),
+                federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0) + grpcCandidates.size(),
                 "tool",
                 name);
         // Capture the Gateway version from the same authorized registry snapshot
         // used for target selection; the execution method receives it explicitly.
         GatewayRecord authorizedGateway = federated.isEmpty()
                 ? null
-                : enabledGateways.get(federated.getFirst().gatewayId());
+                : view == null
+                        ? enabledGateways.get(federated.getFirst().gatewayId())
+                        : view.snapshot()
+                                .catalog()
+                                .getGateway(federated.getFirst().gatewayId())
+                                .orElse(null);
         // MCP allows omitting arguments, but any explicitly supplied arguments must be
         // an object. Enforce this at the shared service boundary as well as the HTTP
         // parser: AppBridge and internal callers do not use McpRequestValidator.
@@ -706,7 +875,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         resolvedA2a,
                         local,
                         federated,
-                        authorizedGateway),
+                        authorizedGateway,
+                        activeServer),
                 (attemptResult, retriesPerformed) -> {
                     try {
                         return plugins.retryAfterTool(
@@ -768,18 +938,31 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             Optional<A2AAgentRecord> a2a,
             Optional<LocalToolRecord> local,
             List<ToolRecord> federated,
-            GatewayRecord authorizedGateway)
+            GatewayRecord authorizedGateway,
+            ServerRecord authorizedServer)
             throws Exception {
+        if (snapshotAccess != null) {
+            requireSnapshotInvocation(name, request, audienceName, grpc, a2a, local, authorizedServer);
+        }
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
             validateGeneratedToolArguments(definition, arguments, "gRPC");
             try {
-                return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
+                return grpcToolResult(
+                        snapshotAccess == null
+                                ? grpcTools.invoke(grpc.get(), arguments)
+                                : grpcTools.invoke(
+                                        grpc.get(),
+                                        arguments,
+                                        () -> requireSnapshotInvocation(
+                                                name, request, audienceName, grpc, a2a, local, authorizedServer)));
             } catch (GrpcInvocationException failure) {
                 return grpcToolFailure(failure.statusCode());
             } catch (IllegalArgumentException failure) {
                 throw new McpServiceException(-32602, "Invalid gRPC tool arguments");
+            } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                throw unavailable;
             } catch (IllegalStateException failure) {
                 throw new McpServiceException(-32603, "gRPC tool metadata is unavailable");
             }
@@ -826,7 +1009,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         effectiveArguments,
                         request,
                         effectiveHeaders,
-                        () -> requireCurrentA2ARegistration(agent, request));
+                        () -> requireCurrentA2ARegistration(agent, request, authorizedServer));
                 agentSuccess = !agentResult.path("isError").asBoolean(false);
                 return agentResult;
             } finally {
@@ -846,7 +1029,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
-            return localToolExecutor.execute(local.get(), arguments);
+            return snapshotAccess == null
+                    ? localToolExecutor.execute(local.get(), arguments)
+                    : localToolExecutor.execute(
+                            local.get(),
+                            arguments,
+                            () -> requireSnapshotInvocation(
+                                    name, request, audienceName, grpc, a2a, local, authorizedServer));
         }
         ToolRecord tool = federated.getFirst();
         ObjectNode definition = toolJson(tool);
@@ -861,8 +1050,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // outlive a Tool/Gateway/Server mutation. Revalidate once before
         // reading credential-bearing Gateway fields, then at the HTTP send
         // boundary (and before any OAuth 401 retry).
-        requireCurrentFederatedToolRegistration(tool, authorizedGateway, toolRequest, audienceName);
-        GatewayRecord dispatchGateway = gateway(tool.gatewayId());
+        requireCurrentFederatedToolRegistration(tool, authorizedGateway, toolRequest, audienceName, authorizedServer);
+        GatewayRecord dispatchGateway = snapshotAccess == null ? gateway(tool.gatewayId()) : authorizedGateway;
         return upstream.invoke(
                 dispatchGateway,
                 "tools/call",
@@ -870,12 +1059,109 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 forwarded,
                 toolRequest,
                 null,
-                () -> requireCurrentFederatedToolRegistration(tool, authorizedGateway, toolRequest, audienceName));
+                () -> requireCurrentFederatedToolRegistration(
+                        tool, authorizedGateway, toolRequest, audienceName, authorizedServer));
+    }
+
+    private void requireSnapshotInvocation(
+            String name,
+            GatewayRequest request,
+            String audienceName,
+            Optional<GrpcMcpToolProvider.Binding> grpc,
+            Optional<A2AAgentRecord> a2a,
+            Optional<LocalToolRecord> local,
+            ServerRecord authorizedServer)
+            throws Exception {
+        var view = snapshotAccess.current(request);
+        var principal = view.principal();
+        if (!principal.equals(request.principal()))
+            throw new McpServiceException(-32003, "Caller authorization changed during invocation");
+        requirePermission(principal, "tools.execute");
+        if ("app".equals(audienceName)) requirePermission(principal, "tools.read");
+        ServerRecord server = snapshotServer(view, principal);
+        requireSameSnapshotServer(server, authorizedServer);
+        var discovery = view.snapshot().catalog().discovery();
+        if (local.isPresent()) {
+            var current = discovery.localToolById(local.get().id());
+            if (current.isEmpty()
+                    || !current.get().equals(local.get())
+                    || (server != null && !server.toolIds().contains(local.get().id()))
+                    || !PermissionPolicy.can(
+                            principal,
+                            "tools.execute",
+                            current.get().visibility(),
+                            current.get().teamId(),
+                            current.get().ownerId())
+                    || ("app".equals(audienceName)
+                            && !PermissionPolicy.can(
+                                    principal,
+                                    "tools.read",
+                                    current.get().visibility(),
+                                    current.get().teamId(),
+                                    current.get().ownerId())))
+                throw new McpServiceException(-32003, "Local Tool registration changed during invocation");
+        }
+        if (grpc.isPresent()) {
+            var current = snapshotGrpcMatches(view, name, principal).stream()
+                    .filter(value -> server == null
+                            || server.grpcServiceIds().contains(value.service().id()))
+                    .toList();
+            if (current.size() != 1 || !current.getFirst().equals(grpc.get()))
+                throw new McpServiceException(-32003, "gRPC Tool registration changed during invocation");
+        }
+        if (a2a.isPresent()) requireCurrentA2ASnapshot(view, a2a.get(), principal, server);
+        if (snapshotMatchingToolCount(view, name, principal, server, audienceName) != 1)
+            throw new McpServiceException(-32003, "Tool registration changed during invocation");
     }
 
     private void requireCurrentFederatedToolRegistration(
-            ToolRecord resolved, GatewayRecord initiallyAuthorizedGateway, GatewayRequest request, String audienceName)
+            ToolRecord resolved,
+            GatewayRecord initiallyAuthorizedGateway,
+            GatewayRequest request,
+            String audienceName,
+            ServerRecord authorizedServer)
             throws Exception {
+        if (snapshotAccess != null) {
+            var view = snapshotAccess.current(request);
+            Principal principal = view.principal();
+            if (!principal.equals(request.principal()))
+                throw new McpServiceException(-32003, "Caller authorization changed during invocation");
+            requirePermission(principal, "tools.execute");
+            if ("app".equals(audienceName)) requirePermission(principal, "tools.read");
+            var catalog = view.snapshot().catalog();
+            var tool = catalog.getTool(resolved.id()).orElse(null);
+            var gateway = catalog.getGateway(resolved.gatewayId()).orElse(null);
+            ServerRecord server = snapshotServer(view, principal);
+            requireSameSnapshotServer(server, authorizedServer);
+            if (snapshotMatchingToolCount(view, resolved.name(), principal, server, audienceName) != 1
+                    || tool == null
+                    || !tool.equals(resolved)
+                    || !tool.enabled()
+                    || gateway == null
+                    || !gateway.equals(initiallyAuthorizedGateway)
+                    || !gateway.enabled()
+                    || gateway.mode() != GatewayMode.CATALOG
+                    || (server != null && !server.toolIds().contains(tool.id()))
+                    || !PermissionPolicy.can(
+                            principal, "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())
+                    || !PermissionPolicy.can(
+                            principal, "tools.execute", gateway.visibility(), gateway.teamId(), gateway.ownerId())
+                    || ("app".equals(audienceName)
+                            && (!PermissionPolicy.can(
+                                            principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())
+                                    || !PermissionPolicy.can(
+                                            principal,
+                                            "tools.read",
+                                            gateway.visibility(),
+                                            gateway.teamId(),
+                                            gateway.ownerId())))
+                    || !audienceVisible(
+                            "app".equals(audienceName) ? ToolAudience.APP : ToolAudience.MODEL,
+                            federatedExtensionMetadata(tool))) {
+                throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
+            }
+            return;
+        }
         // Compare immutable registration identities and versions, not a
         // caller-supplied Tool name or cache snapshot. A revoked/retargeted
         // Tool must never be executed through stale permissions.
@@ -950,7 +1236,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
     }
 
-    private void requireCurrentA2ARegistration(A2AAgentRecord resolved, GatewayRequest request) throws Exception {
+    private void requireCurrentA2ARegistration(
+            A2AAgentRecord resolved, GatewayRequest request, ServerRecord authorizedServer) throws Exception {
+        if (snapshotAccess != null) {
+            var view = snapshotAccess.current(request);
+            if (!view.principal().equals(request.principal()))
+                throw new McpServiceException(-32003, "Caller authorization changed during invocation");
+            ServerRecord server = snapshotServer(view, view.principal());
+            requireSameSnapshotServer(server, authorizedServer);
+            requireCurrentA2ASnapshot(view, resolved, view.principal(), server);
+            return;
+        }
         if (!A2ARegistrationFence.matches(a2aAgents, resolved, request.principal())
                 || !inServer(resolved.id(), EntityKind.A2A)) {
             throw new McpServiceException(-32003, "A2A agent changed during invocation");
@@ -972,6 +1268,30 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         request.principal(), "servers.use", current.visibility(), current.teamId(), current.ownerId())
                 || (request.principal().workloadIdentity() != null
                         && !request.principal().workloadIdentity().allowsServer(current.id()))) {
+            throw new McpServiceException(-32003, "A2A agent changed during invocation");
+        }
+    }
+
+    private static void requireSameSnapshotServer(ServerRecord current, ServerRecord authorized)
+            throws McpServiceException {
+        if (!java.util.Objects.equals(current, authorized))
+            throw new McpServiceException(-32003, "Virtual Server changed during invocation");
+    }
+
+    private void requireCurrentA2ASnapshot(
+            McpSnapshotAccess.View view, A2AAgentRecord resolved, Principal principal, ServerRecord server)
+            throws McpServiceException {
+        var current =
+                view.snapshot().catalog().discovery().agentById(resolved.id()).orElse(null);
+        if (snapshotMatchingToolCount(view, "a2a_" + resolved.name(), principal, server, "model") != 1
+                || current == null
+                || !current.equals(resolved)
+                || !current.enabled()
+                || !principal.hasPermission("tools.execute")
+                || !principal.hasPermission("a2a.invoke")
+                || !PermissionPolicy.can(
+                        principal, "a2a.invoke", current.visibility(), current.teamId(), current.ownerId())
+                || (server != null && !server.a2aAgentIds().contains(current.id()))) {
             throw new McpServiceException(-32003, "A2A agent changed during invocation");
         }
     }
@@ -1387,6 +1707,90 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
         }
         return Map.copyOf(result);
+    }
+
+    private static boolean gatewayAllowsForView(
+            McpSnapshotAccess.View view,
+            Map<String, GatewayRecord> liveGateways,
+            String gatewayId,
+            Principal principal,
+            String permission) {
+        if (view == null) return gatewayAllows(liveGateways, gatewayId, principal, permission);
+        GatewayRecord gateway = view.snapshot().catalog().getGateway(gatewayId).orElse(null);
+        return gateway != null
+                && gateway.enabled()
+                && gateway.mode() == GatewayMode.CATALOG
+                && PermissionPolicy.can(
+                        principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId());
+    }
+
+    private List<GrpcMcpToolProvider.Binding> snapshotGrpcMatches(
+            McpSnapshotAccess.View view, String name, Principal principal) {
+        if (name == null || name.isBlank() || !principal.hasPermission("grpc.invoke")) return List.of();
+        var discovery = view.snapshot().catalog().discovery();
+        List<GrpcMcpToolProvider.Binding> result = new java.util.ArrayList<>();
+        for (var binding : discovery.grpcBindingsNamed(name)) {
+            var service = binding.service();
+            if (!PermissionPolicy.can(
+                    principal, "grpc.invoke", service.visibility(), service.teamId(), service.ownerId())) continue;
+            result.add(binding);
+        }
+        return List.copyOf(result);
+    }
+
+    private int snapshotMatchingToolCount(
+            McpSnapshotAccess.View view, String name, Principal principal, ServerRecord server, String audienceName) {
+        boolean app = "app".equals(audienceName);
+        ToolAudience audience = app ? ToolAudience.APP : ToolAudience.MODEL;
+        var catalog = view.snapshot().catalog();
+        int count = 0;
+        for (var tool : catalog.findToolsByName(name)) {
+            if ((server == null || server.toolIds().contains(tool.id()))
+                    && gatewayAllowsForView(view, Map.of(), tool.gatewayId(), principal, "tools.execute")
+                    && (!app || gatewayAllowsForView(view, Map.of(), tool.gatewayId(), principal, "tools.read"))
+                    && PermissionPolicy.can(
+                            principal, "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())
+                    && (!app
+                            || PermissionPolicy.can(
+                                    principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId()))
+                    && audienceVisible(audience, federatedExtensionMetadata(tool))) count++;
+        }
+        var discovery = catalog.discovery();
+        if (localCatalog != null) {
+            for (var tool : discovery.localToolsNamed(name)) {
+                if ((server == null || server.toolIds().contains(tool.id()))
+                        && PermissionPolicy.can(
+                                principal, "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())
+                        && (!app
+                                || PermissionPolicy.can(
+                                        principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId()))
+                        && audienceVisible(audience, tool.extensionMetadata())) {
+                    count++;
+                    break;
+                }
+            }
+        }
+        if (!app
+                && a2aAgents != null
+                && name != null
+                && name.startsWith("a2a_")
+                && principal.hasPermission("a2a.invoke")) {
+            for (var agent : discovery.agentsNamed(name.substring(4))) {
+                if ((server == null || server.a2aAgentIds().contains(agent.id()))
+                        && PermissionPolicy.can(
+                                principal, "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())) {
+                    count++;
+                    break;
+                }
+            }
+        }
+        if (!app && grpcTools != null) {
+            count += (int) snapshotGrpcMatches(view, name, principal).stream()
+                    .filter(value -> server == null
+                            || server.grpcServiceIds().contains(value.service().id()))
+                    .count();
+        }
+        return count;
     }
 
     static boolean gatewayAllows(

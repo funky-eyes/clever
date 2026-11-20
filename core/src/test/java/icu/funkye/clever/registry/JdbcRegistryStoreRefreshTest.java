@@ -331,6 +331,7 @@ class JdbcRegistryStoreRefreshTest {
 
         var toolDescriptor = JSON.createObjectNode().put("name", "demo").put("title", "Display title");
         toolDescriptor.putObject("inputSchema").put("type", "object");
+        toolDescriptor.putObject("custom").put("threshold", 0.7);
         toolDescriptor.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
 
         var resourceDescriptor = JSON.createObjectNode()
@@ -339,9 +340,12 @@ class JdbcRegistryStoreRefreshTest {
                 .put("title", "Resource title")
                 .put("size", 123);
         resourceDescriptor.putObject("annotations").put("priority", 0.7);
+        resourceDescriptor.put("smallLong", 123L);
+        resourceDescriptor.put("largeDecimal", new java.math.BigDecimal("12345678901234567890.1234567890123456789"));
+        resourceDescriptor.put("exponent", new java.math.BigDecimal("1.234567890123456789E+100"));
 
         var promptDescriptor = JSON.createObjectNode().put("name", "hello").put("title", "Prompt title");
-        promptDescriptor.putArray("arguments");
+        promptDescriptor.putArray("arguments").addObject().put("weight", 0.7);
 
         ToolRecord tool = new ToolRecord(
                 "tool-descriptor",
@@ -394,9 +398,48 @@ class JdbcRegistryStoreRefreshTest {
 
         store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
 
-        assertThat(store.getTool(tool.id()).orElseThrow().descriptor()).isEqualTo(toolDescriptor);
-        assertThat(store.getResource(resource.id()).orElseThrow().descriptor()).isEqualTo(resourceDescriptor);
-        assertThat(store.getPrompt(prompt.id()).orElseThrow().descriptor()).isEqualTo(promptDescriptor);
+        assertThat(store.getTool(tool.id()).orElseThrow().descriptor().toString())
+                .isEqualTo(toolDescriptor.toString());
+        assertThat(store.getResource(resource.id()).orElseThrow().descriptor().toString())
+                .isEqualTo(resourceDescriptor.toString());
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().descriptor().toString())
+                .isEqualTo(promptDescriptor.toString());
+
+        // Jackson's persisted exact decimals use DecimalNode, while callers can supply DoubleNode.
+        // Identical persisted JSON must not bump entity versions on every refresh.
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        assertThat(store.getTool(tool.id()).orElseThrow().version()).isEqualTo(1);
+        assertThat(store.getResource(resource.id()).orElseThrow().version()).isEqualTo(1);
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(1);
+
+        var preciseDescriptor = resourceDescriptor.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) preciseDescriptor.get("annotations"))
+                .put("priority", new java.math.BigDecimal("0.7000000000000001"));
+        ResourceRecord preciseResource = new ResourceRecord(
+                resource.id(),
+                resource.gatewayId(),
+                resource.uri(),
+                resource.name(),
+                resource.description(),
+                resource.mimeType(),
+                resource.meta(),
+                preciseDescriptor,
+                resource.enabled(),
+                resource.visibility(),
+                resource.teamId(),
+                resource.ownerId(),
+                resource.createdAt(),
+                resource.updatedAt(),
+                resource.version());
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(preciseResource), List.of(prompt));
+        assertThat(store.getResource(resource.id()).orElseThrow().version()).isEqualTo(2);
+        assertThat(store.getResource(resource.id())
+                        .orElseThrow()
+                        .descriptor()
+                        .path("annotations")
+                        .path("priority")
+                        .decimalValue())
+                .isEqualByComparingTo("0.7000000000000001");
 
         var changedDescriptor = toolDescriptor.deepCopy().put("title", "Changed title");
         ToolRecord descriptorOnlyChange = new ToolRecord(
@@ -416,7 +459,7 @@ class JdbcRegistryStoreRefreshTest {
                 100,
                 250,
                 1);
-        store.replaceSnapshot(gateway.id(), List.of(descriptorOnlyChange), List.of(resource), List.of(prompt));
+        store.replaceSnapshot(gateway.id(), List.of(descriptorOnlyChange), List.of(preciseResource), List.of(prompt));
 
         ToolRecord persisted = store.getTool(tool.id()).orElseThrow();
         assertThat(persisted.descriptor().path("title").asText()).isEqualTo("Changed title");

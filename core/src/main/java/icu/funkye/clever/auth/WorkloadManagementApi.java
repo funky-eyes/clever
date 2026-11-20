@@ -86,6 +86,9 @@ public final class WorkloadManagementApi {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
                 return error(401, "authentication_failed", e.getMessage()).withNoStore();
+            } catch (AuthenticationStoreUnavailableException unavailable) {
+                return error(503, "authentication_store_unavailable", unavailable.getMessage())
+                        .withNoStore();
             } catch (Exception e) {
                 return error(500, "workload_management_failed", "Workload management operation failed")
                         .withNoStore();

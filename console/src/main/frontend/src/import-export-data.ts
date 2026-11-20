@@ -67,6 +67,23 @@ export function parseObject(input: string): Record<string, unknown> {
   return result as Record<string, unknown>;
 }
 
+/** Validate the complete document but keep the original numeric representation for download. */
+export function readConfigurationExport(value: unknown): string {
+  if (typeof value !== 'string') throw new TypeError('Invalid configuration export');
+  parseObject(value);
+  return value;
+}
+
+/** Embed only a complete validated JSON object, without rounding numbers in its contents. */
+export function buildConfigurationImport(
+  raw: string, dryRun: boolean, strategy: ConflictStrategy, selection?: Selections,
+): string {
+  parseObject(raw);
+  const remainder = JSON.stringify({ dry_run: dryRun, conflict_strategy: strategy,
+    ...(selection ? { selected_entities: selection } : {}) });
+  return `{"import_data":${raw},${remainder.slice(1)}`;
+}
+
 /** The server treats empty selectors as all entities; reject them in explicit selections. */
 export function parseSelections(input: string, allowed: readonly string[]): Selections {
   const value = parseObject(input);

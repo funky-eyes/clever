@@ -76,6 +76,12 @@ final class GatewayOAuthProtectedResourceResolver {
      * an operator-selected trust anchor and therefore does not cause a network lookup here.
      */
     JsonNode resolveForAuthorization(GatewayRecord gateway, JsonNode rawConfig) throws Exception {
+        return resolveForAuthorization(gateway, rawConfig, null);
+    }
+
+    JsonNode resolveForAuthorization(
+            GatewayRecord gateway, JsonNode rawConfig, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (rawConfig == null || !rawConfig.isObject()) {
             throw new McpServiceException(-32001, "OAuth Gateway has no oauth_config");
         }
@@ -92,7 +98,7 @@ final class GatewayOAuthProtectedResourceResolver {
         if (!enabled) return effective;
 
         URI resource = resourceIdentifier(gateway);
-        ProtectedResourceMetadata metadata = discoverWellKnown(resource, false);
+        ProtectedResourceMetadata metadata = discoverWellKnown(resource, false, beforeDispatch);
         applySelection(effective, metadata);
         return effective;
     }
@@ -102,17 +108,25 @@ final class GatewayOAuthProtectedResourceResolver {
      * then compare the selected issuer with the issuer bound to the credential that received the challenge.
      */
     Optional<ResolvedChallenge> resolveChallenge(GatewayRecord gateway, HttpHeaders headers) throws Exception {
+        return resolveChallenge(gateway, headers, null);
+    }
+
+    Optional<ResolvedChallenge> resolveChallenge(
+            GatewayRecord gateway, HttpHeaders headers, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (!enabled || headers == null) return Optional.empty();
         String metadataUrl = resourceMetadataParameter(headers.allValues("WWW-Authenticate"));
         if (metadataUrl == null) return Optional.empty();
         URI resource = resourceIdentifier(gateway);
         URI metadataUri = validateAbsoluteHttpUri(metadataUrl, "OAuth resource_metadata URL is invalid");
-        ProtectedResourceMetadata metadata = fetch(resource, metadataUri, true);
+        ProtectedResourceMetadata metadata = fetch(resource, metadataUri, true, beforeDispatch);
         String issuer = selectAuthorizationServer(metadata.authorizationServers());
         return Optional.of(new ResolvedChallenge(metadata, issuer));
     }
 
-    private ProtectedResourceMetadata discoverWellKnown(URI resource, boolean forceRefresh) throws Exception {
+    private ProtectedResourceMetadata discoverWellKnown(
+            URI resource, boolean forceRefresh, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         String key = resource.toString();
         long now = Instant.now().getEpochSecond();
         if (!forceRefresh) {
@@ -122,12 +136,24 @@ final class GatewayOAuthProtectedResourceResolver {
         }
 
         Exception firstFailure = null;
+        Exception[] rejected = new Exception[1];
+        McpUpstreamClient.PreDispatchAuthorizationCheck checked = beforeDispatch == null
+                ? null
+                : () -> {
+                    try {
+                        beforeDispatch.check();
+                    } catch (Exception failure) {
+                        rejected[0] = failure;
+                        throw failure;
+                    }
+                };
         for (URI metadataUri : wellKnownUris(resource)) {
             try {
-                ProtectedResourceMetadata metadata = fetch(resource, metadataUri, false);
+                ProtectedResourceMetadata metadata = fetch(resource, metadataUri, false, checked);
                 cache.put(key, new CachedMetadata(metadata, safeAdd(now, cacheTtl.toSeconds())));
                 return metadata;
             } catch (Exception e) {
+                if (e == rejected[0]) throw e;
                 if (firstFailure == null) firstFailure = e;
             }
         }
@@ -135,7 +161,12 @@ final class GatewayOAuthProtectedResourceResolver {
         throw new McpServiceException(-32001, "Unable to discover OAuth Protected Resource Metadata");
     }
 
-    private ProtectedResourceMetadata fetch(URI resource, URI metadataUri, boolean challengeSelected) throws Exception {
+    private ProtectedResourceMetadata fetch(
+            URI resource,
+            URI metadataUri,
+            boolean challengeSelected,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         URI target;
         try {
             target = targetPolicy.validate(metadataUri.toString());
@@ -143,9 +174,21 @@ final class GatewayOAuthProtectedResourceResolver {
             throw new McpServiceException(-32001, "OAuth resource metadata target is not allowed");
         }
         HttpResponse<byte[]> response;
+        Exception[] rejected = new Exception[1];
+        McpUpstreamClient.PreDispatchAuthorizationCheck checked = beforeDispatch == null
+                ? null
+                : () -> {
+                    try {
+                        beforeDispatch.check();
+                    } catch (Exception failure) {
+                        rejected[0] = failure;
+                        throw failure;
+                    }
+                };
         try {
-            response = getWithRetries(target);
+            response = getWithRetries(target, checked);
         } catch (IOException e) {
+            if (e == rejected[0]) throw e;
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
                 throw new McpServiceException(
                         -32001, "OAuth resource metadata response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
@@ -293,7 +336,8 @@ final class GatewayOAuthProtectedResourceResolver {
         return null;
     }
 
-    private HttpResponse<byte[]> getWithRetries(URI target) throws Exception {
+    private HttpResponse<byte[]> getWithRetries(
+            URI target, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch) throws Exception {
         HttpResponse<byte[]> last = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             HttpRequest request = HttpRequest.newBuilder(target)
@@ -302,6 +346,7 @@ final class GatewayOAuthProtectedResourceResolver {
                     .header("accept", "application/json")
                     .GET()
                     .build();
+            if (beforeDispatch != null) beforeDispatch.check();
             last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
