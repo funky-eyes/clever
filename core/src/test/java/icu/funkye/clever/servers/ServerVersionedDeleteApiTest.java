@@ -31,6 +31,146 @@ class ServerVersionedDeleteApiTest {
     }
 
     @Test
+    void safeDeleteRejectsRecreatedServerWithSameIdAndVersion() throws Exception {
+        var f = new JdbcServerAssociationDeltaTest.Fixture();
+        Router router = f.router();
+        ServerRecord old = f.servers.get("server").orElseThrow();
+        assertThat(old.incarnation()).isNotNull();
+        assertThat(f.servers.delete("server")).isTrue();
+        ServerRecord recreated = f.servers.create(old);
+        assertThat(recreated.version()).isEqualTo(old.version());
+        assertThat(recreated.incarnation()).isNotEqualTo(old.incarnation());
+        assertThat(callSafe(
+                                router,
+                                f.token,
+                                "expected_version=" + old.version() + "&expected_incarnation=" + old.incarnation())
+                        .status())
+                .isEqualTo(409);
+        assertThat(f.servers.get("server")).isPresent();
+        assertThat(callSafe(
+                                router,
+                                f.token,
+                                "expected_version=" + recreated.version() + "&expected_incarnation="
+                                        + recreated.incarnation())
+                        .status())
+                .isEqualTo(200);
+        assertThat(f.servers.get("server")).isEmpty();
+    }
+
+    @Test
+    void safeDeleteFailsClosedWhenLegacyWriterCreatesWithoutMarker() throws Exception {
+        var f = new JdbcServerAssociationDeltaTest.Fixture();
+        ServerRecord previous = f.servers.get("server").orElseThrow();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_server_incarnation WHERE server_id='server'")) {
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThat(f.servers.get("server").orElseThrow().incarnation()).isNull();
+        assertThat(callSafe(
+                                f.router(),
+                                f.token,
+                                "expected_version=" + previous.version() + "&expected_incarnation="
+                                        + previous.incarnation())
+                        .status())
+                .isEqualTo(503);
+        assertThat(f.servers.get("server")).isPresent();
+        String path = "/servers/server";
+        var match = f.router().lookup("GET", path);
+        assertThat(match.handler()
+                        .handle(new GatewayRequest(
+                                        "GET",
+                                        path,
+                                        "",
+                                        Map.of("authorization", List.of("Bearer " + f.token)),
+                                        new byte[0],
+                                        null)
+                                .withPathParams(match.pathParams()))
+                        .status())
+                .isEqualTo(200);
+        ServerRecord repaired = f.servers.get("server").orElseThrow();
+        assertThat(repaired.incarnation()).isNotNull().isNotEqualTo(previous.incarnation());
+        assertThat(f.servers.repairMissingIncarnation(repaired).orElseThrow().incarnation())
+                .isEqualTo(repaired.incarnation());
+        assertThat(callSafe(
+                                f.router(),
+                                f.token,
+                                "expected_version=" + previous.version() + "&expected_incarnation="
+                                        + previous.incarnation())
+                        .status())
+                .isEqualTo(409);
+        assertThat(callSafe(
+                                f.router(),
+                                f.token,
+                                "expected_version=" + repaired.version() + "&expected_incarnation="
+                                        + repaired.incarnation())
+                        .status())
+                .isEqualTo(200);
+    }
+
+    @Test
+    void concurrentRepairsDoNotRotateExistingOrRecreatedMarker() throws Exception {
+        var f = new JdbcServerAssociationDeltaTest.Fixture();
+        ServerRecord original = f.servers.get("server").orElseThrow();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_server_incarnation WHERE server_id='server'")) {
+            ps.executeUpdate();
+        }
+        ServerRecord missing = f.servers.get("server").orElseThrow();
+        var executor = Executors.newFixedThreadPool(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var first = executor.submit(() -> {
+                start.await();
+                return f.servers.repairMissingIncarnation(missing).orElseThrow();
+            });
+            var second = executor.submit(() -> {
+                start.await();
+                return f.servers.repairMissingIncarnation(missing).orElseThrow();
+            });
+            start.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS).incarnation())
+                    .isEqualTo(second.get(10, TimeUnit.SECONDS).incarnation())
+                    .isNotEqualTo(original.incarnation());
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(f.servers.delete("server")).isTrue();
+        ServerRecord fresh = f.servers.create(original);
+        assertThat(f.servers.repairMissingIncarnation(missing).orElseThrow().incarnation())
+                .isEqualTo(fresh.incarnation());
+        assertThat(f.servers.deleteIfVersionAndIncarnation(original, original.incarnation()))
+                .isFalse();
+    }
+
+    @Test
+    void repairDoesNotWriteWhenAuthorizedScopeChanges() throws Exception {
+        var f = new JdbcServerAssociationDeltaTest.Fixture();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_server SET owner_id='Owner' WHERE id='server'")) {
+            ps.executeUpdate();
+        }
+        ServerRecord authorized = f.servers.get("server").orElseThrow();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_server SET owner_id='owner' WHERE id='server'")) {
+            ps.executeUpdate();
+        }
+        assertThat(f.servers.deleteIfVersionAndIncarnation(authorized, authorized.incarnation()))
+                .isFalse();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_server_incarnation WHERE server_id='server'")) {
+            ps.executeUpdate();
+        }
+        ServerRecord current = f.servers.repairMissingIncarnation(authorized).orElseThrow();
+        assertThat(current.ownerId()).isEqualTo("owner");
+        assertThat(current.incarnation()).isNull();
+    }
+
+    @Test
     void rejectsStaleMalformedAndUnauthorizedDeletesWithoutMutation() throws Exception {
         var f = new JdbcServerAssociationDeltaTest.Fixture();
         Router router = f.router();
@@ -130,6 +270,21 @@ class ServerVersionedDeleteApiTest {
 
     private static GatewayResponse call(Router router, String token, String query) throws Exception {
         String path = "/servers/server";
+        var match = router.lookup("DELETE", path);
+        assertThat(match).isNotNull();
+        return match.handler()
+                .handle(new GatewayRequest(
+                                "DELETE",
+                                path,
+                                query,
+                                Map.of("authorization", List.of("Bearer " + token)),
+                                new byte[0],
+                                null)
+                        .withPathParams(match.pathParams()));
+    }
+
+    private static GatewayResponse callSafe(Router router, String token, String query) throws Exception {
+        String path = "/servers/server/safe";
         var match = router.lookup("DELETE", path);
         assertThat(match).isNotNull();
         return match.handler()

@@ -69,7 +69,8 @@ public final class JdbcServerStore implements ServerStore {
     @Override
     public List<ServerRecord> list() throws Exception {
         try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_server ORDER BY name,id");
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT s.*, i.incarnation FROM clever_server s LEFT JOIN clever_server_incarnation i ON i.server_id=s.id ORDER BY s.name,s.id");
                 ResultSet rs = ps.executeQuery()) {
             List<ServerRecord> result = new ArrayList<>();
             while (rs.next()) result.add(read(c, rs));
@@ -80,7 +81,8 @@ public final class JdbcServerStore implements ServerStore {
     @Override
     public Optional<ServerRecord> get(String id) throws Exception {
         try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_server WHERE id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT s.*, i.incarnation FROM clever_server s LEFT JOIN clever_server_incarnation i ON i.server_id=s.id WHERE s.id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(read(c, rs)) : Optional.empty();
@@ -113,6 +115,12 @@ public final class JdbcServerStore implements ServerStore {
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 bindCreate(ps, server);
                 ps.executeUpdate();
+                try (PreparedStatement marker = c.prepareStatement(
+                        "INSERT INTO clever_server_incarnation(server_id,incarnation) VALUES (?,?)")) {
+                    marker.setString(1, server.id());
+                    marker.setString(2, java.util.UUID.randomUUID().toString());
+                    marker.executeUpdate();
+                }
                 lockCatalogAssociations(c, server, associationSnapshots);
                 replaceAssociations(c, server);
                 c.commit();
@@ -321,6 +329,71 @@ public final class JdbcServerStore implements ServerStore {
                     throw new OptimisticLockException("Server is still referenced and cannot be deleted");
                 }
                 throw e;
+            }
+        }
+    }
+
+    /** Atomically reject a stale view after deletion and recreation of the same id/version. */
+    public boolean deleteIfVersionAndIncarnation(ServerRecord expected, String incarnation) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                boolean deleted = false;
+                if (lockAndMatchScope(c, expected)) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "DELETE FROM clever_server WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM clever_server_incarnation i WHERE i.server_id=clever_server.id AND i.incarnation=?)")) {
+                        ps.setString(1, expected.id());
+                        ps.setLong(2, expected.version());
+                        ps.setString(3, incarnation);
+                        deleted = ps.executeUpdate() == 1;
+                    }
+                }
+                c.commit();
+                return deleted;
+            } catch (Exception e) {
+                c.rollback();
+                if (e instanceof SQLException sql && isIntegrityConstraintViolation(sql))
+                    throw new OptimisticLockException("Server is still referenced and cannot be deleted");
+                throw e;
+            }
+        }
+    }
+
+    /** Assign a missing marker without replacing a marker assigned by another instance. */
+    public Optional<ServerRecord> repairMissingIncarnation(ServerRecord expected) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                if (lockAndMatchScope(c, expected)) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "INSERT INTO clever_server_incarnation(server_id,incarnation) SELECT s.id,? FROM clever_server s WHERE s.id=? AND NOT EXISTS (SELECT 1 FROM clever_server_incarnation i WHERE i.server_id=s.id)")) {
+                        ps.setString(1, java.util.UUID.randomUUID().toString());
+                        ps.setString(2, expected.id());
+                        ps.executeUpdate();
+                    }
+                }
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            }
+        }
+        return get(expected.id());
+    }
+
+    private static boolean lockAndMatchScope(Connection c, ServerRecord expected) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id,version,visibility,team_id,owner_id FROM clever_server WHERE id=? FOR UPDATE")) {
+            ps.setString(1, expected.id());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next()
+                        && Objects.equals(rs.getString("id"), expected.id())
+                        && rs.getLong("version") == expected.version()
+                        && Objects.equals(
+                                rs.getString("visibility"),
+                                expected.visibility().wireValue())
+                        && Objects.equals(rs.getString("team_id"), expected.teamId())
+                        && Objects.equals(rs.getString("owner_id"), expected.ownerId());
             }
         }
     }
@@ -756,7 +829,8 @@ public final class JdbcServerStore implements ServerStore {
                 associations.get("grpc"),
                 rs.getLong("created_at"),
                 rs.getLong("updated_at"),
-                rs.getLong("version"));
+                rs.getLong("version"),
+                rs.getString("incarnation"));
     }
 
     @FunctionalInterface

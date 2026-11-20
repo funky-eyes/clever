@@ -147,7 +147,8 @@ public final class JdbcToolDiscoverySnapshotData {
                         .add(rows.getString(3));
         }
         Map<String, ServerRecord> servers = new LinkedHashMap<>();
-        try (var st = connection.prepareStatement("SELECT * FROM clever_server ORDER BY name,id");
+        try (var st = connection.prepareStatement(
+                        "SELECT s.*, i.incarnation FROM clever_server s LEFT JOIN clever_server_incarnation i ON i.server_id=s.id ORDER BY s.name,s.id");
                 var rows = st.executeQuery()) {
             while (rows.next()) {
                 ServerRecord server =

@@ -4,8 +4,7 @@ import type { TableProps } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { ServerAssociationsModal } from './ServerAssociationsModal';
-import { versionedDeletePath } from '../versioned-delete';
-import { readServers, serverPayload, type ServerForm, type ServerRecord } from '../server-data';
+import { canSafelyDeleteServer, readServers, safeServerDeletePath, serverPayload, type ServerForm, type ServerRecord } from '../server-data';
 
 type Props = { api: (path: string, init?: RequestInit) => Promise<unknown>; authenticated: boolean; t: (key: MessageKey) => string };
 
@@ -77,6 +76,10 @@ export function ServersPage({ api, authenticated, t }: Props) {
         setEditing(null);
         setRevision(value => value + 1);
         setError(t('serverConflict'));
+      } else if (init.method === 'DELETE' && reason instanceof ApiHttpError && (reason.status === 404 || reason.status === 503)) {
+        // Old replicas and unsupported stores cannot guarantee this endpoint; never retry the legacy delete.
+        setRevision(value => value + 1);
+        setError(t('serverSafeDeleteUnavailable'));
       } else if (init.method === 'PUT' && reason instanceof ApiHttpError && reason.status === 400) {
         // Server validation may mention an association the caller cannot see.
         setError(t('serverUpdateRejected'));
@@ -100,12 +103,13 @@ export function ServersPage({ api, authenticated, t }: Props) {
       <Button disabled={busy} onClick={() => open(row)}>{t('serverEdit')}</Button>
       <Button disabled={busy} onClick={() => { setError(null); setAssociating(row); }}>{t('serverManageAssociations')}</Button>
       <Button disabled={busy} onClick={() => void mutate('/servers/' + encodeURIComponent(row.id), { method: 'PUT', body: JSON.stringify({ version: row.version, enabled: !row.enabled }) })}>{t(row.enabled ? 'serverDisable' : 'serverEnable')}</Button>
-      <Popconfirm title={t('serverDeleteConfirm')} okText={t('delete')} cancelText={t('cancel')} onConfirm={() => mutate(versionedDeletePath('servers', row.id, row.version), { method: 'DELETE' })}><Button danger disabled={busy}>{t('delete')}</Button></Popconfirm>
+      <Popconfirm title={t('serverDeleteConfirm')} okText={t('delete')} cancelText={t('cancel')} onConfirm={() => mutate(safeServerDeletePath(row), { method: 'DELETE' })}><Button danger disabled={busy || !canSafelyDeleteServer(row)}>{t('delete')}</Button></Popconfirm>
     </Space> },
   ];
   return <Card title={t('serversTitle')} extra={<Space><Button disabled={busy} onClick={() => setRevision(value => value + 1)}>{t('refreshView')}</Button><Button type="primary" disabled={busy} onClick={() => open('new')}>{t('serverCreate')}</Button></Space>}>
     <Typography.Paragraph type="secondary">{t('serversDescription')}</Typography.Paragraph>
     <Alert type="info" showIcon message={t('serverAssociationSafety')} />
+    {items.some(item => !canSafelyDeleteServer(item)) && <Alert type="warning" showIcon message={t('serverSafeDeleteUnavailable')} />}
     {error && <Alert type="error" showIcon message={error} closable onClose={() => setError(null)} />}
     <Table<ServerRecord> rowKey="id" columns={columns} dataSource={items} loading={busy} scroll={{ x: 850 }} />
     {associating && <ServerAssociationsModal api={api} server={associating} t={t} onClose={() => setAssociating(null)}

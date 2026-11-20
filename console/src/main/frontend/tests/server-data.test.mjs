@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readServers, serverPayload } from '../src/server-data.ts';
+import { canSafelyDeleteServer, readServers, safeServerDeletePath, serverPayload } from '../src/server-data.ts';
 
 const form = { name: ' Demo ', enabled: true, visibility: 'team', team_id: ' team-1 ', tags: 'one, two', associated_a2a_agents: 'agent-1, agent-2' };
 test('creation supplies associations while update preserves unobservable associations', () => {
@@ -19,6 +19,31 @@ test('server list validation rejects malformed projections', () => {
   assert.throws(() => readServers({ servers: [server] }), TypeError);
   assert.throws(() => readServers([{ ...server, associated_a2a_agents: 'bad' }]), TypeError);
   assert.throws(() => readServers([{ ...server, version: 0.5 }]), TypeError);
+});
+
+test('safe deletion requires an incarnation and does not fall back to a legacy endpoint', () => {
+  const server = { id: 's/?', version: 4, incarnation: 'D426F108-5C44-4D34-BA87-2FE5C9873F54' };
+  assert.equal(safeServerDeletePath(server), '/servers/s%2F%3F/safe?expected_version=4&expected_incarnation=d426f108-5c44-4d34-ba87-2fe5c9873f54');
+  assert.equal(canSafelyDeleteServer(server), true);
+  for (const incarnation of [undefined, null, '', 'bad', 'd426f108-5c44-4d34-ba87-2fe5c9873f54\n']) {
+    assert.equal(canSafelyDeleteServer({ incarnation }), false);
+    assert.throws(() => safeServerDeletePath({ ...server, incarnation }), TypeError);
+  }
+  assert.throws(() => safeServerDeletePath({ ...server, version: -1 }), TypeError);
+  assert.throws(() => safeServerDeletePath({ ...server, version: 1.2 }), TypeError);
+  assert.throws(() => safeServerDeletePath({ ...server, id: '' }), TypeError);
+});
+
+test('legacy and malformed incarnations keep records visible without enabling delete', () => {
+  const row = { id:'1', name:'demo', enabled:true, visibility:'private', version:0, tags:[], associated_tools:[], associated_resources:[], associated_prompts:[], associated_a2a_agents:[], associated_grpc_services:[] };
+  for (const incarnation of [undefined, null, 42, 'not-a-uuid']) {
+    const record = readServers([{ ...row, incarnation }])[0];
+    assert.equal(record.name, 'demo');
+    assert.equal(canSafelyDeleteServer(record), false);
+  }
+  const record = readServers([{ ...row, incarnation: 'D426F108-5C44-4D34-BA87-2FE5C9873F54' }])[0];
+  assert.equal(record.incarnation, 'd426f108-5c44-4d34-ba87-2fe5c9873f54');
+  assert.equal(canSafelyDeleteServer(record), true);
 });
 
 test('association changes carry one resource and version, never the filtered association set', async () => {

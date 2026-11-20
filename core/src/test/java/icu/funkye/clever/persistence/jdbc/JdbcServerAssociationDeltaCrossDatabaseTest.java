@@ -87,6 +87,7 @@ class JdbcServerAssociationDeltaCrossDatabaseTest {
                 JdbcStorageBackend backend = new JdbcStorageBackend(config, cipher)) {
             // JdbcStorageBackend uses production ServiceLoader discovery for migrations and store modules.
             Fixture f = new Fixture(ds, backend.stores(), cipher, engine, config);
+            safeDeleteRejectsRecreatedId(f);
             routerUsesProductionAuthority(f);
             concurrentAddPreservesOtherAssociation(f);
             grpcAddRemoveAndTargetMutationFence(f);
@@ -96,6 +97,40 @@ class JdbcServerAssociationDeltaCrossDatabaseTest {
             sessionExpiresWhileWaitingForTargetRejectsMutation(f);
             concurrentProviderInsertionFailsClosed(f);
         }
+    }
+
+    private static void safeDeleteRejectsRecreatedId(Fixture f) throws Exception {
+        ServerRecord old = f.serverWithHiddenAgent();
+        assertThat(old.incarnation()).isNotNull();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("UPDATE clever_server SET owner_id='Owner' WHERE id=?")) {
+            ps.setString(1, old.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        ServerRecord authorized = f.servers.get(old.id()).orElseThrow();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("UPDATE clever_server SET owner_id='owner' WHERE id=?")) {
+            ps.setString(1, old.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThat(f.servers.deleteIfVersionAndIncarnation(authorized, authorized.incarnation()))
+                .isFalse();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM clever_server_incarnation WHERE server_id=?")) {
+            ps.setString(1, old.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThat(f.servers.repairMissingIncarnation(authorized).orElseThrow().incarnation())
+                .isNull();
+        assertThat(f.servers.delete(old.id())).isTrue();
+        ServerRecord fresh = f.servers.create(old);
+        assertThat(fresh.version()).isEqualTo(old.version());
+        assertThat(fresh.incarnation()).isNotEqualTo(old.incarnation());
+        assertThat(f.servers.deleteIfVersionAndIncarnation(old, old.incarnation()))
+                .isFalse();
+        assertThat(f.servers.get(old.id())).isPresent();
+        assertThat(f.servers.deleteIfVersionAndIncarnation(fresh, fresh.incarnation()))
+                .isTrue();
     }
 
     /** Clone the public record only in test code so each real database uses the production factory. */

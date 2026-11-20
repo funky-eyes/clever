@@ -1,7 +1,7 @@
 export type ServerVisibility = 'public' | 'team' | 'private';
 export type ServerRecord = {
   id: string; name: string; description: string | null; icon: string | null; tags: string[];
-  enabled: boolean; visibility: ServerVisibility; team_id: string | null; version: number;
+  enabled: boolean; visibility: ServerVisibility; team_id: string | null; version: number; incarnation?: string;
   associated_tools: string[]; associated_resources: string[]; associated_prompts: string[];
   associated_a2a_agents: string[]; associated_grpc_services: string[];
 };
@@ -35,8 +35,29 @@ export function readServers(value: unknown): ServerRecord[] {
       || !Array.isArray(item.tags) || !item.tags.every((x: unknown) => typeof x === 'string')
       || !associations.every(field => Array.isArray(item[field]) && item[field].every((x: unknown) => typeof x === 'string')))
       throw new TypeError('Invalid server record');
-    return item as ServerRecord;
+    // A legacy server may not provide an incarnation. Keep list/edit available but
+    // strip malformed values so they cannot be used as a deletion precondition.
+    const incarnation = validIncarnation(item.incarnation)
+      ? item.incarnation.toLowerCase() : undefined;
+    return { ...item, incarnation } as ServerRecord;
   });
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function validIncarnation(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36 && uuidPattern.test(value);
+}
+
+/** Never fall back to the legacy version-only DELETE on an old backend. */
+export function safeServerDeletePath(server: Pick<ServerRecord, 'id' | 'version' | 'incarnation'>): string {
+  if (typeof server.id !== 'string' || !server.id || !Number.isSafeInteger(server.version) || server.version < 0
+      || !validIncarnation(server.incarnation))
+    throw new TypeError('Server cannot be safely deleted');
+  return `/servers/${encodeURIComponent(server.id)}/safe?expected_version=${server.version}&expected_incarnation=${server.incarnation.toLowerCase()}`;
+}
+
+export function canSafelyDeleteServer(server: Pick<ServerRecord, 'incarnation'>): boolean {
+  return validIncarnation(server.incarnation);
 }
 
 export type AssociationKind = 'tool' | 'resource' | 'prompt' | 'a2a' | 'grpc';
