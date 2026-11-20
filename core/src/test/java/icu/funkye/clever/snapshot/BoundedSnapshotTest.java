@@ -163,6 +163,76 @@ class BoundedSnapshotTest {
     }
 
     @Test
+    void expiredReaderCannotDiscardFreshConcurrentPublication() throws Exception {
+        publicationAfterConcurrentInvalidation(false);
+    }
+
+    @Test
+    void concurrentInvalidationCannotPublishCandidatePastDeadline() throws Exception {
+        publicationAfterConcurrentInvalidation(true);
+    }
+
+    private void publicationAfterConcurrentInvalidation(boolean expireCandidate) throws Exception {
+        AtomicLong monotonic = new AtomicLong();
+        AtomicLong wall = new AtomicLong(1_000_000);
+        AtomicInteger loads = new AtomicInteger();
+        AtomicInteger workerWallReads = new AtomicInteger();
+        CountDownLatch publishing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch retrying = new CountDownLatch(1);
+        CountDownLatch retryRelease = new CountDownLatch(1);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> loads.incrementAndGet() == 1 ? "old" : "new",
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                () -> {
+                    if (Thread.currentThread().getName().equals("snapshot-publisher")) {
+                        int read = workerWallReads.incrementAndGet();
+                        if (read != 2 && !(expireCandidate && read == 3)) return wall.get();
+                        CountDownLatch reached = read == 2 ? publishing : retrying;
+                        CountDownLatch resume = read == 2 ? release : retryRelease;
+                        reached.countDown();
+                        try {
+                            if (!resume.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                    return wall.get();
+                })) {
+            snapshot.refresh();
+            monotonic.set(Duration.ofSeconds(4).toNanos());
+            wall.addAndGet(4_000);
+            Thread worker = Thread.ofPlatform().name("snapshot-publisher").start(snapshot::refresh);
+            assertThat(publishing.await(5, TimeUnit.SECONDS)).isTrue();
+            monotonic.set(FIVE_SECONDS);
+            wall.addAndGet(1_000);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            release.countDown();
+            if (expireCandidate) {
+                assertThat(retrying.await(5, TimeUnit.SECONDS)).isTrue();
+                monotonic.set(Duration.ofSeconds(9).toNanos());
+                wall.addAndGet(4_000);
+                retryRelease.countDown();
+            }
+            worker.join(5000);
+            assertThat(worker.isAlive()).isFalse();
+            if (expireCandidate) {
+                assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                assertThat(snapshot.refreshFailures()).isEqualTo(1);
+            } else {
+                assertThat(snapshot.get()).isEqualTo("new");
+                assertThat(snapshot.refreshFailures()).isZero();
+            }
+        } finally {
+            release.countDown();
+            retryRelease.countDown();
+        }
+    }
+
+    @Test
     void customMaximumAgeAndInvalidConfigurations() {
         AtomicLong clock = new AtomicLong();
         try (var snapshot =

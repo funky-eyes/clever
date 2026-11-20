@@ -131,22 +131,25 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
             }
             long startedNanos = ticker.getAsLong();
             T value = Objects.requireNonNull(loader.load(), "Snapshot loader returned null");
-            long completedMillis = wallClock.getAsLong();
-            boolean completedObserved = observeWallTime(completedMillis);
-            if (!completedObserved) {
-                completedMillis = wallClock.getAsLong();
-                completedObserved = observeWallTime(completedMillis);
-            }
-            if (!closed.get()
-                    && completedObserved
-                    && !expired(startedNanos, startedMillis, ticker.getAsLong(), completedMillis)) {
+            while (!closed.get()) {
                 Value<T> previous = current.get();
-                if (previous != closedValue
-                        && current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
-                    if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
+                if (previous == closedValue) return;
+                long completedMillis = wallClock.getAsLong();
+                boolean completedObserved = observeWallTime(completedMillis);
+                if (!completedObserved) {
+                    completedMillis = wallClock.getAsLong();
+                    completedObserved = observeWallTime(completedMillis);
                 }
-            } else if (!closed.get()) {
-                recordFailure();
+                if (!completedObserved || expired(startedNanos, startedMillis, ticker.getAsLong(), completedMillis)) {
+                    if (!closed.get()) recordFailure();
+                    return;
+                }
+                if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
+                    if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
+                    return;
+                }
+                // An expiring reader may have cleared the old generation after it was sampled.
+                // Retry only after checking the candidate's age and the close sentinel again.
             }
         } catch (Exception ignored) {
             // Preserve the previous value only until its original deadline; the next run retries.
