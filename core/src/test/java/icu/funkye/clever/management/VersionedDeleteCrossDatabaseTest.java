@@ -59,6 +59,102 @@ class VersionedDeleteCrossDatabaseTest {
         exercise("MYSQL");
     }
 
+    @Test
+    void postgresSafeDeleteIncarnation() throws Exception {
+        exerciseSafeDelete("POSTGRES");
+    }
+
+    @Test
+    void mysqlSafeDeleteIncarnation() throws Exception {
+        exerciseSafeDelete("MYSQL");
+    }
+
+    private static void exerciseSafeDelete(String engine) throws Exception {
+        Fixture f = new Fixture(engine);
+        try {
+            String id = UUID.randomUUID().toString();
+            String agent = UUID.randomUUID().toString();
+            f.createOne("clever_a2a_agent", agent);
+            f.createServer(id, agent);
+            String path = "/servers/" + id;
+            ServerRecord old = f.servers.get(id).orElseThrow();
+            assertThat(old.incarnation()).isNotBlank();
+            assertThat(f.servers.delete(id)).isTrue();
+            ServerRecord fresh = f.servers.create(old);
+            assertThat(fresh.version()).isEqualTo(old.version());
+            assertThat(fresh.incarnation()).isNotEqualTo(old.incarnation());
+            assertThat(f.call(path + "/safe", safeQuery(old), f.admin).status()).isEqualTo(409);
+            assertThat(f.servers.get(id)).isPresent();
+            assertThat(f.call(path + "/safe", safeQuery(fresh), f.admin).status())
+                    .isEqualTo(200);
+            assertThat(f.servers.get(id)).isEmpty();
+
+            ServerRecord legacy = f.servers.create(old);
+            try (Connection c = f.ds.getConnection();
+                    PreparedStatement ps =
+                            c.prepareStatement("DELETE FROM clever_server_incarnation WHERE server_id=?")) {
+                ps.setString(1, id);
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+            assertThat(f.call(path + "/safe", safeQuery(legacy), f.admin).status())
+                    .isEqualTo(503);
+            var match = f.router.lookup("GET", path);
+            assertThat(match).isNotNull();
+            assertThat(match.handler()
+                            .handle(new GatewayRequest(
+                                            "GET",
+                                            path,
+                                            "",
+                                            Map.of("authorization", List.of("Bearer " + f.admin)),
+                                            new byte[0],
+                                            null)
+                                    .withPathParams(match.pathParams()))
+                            .status())
+                    .isEqualTo(200);
+            ServerRecord repaired = f.servers.get(id).orElseThrow();
+            assertThat(repaired.incarnation()).isNotBlank().isNotEqualTo(legacy.incarnation());
+            assertThat(f.call(path + "/safe", safeQuery(legacy), f.admin).status())
+                    .isEqualTo(409);
+
+            setOwner(f, id, "Owner");
+            ServerRecord authorized = f.servers.get(id).orElseThrow();
+            setOwner(f, id, "owner");
+            assertThat(f.servers.deleteIfVersionAndIncarnation(authorized, authorized.incarnation()))
+                    .isFalse();
+            try (Connection c = f.ds.getConnection();
+                    PreparedStatement ps =
+                            c.prepareStatement("DELETE FROM clever_server_incarnation WHERE server_id=?")) {
+                ps.setString(1, id);
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+            ServerRecord current =
+                    f.servers.repairMissingIncarnation(authorized).orElseThrow();
+            assertThat(current.ownerId()).isEqualTo("owner");
+            assertThat(current.incarnation()).isNull();
+            ServerRecord latest = f.servers.repairMissingIncarnation(current).orElseThrow();
+            assertThat(latest.incarnation()).isNotBlank();
+            assertThat(f.call(path + "/safe", safeQuery(latest), f.admin).status())
+                    .isEqualTo(200);
+            assertThat(f.servers.get(id)).isEmpty();
+        } finally {
+            f.backend.close();
+            f.ds.close();
+        }
+    }
+
+    private static String safeQuery(ServerRecord server) {
+        return "expected_version=" + server.version() + "&expected_incarnation=" + server.incarnation();
+    }
+
+    private static void setOwner(Fixture f, String id, String owner) throws Exception {
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("UPDATE clever_server SET owner_id=? WHERE id=?")) {
+            ps.setString(1, owner);
+            ps.setString(2, id);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+    }
+
     private static void exercise(String engine) throws Exception {
         Fixture f = new Fixture(engine);
         try {
