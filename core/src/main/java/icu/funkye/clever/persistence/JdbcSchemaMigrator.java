@@ -398,9 +398,37 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(
                                 23,
                                 "encrypted one-use Direct Proxy MRTR continuations",
-                                JdbcSchemaMigrator.this::createDirectMrtrBindingTable));
+                                JdbcSchemaMigrator.this::createDirectMrtrBindingTable),
+                        new JdbcMigration(
+                                24,
+                                "fence Server safe deletion against ID reuse",
+                                JdbcSchemaMigrator.this::createServerIncarnations));
             }
         };
+    }
+
+    private void createServerIncarnations(Connection connection) throws SQLException {
+        execute(
+                connection,
+                """
+                CREATE TABLE IF NOT EXISTS clever_server_incarnation (
+                  server_id VARCHAR(36) PRIMARY KEY,
+                  incarnation VARCHAR(36) NOT NULL,
+                  FOREIGN KEY (server_id) REFERENCES clever_server(id) ON DELETE CASCADE
+                )
+                """);
+        try (PreparedStatement select = connection.prepareStatement(
+                        "SELECT s.id FROM clever_server s LEFT JOIN clever_server_incarnation i ON i.server_id=s.id WHERE i.server_id IS NULL");
+                ResultSet rows = select.executeQuery();
+                PreparedStatement insert = connection.prepareStatement(
+                        "INSERT INTO clever_server_incarnation(server_id,incarnation) VALUES (?,?)")) {
+            while (rows.next()) {
+                insert.setString(1, rows.getString(1));
+                insert.setString(2, java.util.UUID.randomUUID().toString());
+                insert.addBatch();
+            }
+            insert.executeBatch();
+        }
     }
 
     private List<JdbcMigration> normalizedMigrations(JdbcMigrationModule module) {

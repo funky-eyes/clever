@@ -55,9 +55,11 @@ jobs:
           --health-retries 20
     env:
       CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_release
+      CLEVER_TEST_POSTGRES_SECOND_URL: jdbc:postgresql://127.0.0.1:5432/clever_release_second
       CLEVER_TEST_POSTGRES_USER: clever
       CLEVER_TEST_POSTGRES_PASSWORD: clever
       CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_release?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      CLEVER_TEST_MYSQL_SECOND_URL: jdbc:mysql://127.0.0.1:3306/clever_release_second?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       CLEVER_TEST_MYSQL_USER: root
       CLEVER_TEST_MYSQL_PASSWORD: clever
 
@@ -87,6 +89,13 @@ jobs:
           # Network-independent POM/SHA/branch-tag preflight. JVM and Native
           # share the exact frozen reactor identity; only Native may use rc-*.
           python3 scripts/verify_jvm_rc_identity.py
+
+      - name: Create isolated secondary databases for cross-factory fencing
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres \
+            --no-psqlrc -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_release_second OWNER clever'
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
+            -e 'CREATE DATABASE clever_release_second'
 
       - name: Run full JVM and real-database acceptance suite
         run: mvn -B -ntp test

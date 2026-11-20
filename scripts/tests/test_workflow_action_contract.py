@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import unittest
 import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -66,6 +67,35 @@ def native_build_invocations(workflow: str) -> list[str]:
 
 
 class WorkflowActionIntegrityTest(unittest.TestCase):
+    def test_release_candidate_cross_factory_tests_have_distinct_created_databases(self):
+        for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
+            with self.subTest(workflow=name):
+                text = (WORKFLOWS / name).read_text()
+                test_step = text.index("- name: Run full JVM and real-database acceptance suite")
+                commands = workflow_shell_commands(text[:test_step])
+                for engine, program in (("POSTGRES", "psql"), ("MYSQL", "mysql")):
+                    prefix = f"CLEVER_TEST_{engine}_"
+                    urls = []
+                    for key in ("URL", "SECOND_URL"):
+                        match = re.search(r"^      " + prefix + key + r": (\S+)$", text, re.M)
+                        self.assertIsNotNone(match, prefix + key)
+                        value = match.group(1)
+                        self.assertTrue(value.startswith("jdbc:"))
+                        urls.append(urlsplit(value.removeprefix("jdbc:")))
+                    primary, secondary = urls
+                    self.assertEqual((primary.scheme, primary.hostname, primary.port, primary.query),
+                                     (secondary.scheme, secondary.hostname, secondary.port, secondary.query))
+                    self.assertNotEqual(primary.path, secondary.path)
+                    database = secondary.path.removeprefix("/")
+                    self.assertRegex(database, r"^[a-z][a-z0-9_]*$")
+                    service = "postgres" if engine == "POSTGRES" else "mysql"
+                    service_command = 'docker exec "${{ job.services.' + service + '.id }}" ' + program + ' '
+                    creation = [cmd for cmd in commands
+                                if cmd.startswith(service_command)
+                                and f"CREATE DATABASE {database}" in cmd]
+                    self.assertEqual(len(creation), 1, f"{name}: {engine} secondary database")
+                    self.assertNotRegex(creation[0], r"(?i)\bDROP\s+DATABASE\b")
+
     def test_native_compilation_excludes_non_postgresql_database_drivers(self):
         ns = {"m": "http://maven.apache.org/POM/4.0.0"}
         root = ET.parse(ROOT / "core/pom.xml").getroot()

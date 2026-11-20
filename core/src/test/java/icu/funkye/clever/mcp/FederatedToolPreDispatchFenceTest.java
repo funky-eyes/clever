@@ -8,6 +8,9 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
@@ -22,6 +25,7 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskBinding;
@@ -30,6 +34,7 @@ import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
@@ -148,7 +153,17 @@ class FederatedToolPreDispatchFenceTest {
         verifyMutation(false, state -> {}, true);
     }
 
+    @Test
+    void preciseInputSchemaRejectsInvalidValuesBeforeHttpDispatch() throws Exception {
+        verifyMutation(false, state -> {}, true, true);
+    }
+
     private static void verifyMutation(boolean scoped, Consumer<State> mutation, boolean shouldSucceed)
+            throws Exception {
+        verifyMutation(scoped, mutation, shouldSucceed, false);
+    }
+
+    private static void verifyMutation(boolean scoped, Consumer<State> mutation, boolean shouldSucceed, boolean precise)
             throws Exception {
         AtomicInteger upstreamCalls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -194,7 +209,14 @@ class FederatedToolPreDispatchFenceTest {
                     gateway.id(),
                     "echo",
                     null,
-                    JSON.createObjectNode().put("type", "object"),
+                    precise
+                            ? new ObjectMapper()
+                                    .enable(
+                                            com.fasterxml.jackson.databind.DeserializationFeature
+                                                    .USE_BIG_DECIMAL_FOR_FLOATS)
+                                    .readTree(
+                                            "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"number\",\"minimum\":1.00000000000000000001}}}")
+                            : JSON.createObjectNode().put("type", "object"),
                     null,
                     null,
                     null,
@@ -237,6 +259,15 @@ class FederatedToolPreDispatchFenceTest {
                         case "getTool" -> Optional.of(state.tool().get());
                         default -> throw new AssertionError("Unexpected registry operation: " + method.getName());
                     });
+            if (precise) {
+                JdbcDataSource source = new JdbcDataSource();
+                source.setURL("jdbc:h2:mem:numeric-" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+                new JdbcSchemaMigrator(source, StandardDatabaseDialect.H2).migrate();
+                JdbcRegistryStore jdbc = new JdbcRegistryStore(source, SecretCipher.fromBase64(Optional.empty()));
+                jdbc.createGateway(gateway);
+                jdbc.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
+                registry = jdbc;
+            }
             ServerStore serverStore = (ServerStore) Proxy.newProxyInstance(
                     ServerStore.class.getClassLoader(), new Class<?>[] {ServerStore.class}, (proxy, method, args) -> {
                         if ("get".equals(method.getName()))
@@ -292,6 +323,53 @@ class FederatedToolPreDispatchFenceTest {
                 params.putObject("arguments");
                 GatewayRequest request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
                         .withPrincipal(Principal.bootstrap());
+                if (precise) {
+                    McpGatewayHandler handler = new McpGatewayHandler(service);
+                    var headers = Map.of(
+                            "content-type",
+                            List.of("application/json"),
+                            "accept",
+                            List.of("application/json, text/event-stream"),
+                            "mcp-protocol-version",
+                            List.of("2026-07-28"),
+                            "mcp-method",
+                            List.of("tools/call"),
+                            "mcp-name",
+                            List.of("echo"));
+                    String prefix =
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}},\"arguments\":{\"value\":";
+                    var low = handler.handle(new GatewayRequest(
+                            "POST", "/mcp", "", headers, (prefix + "1}}}").getBytes(StandardCharsets.UTF_8), null));
+                    assertThat(JSON.readTree(low.body())
+                                    .path("error")
+                                    .path("code")
+                                    .asInt())
+                            .isEqualTo(-32602);
+                    assertThat(upstreamCalls).hasValue(0);
+                    var extreme = handler.handle(new GatewayRequest(
+                            "POST",
+                            "/mcp",
+                            "",
+                            headers,
+                            (prefix + "1e100000000}}}").getBytes(StandardCharsets.UTF_8),
+                            null));
+                    assertThat(JSON.readTree(extreme.body())
+                                    .path("error")
+                                    .path("code")
+                                    .asInt())
+                            .isEqualTo(-32602);
+                    assertThat(upstreamCalls).hasValue(0);
+                    var valid = handler.handle(new GatewayRequest(
+                            "POST",
+                            "/mcp",
+                            "",
+                            headers,
+                            (prefix + "1.00000000000000000001}}}").getBytes(StandardCharsets.UTF_8),
+                            null));
+                    assertThat(JSON.readTree(valid.body()).has("result")).isTrue();
+                    assertThat(upstreamCalls).hasValue(1);
+                    return;
+                }
                 if (shouldSucceed) {
                     assertThat(service.callTool(tool.name(), params, request)
                                     .path("resultType")

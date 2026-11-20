@@ -3,7 +3,9 @@ package icu.funkye.clever.auth;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerStore;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -88,6 +90,87 @@ public final class AuthService {
         return workload.authorization().restrictUser(primary, workload.identity());
     }
 
+    /**
+     * Authenticate against a caller-provided, fresh data-plane snapshot. The caller must obtain
+     * the snapshot from the bounded snapshot provider for this request and each dispatch attempt.
+     * External OIDC credentials are unsupported here and never fall back to JDBC.
+     */
+    public Principal authenticateMcpSnapshot(GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot)
+            throws AuthenticationException {
+        java.util.Objects.requireNonNull(snapshot, "snapshot");
+        String authorization = request.header("authorization");
+        String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
+        if (authorization == null || authorization.isBlank()) {
+            if (workloadAuthorization != null && !workloadAuthorization.isBlank()) {
+                throw new AuthenticationException(
+                        "Primary Authorization is required with delegated workload credentials");
+            }
+            return Principal.anonymous();
+        }
+        String raw = requireBearer(authorization);
+        Principal primary = authenticateSnapshotPrimary(raw, snapshot);
+        if (workloadAuthorization == null || workloadAuthorization.isBlank()) return primary;
+        if (primary.workloadIdentity() != null) {
+            throw new AuthenticationException("Multiple workload credentials are not supported");
+        }
+        if (primary.userIdentity() == null) {
+            throw new AuthenticationException(
+                    "Delegated workload authentication requires an authoritative user identity");
+        }
+        WorkloadRecord workload = snapshot.authenticateWorkload(
+                requireBearer(workloadAuthorization), Instant.now().getEpochSecond());
+        return workload.authorization().restrictUser(primary, workload.identity());
+    }
+
+    private Principal authenticateSnapshotPrimary(String raw, DataPlaneAuthenticationSnapshot snapshot)
+            throws AuthenticationException {
+        if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
+        if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
+            WorkloadRecord workload =
+                    snapshot.authenticateWorkload(raw, Instant.now().getEpochSecond());
+            return new Principal(
+                    workload.id(),
+                    CredentialType.WORKLOAD_TOKEN,
+                    workload.permissions(),
+                    Map.of(),
+                    workload.teams(),
+                    false,
+                    null,
+                    workload.identity());
+        }
+        // Local JWT verification checks the signature, algorithm and expiry before the snapshot
+        // is allowed to consult a JTI. OIDC tokens cannot fall back to provisioning or JDBC.
+        LocalJwtService.TokenClaims claims = jwt.verify(raw);
+        return snapshot.authenticate(claims, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
+    }
+
+    /** Require the concrete identity and session stores to share the Server transaction domain. */
+    public boolean supportsAssociationSessionFence(ServerStore store) {
+        return store instanceof JdbcServerStore jdbc
+                && jdbc.sharesDataSource(identities)
+                && sessions.sharesDataSource(jdbc);
+    }
+
+    /** Obtain the verified local session identity for an already authenticated, unrestricted administrator. */
+    public ManagementSessionFence requireLocalAdminSession(GatewayRequest request) throws AuthenticationException {
+        Principal principal = request.principal();
+        if (principal == null
+                || principal.credentialType() != CredentialType.SESSION
+                || !principal.adminBypass()
+                || principal.userIdentity() == null
+                || principal.workloadIdentity() != null
+                || request.header(WORKLOAD_AUTHORIZATION_HEADER) != null) {
+            throw new AuthenticationException("An interactive local platform administrator session is required");
+        }
+        LocalJwtService.TokenClaims claims = jwt.verify(requireBearer(request.header("authorization")));
+        if (!"session".equals(claims.tokenUse())
+                || claims.teamsClaimPresent()
+                || !principal.subject().equals(claims.subject())) {
+            throw new AuthenticationException("An unrestricted local administrator session is required");
+        }
+        return new ManagementSessionFence(claims.subject(), claims.jti(), claims.issuedAt(), claims.expiresAt());
+    }
+
     private Principal authenticatePrimary(String raw) throws AuthenticationException {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
         if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
@@ -160,16 +243,7 @@ public final class AuthService {
             throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
         }
         long now = Instant.now().getEpochSecond();
-        if (record.revoked() || record.expiresAt() <= now)
-            throw new AuthenticationException("API token revoked or expired");
-        if (!record.subject().equals(claims.subject())
-                || record.expiresAt() != claims.expiresAt()
-                || record.issuedAt() != claims.issuedAt()
-                || record.admin() != claims.admin()
-                || !record.permissions().equals(claims.permissions())
-                || !equalNullable(record.teams(), claims.teams())) {
-            throw new AuthenticationException("API token claims do not match the authoritative catalog");
-        }
+        ApiTokenValidation.requireMatchingActive(record, claims, now);
         // Refresh human delegation against the authoritative JDBC identity, not a JWT/DB token snapshot.
         // Transitional bootstrap-issued tokens have no database user: their continued validity is tied to
         // the bootstrap credential still being explicitly configured by the operator.
@@ -180,26 +254,12 @@ public final class AuthService {
 
     private void requireCurrentApiTokenDelegation(ApiTokenRecord record) throws AuthenticationException {
         if ("bootstrap".equals(record.subject())) {
-            if (bootstrapToken.isEmpty() || !record.admin()) {
-                throw new AuthenticationException("Bootstrap-issued API token is no longer authorized");
-            }
+            ApiTokenValidation.requireBootstrapDelegation(record, bootstrapToken.isPresent());
             return;
         }
         try {
             Principal owner = identities.resolveSessionPrincipal(record.subject(), record.teams(), true);
-            if (record.admin() && !owner.adminBypass()) {
-                throw new AuthenticationException("API token owner is no longer a platform administrator");
-            }
-            if (record.teams() == null) {
-                if (!record.admin()) throw new AuthenticationException("Unrestricted API token requires administrator");
-            } else if (!owner.adminBypass()
-                    && (owner.teams() == null || !owner.teams().containsAll(record.teams()))) {
-                throw new AuthenticationException("API token team membership has been revoked");
-            }
-            java.util.Set<String> available = owner.delegablePermissions(record.teams());
-            if (!available.contains("*") && !available.containsAll(record.permissions())) {
-                throw new AuthenticationException("API token delegated permissions have been revoked");
-            }
+            ApiTokenValidation.requireHumanDelegation(record, owner);
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
@@ -236,10 +296,6 @@ public final class AuthService {
         String raw = authorization.substring(7).trim();
         if (raw.isEmpty()) throw new AuthenticationException("Empty bearer token");
         return raw;
-    }
-
-    private static boolean equalNullable(Object a, Object b) {
-        return a == null ? b == null : a.equals(b);
     }
 
     private static boolean constantTime(String a, String b) {

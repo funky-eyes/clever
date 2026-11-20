@@ -47,9 +47,59 @@ class GatewayOAuthTokenProviderTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private HttpServer server;
 
+    @Test
+    void authorizationCodeMetadataLookupRechecksFenceBeforeNetwork() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 500, "{}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var config =
+                JSON.createObjectNode().put("grant_type", "authorization_code").put("client_id", "client");
+        var gateway = gateway("http://localhost:" + port + "/mcp", config);
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+        AtomicInteger checks = new AtomicInteger();
+        assertThatThrownBy(() -> provider(1024 * 1024, 0, new InMemoryOAuthStore())
+                        .resolveAccessToken(gateway, user, null, () -> {
+                            if (checks.incrementAndGet() == 2) throw rejection;
+                        }))
+                .isSameAs(rejection);
+        assertThat(requests).hasValue(0);
+    }
+
     @AfterEach
     void stopServer() {
         if (server != null) server.stop(0);
+    }
+
+    @Test
+    void failedDispatchFenceDoesNotReachTokenEndpointOrPoisonTokenExchangeCache() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"fresh\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var provider = provider(1024 * 1024, 0);
+        var gateway = gateway("http://localhost:" + port + "/mcp", tokenExchangeConfig(port));
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        String bearer = "Bearer " + jwt("user-1", "signature");
+        var denied = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+        AtomicInteger checks = new AtomicInteger();
+        assertThatThrownBy(() -> provider.resolveAccessToken(gateway, user, bearer, () -> {
+                    if (checks.incrementAndGet() == 2) throw denied;
+                }))
+                .isSameAs(denied);
+        assertThat(requests).hasValue(0);
+        assertThat(provider.resolveAccessToken(gateway, user, bearer, () -> {}).accessToken())
+                .isEqualTo("fresh");
+        assertThat(requests).hasValue(1);
     }
 
     @Test

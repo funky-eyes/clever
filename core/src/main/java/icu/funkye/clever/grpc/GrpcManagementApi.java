@@ -221,7 +221,8 @@ public final class GrpcManagementApi {
             return error(404, "gRPC service not found");
         }
         ObjectNode body = body(request);
-        if (body.has("version") && body.path("version").asLong(-1) != existing.version()) {
+        if (body.has("version")
+                && boundedLong(body.get("version"), "version", 0, Long.MAX_VALUE, null) != existing.version()) {
             return error(409, "gRPC service version conflict");
         }
         Scope scope = scope(
@@ -569,8 +570,9 @@ public final class GrpcManagementApi {
     }
 
     private static Long boundedLong(JsonNode value, String field, long min, long max, Long fallback) {
-        if (value == null || value.isNull()) return fallback;
-        if (!value.canConvertToLong()) throw new IllegalArgumentException(field + " must be an integer");
+        if (value == null || (value.isNull() && fallback != null)) return fallback;
+        if (!value.isIntegralNumber() || !value.canConvertToLong())
+            throw new IllegalArgumentException(field + " must be an integer");
         long result = value.asLong();
         if (result < min || result > max)
             throw new IllegalArgumentException(field + " must be between " + min + " and " + max);

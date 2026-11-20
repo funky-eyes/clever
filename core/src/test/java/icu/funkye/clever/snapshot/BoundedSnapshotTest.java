@@ -1,0 +1,311 @@
+package icu.funkye.clever.snapshot;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class BoundedSnapshotTest {
+    private static final Duration INTERVAL = Duration.ofSeconds(1);
+    private static final long FIVE_SECONDS = Duration.ofSeconds(5).toNanos();
+
+    @Test
+    void expiresOnWallClockAdvanceEvenIfMonotonicClockStoppedDuringSleep() {
+        AtomicLong monotonic = new AtomicLong(10);
+        AtomicLong wall = new AtomicLong(1_000_000);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> "v1", INTERVAL, BoundedSnapshot.DEFAULT_MAX_STALENESS, monotonic::get, wall::get)) {
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("v1");
+            wall.addAndGet(5_000);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("v1");
+        }
+    }
+
+    @Test
+    void backwardsWallAdjustmentInvalidatesAndPreventsRefreshUntilClockRecovers() {
+        AtomicLong monotonic = new AtomicLong(10);
+        AtomicLong wall = new AtomicLong(1_000_000);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> "v1", INTERVAL, BoundedSnapshot.DEFAULT_MAX_STALENESS, monotonic::get, wall::get)) {
+            snapshot.refresh();
+            wall.incrementAndGet();
+            assertThat(snapshot.get()).isEqualTo("v1");
+            wall.decrementAndGet();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            snapshot.refresh();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            wall.incrementAndGet();
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("v1");
+        }
+        try (var restarted = new BoundedSnapshot<>(
+                () -> "fresh", INTERVAL, BoundedSnapshot.DEFAULT_MAX_STALENESS, monotonic::get, wall::get)) {
+            assertThatThrownBy(restarted::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            restarted.refresh();
+            assertThat(restarted.get()).isEqualTo("fresh");
+        }
+    }
+
+    @Test
+    void refreshCannotPublishWhenWallAdvancesAcrossDeadlineWithFrozenMonotonicClock() {
+        AtomicLong wall = new AtomicLong(1_000_000);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    wall.addAndGet(5_000);
+                    return "stale";
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                () -> 0,
+                wall::get)) {
+            snapshot.refresh();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            assertThat(snapshot.refreshFailures()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void readsNeverLoadAndExpireFromRefreshStartEvenOnFailure() {
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger calls = new AtomicInteger();
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    if (calls.incrementAndGet() > 1) throw new IllegalStateException("offline");
+                    clock.set(Duration.ofSeconds(2).toNanos());
+                    return "v1";
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                clock::get)) {
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            assertThat(calls).hasValue(0);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("v1");
+            clock.set(FIVE_SECONDS - 1);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("v1");
+            clock.set(FIVE_SECONDS);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
+
+    @Test
+    void slowOrNullRefreshCannotReviveExpiredSnapshot() {
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger calls = new AtomicInteger();
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    int call = calls.incrementAndGet();
+                    if (call == 1) return "old";
+                    if (call == 2) {
+                        clock.addAndGet(FIVE_SECONDS);
+                        return "too-old";
+                    }
+                    if (call == 3) return null;
+                    return "fresh";
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                clock::get)) {
+            snapshot.refresh();
+            snapshot.refresh();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            snapshot.refresh();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("fresh");
+            clock.decrementAndGet();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
+
+    @Test
+    void overlappingRefreshesCannotPublishOutOfOrderAndCloseInvalidates() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    calls.incrementAndGet();
+                    loading.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+                    return "value";
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                clock::get)) {
+            Thread first = Thread.ofPlatform().start(snapshot::refresh);
+            assertThat(loading.await(5, TimeUnit.SECONDS)).isTrue();
+            snapshot.refresh();
+            assertThat(calls).hasValue(1);
+            snapshot.close();
+            release.countDown();
+            first.join(5000);
+            assertThat(first.isAlive()).isFalse();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void expiredReaderCannotDiscardFreshConcurrentPublication() throws Exception {
+        publicationAfterConcurrentInvalidation(false);
+    }
+
+    @Test
+    void concurrentInvalidationCannotPublishCandidatePastDeadline() throws Exception {
+        publicationAfterConcurrentInvalidation(true);
+    }
+
+    private void publicationAfterConcurrentInvalidation(boolean expireCandidate) throws Exception {
+        AtomicLong monotonic = new AtomicLong();
+        AtomicLong wall = new AtomicLong(1_000_000);
+        AtomicInteger loads = new AtomicInteger();
+        AtomicInteger workerWallReads = new AtomicInteger();
+        CountDownLatch publishing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch retrying = new CountDownLatch(1);
+        CountDownLatch retryRelease = new CountDownLatch(1);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> loads.incrementAndGet() == 1 ? "old" : "new",
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                () -> {
+                    if (Thread.currentThread().getName().equals("snapshot-publisher")) {
+                        int read = workerWallReads.incrementAndGet();
+                        if (read != 2 && !(expireCandidate && read == 3)) return wall.get();
+                        CountDownLatch reached = read == 2 ? publishing : retrying;
+                        CountDownLatch resume = read == 2 ? release : retryRelease;
+                        reached.countDown();
+                        try {
+                            if (!resume.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                    return wall.get();
+                })) {
+            snapshot.refresh();
+            monotonic.set(Duration.ofSeconds(4).toNanos());
+            wall.addAndGet(4_000);
+            Thread worker = Thread.ofPlatform().name("snapshot-publisher").start(snapshot::refresh);
+            assertThat(publishing.await(5, TimeUnit.SECONDS)).isTrue();
+            monotonic.set(FIVE_SECONDS);
+            wall.addAndGet(1_000);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            release.countDown();
+            if (expireCandidate) {
+                assertThat(retrying.await(5, TimeUnit.SECONDS)).isTrue();
+                monotonic.set(Duration.ofSeconds(9).toNanos());
+                wall.addAndGet(4_000);
+                retryRelease.countDown();
+            }
+            worker.join(5000);
+            assertThat(worker.isAlive()).isFalse();
+            if (expireCandidate) {
+                assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                assertThat(snapshot.refreshFailures()).isEqualTo(1);
+            } else {
+                assertThat(snapshot.get()).isEqualTo("new");
+                assertThat(snapshot.refreshFailures()).isZero();
+            }
+        } finally {
+            release.countDown();
+            retryRelease.countDown();
+        }
+    }
+
+    @Test
+    void customMaximumAgeAndInvalidConfigurations() {
+        AtomicLong clock = new AtomicLong();
+        try (var snapshot =
+                new BoundedSnapshot<>(() -> "v", Duration.ofMillis(500), Duration.ofSeconds(2), clock::get)) {
+            snapshot.refresh();
+            clock.set(Duration.ofSeconds(2).toNanos() - 1);
+            assertThat(snapshot.get()).isEqualTo("v");
+            clock.incrementAndGet();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+        assertThatThrownBy(() -> new BoundedSnapshot<>(() -> "v", Duration.ZERO, Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BoundedSnapshot<>(() -> "v", Duration.ofSeconds(1), Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BoundedSnapshot<>(() -> "v", Duration.ofSeconds(1), Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void closeDuringPublicationCannotRetainSecret() throws Exception {
+        CountDownLatch publishing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger ticks = new AtomicInteger();
+        try (var snapshot =
+                new BoundedSnapshot<>(() -> "secret-value", INTERVAL, BoundedSnapshot.DEFAULT_MAX_STALENESS, () -> {
+                    if (ticks.incrementAndGet() == 2) {
+                        publishing.countDown();
+                        try {
+                            if (!release.await(3, TimeUnit.SECONDS)) throw new IllegalStateException();
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                    return 0;
+                })) {
+            Thread worker = Thread.ofPlatform().start(snapshot::refresh);
+            assertThat(publishing.await(3, TimeUnit.SECONDS)).isTrue();
+            snapshot.close();
+            release.countDown();
+            worker.join(3000);
+            assertThat(worker.isAlive()).isFalse();
+            var field = BoundedSnapshot.class.getDeclaredField("current");
+            field.setAccessible(true);
+            Object retained = ((java.util.concurrent.atomic.AtomicReference<?>) field.get(snapshot)).get();
+            assertThat(String.valueOf(retained)).doesNotContain("secret-value");
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void failedRefreshIsObservableWithoutLeakingExceptionSecrets() {
+        Logger logger = (Logger) LoggerFactory.getLogger(BoundedSnapshot.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    throw new IllegalStateException("secret-in-exception");
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                () -> 0)) {
+            snapshot.refresh();
+            snapshot.refresh();
+            assertThat(snapshot.refreshFailures()).isEqualTo(2);
+            assertThat(events.list).hasSize(1);
+            assertThat(events.list.getFirst().getFormattedMessage()).doesNotContain("secret-in-exception");
+            assertThat(events.list.getFirst().getThrowableProxy()).isNull();
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+}

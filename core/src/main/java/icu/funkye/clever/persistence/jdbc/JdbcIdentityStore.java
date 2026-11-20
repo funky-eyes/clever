@@ -8,6 +8,7 @@ import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.auth.PendingExternalMemberSeed;
 import icu.funkye.clever.auth.PendingExternalTeamMemberRecord;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.PrincipalResolution;
 import icu.funkye.clever.auth.RoleAssignmentSeed;
 import icu.funkye.clever.auth.RoleCatalog;
 import icu.funkye.clever.auth.TeamMemberRecord;
@@ -41,6 +42,10 @@ public final class JdbcIdentityStore implements IdentityStore {
 
     public JdbcIdentityStore(DataSource dataSource) {
         this.dataSource = dataSource;
+    }
+
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
     }
 
     /**
@@ -655,16 +660,8 @@ public final class JdbcIdentityStore implements IdentityStore {
             if (!user.enabled()) throw new AuthenticationException("Authenticated user is disabled");
 
             Set<String> memberships = memberships(connection, user.id());
-            Set<String> effectiveTeams;
-            if (user.admin()) {
-                effectiveTeams = null;
-            } else if (!narrowingRequested || narrowedTeams == null || narrowedTeams.isEmpty()) {
-                effectiveTeams = memberships;
-            } else {
-                LinkedHashSet<String> intersection = new LinkedHashSet<>(memberships);
-                intersection.retainAll(narrowedTeams);
-                effectiveTeams = Set.copyOf(intersection);
-            }
+            Set<String> effectiveTeams =
+                    PrincipalResolution.effectiveTeams(user.admin(), memberships, narrowedTeams, narrowingRequested);
 
             LinkedHashSet<String> globalPermissions = new LinkedHashSet<>();
             Map<String, LinkedHashSet<String>> scoped = new LinkedHashMap<>();
@@ -686,16 +683,8 @@ public final class JdbcIdentityStore implements IdentityStore {
                     }
                 }
             }
-            if (user.admin()) globalPermissions.add("*");
-            Map<String, Set<String>> frozenScoped = new LinkedHashMap<>();
-            scoped.forEach((key, value) -> frozenScoped.put(key, Set.copyOf(value)));
-            return new Principal(
-                    user.id(),
-                    credentialType,
-                    Set.copyOf(globalPermissions),
-                    Map.copyOf(frozenScoped),
-                    effectiveTeams,
-                    user.admin());
+            return PrincipalResolution.assemble(
+                    user.id(), credentialType, user.admin(), effectiveTeams, globalPermissions, scoped);
         }
     }
 

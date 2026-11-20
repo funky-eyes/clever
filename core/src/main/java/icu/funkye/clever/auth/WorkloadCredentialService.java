@@ -1,5 +1,7 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.persistence.jdbc.JdbcWorkloadCredentialStore;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -29,11 +31,29 @@ public final class WorkloadCredentialService {
     }
 
     public IssuedCredential issue(String workloadId, String name, Duration ttl, long nowEpochSecond) throws Exception {
+        return issue(workloadId, name, ttl, nowEpochSecond, null);
+    }
+
+    /** Both the management view and the credential transaction must use the same authoritative store. */
+    public boolean supportsVersionedIssuance(WorkloadStore managementWorkloads) {
+        return managementWorkloads == workloads
+                && credentials instanceof JdbcWorkloadCredentialStore jdbc
+                && jdbc.sharesAuthoritativeDataSource(workloads);
+    }
+
+    public IssuedCredential issue(
+            String workloadId, String name, Duration ttl, long nowEpochSecond, Long expectedVersion) throws Exception {
+        if (expectedVersion != null && !supportsVersionedIssuance(workloads))
+            throw new UnsupportedOperationException("Versioned credential issuance unavailable");
         if (ttl == null || ttl.isZero() || ttl.isNegative())
             throw new IllegalArgumentException("credential ttl must be positive");
-        WorkloadRecord workload =
-                workloads.get(workloadId).orElseThrow(() -> new IllegalArgumentException("workload not found"));
-        if (!workload.enabled()) throw new IllegalArgumentException("workload is disabled");
+        WorkloadRecord workload = workloads.get(workloadId).orElse(null);
+        if (workload == null || !workload.enabled()) {
+            if (expectedVersion != null) throw new IllegalStateException("Workload changed or is disabled");
+            throw new IllegalArgumentException(workload == null ? "workload not found" : "workload is disabled");
+        }
+        if (expectedVersion != null && workload.version() != expectedVersion)
+            throw new IllegalStateException("Workload changed or is disabled");
         String credentialName = required(name, "credential name");
         long expiresAt;
         try {
@@ -49,7 +69,8 @@ public final class WorkloadCredentialService {
         String encodedSecret = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         WorkloadCredentialRecord record = new WorkloadCredentialRecord(
                 id, workload.id(), credentialName, sha256Hex(secret), nowEpochSecond, expiresAt, null);
-        credentials.create(record);
+        if (expectedVersion == null) credentials.create(record);
+        else credentials.createAtWorkloadVersion(record, expectedVersion);
         return new IssuedCredential(TOKEN_PREFIX + id + "." + encodedSecret, Metadata.from(record));
     }
 

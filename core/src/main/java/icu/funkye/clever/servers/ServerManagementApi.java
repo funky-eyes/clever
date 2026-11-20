@@ -11,12 +11,15 @@ import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.ManagementSessionFence;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.auth.WorkloadStore;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.ExpectedVersionQuery;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -91,7 +94,12 @@ public final class ServerManagementApi {
         router.post("/servers", secure("servers.create", AuditAction.CREATE, "server", this::createServer));
         router.get("/servers/{id}", secure("servers.read", this::getServer));
         router.put("/servers/{id}", secure("servers.update", AuditAction.UPDATE, "server", this::updateServer));
+        router.post(
+                "/servers/{id}/associations",
+                secure("servers.update", AuditAction.UPDATE, "server", this::changeAssociation));
         router.delete("/servers/{id}", secure("servers.delete", AuditAction.DELETE, "server", this::deleteServer));
+        router.delete(
+                "/servers/{id}/safe", secure("servers.delete", AuditAction.DELETE, "server", this::deleteServerSafely));
     }
 
     private GatewayHandler secure(String permission, GatewayHandler delegate) {
@@ -140,6 +148,17 @@ public final class ServerManagementApi {
             if (visibility != null && visibility != server.visibility()) continue;
             if (PermissionPolicy.can(
                     request.principal(), "servers.read", server.visibility(), server.teamId(), server.ownerId())) {
+                server = repairForManagement(server);
+                if (server == null
+                        || (!includeInactive && !server.enabled())
+                        || (teamId != null && !Objects.equals(teamId, server.teamId()))
+                        || (visibility != null && visibility != server.visibility())
+                        || !PermissionPolicy.can(
+                                request.principal(),
+                                "servers.read",
+                                server.visibility(),
+                                server.teamId(),
+                                server.ownerId())) continue;
                 values.add(serverJson(server, request.principal()));
             }
         }
@@ -156,7 +175,21 @@ public final class ServerManagementApi {
                 request.principal(), "servers.read", server.visibility(), server.teamId(), server.ownerId())) {
             return error(403, "Missing permission for Server scope");
         }
+        server = repairForManagement(server);
+        if (server == null
+                || !AccessPolicy.canSee(request.principal(), server.visibility(), server.teamId(), server.ownerId()))
+            return error(404, "Server not found");
+        if (!PermissionPolicy.can(
+                request.principal(), "servers.read", server.visibility(), server.teamId(), server.ownerId()))
+            return error(403, "Missing permission for Server scope");
         return GatewayResponse.json(200, serverJson(server, request.principal()).toString());
+    }
+
+    private ServerRecord repairForManagement(ServerRecord server) throws Exception {
+        if (server.incarnation() != null
+                || !(store instanceof JdbcServerStore jdbc)
+                || !jdbc.supportsAuthoritativeVersionedDelete()) return server;
+        return jdbc.repairMissingIncarnation(server).orElse(null);
     }
 
     private GatewayResponse createServer(GatewayRequest request) throws Exception {
@@ -263,6 +296,54 @@ public final class ServerManagementApi {
                 200, serverJson(updated, request.principal()).toString());
     }
 
+    private GatewayResponse changeAssociation(GatewayRequest request) throws Exception {
+        ManagementSessionFence session;
+        try {
+            session = auth.requireLocalAdminSession(request);
+        } catch (AuthenticationException denied) {
+            return error(403, "An unrestricted local platform administrator session is required");
+        }
+        ServerRecord server = store.get(request.pathParam("id")).orElse(null);
+        if (server == null
+                || !AccessPolicy.canSee(request.principal(), server.visibility(), server.teamId(), server.ownerId()))
+            return error(404, "Server not found");
+        if (!PermissionPolicy.can(
+                request.principal(), "servers.update", server.visibility(), server.teamId(), server.ownerId()))
+            return error(403, "Missing permission for Server scope");
+        ObjectNode body = objectBody(request);
+        JsonNode version = body.get("version");
+        if (version == null || !version.isIntegralNumber() || !version.canConvertToLong() || version.longValue() < 0)
+            throw new IllegalArgumentException("version must be a non-negative integer");
+        if (version.longValue() != server.version()) throw new OptimisticLockException("Server version changed");
+        ServerAssociationSnapshot.EntityType type =
+                switch (requiredText(body, "type")) {
+                    case "tool" -> ServerAssociationSnapshot.EntityType.TOOL;
+                    case "resource" -> ServerAssociationSnapshot.EntityType.RESOURCE;
+                    case "prompt" -> ServerAssociationSnapshot.EntityType.PROMPT;
+                    case "a2a" -> ServerAssociationSnapshot.EntityType.A2A;
+                    case "grpc" -> ServerAssociationSnapshot.EntityType.GRPC;
+                    default -> throw new IllegalArgumentException("Unknown association type");
+                };
+        if (!auth.supportsAssociationSessionFence(store) || !registry.sharesAssociationAuthority(store, type))
+            return error(503, "Transactional association changes unavailable");
+        String operation = requiredText(body, "operation");
+        if (!"add".equals(operation) && !"remove".equals(operation))
+            throw new IllegalArgumentException("operation must be add or remove");
+        String id = requiredText(body, "id");
+        try {
+            long updated =
+                    registry.changeAssociation(server, request.principal(), session, type, id, "add".equals(operation));
+            return GatewayResponse.json(
+                    200,
+                    JSON.createObjectNode()
+                            .put("id", server.id())
+                            .put("version", updated)
+                            .toString());
+        } catch (UnsupportedOperationException unsupported) {
+            return error(503, "Transactional association changes unavailable");
+        }
+    }
+
     static boolean toolsViewChanged(ServerRecord before, ServerRecord after) {
         return serverScopeChanged(before, after)
                 || !before.toolIds().equals(after.toolIds())
@@ -301,16 +382,64 @@ public final class ServerManagementApi {
                 request.principal(), "servers.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(403, "Missing permission for Server scope");
         }
+        var expected = ExpectedVersionQuery.parse(request);
+        if (expected.isPresent()) {
+            if (!(store instanceof JdbcServerStore jdbc) || !jdbc.supportsAuthoritativeVersionedDelete())
+                return error(503, "Versioned Server delete unavailable");
+            if (expected.getAsLong() != existing.version()) return error(409, "Server version conflict");
+        }
         if (workloads != null && workloads.referencesServer(existing.id())) {
             return error(
                     409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
         }
         if (!store.deleteIfVersion(existing.id(), existing.version())) {
-            if (store.get(existing.id()).isPresent()) {
+            ServerRecord current = store.get(existing.id()).orElse(null);
+            if (current != null) {
+                if (expected.isPresent()
+                        && (!AccessPolicy.canSee(
+                                        request.principal(), current.visibility(), current.teamId(), current.ownerId())
+                                || !PermissionPolicy.can(
+                                        request.principal(),
+                                        "servers.delete",
+                                        current.visibility(),
+                                        current.teamId(),
+                                        current.ownerId()))) return error(404, "Server not found");
                 throw new OptimisticLockException("Server was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Server not found");
         }
+        ObjectNode result = JSON.createObjectNode();
+        result.put("message", "Server deleted successfully");
+        return GatewayResponse.json(200, result.toString());
+    }
+
+    private GatewayResponse deleteServerSafely(GatewayRequest request) throws Exception {
+        var expectedVersion = ExpectedVersionQuery.parse(request);
+        if (expectedVersion.isEmpty()) throw new IllegalArgumentException("expected_version is required");
+        var tokens = request.queryParams().get("expected_incarnation");
+        if (tokens == null
+                || tokens.size() != 1
+                || !tokens.getFirst()
+                        .matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))
+            throw new IllegalArgumentException("expected_incarnation must be a single canonical UUID");
+        String incarnation = tokens.getFirst().toLowerCase(java.util.Locale.ROOT);
+        if (!(store instanceof JdbcServerStore jdbc) || !jdbc.supportsAuthoritativeVersionedDelete())
+            return error(503, "Safe Server delete unavailable");
+        ServerRecord existing = store.get(request.pathParam("id")).orElse(null);
+        if (existing == null
+                || !AccessPolicy.canSee(
+                        request.principal(), existing.visibility(), existing.teamId(), existing.ownerId()))
+            return error(404, "Server not found");
+        if (!PermissionPolicy.can(
+                request.principal(), "servers.delete", existing.visibility(), existing.teamId(), existing.ownerId()))
+            return error(403, "Missing permission for Server scope");
+        if (existing.incarnation() == null) return error(503, "Safe Server delete unavailable");
+        if (expectedVersion.getAsLong() != existing.version() || !incarnation.equals(existing.incarnation()))
+            return error(409, "Server version conflict");
+        if (workloads != null && workloads.referencesServer(existing.id()))
+            return error(
+                    409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
+        if (!jdbc.deleteIfVersionAndIncarnation(existing, incarnation)) return error(409, "Server version conflict");
         ObjectNode result = JSON.createObjectNode();
         result.put("message", "Server deleted successfully");
         return GatewayResponse.json(200, result.toString());
@@ -354,6 +483,8 @@ public final class ServerManagementApi {
         node.put("created_at", server.createdAt());
         node.put("updated_at", server.updatedAt());
         node.put("version", server.version());
+        if (server.incarnation() == null) node.putNull("incarnation");
+        else node.put("incarnation", server.incarnation());
         node.putNull("metrics");
         return node;
     }

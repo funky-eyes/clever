@@ -1,5 +1,6 @@
 package icu.funkye.clever.a2a;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -35,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -63,11 +65,14 @@ class A2ACacheControlTest {
                 .token();
 
         AtomicInteger network = new AtomicInteger();
+        AtomicReference<String> forwarded = new AtomicReference<>();
         HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/a2a", exchange -> {
             try {
                 network.incrementAndGet();
-                JsonNode received = JSON.readTree(exchange.getRequestBody());
+                String incoming = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                forwarded.set(incoming);
+                JsonNode received = JSON.readTree(incoming);
                 ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
                 body.set("id", received.path("id").deepCopy());
                 body.putObject("result").put("private", "agent-task");
@@ -156,6 +161,8 @@ class A2ACacheControlTest {
             assertNoStore(call(router, "GET", "/a2a/agent-1", adminSession, ""), 200);
             assertNoStore(call(router, "GET", "/a2a/unknown", adminSession, ""), 404);
             assertNoStore(call(router, "POST", "/a2a", adminSession, "{"), 400);
+            assertNoStore(call(router, "PUT", "/a2a/agent-1", adminSession, "{\"version\":0.0}"), 400);
+            assertNoStore(call(router, "PUT", "/a2a/agent-1", adminSession, "{\"timeout_ms\":1.5}"), 400);
             assertThat(network).hasValue(0);
 
             GatewayResponse invoke =
@@ -178,6 +185,55 @@ class A2ACacheControlTest {
             assertThat(rpc.headers()).containsEntry("content-type", "application/json");
             assertThat(JSON.readTree(rpc.body()).path("id").asInt()).isEqualTo(7);
             assertThat(network).hasValue(2);
+
+            String big = "90071992547409931234567890123456789";
+            String decimal = "0.12345678901234567890123456789";
+            String object = "{\"integer\":" + big + ",\"decimal\":" + decimal + ",\"huge\":1e400,\"tiny\":1e-400}";
+            String positional = "[" + big + "," + decimal + ",1e400,1e-400]";
+            ObjectMapper exactNumbers = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            for (String parameters : List.of(object, positional)) {
+                GatewayResponse exact = call(
+                        router, "POST", "/a2a/planner/invoke", adminSession, "{\"parameters\":" + parameters + "}");
+                assertNoStore(exact, 200);
+                assertThat(forwarded.get()).contains(big, decimal);
+                JsonNode sent = exactNumbers.readTree(forwarded.get()).path("params");
+                assertThat((sent.isArray() ? sent.path(2) : sent.path("huge")).decimalValue())
+                        .isEqualByComparingTo("1e400");
+                assertThat((sent.isArray() ? sent.path(3) : sent.path("tiny")).decimalValue())
+                        .isEqualByComparingTo("1e-400");
+            }
+            for (String parameters : List.of(object, positional)) {
+                String id = parameters.equals(object) ? big : decimal;
+                GatewayResponse exactRpc = call(
+                        router,
+                        "POST",
+                        "/a2a/planner/jsonrpc",
+                        adminSession,
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"params\":" + parameters + ",\"id\":" + id
+                                + "}");
+                assertNoStore(exactRpc, 200);
+                assertThat(forwarded.get()).contains(big, decimal);
+                assertThat(exactNumbers.readTree(forwarded.get()).path("id").decimalValue())
+                        .isEqualByComparingTo(id);
+            }
+            assertThat(network).hasValue(6);
+            assertNoStore(
+                    call(
+                            router,
+                            "POST",
+                            "/a2a/planner/invoke",
+                            adminSession,
+                            "{\"parameters\":{\"amount\":1,\"amount\":2}}"),
+                    400);
+            assertNoStore(
+                    call(
+                            router,
+                            "POST",
+                            "/a2a/planner/jsonrpc",
+                            adminSession,
+                            "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"params\":[]}{}"),
+                    400);
+            assertThat(network).hasValue(6);
         } finally {
             upstream.stop(0);
         }

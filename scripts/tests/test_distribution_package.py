@@ -337,6 +337,14 @@ class DualDistributionTest(unittest.TestCase):
         result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["jvm", "jdbc:override"])
+        # The standalone filename in the installation root must also defer
+        # defaults so its database settings are not shadowed by the launcher.
+        env.pop("CLEVER_DB_URL")
+        (base / "conf/clever.properties").unlink()
+        (base / "clever.properties").write_text("clever.db.url=jdbc:mysql://db/test\n")
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["jvm", "unset"])
 
     def test_installed_launcher_defaults_to_postgresql_not_dev_h2(self):
         base = self.root / "postgres default install"

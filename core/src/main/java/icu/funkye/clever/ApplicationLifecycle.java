@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Owns startup resources and closes all acquired resources in dependency order. */
 final class ApplicationLifecycle implements AutoCloseable {
     enum Resource {
+        SHADOW_SNAPSHOT,
         OUTBOX,
         JOURNAL_RETENTION,
         SUBSCRIPTIONS,

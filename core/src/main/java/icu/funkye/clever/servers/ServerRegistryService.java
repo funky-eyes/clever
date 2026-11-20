@@ -2,6 +2,7 @@ package icu.funkye.clever.servers;
 
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.auth.ManagementSessionFence;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
@@ -10,6 +11,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -78,6 +80,51 @@ public final class ServerRegistryService {
 
         List<ServerAssociationSnapshot> snapshots = validate(candidate, caller, "servers.update");
         return servers.update(candidate, snapshots);
+    }
+
+    /** Change exactly one association; invisible associations are never reconstructed from a projection. */
+    public long changeAssociation(
+            ServerRecord existing,
+            Principal caller,
+            ManagementSessionFence session,
+            ServerAssociationSnapshot.EntityType type,
+            String id,
+            boolean add)
+            throws Exception {
+        PermissionPolicy.requireForTarget(
+                caller, "servers.update", existing.visibility(), existing.teamId(), existing.ownerId());
+        if (!sharesAssociationAuthority(servers, type))
+            throw new UnsupportedOperationException("Transactional association authority unavailable");
+        ScopedEntity child = (switch (type) {
+                    case TOOL -> toolScope(id);
+                    case RESOURCE -> resourceScope(id);
+                    case PROMPT -> promptScope(id);
+                    case A2A -> a2aScope(id);
+                    case GRPC -> grpcScope(id);
+                })
+                .orElseThrow(() -> new IllegalArgumentException("Associated entity unavailable"));
+        String permission =
+                switch (type) {
+                    case TOOL -> "tools.read";
+                    case RESOURCE -> "resources.read";
+                    case PROMPT -> "prompts.read";
+                    case A2A -> "a2a.read";
+                    case GRPC -> "grpc.read";
+                };
+        if (!PermissionPolicy.can(caller, permission, child.visibility(), child.teamId(), child.ownerId()))
+            throw new IllegalArgumentException("Associated entity unavailable");
+        if (add) validateChild(existing, caller, permission, child, "entity", id);
+        return servers.changeAssociation(existing, child.snapshot(), add, session);
+    }
+
+    /** Reject mixed or disguised storage authorities for the transactional delta path. */
+    public boolean sharesAssociationAuthority(ServerStore expected, ServerAssociationSnapshot.EntityType type) {
+        if (servers != expected || !(expected instanceof JdbcServerStore jdbc)) return false;
+        return switch (type) {
+            case A2A -> jdbc.sharesDataSource(a2aAgents);
+            case GRPC -> jdbc.sharesDataSource(grpcServices);
+            default -> false;
+        };
     }
 
     private List<ServerAssociationSnapshot> validate(ServerRecord server, Principal caller, String permission)

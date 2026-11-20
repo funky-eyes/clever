@@ -1,51 +1,21 @@
-:root { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #e8edf7; background: #090d14; }
-* { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; background: #090d14; }
-.console-layout { min-height: 100vh; background: radial-gradient(circle at 15% -10%, #1c314e 0, transparent 40%), #090d14; }
-.console-header { display: flex; align-items: center; justify-content: space-between; padding: 0 max(24px, calc((100vw - 1180px) / 2)); background: rgba(14,21,33,.96); border-bottom: 1px solid #263345; }
-.brand { color: #59d5b2 !important; font-size: 16px; letter-spacing: .14em; }
-.console-content { width: min(1180px, calc(100% - 36px)); margin: 0 auto; padding: 36px 0; }
-.page-heading { margin-bottom: 28px; }
-.page-heading .ant-typography { margin-bottom: 6px; }
-.console-card { margin-bottom: 22px; }
-.login-grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 16px; align-items: start; }
-.login-grid .form-action { padding-top: 30px; }
-.credential-caption { display: block; margin-bottom: 12px; }
-.token-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; }
-.create-grid { display: grid; grid-template-columns: 1fr minmax(240px, 2fr) 180px; gap: 14px; }
-.gateway-identity { max-width: 360px; }
-.gateway-url { display: block; max-width: 340px; }
-.console-footer { padding: 14px 24px; text-align: center; background: transparent; }
-@media (max-width: 900px) {
-  .login-grid, .create-grid, .token-grid { grid-template-columns: 1fr; }
-  .login-grid .form-action { padding-top: 0; }
-  .console-header { padding: 0 18px; }
-  .console-content { width: calc(100% - 28px); padding-top: 28px; }
-}
-
-.header-actions { display: flex; align-items: center; }
-.language-selector { width: 135px; flex-shrink: 0; }
-@media (max-width: 640px) {
-  .console-header { min-height: 72px; gap: 8px; }
-  .header-actions .ant-typography { display: none; }
-  .language-selector { width: 118px; }
-}
-
-.console-navigation { margin: 0 0 16px; }
-.audit-filters { display: grid; grid-template-columns: minmax(190px, 1fr) 170px 170px auto; gap: 12px; margin: 0 0 20px; }
-.audit-pagination { display: flex; justify-content: flex-end; gap: 14px; align-items: center; margin-top: 18px; }
-.audit-error { margin-bottom: 16px; }
-@media (max-width: 760px) {
-  .audit-filters { grid-template-columns: 1fr 1fr; }
-  .audit-filters .ant-input-search { grid-column: 1 / -1; }
-}
-@media (max-width: 460px) {
-  .audit-filters { grid-template-columns: 1fr; }
-  .audit-filters .ant-input-search { grid-column: auto; }
-}
-
-.identity-toolbar { width: 100%; justify-content: flex-end; margin-bottom: 16px; }
-.identity-error { margin-bottom: 16px; }
-@media (max-width: 600px) {
-  .identity-toolbar { justify-content: flex-start; flex-wrap: wrap; }
-}
+:root { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1f2937; background: #f5f7fa; }
+* { box-sizing: border-box; } body { margin: 0; min-width: 320px; min-height: 100vh; }
+.login-layout { min-height: 100vh; background: #f5f7fb; }
+.login-top { height: 76px; display: flex; align-items: center; justify-content: space-between; padding: 0 6%; }
+.brand { color: #182c50 !important; font-size: 19px; letter-spacing: .12em; }
+.login-main { flex: 1 0 auto; width: min(1120px, calc(100% - 48px)); margin: 0 auto; display: grid; grid-template-columns: 1fr 440px; column-gap: 100px; row-gap: 24px; align-content: center; align-items: center; padding: 48px 0; }
+.login-intro { max-width: 480px; } .login-intro h1.ant-typography { font-size: clamp(34px, 4vw, 48px); line-height: 1.25; color: #172b4d; margin: 20px 0; } .login-intro p.ant-typography { color: #66758b; font-size: 17px; line-height: 1.8; }
+.eyebrow { color: #1677ff; font-size: 12px; font-weight: 700; letter-spacing: .14em; }
+.login-card { box-shadow: 0 18px 55px rgba(29, 52, 91, .10); border: 1px solid #e9eef5; } .login-card .ant-card-body { padding: 40px; } .login-card h3.ant-typography { margin-bottom: 4px; } .login-card .ant-form { margin-top: 28px; } .login-error { margin-bottom: 16px; }
+.token-login { border-top: 1px solid #edf0f5; margin-top: 28px; padding-top: 20px; } .token-login > .ant-typography { display: block; margin-bottom: 12px; font-size: 13px; } .login-footer { grid-column: 1 / -1; padding: 0 0 20px; color: #93a0b3; text-align: center; }
+.console-layout { min-height: 100vh; background: #f5f7fa; } .console-sidebar { background: #fff !important; border-right: 1px solid #e8edf3; }
+.sidebar-brand { height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 24px; border-bottom: 1px solid #f0f2f5; } .brand-mark { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: #1677ff; color: #fff; font-weight: 700; }
+.sidebar-label { margin: 28px 24px 10px; color: #9aa5b5; font-size: 11px; font-weight: 600; letter-spacing: .08em; } .console-sidebar .ant-menu { border-inline-end: 0 !important; }
+.console-header { display: flex; align-items: center; justify-content: space-between; padding: 0 32px; background: #fff; border-bottom: 1px solid #e8edf3; } .header-actions { display: flex; align-items: center; } .language-selector { width: 135px; flex-shrink: 0; }
+.console-content { width: 100%; padding: 30px 32px; } .page-heading { margin-bottom: 24px; } .page-heading h2.ant-typography { margin: 8px 0 0; } .console-card { margin-bottom: 20px; box-shadow: 0 2px 8px rgba(32, 50, 75, .03); }
+.create-grid { display: grid; grid-template-columns: 1fr minmax(240px, 2fr) 180px; gap: 14px; } .gateway-identity { max-width: 360px; } .gateway-url { display: block; max-width: 340px; } .console-footer { padding: 14px 24px; text-align: center; background: transparent; }
+.audit-filters { display: grid; grid-template-columns: minmax(190px, 1fr) 170px 170px auto; gap: 12px; margin: 0 0 20px; } .audit-pagination { display: flex; justify-content: flex-end; gap: 14px; align-items: center; margin-top: 18px; } .audit-error, .identity-error { margin-bottom: 16px; } .identity-toolbar { width: 100%; justify-content: flex-end; margin-bottom: 16px; }
+@media (max-width: 900px) { .login-main { grid-template-columns: 1fr; gap: 24px; max-width: 480px; padding: 30px 0 60px; } .login-intro h1.ant-typography { font-size: 30px; } .create-grid { grid-template-columns: 1fr; } .console-content { padding: 24px 18px; } }
+@media (max-width: 760px) { .audit-filters { grid-template-columns: 1fr 1fr; } .audit-filters .ant-input-search { grid-column: 1 / -1; } .console-header { padding: 0 18px; } }
+@media (max-width: 600px) { .identity-toolbar { justify-content: flex-start; flex-wrap: wrap; } .login-card .ant-card-body { padding: 26px; } .language-selector { width: 118px; } }
+@media (max-width: 460px) { .audit-filters { grid-template-columns: 1fr; } .audit-filters .ant-input-search { grid-column: auto; } }

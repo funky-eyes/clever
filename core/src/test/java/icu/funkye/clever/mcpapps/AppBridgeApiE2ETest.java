@@ -201,6 +201,21 @@ class AppBridgeApiE2ETest {
     }
 
     @Test
+    void appBridgeRetainsPreciseDecimalArguments() throws Exception {
+        String appId = createSession();
+        GatewayResponse response = api.rpcAuthorized(request(
+                Principal.bootstrap(),
+                rpcPath(appId),
+                "host-1",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"tools/call\",\"params\":{\"name\":\"helper\",\"arguments\":{\"value\":1.00000000000000000001}}}",
+                Map.of("id", appId)));
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(scoped.appToolCalls).isEqualTo(1);
+        assertThat(scoped.lastToolParams.path("arguments").path("value").decimalValue())
+                .isEqualByComparingTo("1.00000000000000000001");
+    }
+
+    @Test
     void unsupportedMethodsAreRejectedWithoutExecutingAnything() throws Exception {
         String appId = createSession();
         GatewayResponse response = api.rpcAuthorized(request(
@@ -510,6 +525,7 @@ class AppBridgeApiE2ETest {
         int listCalls;
         int readCalls;
         int appToolCalls;
+        JsonNode lastToolParams;
         String boundServerId = "server-1";
         ServerRecord boundServer;
         boolean duplicateResource;
@@ -580,6 +596,7 @@ class AppBridgeApiE2ETest {
         @Override
         public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
             appToolCalls++;
+            lastToolParams = params.deepCopy();
             return JSON.createObjectNode().put("called", name);
         }
     }

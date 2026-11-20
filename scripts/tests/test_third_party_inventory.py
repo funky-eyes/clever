@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 import hashlib
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -233,7 +234,9 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         if not (checkout / "pom.xml").is_file():
             self.skipTest("synthetic-only local test; full repository is exercised in CI")
         report = generate(checkout)
-        self.assertTrue(report["project"].endswith(":0.3.41"))
+        version = ET.parse(checkout / "pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version")
+        self.assertTrue(version)
+        self.assertEqual(report["project"], "icu.funkye.clever:clever-core:" + version)
         self.assertGreater(report["counts"]["maven_direct"], 20)
         self.assertGreater(report["counts"]["npm_lock_packages"], 100)
         self.assertEqual(report["counts"]["maven_runtime_resolved"], None)

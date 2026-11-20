@@ -5,6 +5,9 @@ import { newUserPayload, readTeams, readUsers, reconcileSelectedTeam,
   type TeamRecord, type UserRecord } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
 import { TeamMembersModal } from './TeamMembersModal';
+import { UserRoleGrant } from './UserRoleGrant';
+import { readActiveSessions } from '../session-data';
+import { isApiHttpErrorStatus } from '../api-error';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 type Props = {
@@ -28,6 +31,8 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [teams, setTeams] = useState<TeamRecord[]>([]);
   const [userReadable, setUserReadable] = useState(false);
+  const [roleSessionValid, setRoleSessionValid] = useState(false);
+  const [roleSessionError, setRoleSessionError] = useState<string | null>(null);
   const [teamReadable, setTeamReadable] = useState(false);
   const [userError, setUserError] = useState<string | null>(null);
   const [teamError, setTeamError] = useState<string | null>(null);
@@ -54,6 +59,8 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
     setUsers([]);
     setTeams([]);
     setUserReadable(false);
+    setRoleSessionValid(false);
+    setRoleSessionError(null);
     setTeamReadable(false);
     setUserError(null);
     setTeamError(null);
@@ -64,6 +71,16 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
 
     setUsersBusy(true);
     setTeamsBusy(true);
+    void api('/auth/sessions', { signal: controller.signal, cache: 'no-store' }).then(body => {
+      if (!controller.signal.aborted) { readActiveSessions(body); setRoleSessionValid(true); }
+    }).catch(cause => {
+      if (!controller.signal.aborted) {
+        setRoleSessionValid(false);
+        if (!isApiHttpErrorStatus(cause, 401) && !isApiHttpErrorStatus(cause, 403)) {
+          setRoleSessionError(cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+    });
     void api('/users', { signal: controller.signal })
       .then(body => {
         if (controller.signal.aborted) return;
@@ -179,7 +196,12 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
       title: t('identityCreatedAt'), key: 'created_at',
       render: (_value: unknown, record: UserRecord) => new Date(record.created_at).toLocaleString(locale),
     },
-  ], [t, locale]);
+    {
+      title: t('actions'), key: 'roles',
+      render: (_value: unknown, record: UserRecord) => <UserRoleGrant api={api} user={record} sessionValid={roleSessionValid} t={t}
+        onChanged={() => setRevision(value => value + 1)} />,
+    },
+  ], [api, t, locale, roleSessionValid]);
 
   const teamColumns = useMemo<TableProps<TeamRecord>['columns']>(() => [
     {
@@ -216,6 +238,7 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
         </Button>
       </Space>
       {userError && <Alert showIcon type="error" className="identity-error" message={userError} />}
+      {userReadable && !roleSessionValid && <Alert showIcon type={roleSessionError ? 'error' : 'info'} className="identity-error" message={roleSessionError ?? t('userGrantSessionRequired')} />}
       {!userReadable && !usersBusy && !userError
         && <Alert type="info" showIcon message={t('identityUsersRestricted')} />}
       <Table<UserRecord>

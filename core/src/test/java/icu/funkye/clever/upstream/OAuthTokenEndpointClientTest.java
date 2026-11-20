@@ -13,9 +13,42 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OAuthTokenEndpointClientTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void checksFenceBeforeEveryTokenRetryWithoutRetryingFenceFailures() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        AtomicInteger checks = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var config = JSON.createObjectNode()
+                    .put("token_url", "http://127.0.0.1:" + server.getAddress().getPort() + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+            var rejection = new java.io.IOException("fence denied");
+            assertThatThrownBy(() -> client(2)
+                            .request(
+                                    config,
+                                    List.of(new OAuthTokenEndpointClient.FormField("grant_type", "client_credentials")),
+                                    () -> {
+                                        if (checks.incrementAndGet() == 2) throw rejection;
+                                    }))
+                    .isSameAs(rejection);
+            assertThat(requests).hasValue(1);
+            assertThat(checks).hasValue(2);
+        } finally {
+            server.stop(0);
+        }
+    }
 
     @Test
     void retriesMalformed503BeforeStrictTokenParsing() throws Exception {

@@ -13,8 +13,14 @@ class DefaultListenerScopeTest(unittest.TestCase):
         self.assertEqual(host_defaults, ["127.0.0.1"])
         # The value helper still accepts explicit configuration.
         self.assertRegex(code, r'private static String value\(String key, String fallback\)')
-        self.assertIn("System.getenv(key)", code)
+        # CleverConfig now resolves through RuntimeSettings, which overlays the
+        # process environment on the selected properties. RuntimeSettingsTest
+        # exercises the host override against a properties file.
+        self.assertIn("RuntimeSettings.getenv(key)", code)
         self.assertIn("return v == null || v.isBlank() ? fallback : v.trim();", code)
+        settings = (ROOT / "core/src/main/java/icu/funkye/clever/config/RuntimeSettings.java").read_text()
+        self.assertIn('load(System.getenv(), Path.of("."))', settings)
+        self.assertIn("values.putAll(environment)", settings)
 
     def test_packaged_example_is_not_wildcard_open_by_default(self):
         sample = (ROOT / "distribution/conf/clever.env.example").read_text()

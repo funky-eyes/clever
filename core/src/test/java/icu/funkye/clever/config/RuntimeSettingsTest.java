@@ -1,5 +1,6 @@
 package icu.funkye.clever.config;
 
+import icu.funkye.clever.snapshot.ShadowSnapshotSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -15,9 +16,30 @@ class RuntimeSettingsTest {
     Path directory;
 
     @Test
+    void snapshotSettingsRespectPropertiesAndEnvironmentPrecedence() throws Exception {
+        Files.writeString(
+                directory.resolve("clever.properties"),
+                "clever.snapshot.shadow.enabled=true\nclever.snapshot.max.staleness.ms=3000\n");
+        ShadowSnapshotSettings file = ShadowSnapshotSettings.from(RuntimeSettings.load(Map.of(), directory));
+        assertThat(file.enabled()).isTrue();
+        assertThat(file.maxStaleness().toMillis()).isEqualTo(3000);
+        assertThat(file.refreshInterval().toMillis()).isEqualTo(750);
+
+        ShadowSnapshotSettings overridden = ShadowSnapshotSettings.from(RuntimeSettings.load(
+                Map.of("CLEVER_SNAPSHOT_SHADOW_ENABLED", "false", "CLEVER_SNAPSHOT_MAX_STALENESS_MS", "2000"),
+                directory));
+        assertThat(overridden.enabled()).isFalse();
+        assertThat(overridden.maxStaleness().toMillis()).isEqualTo(2000);
+        assertThat(overridden.refreshInterval().toMillis()).isEqualTo(500);
+        assertThatThrownBy(() -> ShadowSnapshotSettings.from(
+                        RuntimeSettings.load(Map.of("CLEVER_SNAPSHOT_MAX_STALENESS_MS", "0"), directory)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void standalonePropertiesAndEnvironmentHaveExplicitPrecedence() throws Exception {
         Files.writeString(
-                directory.resolve("application.properties"),
+                directory.resolve("clever.properties"),
                 "clever.jwt.secret=file-secret\n"
                         + "clever.bootstrap-admin.username=admin\n"
                         + "clever.bootstrap.admin.password=\\ leading\\ \n"
@@ -29,6 +51,35 @@ class RuntimeSettingsTest {
                 .containsEntry("CLEVER_BOOTSTRAP_ADMIN_PASSWORD", " leading ")
                 .containsEntry("CLEVER_AUTH_REQUIRED", "true")
                 .containsEntry("CLEVER_PORT", "9002");
+    }
+
+    @Test
+    void bundledDefaultsAreOverriddenByOneExternalFileAndEnvironment() throws Exception {
+        assertThat(RuntimeSettings.load(Map.of(), directory))
+                .containsEntry("CLEVER_HOST", "127.0.0.1")
+                .containsEntry("CLEVER_PORT", "8080")
+                .containsEntry("CLEVER_AUTH_REQUIRED", "true")
+                .doesNotContainKeys("CLEVER_JWT_SECRET", "CLEVER_BOOTSTRAP_ADMIN_PASSWORD");
+        Files.writeString(directory.resolve("clever.properties"), "clever.port=9000\nclever.host=localhost\n");
+        Files.createDirectory(directory.resolve("conf"));
+        Files.writeString(directory.resolve("conf/clever.properties"), "clever.port=9001\n");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_HOST", "example"), directory))
+                .containsEntry("CLEVER_PORT", "9001")
+                .containsEntry("CLEVER_HOST", "example")
+                .containsEntry("CLEVER_AUTH_REQUIRED", "true");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "clever.properties"), directory))
+                .containsEntry("CLEVER_PORT", "9000")
+                .containsEntry("CLEVER_HOST", "localhost");
+    }
+
+    @Test
+    void legacyFilenameRequiresExplicitMigration() throws Exception {
+        Files.writeString(directory.resolve("application.properties"), "clever.port=9000\n");
+        assertThatThrownBy(() -> RuntimeSettings.load(Map.of(), directory))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Rename application.properties to clever.properties");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "application.properties"), directory))
+                .containsEntry("CLEVER_PORT", "9000");
     }
 
     @Test
@@ -58,7 +109,7 @@ class RuntimeSettingsTest {
 
     @Test
     void explicitFileAndInvalidInputFailClosedWithoutLeakingValues() throws Exception {
-        Files.writeString(directory.resolve("application.properties"), "clever.port=8080\n");
+        Files.writeString(directory.resolve("clever.properties"), "clever.port=8080\n");
         Files.writeString(directory.resolve("selected.properties"), "clever.port=9090\n");
         assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "selected.properties"), directory))
                 .containsEntry("CLEVER_PORT", "9090");
@@ -77,7 +128,7 @@ class RuntimeSettingsTest {
 
     @Test
     void legacyEnvironmentAliasOverridesItsCanonicalProperty() throws Exception {
-        Files.writeString(directory.resolve("application.properties"), "clever.root.allow.file.scheme=false\n");
+        Files.writeString(directory.resolve("clever.properties"), "clever.root.allow.file.scheme=false\n");
         assertThat(RuntimeSettings.load(Map.of("ROOT_ALLOW_FILE_SCHEME", "true"), directory))
                 .containsEntry("CLEVER_ROOT_ALLOW_FILE_SCHEME", "true");
     }

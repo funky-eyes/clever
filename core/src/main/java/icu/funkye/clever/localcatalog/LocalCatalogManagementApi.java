@@ -1,5 +1,6 @@
 package icu.funkye.clever.localcatalog;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -33,7 +34,8 @@ import java.util.UUID;
 
 /** ContextForge-compatible CRUD for locally-authored REST Tools, Resources and Prompts. */
 public final class LocalCatalogManagementApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final LocalCatalogStore catalog;
     private final ServerStore servers;

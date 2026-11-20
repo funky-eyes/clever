@@ -95,12 +95,12 @@ public final class AuthApi {
             UserRecord user = identities.findUserByLogin(credentials.login()).orElse(null);
             if (user == null || !user.enabled() || user.passwordHash() == null) {
                 PasswordHasher.consumeVerificationWork(password);
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             long lockCheckNow = epochMillis.getAsLong();
             if (loginProtection.isLocked(user.id(), lockCheckNow)) {
                 PasswordHasher.consumeVerificationWork(password);
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             if (!PasswordHasher.verify(password, user.passwordHash())) {
                 // Publish the failure using time observed after PBKDF2. A slow password verification must not shorten
@@ -111,13 +111,13 @@ public final class AuthApi {
                         failureNow,
                         loginSettings.maxFailedAttempts(),
                         loginSettings.lockout().toMillis());
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             // Password verification is intentionally outside the DB critical section. The success publication then
             // re-observes time, locks the user row and fails closed if another replica crossed the threshold meanwhile.
             long successNow = epochMillis.getAsLong();
             if (!loginProtection.acceptSuccess(user.id(), successNow)) {
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             long nowSeconds = Math.floorDiv(successNow, 1_000L);
             long expires = Math.addExact(nowSeconds, sessionTtlSeconds);
@@ -126,7 +126,7 @@ public final class AuthApi {
                 issued = sessions.issue(jwt, user.id(), null, user.version(), nowSeconds, expires);
             } catch (AuthenticationException staleCredential) {
                 // A concurrent password change/reset won the user-version fence after PBKDF2 completed.
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             ObjectNode body = JSON.createObjectNode();
             body.put("access_token", issued.token());
@@ -232,9 +232,20 @@ public final class AuthApi {
                 new byte[0]);
     }
 
-    private GatewayResponse invalidCredentials(long startedNanos) {
+    private GatewayResponse invalidCredentials(long startedNanos, GatewayRequest request) {
         enforceMinimumFailureDuration(startedNanos);
-        return unauthorized("Invalid credentials");
+        String authorization = request.header("authorization");
+        if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
+            return unauthorized("Invalid credentials");
+        }
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type", "application/json; charset=utf-8",
+                        "cache-control", "no-store",
+                        "pragma", "no-cache",
+                        "www-authenticate", "Bearer realm=\"clever\""),
+                errorBytes("Invalid credentials"));
     }
 
     private void enforceMinimumFailureDuration(long startedNanos) {

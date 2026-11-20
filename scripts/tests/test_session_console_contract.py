@@ -29,7 +29,7 @@ class SessionConsoleContractTest(unittest.TestCase):
         page = (FRONT / "src/pages/SessionsPage.tsx").read_text()
         parser = (FRONT / "src/session-data.ts").read_text()
         self.assertIn("import { SessionsPage }", main)
-        self.assertIn("{ key: 'sessions', label: t('navSessions'), disabled: !token }", main)
+        self.assertIn("{ key: 'sessions', label: t('navSessions') }", main)
         self.assertIn("<SessionsPage api={api}", main)
         self.assertIn("setToken('');", main)
         self.assertIn("setActiveSection('gateways');", main)

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import io.grpc.Server;
+import io.grpc.ServerInterceptors;
 import io.grpc.health.v1.HealthCheckResponse.ServingStatus;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.HealthStatusManager;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,9 +28,19 @@ class GrpcDynamicInvokerTest {
     @Test
     void invokesUnaryRpcFromDurableReflectionSnapshotAndRejectsStreamingOrStaleState() throws Exception {
         HealthStatusManager health = new HealthStatusManager();
+        AtomicInteger requests = new AtomicInteger();
         health.setStatus("payments", ServingStatus.SERVING);
         Server server = NettyServerBuilder.forPort(0)
-                .addService(health.getHealthService())
+                .addService(ServerInterceptors.intercept(health.getHealthService(), new io.grpc.ServerInterceptor() {
+                    @Override
+                    public <ReqT, RespT> io.grpc.ServerCall.Listener<ReqT> interceptCall(
+                            io.grpc.ServerCall<ReqT, RespT> call,
+                            io.grpc.Metadata headers,
+                            io.grpc.ServerCallHandler<ReqT, RespT> next) {
+                        requests.incrementAndGet();
+                        return next.startCall(call, headers);
+                    }
+                }))
                 .addService(ProtoReflectionServiceV1.newInstance())
                 .build()
                 .start();
@@ -62,6 +74,13 @@ class GrpcDynamicInvokerTest {
                     .findFirst()
                     .orElseThrow();
 
+            var rejected = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+            assertThatThrownBy(() -> invoker.invokeUnary(service, snapshot, check, JSON.createObjectNode(), () -> {
+                        throw rejected;
+                    }))
+                    .isSameAs(rejected);
+            assertThat(requests).hasValue(0);
+
             assertThat(invoker.invokeUnary(
                                     service,
                                     snapshot,
@@ -70,6 +89,7 @@ class GrpcDynamicInvokerTest {
                             .path("status")
                             .asText())
                     .isEqualTo("SERVING");
+            assertThat(requests).hasValue(1);
 
             GrpcMethodDefinition watch = snapshot.methods().stream()
                     .filter(method -> method.serviceName().equals("grpc.health.v1.Health")

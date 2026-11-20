@@ -29,6 +29,10 @@ public final class JdbcWorkloadStore implements WorkloadStore {
         this.dataSource = dataSource;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     @Override
     public WorkloadRecord create(WorkloadRecord record) throws Exception {
         String sql =
@@ -199,7 +203,7 @@ public final class JdbcWorkloadStore implements WorkloadStore {
         return i;
     }
 
-    private static WorkloadRecord read(ResultSet rs) throws Exception {
+    static WorkloadRecord read(ResultSet rs) throws Exception {
         String teamsJson = rs.getString("teams_json");
         Set<String> teams = teamsJson == null ? null : JSON.readValue(teamsJson, STRING_SET);
         String serversJson = rs.getString("servers_json");

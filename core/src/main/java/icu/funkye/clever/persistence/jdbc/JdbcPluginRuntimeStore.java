@@ -82,7 +82,7 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
         }
     }
 
-    private static Snapshot snapshot(Connection connection) throws SQLException {
+    static Snapshot snapshot(Connection connection) throws SQLException {
         Boolean global = null;
         long version = 0L;
         try (PreparedStatement statement = connection.prepareStatement(

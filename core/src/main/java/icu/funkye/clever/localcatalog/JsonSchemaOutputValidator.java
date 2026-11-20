@@ -20,6 +20,11 @@ import java.util.regex.PatternSyntaxException;
  * introducing a reflection/classpath-scanning schema runtime that would weaken Native Image closure.
  * Unsupported external references fail closed. Annotation-only keywords (for example title, format,
  * description, readOnly and writeOnly) do not affect validation.</p>
+ *
+ * <p>Numeric assertions and evaluated numeric values are limited to 1,000 significant digits and
+ * an absolute scale of 10,000. The estimated digit width of a {@code multipleOf} remainder is
+ * limited to 4,096, including the scale difference. These bounds prevent compact exponent notation
+ * from forcing unbounded decimal arithmetic before an upstream Tool invocation.</p>
  */
 final class JsonSchemaOutputValidator {
     static final int DEFAULT_MAX_EVALUATIONS = 20_000;
@@ -27,6 +32,9 @@ final class JsonSchemaOutputValidator {
     static final int DEFAULT_MAX_VIOLATIONS = 8;
     private static final int MAX_REGEX_LENGTH = 2_048;
     private static final int MAX_REGEX_INPUT_CODEPOINTS = 16_384;
+    private static final int MAX_NUMBER_PRECISION = 1_000;
+    private static final int MAX_NUMBER_ABSOLUTE_SCALE = 10_000;
+    private static final int MAX_REMAINDER_DIGITS = 4_096;
     private static final Set<String> UNSUPPORTED_ASSERTION_KEYWORDS = Set.of(
             "$dynamicRef",
             "$recursiveRef",
@@ -148,6 +156,8 @@ final class JsonSchemaOutputValidator {
         if (!state.enterEvaluation(instancePath, recordErrors)) return false;
         if (depth > state.maxDepth)
             return state.fail(instancePath, "depth", "validation depth limit exceeded", recordErrors);
+        if (value != null && value.isNumber() && !boundedNumber(value))
+            return state.fail(instancePath, "numberLimit", "number exceeds validation limits", recordErrors);
         if (schema == null || schema.isNull() || schema.isMissingNode()) return true;
         if (schema.isBoolean()) {
             return schema.asBoolean()
@@ -342,11 +352,17 @@ final class JsonSchemaOutputValidator {
             if (schema.has(keyword) && !schema.get(keyword).isNumber()) {
                 return state.fail(path, keyword, keyword + " must be numeric", recordErrors);
             }
+            if (schema.has(keyword) && !boundedNumber(schema.get(keyword))) {
+                return state.fail(path, keyword, keyword + " exceeds numeric limits", recordErrors);
+            }
         }
         if (schema.has("multipleOf")) {
             JsonNode multipleOf = schema.get("multipleOf");
             if (!multipleOf.isNumber()) {
                 return state.fail(path, "multipleOf", "multipleOf must be numeric", recordErrors);
+            }
+            if (!boundedNumber(multipleOf)) {
+                return state.fail(path, "multipleOf", "multipleOf exceeds numeric limits", recordErrors);
             }
             if (multipleOf.decimalValue().signum() <= 0) {
                 return state.fail(path, "multipleOf", "multipleOf must be positive", recordErrors);
@@ -356,6 +372,9 @@ final class JsonSchemaOutputValidator {
             if (schema.has(keyword)
                     && !(schema.get(keyword).isNumber() || schema.get(keyword).isBoolean())) {
                 return state.fail(path, keyword, keyword + " must be numeric or boolean", recordErrors);
+            }
+            if (schema.has(keyword) && schema.get(keyword).isNumber() && !boundedNumber(schema.get(keyword))) {
+                return state.fail(path, keyword, keyword + " exceeds numeric limits", recordErrors);
             }
         }
         return true;
@@ -601,6 +620,10 @@ final class JsonSchemaOutputValidator {
             BigDecimal divisor = multiple.decimalValue();
             if (divisor.signum() <= 0)
                 return state.fail(path, "multipleOf", "multipleOf must be positive", recordErrors);
+            long width =
+                    Math.max(value.precision(), divisor.precision()) + Math.abs((long) value.scale() - divisor.scale());
+            if (width > MAX_REMAINDER_DIGITS)
+                return state.fail(path, "multipleOf", "numeric calculation exceeds validation limits", recordErrors);
             if (value.remainder(divisor).compareTo(BigDecimal.ZERO) != 0) {
                 return state.fail(path, "multipleOf", "number is not a multipleOf value", recordErrors);
             }
@@ -634,6 +657,16 @@ final class JsonSchemaOutputValidator {
             return state.fail(path, "exclusiveMaximum", "number must be less than exclusiveMaximum", recordErrors);
         }
         return true;
+    }
+
+    private static boolean boundedNumber(JsonNode value) {
+        try {
+            BigDecimal decimal = value.decimalValue();
+            return decimal.precision() <= MAX_NUMBER_PRECISION
+                    && Math.abs((long) decimal.scale()) <= MAX_NUMBER_ABSOLUTE_SCALE;
+        } catch (ArithmeticException | NumberFormatException invalid) {
+            return false;
+        }
     }
 
     private static boolean matchesType(JsonNode typeNode, boolean nullable, JsonNode value) {

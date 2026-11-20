@@ -63,6 +63,13 @@ public final class WorkloadManagementApi {
                         AuditAction.CREATE,
                         "workload_credential",
                         this::issueCredential));
+        router.post(
+                "/workloads/{id}/credentials/issue-versioned",
+                secure(
+                        "workloads.credentials.create",
+                        AuditAction.CREATE,
+                        "workload_credential",
+                        this::issueCredentialVersioned));
         router.delete(
                 "/workloads/{id}/credentials/{credentialId}",
                 secure(
@@ -78,14 +85,22 @@ public final class WorkloadManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
-                return error(401, "authentication_failed", e.getMessage());
+                return error(401, "authentication_failed", e.getMessage()).withNoStore();
+            } catch (AuthenticationStoreUnavailableException unavailable) {
+                return error(503, "authentication_store_unavailable", unavailable.getMessage())
+                        .withNoStore();
+            } catch (Exception e) {
+                return error(500, "workload_management_failed", "Workload management operation failed")
+                        .withNoStore();
             }
-            if (!principal.authenticated()) return error(401, "authentication_required", "Authentication required");
+            if (!principal.authenticated())
+                return error(401, "authentication_required", "Authentication required")
+                        .withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasGlobalPermission(permission)) {
                 GatewayResponse denied = error(403, "permission_denied", "Missing global permission: " + permission);
                 ManagementAuditSupport.record(audit, authenticated, action, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             GatewayResponse response;
             try {
@@ -100,7 +115,7 @@ public final class WorkloadManagementApi {
                 response = error(500, "workload_management_failed", "Workload management operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, action, resourceType, permission, response);
-            return response;
+            return response.withNoStore();
         };
     }
 
@@ -195,17 +210,34 @@ public final class WorkloadManagementApi {
     }
 
     private GatewayResponse issueCredential(GatewayRequest request) throws Exception {
+        return issueCredential(request, false);
+    }
+
+    private GatewayResponse issueCredentialVersioned(GatewayRequest request) throws Exception {
+        return issueCredential(request, true);
+    }
+
+    private GatewayResponse issueCredential(GatewayRequest request, boolean requireVersion) throws Exception {
+        if (requireVersion && !credentials.supportsVersionedIssuance(workloads))
+            return error(503, "versioned_issuance_unavailable", "Versioned credential issuance unavailable");
         WorkloadRecord workload = find(request.pathParam("id"));
         if (workload == null) return error(404, "workload_not_found", "Workload not found");
         ObjectNode body = body(request);
         String name = requiredText(body, "name", 255);
         long ttlSeconds = boundedLong(
                 body.get("ttl_seconds"), "ttl_seconds", 1, MAX_CREDENTIAL_TTL_SECONDS, DEFAULT_CREDENTIAL_TTL_SECONDS);
+        JsonNode version = body.get("expected_version");
+        if (requireVersion && version == null) throw new IllegalArgumentException("expected_version is required");
+        if (version != null && (!version.isIntegralNumber() || !version.canConvertToLong() || version.asLong() < 0))
+            throw new IllegalArgumentException("expected_version must be a non-negative integer");
+        if (version != null && !credentials.supportsVersionedIssuance(workloads))
+            return error(503, "versioned_issuance_unavailable", "Versioned credential issuance unavailable");
         WorkloadCredentialService.IssuedCredential issued = credentials.issue(
                 workload.id(),
                 name,
                 Duration.ofSeconds(ttlSeconds),
-                Instant.now().getEpochSecond());
+                Instant.now().getEpochSecond(),
+                version == null ? null : version.asLong());
         ObjectNode response = credentialJson(issued.credential());
         response.put("token", issued.token());
         response.put("token_type", "Bearer");

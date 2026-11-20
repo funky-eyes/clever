@@ -100,6 +100,47 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void serverIncarnationMigrationBackfillsExistingRowsAndIsIdempotent() throws Exception {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String mode = dialect == StandardDatabaseDialect.POSTGRESQL
+                    ? ";MODE=PostgreSQL"
+                    : dialect == StandardDatabaseDialect.MYSQL ? ";MODE=MySQL" : "";
+            DataSource ds = dataSource("jdbc:h2:mem:server-incarnation-" + dialect.name() + mode
+                    + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            try (Connection c = ds.getConnection();
+                    Statement s = c.createStatement()) {
+                s.execute("DROP TABLE clever_server_incarnation");
+                s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='core' AND version=24");
+                s.executeUpdate("DELETE FROM clever_schema_version WHERE version=24");
+                s.executeUpdate(
+                        "INSERT INTO clever_server (id,name,tags_json,enabled,visibility,created_at,updated_at,version) "
+                                + "VALUES ('existing','existing','[]',TRUE,'public',1,1,0)");
+            }
+            migrator.migrate();
+            String incarnation;
+            try (Connection c = ds.getConnection();
+                    Statement s = c.createStatement();
+                    ResultSet rs = s.executeQuery(
+                            "SELECT incarnation FROM clever_server_incarnation WHERE server_id='existing'")) {
+                assertThat(rs.next()).isTrue();
+                incarnation = rs.getString(1);
+                assertThat(java.util.UUID.fromString(incarnation).toString()).isEqualTo(incarnation);
+                assertThat(rs.next()).isFalse();
+            }
+            migrator.migrate();
+            try (Connection c = ds.getConnection();
+                    Statement s = c.createStatement();
+                    ResultSet rs = s.executeQuery(
+                            "SELECT incarnation FROM clever_server_incarnation WHERE server_id='existing'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo(incarnation);
+            }
+        }
+    }
+
+    @Test
     void migration22UpgradesCatalogDefaultsIdempotentlyAcrossDialects() throws Exception {
         for (StandardDatabaseDialect dialect : List.of(
                 StandardDatabaseDialect.POSTGRESQL, StandardDatabaseDialect.MYSQL, StandardDatabaseDialect.H2)) {
@@ -484,6 +525,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(22);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(23);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(24);
             assertThat(rs.next()).isFalse();
         }
     }

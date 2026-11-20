@@ -25,10 +25,20 @@ import java.util.logging.Logger;
 final class JdbcMetricsDataSource implements DataSource {
     private final DataSource delegate;
     private final PlatformRuntimeMetrics metrics;
+    private final Object transactionAuthority;
 
     JdbcMetricsDataSource(DataSource delegate, PlatformRuntimeMetrics metrics) {
+        this(delegate, metrics, null);
+    }
+
+    JdbcMetricsDataSource(DataSource delegate, PlatformRuntimeMetrics metrics, Object transactionAuthority) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
+        this.transactionAuthority = transactionAuthority;
+    }
+
+    boolean hasAuthority(Object authority) {
+        return authority != null && transactionAuthority == authority;
     }
 
     @Override

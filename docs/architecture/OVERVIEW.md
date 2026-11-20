@@ -6,7 +6,7 @@
 
 **Keep one Java 25 JVM gateway and one JDBC-backed source of truth; finish the existing product before adding another platform layer.**
 
-- Maven reactor: `dependencies` (BOM), `console` (React/Vite/TypeScript, Ant Design 6.6.5), `core` (HTTP/MCP/routing/security and state). `distribution/` packages verified JVM/AOT binaries; `scripts/` holds focused checks and runbooks.
+- Maven reactor: `dependencies` (BOM), `console` (React/Vite/TypeScript, Ant Design 6.7.1), `core` (HTTP/MCP/routing/security and state). `distribution/` packages verified JVM/AOT binaries; `scripts/` holds focused checks and runbooks.
 - The Netty ingress handles HTTP/1.1, HTTP/2 and HTTP/3/QUIC. Routes construct an immutable `GatewayRequest`, then dispatch business work on virtual threads, with replies written back through the transport.
 - `McpGatewayHandler` validates MCP 2026-07-28 protocol framing and client capabilities; `RegistryMcpGatewayService` is the shared catalog Tool discovery/invocation path. Local REST/OpenAPI, federated MCP, A2A, gRPC and scoped Virtual Servers project onto this common data plane.
 - Auth/RBAC and delegated Workload constraints apply to the authoritative current resource scope, not only cached login claims. Plugins and bounded input-schema checks belong inside the permitted dispatch boundary, not in a second independent gateway.

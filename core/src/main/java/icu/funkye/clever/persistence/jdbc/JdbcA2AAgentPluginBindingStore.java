@@ -320,7 +320,7 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
         return List.copyOf(values);
     }
 
-    private static Binding read(ResultSet row) throws SQLException {
+    static Binding read(ResultSet row) throws SQLException {
         return new Binding(
                 row.getString("id"),
                 row.getString("team_id"),

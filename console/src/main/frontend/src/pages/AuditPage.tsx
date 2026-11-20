@@ -6,6 +6,7 @@ import {
   type AuditAction, type AuditRecord,
 } from '../audit-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
+import { AuditExport } from './AuditExport';
 
 type Props = {
   api: (path: string, init?: RequestInit) => Promise<unknown>;
@@ -189,6 +190,7 @@ export function AuditPage({ api, authenticated, locale, t }: Props) {
               {t('auditNext')}
             </Button>
           </div>
+          <AuditExport api={api} filters={{ action, success: success === undefined ? undefined : success === 'true', userId }} t={t} />
         </>
       )}
     </Card>

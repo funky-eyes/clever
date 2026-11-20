@@ -9,7 +9,7 @@ This assessment describes the cited prior `main` commit; it does not describe th
 - **Source line:** `0.3.41`, release-candidate preparation; **JVM GA not claimed**, **Native GA not claimed**.
 - **Java:** GraalVM JDK 25, Maven `--release 25`; normal PR CI performs JVM/static checks and real MySQL/PostgreSQL acceptance. Native compilation is reserved for manual diagnostics or exact Native RC.
 - **Protocol:** downstream MCP version fixed at `2026-07-28` (no legacy initialize/session protocol fallback). Backend state is JDBC-based, no Redis required.
-- **Console:** checked-in React 19 / Ant Design 6.6.5 console exists; API breadth must not be conflated with complete management UI coverage.
+- **Console:** checked-in React 19 / Ant Design 6.7.1 console exists; API breadth must not be conflated with complete management UI coverage.
 - **Unmerged work is excluded:** ongoing development PRs (including distribution/i18n PR #54 and OIDC-azp PR #96, whose base is another branch) are **not** part of the cited `main` snapshot. The draft JVM validation PR #83 is evidence work, **not a merge/promotion instruction**.
 
 ## Capabilities present in cited source

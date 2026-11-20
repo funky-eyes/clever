@@ -316,8 +316,9 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertNotIn("<arguments>install --no-audit --no-fund</arguments>", pom)
         source = (path / "src/main.tsx").read_text()
         self.assertIn("from 'antd'", source)
+        gateway_source = (path / "src/pages/GatewayPage.tsx").read_text()
         for component in ("Form", "Table", "Input", "Select", "Popconfirm", "Card", "ConfigProvider"):
-            self.assertIn(component, source)
+            self.assertIn(component, source + gateway_source)
         self.assertNotRegex(source, r"<(button|input|form|select|table|textarea)\b")
         # Only a non-sensitive locale preference may survive a page reload.
         # Credential material remains in React memory and is explicitly cleared.
@@ -327,7 +328,7 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertNotIn("sessionStorage", source)
         self.assertIn("{t('clearCredentials')}", source)
         self.assertIn("setToken('')", source)
-        self.assertIn("setGateways([])", source)
+        self.assertIn("setGateways([])", gateway_source)
         self.assertIn("verify:i18n", package["scripts"]["build"])
 
     def test_jvm_rc_branch_ref_binds_frozen_version_and_exact_sha(self):

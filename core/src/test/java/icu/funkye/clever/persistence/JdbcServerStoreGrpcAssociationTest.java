@@ -29,6 +29,8 @@ class JdbcServerStoreGrpcAssociationTest {
                       version BIGINT NOT NULL)
                     """);
             s.execute(
+                    "CREATE TABLE clever_server_incarnation(server_id VARCHAR(64) PRIMARY KEY,incarnation VARCHAR(36) NOT NULL, FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE)");
+            s.execute(
                     """
                     CREATE TABLE clever_server_entity(
                       server_id VARCHAR(64) NOT NULL,entity_type VARCHAR(32) NOT NULL,entity_id VARCHAR(128) NOT NULL,

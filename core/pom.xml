@@ -63,9 +63,21 @@
   </dependencies>
 
   <build>
+    <!-- The legacy name may contain an operator's local credentials. Never copy it
+         from the source tree, or package a stale copy left in target/classes. -->
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+        <excludes><exclude>clever.properties</exclude></excludes>
+      </resource>
+    </resources>
     <plugins>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId></plugin>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId></plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId>
+        <configuration><excludes><exclude>clever.properties</exclude></excludes></configuration>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>

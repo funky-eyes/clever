@@ -1,0 +1,12 @@
+/** Only successful configuration exports use the API's raw response path. */
+export function isRawConfigurationExport(path: string, method: string): boolean {
+  return (method === 'GET' && path.startsWith('/export?'))
+    || (method === 'POST' && path.startsWith('/export/selective?'));
+}
+
+/** Paths whose successful response is displayed or saved without JSON number coercion. */
+export function wantsRawApiResponse(path: string, method: string): boolean {
+  return (method === 'GET' && path.startsWith('/audit/export?'))
+    || isRawConfigurationExport(path, method)
+    || (method === 'POST' && /^\/a2a\/[^/?#]+\/invoke$/.test(path));
+}

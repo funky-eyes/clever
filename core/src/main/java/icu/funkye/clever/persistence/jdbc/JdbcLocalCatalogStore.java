@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.localcatalog.LocalCatalogBatchStore;
@@ -28,7 +29,8 @@ import java.util.Set;
 
 /** Portable JDBC implementation of the locally-authored catalog. */
 public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCatalogBatchStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final String INSERT_TOOL_SQL =
             """
             INSERT INTO clever_local_tool
@@ -1179,7 +1181,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         ps.setLong(i, prompt.version());
     }
 
-    private LocalToolRecord readTool(ResultSet rs) throws Exception {
+    LocalToolRecord readTool(ResultSet rs) throws Exception {
         return new LocalToolRecord(
                 rs.getString("id"),
                 rs.getString("name"),

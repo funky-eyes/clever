@@ -46,6 +46,90 @@ class DirectProxyMcpDispatcherTest {
     private static final String HEADER = "X-Context-Forge-Gateway-Id";
 
     @Test
+    void interactiveAttemptPreservesOnlyItsOwnPredispatchRejections() throws Exception {
+        var expired = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+        var denied = new McpServiceException(-32003, "Gateway access revoked");
+        var invalidCredential = new icu.funkye.clever.auth.AuthenticationException("Credential revoked");
+        for (Exception rejection : List.of(expired, denied, invalidCredential)) {
+            AtomicInteger upstreamSends = new AtomicInteger();
+            assertThatThrownBy(() -> DirectProxyMcpDispatcher.invokeInteractiveAttempt(
+                            () -> {
+                                throw rejection;
+                            },
+                            check -> {
+                                check.check();
+                                upstreamSends.incrementAndGet();
+                                return complete();
+                            }))
+                    .isSameAs(rejection);
+            assertThat(upstreamSends).hasValue(0);
+        }
+
+        for (Exception remote : List.of(
+                new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException(),
+                new McpServiceException(-32003, "private-upstream-state"),
+                new IllegalStateException("private-upstream-state"))) {
+            assertThatThrownBy(() -> DirectProxyMcpDispatcher.invokeInteractiveAttempt(() -> {}, check -> {
+                        check.check();
+                        throw remote;
+                    }))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Direct-proxy interactive upstream attempt failed")
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32001))
+                    .satisfies(error -> assertThat(error.getMessage()).doesNotContain("private-upstream-state"));
+        }
+    }
+
+    @Test
+    void serviceRejectsExplicitNonObjectArgumentsBeforeDiscoveryAndDispatch() throws Exception {
+        AtomicInteger outbound = new AtomicInteger();
+        AtomicReference<JsonNode> forwardedArguments = new AtomicReference<>();
+        try (Backend backend = new Backend((message, exchange) -> {
+            outbound.incrementAndGet();
+            ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+            if ("tools/list".equals(message.path("method").asText())) {
+                result.put("ttlMs", 0).put("cacheScope", "private");
+                result.putArray("tools")
+                        .addObject()
+                        .put("name", "echo")
+                        .set("inputSchema", JSON.createObjectNode().put("type", "object"));
+            } else {
+                forwardedArguments.set(message.path("params").get("arguments").deepCopy());
+                result.putArray("content");
+            }
+            return result;
+        })) {
+            AtomicInteger registryReads = new AtomicInteger();
+            RegistryMcpGatewayService service = service(
+                    registry(new AtomicReference<>(gateway(backend.url())), registryReads), upstream(), true, null);
+            GatewayRequest selected = request(Map.of(HEADER, List.of("direct-1")));
+            for (JsonNode invalid : List.of(
+                    JSON.getNodeFactory().nullNode(),
+                    JSON.getNodeFactory().textNode("bad"),
+                    JSON.getNodeFactory().numberNode(1),
+                    JSON.getNodeFactory().booleanNode(true),
+                    JSON.createArrayNode())) {
+                ObjectNode params = JSON.createObjectNode().put("name", "echo");
+                params.set("arguments", invalid);
+                assertThatThrownBy(() -> service.callTool("echo", params, selected))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error ->
+                                assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+                assertThat(outbound).hasValue(0);
+                assertThat(registryReads).hasValue(0);
+            }
+            ObjectNode omitted = JSON.createObjectNode().put("name", "echo");
+            assertThat(service.callTool("echo", omitted, selected)
+                            .path("resultType")
+                            .asText())
+                    .isEqualTo("complete");
+            assertThat(forwardedArguments.get()).isEqualTo(JSON.createObjectNode());
+            assertThat(outbound).hasValue(2);
+        }
+    }
+
+    @Test
     void optInIsRequiredAndHeaderNeverFallsThroughToCatalog() throws Exception {
         AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway("http://127.0.0.1:1/mcp"));
         AtomicInteger secretsRead = new AtomicInteger();

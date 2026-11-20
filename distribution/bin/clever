@@ -94,8 +94,8 @@ load_environment() {
   # defaults after combining the properties and operator environment.
   unset CLEVER_DISTRIBUTION_PROFILE
   if [ -n "${CLEVER_CONFIG_FILE:-}" ] || [ -e "$ROOT/conf/clever.properties" ] ||
-     [ -L "$ROOT/conf/clever.properties" ] || [ -e "$ROOT/application.properties" ] ||
-     [ -L "$ROOT/application.properties" ]; then
+     [ -L "$ROOT/conf/clever.properties" ] || [ -e "$ROOT/clever.properties" ] ||
+     [ -L "$ROOT/clever.properties" ]; then
     CLEVER_DISTRIBUTION_PROFILE=$KIND
     export CLEVER_DISTRIBUTION_PROFILE
   else

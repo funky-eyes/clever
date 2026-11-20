@@ -1,0 +1,181 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.RoleCatalog;
+import icu.funkye.clever.auth.SessionTokenRecord;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class JdbcAuthenticationSnapshotLoaderTest {
+    @Test
+    void snapshotPrincipalMatchesJdbcAcrossTeamNarrowingAndAdministrators() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:principal_compare_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        var identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        var user = identities.createUser("principal-user", null, null, "hash", false, List.of());
+        var admin = identities.createUser("principal-admin", null, null, "hash", true, List.of());
+        try (var c = ds.getConnection();
+                var s = c.createStatement()) {
+            s.executeUpdate(
+                    "INSERT INTO clever_team(id,name,created_at,updated_at,version) VALUES('t1','team1',1,1,1),('t2','team2',1,1,1)");
+            s.executeUpdate("INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES('t1','" + user.id()
+                    + "',1),('t2','" + user.id() + "',1)");
+        }
+        identities.assignRole(user.id(), "developer", RoleCatalog.Scope.TEAM, "t1");
+        identities.assignRole(user.id(), "viewer", RoleCatalog.Scope.TEAM, "t2");
+        identities.assignRole(user.id(), "platform_viewer", RoleCatalog.Scope.GLOBAL, null);
+        var sessions = new JdbcSessionTokenStore(ds);
+        assertThat(sessions.createForUserVersion(
+                        new SessionTokenRecord("u-session", user.id(), 100, 1000, 0), user.version()))
+                .isTrue();
+        assertThat(sessions.createForUserVersion(
+                        new SessionTokenRecord("a-session", admin.id(), 100, 1000, 0), admin.version()))
+                .isTrue();
+        var snapshot = new JdbcAuthenticationSnapshotLoader(ds, () -> 101).load();
+        for (var item : List.of(
+                new Narrowing(null, false),
+                new Narrowing(null, true),
+                new Narrowing(Set.of(), true),
+                new Narrowing(Set.of("t1"), true),
+                new Narrowing(Set.of("t2", "not-a-member"), true),
+                new Narrowing(Set.of("not-a-member"), true),
+                new Narrowing(Set.of("not-a-member"), false))) {
+            var claims = new TokenClaims(
+                    user.id(), "u-session", "session", Set.of(), item.teams(), item.requested(), false, 100, 1000);
+            assertSameAuthorization(
+                    identities.resolveSessionPrincipal(user.id(), item.teams(), item.requested()),
+                    snapshot.authenticate(claims, 101, false));
+            var adminClaims = new TokenClaims(
+                    admin.id(), "a-session", "session", Set.of(), item.teams(), item.requested(), false, 100, 1000);
+            assertSameAuthorization(
+                    identities.resolveSessionPrincipal(admin.id(), item.teams(), item.requested()),
+                    snapshot.authenticate(adminClaims, 101, false));
+        }
+        assertThat(identities.resolveOidcPrincipal(user.id()).credentialType())
+                .isEqualTo(icu.funkye.clever.auth.CredentialType.OIDC);
+    }
+
+    private static void assertSameAuthorization(Principal expected, Principal actual) {
+        assertThat(actual.subject()).isEqualTo(expected.subject());
+        assertThat(actual.credentialType()).isEqualTo(expected.credentialType());
+        assertThat(actual.adminBypass()).isEqualTo(expected.adminBypass());
+        assertThat(actual.teams()).isEqualTo(expected.teams());
+        assertThat(actual.permissions()).isEqualTo(expected.permissions());
+        assertThat(actual.teamPermissions()).isEqualTo(expected.teamPermissions());
+        assertThat(actual.userIdentity().id()).isEqualTo(expected.subject());
+        assertThat(expected.userIdentity()).isNull();
+    }
+
+    private record Narrowing(Set<String> teams, boolean requested) {}
+
+    @Test
+    void snapshotsReflectRevocationDisableAndScopedRoleChangesWithoutMutatingOlderViews() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:auth_snap_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        var identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        var user = identities.createUser("snapshot-user", null, null, "hash", false, List.of());
+        try (var c = ds.getConnection();
+                var s = c.createStatement()) {
+            s.executeUpdate(
+                    "INSERT INTO clever_team(id,name,created_at,updated_at,version) VALUES('t1','team1',1,1,1),('t2','team2',1,1,1)");
+            s.executeUpdate("INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES('t1','" + user.id()
+                    + "',1),('t2','" + user.id() + "',1)");
+            s.executeUpdate(
+                    "INSERT INTO clever_user_role(id,user_id,role_name,scope_type,scope_id,granted_at) VALUES('r1','"
+                            + user.id() + "','developer','TEAM','t1',1),('r2','" + user.id()
+                            + "','viewer','TEAM','t2',1)");
+        }
+        var sessions = new JdbcSessionTokenStore(ds);
+        assertThat(sessions.createForUserVersion(new SessionTokenRecord("s1", user.id(), 100, 1000, 0), user.version()))
+                .isTrue();
+        var apiStore = new JdbcApiTokenStore(ds);
+        apiStore.create(new ApiTokenRecord(
+                "a1", user.id(), "token", Set.of("tools.create"), Set.of("t1"), false, 100, 1000, null));
+        var session = new TokenClaims(user.id(), "s1", "session", Set.of(), null, false, false, 100, 1000);
+        var api = new TokenClaims(user.id(), "a1", "api", Set.of("tools.create"), Set.of("t1"), true, false, 100, 1000);
+        var loader = new JdbcAuthenticationSnapshotLoader(ds, () -> 101);
+        var first = loader.load();
+        var wrongSession = new TokenClaims("wrong-user", "s1", "session", Set.of(), null, false, false, 100, 1000);
+        assertThatThrownBy(() -> first.authenticate(wrongSession, 101, false))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessage("Session claims do not match the authoritative catalog");
+        assertThat(first.authenticate(session, 101, false).hasPermission("tools.create", "t1"))
+                .isTrue();
+        assertThat(first.authenticate(session, 101, false).hasPermission("tools.create", "t2"))
+                .isFalse();
+        assertThat(first.authenticate(api, 101, false).teams()).containsExactly("t1");
+        var forged =
+                new TokenClaims(user.id(), "a1", "api", Set.of("tools.create"), Set.of("t2"), true, false, 100, 1000);
+        assertThatThrownBy(() -> first.authenticate(forged, 101, false)).isInstanceOf(AuthenticationException.class);
+        try (var c = ds.getConnection();
+                var s = c.createStatement()) {
+            s.executeUpdate("UPDATE clever_user_role SET role_name='viewer' WHERE id='r1'");
+        }
+        var demoted = loader.load();
+        assertThatThrownBy(() -> demoted.authenticate(api, 101, false)).isInstanceOf(AuthenticationException.class);
+        assertThat(demoted.authenticate(session, 101, false).hasPermission("tools.create", "t1"))
+                .isFalse();
+        assertThat(first.authenticate(api, 101, false).teams()).containsExactly("t1");
+        try (var c = ds.getConnection();
+                var s = c.createStatement()) {
+            s.executeUpdate("UPDATE clever_user_role SET role_name='developer' WHERE id='r1'");
+            s.executeUpdate("DELETE FROM clever_team_member WHERE team_id='t1' AND user_id='" + user.id() + "'");
+        }
+        var removed = loader.load();
+        assertThatThrownBy(() -> removed.authenticate(api, 101, false)).isInstanceOf(AuthenticationException.class);
+        try (var c = ds.getConnection();
+                var s = c.createStatement()) {
+            s.executeUpdate("UPDATE clever_user SET enabled=FALSE WHERE id='" + user.id() + "'");
+        }
+        var disabled = loader.load();
+        assertThatThrownBy(() -> disabled.authenticate(session, 101, false))
+                .isInstanceOf(AuthenticationException.class);
+        try (var c = ds.getConnection();
+                var s = c.createStatement()) {
+            s.executeUpdate("UPDATE clever_user SET enabled=TRUE WHERE id='" + user.id() + "'");
+            s.executeUpdate(
+                    "INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES('t1','" + user.id() + "',1)");
+        }
+        var restored = loader.load();
+        assertThat(restored.authenticate(session, 101, false).authenticated()).isTrue();
+        assertThat(restored.authenticate(api, 101, false).authenticated()).isTrue();
+        assertThat(sessions.revoke("s1", user.id(), 102)).isTrue();
+        assertThat(apiStore.revoke("a1", user.id(), false, 102)).isTrue();
+        var revoked = loader.load();
+        assertThatThrownBy(() -> revoked.authenticate(session, 103, false)).isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> revoked.authenticate(api, 103, false)).isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> first.authenticate(session, 1000, false)).isInstanceOf(AuthenticationException.class);
+        assertThat(sessions.createForUserVersion(new SessionTokenRecord("s2", user.id(), 100, 1000, 0), user.version()))
+                .isTrue();
+        apiStore.create(new ApiTokenRecord(
+                "a2", user.id(), "token2", Set.of("tools.create"), Set.of("t1"), false, 100, 1000, null));
+        var session2 = new TokenClaims(user.id(), "s2", "session", Set.of(), null, false, false, 100, 1000);
+        var api2 =
+                new TokenClaims(user.id(), "a2", "api", Set.of("tools.create"), Set.of("t1"), true, false, 100, 1000);
+        var beforeExpiry = new JdbcAuthenticationSnapshotLoader(ds, () -> 999).load();
+        assertThat(beforeExpiry.authenticate(session2, 999, false).authenticated())
+                .isTrue();
+        assertThat(beforeExpiry.authenticate(api2, 999, false).authenticated()).isTrue();
+        var afterExpiry = new JdbcAuthenticationSnapshotLoader(ds, () -> 1000).load();
+        assertThatThrownBy(() -> afterExpiry.authenticate(session2, 999, false))
+                .isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> afterExpiry.authenticate(api2, 999, false))
+                .isInstanceOf(AuthenticationException.class);
+    }
+}

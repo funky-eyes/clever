@@ -29,6 +29,34 @@ class GatewayOAuthProtectedResourceResolverTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private HttpServer server;
 
+    @Test
+    void rejectedFencePreventsMetadataAndChallengeRequests() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 500, "{}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        String resource = "http://localhost:" + port + "/mcp";
+        ObjectNode config =
+                JSON.createObjectNode().put("grant_type", "authorization_code").put("client_id", "client");
+        var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+        assertThatThrownBy(() -> resolver().resolveForAuthorization(gateway(resource, config), config, () -> {
+                    throw rejection;
+                }))
+                .isSameAs(rejection);
+        var headers = HttpHeaders.of(
+                Map.of("WWW-Authenticate", List.of("Bearer resource_metadata=\"http://localhost:" + port + "/meta\"")),
+                (k, v) -> true);
+        assertThatThrownBy(() -> resolver().resolveChallenge(gateway(resource, config), headers, () -> {
+                    throw rejection;
+                }))
+                .isSameAs(rejection);
+        assertThat(requests).hasValue(0);
+    }
+
     @AfterEach
     void stopServer() {
         if (server != null) server.stop(0);

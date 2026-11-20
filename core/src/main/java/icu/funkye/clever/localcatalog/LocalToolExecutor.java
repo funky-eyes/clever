@@ -8,6 +8,7 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.upstream.BoundedHttpClient;
+import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import java.io.ByteArrayInputStream;
@@ -172,6 +173,12 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     public JsonNode execute(LocalToolRecord tool, JsonNode arguments) throws Exception {
+        return execute(tool, arguments, null);
+    }
+
+    public JsonNode execute(
+            LocalToolRecord tool, JsonNode arguments, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (!tool.enabled()) throw new McpServiceException(-32601, "Tool is disabled");
         rejectUnsupportedPluginChains(tool);
         ObjectNode args = arguments != null && arguments.isObject()
@@ -201,12 +208,18 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
 
         ObjectNode requestRemaining = remaining.deepCopy();
-        HttpResponse<byte[]> response =
-                sendObserved(method, buildRequest(tool, args, requestRemaining, target, method, timeout), timeout);
+        HttpResponse<byte[]> response = sendObserved(
+                method,
+                buildRequest(tool, args, requestRemaining, target, method, timeout, beforeDispatch),
+                timeout,
+                beforeDispatch);
         if (response.statusCode() == 401 && invalidateOAuthClientCredentials(tool.authType(), tool.authConfig())) {
             metrics.restToolOauth401Retry();
-            response =
-                    sendObserved(method, buildRequest(tool, args, requestRemaining, target, method, timeout), timeout);
+            response = sendObserved(
+                    method,
+                    buildRequest(tool, args, requestRemaining, target, method, timeout, beforeDispatch),
+                    timeout,
+                    beforeDispatch);
             if (response.statusCode() == 401) metrics.restToolOauth401RetryFailed();
         }
         long contentLength = parseContentLength(
@@ -284,7 +297,13 @@ public final class LocalToolExecutor implements AutoCloseable {
         return result;
     }
 
-    private HttpResponse<byte[]> sendObserved(String method, HttpRequest request, Duration timeout) throws Exception {
+    private HttpResponse<byte[]> sendObserved(
+            String method,
+            HttpRequest request,
+            Duration timeout,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        if (beforeDispatch != null) beforeDispatch.check();
         long started = metrics.startTimer();
         try {
             // BodyHandlers.ofInputStream completes at response headers, leaving
@@ -315,7 +334,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             ObjectNode originalRemaining,
             URI target,
             String method,
-            Duration timeout)
+            Duration timeout,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         ObjectNode remaining = originalRemaining.deepCopy();
         HttpRequest.Builder request =
@@ -323,7 +343,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         applyHeaders(request, tool.headers());
         applyHeaderMapping(request, arguments, remaining, tool.headerMapping());
         applyCookieMapping(request, arguments, remaining, tool.cookieMapping());
-        applyAuth(request, tool.authType(), tool.authConfig());
+        applyAuth(request, tool.authType(), tool.authConfig(), 0, beforeDispatch);
         request.setHeader("Accept-Encoding", "gzip, deflate");
         if (isNoBodyMethod(method)) {
             request.method(method, HttpRequest.BodyPublishers.noBody());
@@ -425,11 +445,13 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (!cookies.isEmpty()) request.header("Cookie", cookies.toString());
     }
 
-    private void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config) throws Exception {
-        applyAuth(request, rawType, config, 0);
-    }
-
-    private void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config, int depth) throws Exception {
+    private void applyAuth(
+            HttpRequest.Builder request,
+            String rawType,
+            JsonNode config,
+            int depth,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (depth > 1) throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
         String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
         if (type.isBlank() || "open".equals(type) || "none".equals(type)) return;
@@ -469,7 +491,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             case "oauth_client_credentials", "client_credentials" -> {
                 if (oauthTokens == null)
                     throw new McpServiceException(-32603, "OAuth client_credentials runtime is not configured");
-                request.header("Authorization", "Bearer " + oauthTokens.accessToken(config));
+                request.header("Authorization", "Bearer " + oauthTokens.accessToken(config, beforeDispatch));
             }
             case "composite" -> {
                 JsonNode schemes = config.get("schemes");
@@ -502,7 +524,7 @@ public final class LocalToolExecutor implements AutoCloseable {
                     String childType = firstText(scheme, "auth_type", "type");
                     JsonNode childConfig = scheme.get("auth_config");
                     if (childConfig == null) childConfig = scheme.get("config");
-                    applyAuth(request, childType, childConfig, depth + 1);
+                    applyAuth(request, childType, childConfig, depth + 1, beforeDispatch);
                 }
             }
             default -> throw new McpServiceException(-32603, "Unsupported local Tool auth_type: " + rawType);

@@ -36,6 +36,64 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private HttpServer server;
 
+    @Test
+    void metadataRetryRechecksFenceAndDoesNotAttemptFallbackAfterRejection() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        AtomicInteger checks = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        String issuer = "http://127.0.0.1:" + port;
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 503, "{}");
+        });
+        server.start();
+        var config = configuredClient(issuer);
+        var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+        assertThatThrownBy(() -> resolver(Duration.ofSeconds(2), 1024 * 1024, 1, null)
+                        .resolve(gateway(issuer, config), config, false, () -> {
+                            if (checks.incrementAndGet() == 2) throw rejection;
+                        }))
+                .isSameAs(rejection);
+        assertThat(requests).hasValue(1);
+        assertThat(checks).hasValue(2);
+    }
+
+    @Test
+    void dispatchFencePreventsMetadataAndDcrOutboundAndIsNeverSwallowed() throws Exception {
+        AtomicInteger metadata = new AtomicInteger();
+        AtomicInteger registrations = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        String issuer = "http://127.0.0.1:" + port;
+        server.createContext("/.well-known/oauth-authorization-server", exchange -> {
+            metadata.incrementAndGet();
+            json(exchange, 200, metadata(issuer, true));
+        });
+        server.createContext("/register", exchange -> {
+            registrations.incrementAndGet();
+            json(exchange, 201, "{\"client_id\":\"x\",\"client_secret\":\"s\"}");
+        });
+        server.start();
+        var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+        var config = unregisteredClient(issuer, port);
+        assertThatThrownBy(() -> resolver(Duration.ofSeconds(2), 1024 * 1024, 1, new RecordingStore())
+                        .resolve(gateway(issuer, config), config, true, () -> {
+                            throw rejection;
+                        }))
+                .isSameAs(rejection);
+        assertThat(metadata).hasValue(0);
+        assertThat(registrations).hasValue(0);
+        AtomicInteger checks = new AtomicInteger();
+        assertThatThrownBy(() -> resolver(Duration.ofSeconds(2), 1024 * 1024, 1, new RecordingStore())
+                        .resolve(gateway(issuer, config), config, true, () -> {
+                            if (checks.incrementAndGet() == 2) throw rejection;
+                        }))
+                .isSameAs(rejection);
+        assertThat(metadata).hasValue(1);
+        assertThat(registrations).hasValue(0);
+    }
+
     @AfterEach
     void stopServer() {
         if (server != null) server.stop(0);

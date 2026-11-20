@@ -293,13 +293,13 @@ public final class PluginPipeline implements AutoCloseable {
 
     private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
             throws PluginExecutionException {
-        if (!registry.globallyEnabled()) return List.of();
-        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
         if (toolBindings == null || activeTeamId == null || activeTeamId.isBlank()) {
-            return globals.stream()
+            return registry.runtimePlugins(hook).stream()
                     .map(runtime -> new ToolExecution(runtime, null, false))
                     .toList();
         }
+        if (!registry.globallyEnabled()) return List.of();
+        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
 
         List<ToolPluginBindingStore.Binding> bindings;
         try {
@@ -857,17 +857,17 @@ public final class PluginPipeline implements AutoCloseable {
 
     private List<AgentExecution> agentExecutions(PluginHook hook, String activeTeamId, String agentName)
             throws PluginExecutionException {
-        if (!registry.globallyEnabled()) return List.of();
-        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
         if (agentBindings == null
                 || activeTeamId == null
                 || activeTeamId.isBlank()
                 || agentName == null
                 || agentName.isBlank()) {
-            return globals.stream()
+            return registry.runtimePlugins(hook).stream()
                     .map(runtime -> new AgentExecution(runtime, null, false, null, "fail"))
                     .toList();
         }
+        if (!registry.globallyEnabled()) return List.of();
+        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
         List<A2AAgentPluginBindingStore.Binding> bindings;
         try {
             bindings = agentBindings.resolve(activeTeamId, agentName);

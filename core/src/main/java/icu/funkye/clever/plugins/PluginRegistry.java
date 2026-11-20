@@ -21,6 +21,7 @@ public final class PluginRegistry {
     private final boolean configuredGloballyEnabled;
     private final List<PluginDescriptor> configuredPlugins;
     private final List<RuntimePlugin> runtimePlugins;
+    private final Set<PluginHook> installedHooks;
     private final PluginRuntimeStore runtimeStore;
 
     public PluginRegistry(boolean globallyEnabled, Iterable<? extends CleverPlugin> installed) {
@@ -47,6 +48,9 @@ public final class PluginRegistry {
         runtime.sort(Comparator.comparingInt(RuntimePlugin::priority)
                 .thenComparing(v -> v.descriptor().name()));
         this.runtimePlugins = List.copyOf(runtime);
+        java.util.EnumSet<PluginHook> hooks = java.util.EnumSet.noneOf(PluginHook.class);
+        for (RuntimePlugin plugin : runtime) hooks.addAll(plugin.hooks());
+        this.installedHooks = Set.copyOf(hooks);
         this.configuredPlugins = runtime.stream().map(RuntimePlugin::descriptor).toList();
     }
 
@@ -93,6 +97,8 @@ public final class PluginRegistry {
     }
 
     List<RuntimePlugin> runtimePlugins(PluginHook hook) {
+        // The installed hook set is immutable; runtime overrides change modes, not hooks.
+        if (!installedHooks.contains(hook)) return List.of();
         PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
         if (!effectiveGlobal(snapshot)) return List.of();
         List<RuntimePlugin> selected = runtimePlugins.stream()
