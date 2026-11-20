@@ -38,6 +38,10 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
         this.cipher = cipher;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     @Override
     public boolean supportsTransactionalNotifications() {
         return true;

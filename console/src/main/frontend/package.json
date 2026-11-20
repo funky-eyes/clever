@@ -10,12 +10,12 @@
     "build": "npm run verify:antd && npm run verify:i18n && tsc -b && vite build"
   },
   "dependencies": {
-    "antd": "6.6.5",
     "@vitejs/plugin-react": "6.1.2",
-    "vite": "8.2.2",
-    "typescript": "7.0.2",
+    "antd": "6.6.5",
     "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react-dom": "19.2.8",
+    "typescript": "7.0.2",
+    "vite": "8.2.2"
   },
   "devDependencies": {
     "@types/react": "19.3.0",

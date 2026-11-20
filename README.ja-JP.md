@@ -10,7 +10,7 @@ Clever は Java 25 / Netty ベースの AI・MCP ゲートウェイです。JDBC
 
 **GraalVM JDK 25**（CI は GraalVM 25.4 系列）と Maven を使用してください。Maven のマルチモジュールビルドは `--release 25` でコンパイルします。
 
-毎回環境変数を設定せずにログインを構成するには、`distribution/conf/clever.properties.example` を作業ディレクトリの `application.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` を設定します。環境変数はファイルより優先されます。
+毎回環境変数を設定せずにログインを構成するには、`distribution/conf/clever.properties.example` を作業ディレクトリの `clever.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` を設定します。環境変数はファイルより優先されます。
 
 ```bash
 mvn clean test

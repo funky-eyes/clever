@@ -1,5 +1,7 @@
 package icu.funkye.clever.servers;
 
+import icu.funkye.clever.auth.ManagementSessionFence;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -36,6 +38,13 @@ public interface ServerStore {
      */
     default boolean supportsTransactionalNotificationOutbox() {
         return false;
+    }
+
+    /** The default fails closed: this operation requires atomic identity and association fences. */
+    default long changeAssociation(
+            ServerRecord expected, ServerAssociationSnapshot target, boolean add, ManagementSessionFence session)
+            throws Exception {
+        throw new UnsupportedOperationException("Transactional association changes unavailable");
     }
 
     boolean delete(String id) throws Exception;

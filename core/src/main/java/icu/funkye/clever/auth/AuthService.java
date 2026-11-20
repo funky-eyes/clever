@@ -3,7 +3,9 @@ package icu.funkye.clever.auth;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerStore;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -86,6 +88,33 @@ public final class AuthService {
         }
         WorkloadRecord workload = authenticateWorkload(requireBearer(workloadAuthorization));
         return workload.authorization().restrictUser(primary, workload.identity());
+    }
+
+    /** Require the concrete identity and session stores to share the Server transaction domain. */
+    public boolean supportsAssociationSessionFence(ServerStore store) {
+        return store instanceof JdbcServerStore jdbc
+                && jdbc.sharesDataSource(identities)
+                && sessions.sharesDataSource(jdbc);
+    }
+
+    /** Obtain the verified local session identity for an already authenticated, unrestricted administrator. */
+    public ManagementSessionFence requireLocalAdminSession(GatewayRequest request) throws AuthenticationException {
+        Principal principal = request.principal();
+        if (principal == null
+                || principal.credentialType() != CredentialType.SESSION
+                || !principal.adminBypass()
+                || principal.userIdentity() == null
+                || principal.workloadIdentity() != null
+                || request.header(WORKLOAD_AUTHORIZATION_HEADER) != null) {
+            throw new AuthenticationException("An interactive local platform administrator session is required");
+        }
+        LocalJwtService.TokenClaims claims = jwt.verify(requireBearer(request.header("authorization")));
+        if (!"session".equals(claims.tokenUse())
+                || claims.teamsClaimPresent()
+                || !principal.subject().equals(claims.subject())) {
+            throw new AuthenticationException("An unrestricted local administrator session is required");
+        }
+        return new ManagementSessionFence(claims.subject(), claims.jti(), claims.issuedAt(), claims.expiresAt());
     }
 
     private Principal authenticatePrimary(String raw) throws AuthenticationException {

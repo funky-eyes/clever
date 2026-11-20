@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
@@ -32,6 +33,15 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
     public JdbcA2AAgentStore(DataSource dataSource, SecretCipher cipher) {
         this.dataSource = dataSource;
         this.cipher = cipher;
+    }
+
+    /** Standard backend authority excludes caller-supplied or routing DataSources. */
+    public boolean supportsAuthoritativeVersionedDelete() {
+        return JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource);
+    }
+
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
     }
 
     @Override

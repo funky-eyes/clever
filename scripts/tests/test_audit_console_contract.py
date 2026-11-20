@@ -13,7 +13,7 @@ class AuditConsoleContractTest(unittest.TestCase):
         page = (FRONT / "src/pages/AuditPage.tsx").read_text()
         parser = (FRONT / "src/audit-data.ts").read_text()
         self.assertIn("import { AuditPage }", ui)
-        self.assertIn("{ key: 'audit', label: t('navAudit'), disabled: !token }", ui)
+        self.assertIn("{ key: 'audit', label: t('navAudit') }", ui)
         self.assertIn("activeSection === 'gateways'", ui)
         self.assertIn("setActiveSection('gateways')", ui)
         self.assertGreaterEqual(ui.count("setActiveSection('gateways')"), 3,

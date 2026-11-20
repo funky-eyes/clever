@@ -2,6 +2,8 @@ package icu.funkye.clever.persistence.jdbc;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.auth.ManagementSessionFence;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
@@ -42,6 +44,21 @@ public final class JdbcServerStore implements ServerStore {
     public JdbcServerStore(DataSource dataSource, SecretCipher notificationSecretCipher) {
         this.dataSource = dataSource;
         this.notificationSecretCipher = notificationSecretCipher;
+    }
+
+    /** Standard backend authority excludes caller-supplied or routing DataSources. */
+    public boolean supportsAuthoritativeVersionedDelete() {
+        return JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource);
+    }
+
+    /** Prove exact built-in JDBC stores use this identical DataSource object, never an advertised marker. */
+    public boolean sharesDataSource(Object other) {
+        if (!JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource)) return false;
+        if (other instanceof JdbcIdentityStore identity) return identity.usesDataSource(dataSource);
+        if (other instanceof JdbcSessionTokenStore sessions) return sessions.usesDataSource(dataSource);
+        if (other instanceof JdbcA2AAgentStore agents) return agents.usesDataSource(dataSource);
+        if (other instanceof JdbcGrpcServiceStore services) return services.usesDataSource(dataSource);
+        return false;
     }
 
     @Override
@@ -118,6 +135,114 @@ public final class JdbcServerStore implements ServerStore {
     public ServerRecord update(ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots)
             throws Exception {
         return updateInternal(server, associationSnapshots);
+    }
+
+    @Override
+    public long changeAssociation(
+            ServerRecord expected, ServerAssociationSnapshot target, boolean add, ManagementSessionFence session)
+            throws Exception {
+        if (notificationSecretCipher == null || !JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource))
+            throw new UnsupportedOperationException("Transactional association authority unavailable");
+        Objects.requireNonNull(expected, "expected");
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(session, "session");
+        // The catalog has two independently writable provider tables. A missing provider row cannot
+        // be locked portably against a concurrent insert; do not treat it as a uniqueness fence.
+        if (target.entityType() != ServerAssociationSnapshot.EntityType.A2A
+                && target.entityType() != ServerAssociationSnapshot.EntityType.GRPC)
+            throw new UnsupportedOperationException("Cross-provider association fencing unavailable");
+        try (Connection c = dataSource.getConnection()) {
+            boolean ac = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                lockAdministratorSession(c, session);
+                ServerRecord before = lockServer(c, expected.id());
+                if (before == null
+                        || before.version() != expected.version()
+                        || before.enabled() != expected.enabled()
+                        || before.visibility() != expected.visibility()
+                        || !Objects.equals(before.teamId(), expected.teamId())
+                        || !Objects.equals(before.ownerId(), expected.ownerId()))
+                    throw new OptimisticLockException("Server changed before association update");
+                lockFederatedGateways(c, List.of(target));
+                lockAuthorizationSnapshot(c, target);
+                if (add) lockRequiredTeamMemberships(c, before, List.of(target));
+                requireUnexpiredSession(session);
+                String type =
+                        switch (target.entityType()) {
+                            case TOOL -> "tool";
+                            case RESOURCE -> "resource";
+                            case PROMPT -> "prompt";
+                            case A2A -> "a2a";
+                            case GRPC -> "grpc";
+                        };
+                boolean exists =
+                        switch (target.entityType()) {
+                            case TOOL -> before.toolIds().contains(target.entityId());
+                            case RESOURCE -> before.resourceIds().contains(target.entityId());
+                            case PROMPT -> before.promptIds().contains(target.entityId());
+                            case A2A -> before.a2aAgentIds().contains(target.entityId());
+                            case GRPC -> before.grpcServiceIds().contains(target.entityId());
+                        };
+                if (exists == add) throw new OptimisticLockException("Association already changed");
+                String sql = add
+                        ? "INSERT INTO clever_server_entity(server_id,entity_type,entity_id) VALUES (?,?,?)"
+                        : "DELETE FROM clever_server_entity WHERE server_id=? AND entity_type=? AND entity_id=?";
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, before.id());
+                    ps.setString(2, type);
+                    ps.setString(3, target.entityId());
+                    if (ps.executeUpdate() != 1) throw new OptimisticLockException("Association changed");
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_server SET updated_at=?,version=version+1 WHERE id=? AND version=?")) {
+                    ps.setLong(1, System.currentTimeMillis());
+                    ps.setString(2, before.id());
+                    ps.setLong(3, before.version());
+                    if (ps.executeUpdate() != 1)
+                        throw new OptimisticLockException("Server changed before association update");
+                }
+                ServerRecord after = lockServer(c, before.id());
+                enqueueServerInvalidations(c, before, after);
+                requireUnexpiredSession(session);
+                c.commit();
+                return after.version();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(ac);
+            }
+        }
+    }
+
+    private static void requireUnexpiredSession(ManagementSessionFence session) throws OptimisticLockException {
+        if (session.expiresAt() <= java.time.Instant.now().getEpochSecond())
+            throw new OptimisticLockException("Administrator session expired");
+    }
+
+    private static void lockAdministratorSession(Connection c, ManagementSessionFence session) throws Exception {
+        try (PreparedStatement ps =
+                c.prepareStatement("SELECT enabled,is_admin FROM clever_user WHERE id=? FOR UPDATE")) {
+            ps.setString(1, session.userId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next() || !rs.getBoolean("enabled") || !rs.getBoolean("is_admin"))
+                    throw new OptimisticLockException("Administrator authorization changed");
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT user_id,issued_at,expires_at,revoked_at FROM clever_session_token WHERE jti=? FOR UPDATE")) {
+            ps.setString(1, session.sessionId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()
+                        || !session.userId().equals(rs.getString("user_id"))
+                        || session.issuedAt() != rs.getLong("issued_at")
+                        || session.expiresAt() != rs.getLong("expires_at")
+                        || rs.getLong("revoked_at") != 0
+                        || session.expiresAt() <= java.time.Instant.now().getEpochSecond())
+                    throw new OptimisticLockException("Administrator session changed or expired");
+            }
+        }
     }
 
     private ServerRecord updateInternal(ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots)

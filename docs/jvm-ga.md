@@ -87,12 +87,12 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 
 ## Freeze the version
 
-After these prerequisites, freeze the four Maven reactor POMs (root, dependencies, console and core) at `0.3.41`. Update README development version examples. No reactor POM may retain `-SNAPSHOT`.
+After these prerequisites, freeze the four Maven reactor POMs (root, dependencies, console and core) at the same release version; call it `VERSION` below. The current reactor version is `0.3.42`, but an existing prerelease does not validate a different source tree. Update README development version examples. No reactor POM may retain `-SNAPSHOT`.
 Create a canonical single-parent commit from the final validated tree as specified in `docs/release-candidate.md`. Re-run both automatic JVM workflows on the canonical SHA.
 
-Start the independent JVM RC gate **only after both automatic checks are green on the canonical SHA**. Prefer an annotated `jvm-rc-0.3.41-<SHA>` tag on that exact canonical commit. Do not tag an unverified development SHA or attempt RC with a SNAPSHOT Maven version.
+Start the independent JVM RC gate **only after both automatic checks are green on the canonical SHA**. Prefer an annotated `jvm-rc-<VERSION>-<CANONICAL_SHA>` tag on that exact canonical commit. Do not tag an unverified development SHA or attempt RC with a SNAPSHOT Maven version.
 
-If the GitHub integration cannot create annotated tags, the JVM RC workflow also supports a **one-shot candidate branch** named `jvm-rc-0.3.41-<CANONICAL_SHA>`, created at the exact canonical commit. It verifies both the frozen Maven version and the exact checked-out commit against the ref name. A branch repointed to any other SHA fails the identity check. Use **either** the tag **or** the branch for a candidate, never both, to avoid duplicate full JVM acceptance. The branch is an RC execution ref, **not** a release tag; an annotated `v0.3.41` tag is still required for GA publication.
+If the GitHub integration cannot create annotated tags, the JVM RC workflow also supports a **one-shot candidate branch** named `jvm-rc-<VERSION>-<CANONICAL_SHA>`, created at the exact canonical commit. It verifies both the frozen Maven version and the exact checked-out commit against the ref name. A branch repointed to any other SHA fails the identity check. Use **either** the tag **or** the branch for a candidate, never both, to avoid duplicate full JVM acceptance. The branch is an RC execution ref, **not** a release tag; an annotated `v<VERSION>` tag is still required for GA publication.
 
 The RC identity preflight reads checked-out POM XML and Git ref metadata using Python's standard library, avoiding network-dependent Maven Help Plugin resolution before acceptance. The later full Maven test and package steps still validate the real GraalVM 25 reactor.
 
@@ -148,28 +148,29 @@ repackage or promote old Draft assets.
 
 Exact uploaded JVM RC assets are four files:
 
-- `clever-core-0.3.41.jar`
-- `clever-0.3.41-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
+- `clever-core-<VERSION>.jar`
+- `clever-<VERSION>-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
 - `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
 After downloading the exact run's files, independently verify:
 
 ```bash
+# Set VERSION to the frozen Maven version of this exact candidate.
 python3 scripts/verify_jvm_release_artifacts.py \
   --artifacts release-artifacts \
   --sha "$CANONICAL_SHA" \
   --tree "$CANONICAL_TREE" \
-  --version 0.3.41 \
+  --version "$VERSION" \
   --netty-version 4.2.19.Final
 ```
 
 The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.
 
-**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-0.3.41-<SHA>` tag and an **unpublished** draft prerelease with exactly the four JVM assets listed above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
+**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-<VERSION>-<CANONICAL_SHA>` tag and an **unpublished** draft prerelease with exactly the four JVM assets listed above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
 
 The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
 
-For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, and require the exact-candidate workflow to be green. Only then fast-forward `main`, create the formal `v0.3.41` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
+For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, and require the exact-candidate workflow to be green. Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.

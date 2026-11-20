@@ -10,7 +10,7 @@ Clever 是基于 Java 25 / Netty 的 AI 与 MCP 网关，控制面由 JDBC 支�
 
 使用 **GraalVM JDK 25**（CI 使用 GraalVM 25.4 系列）和 Maven；Maven 多模块工程使用 `--release 25` 编译。
 
-如需免去每次启动前导出变量，可将 `distribution/conf/clever.properties.example` 复制为工作目录下的 `application.properties`，填写 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password`。环境变量优先于文件配置。
+如需免去每次启动前导出变量，可将 `distribution/conf/clever.properties.example` 复制为工作目录下的 `clever.properties`，填写 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password`。环境变量优先于文件配置。
 
 ```bash
 mvn clean test

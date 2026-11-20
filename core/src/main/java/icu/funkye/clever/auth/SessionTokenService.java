@@ -1,5 +1,6 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,6 +25,10 @@ public final class SessionTokenService {
     SessionTokenService(SessionTokenStore store, LongSupplier epochSeconds) {
         this.store = Objects.requireNonNull(store, "store");
         this.epochSeconds = Objects.requireNonNull(epochSeconds, "epochSeconds");
+    }
+
+    boolean sharesDataSource(JdbcServerStore server) {
+        return server.sharesDataSource(store);
     }
 
     /**

@@ -2,6 +2,8 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.WorkloadCredentialRecord;
 import icu.funkye.clever.auth.WorkloadCredentialStore;
+import icu.funkye.clever.auth.WorkloadStore;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StableKeyHash;
 
 import javax.sql.DataSource;
@@ -21,12 +23,52 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
         this.dataSource = dataSource;
     }
 
+    /** Version-fenced issuance is safe only in one factory-owned database domain. */
+    public boolean sharesAuthoritativeDataSource(WorkloadStore workloads) {
+        return JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource)
+                && workloads instanceof JdbcWorkloadStore jdbc
+                && jdbc.usesDataSource(dataSource);
+    }
+
     @Override
     public WorkloadCredentialRecord create(WorkloadCredentialRecord record) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            insert(c, record);
+        }
+        return record;
+    }
+
+    @Override
+    public WorkloadCredentialRecord createAtWorkloadVersion(WorkloadCredentialRecord record, long expectedVersion)
+            throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean autoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement lock =
+                        c.prepareStatement("SELECT enabled,version FROM clever_workload WHERE id=? FOR UPDATE")) {
+                    lock.setString(1, record.workloadId());
+                    try (ResultSet rs = lock.executeQuery()) {
+                        if (!rs.next() || !rs.getBoolean("enabled") || rs.getLong("version") != expectedVersion)
+                            throw new IllegalStateException("Workload changed or is disabled");
+                    }
+                }
+                insert(c, record);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(autoCommit);
+            }
+        }
+        return record;
+    }
+
+    private static void insert(Connection c, WorkloadCredentialRecord record) throws Exception {
         String sql =
                 "INSERT INTO clever_workload_credential (id,workload_id,name,workload_name_hash,secret_hash,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?)";
-        try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement(sql)) {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, record.id());
             ps.setString(2, record.workloadId());
             ps.setString(3, record.name());
@@ -38,7 +80,6 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
             else ps.setLong(8, record.revokedAt());
             ps.executeUpdate();
         }
-        return record;
     }
 
     @Override

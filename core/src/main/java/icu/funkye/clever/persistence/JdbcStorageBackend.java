@@ -15,6 +15,7 @@ import java.util.ServiceLoader;
 
 /** JDBC/Hikari adapter for the storage backend SPI. */
 public final class JdbcStorageBackend implements StorageBackend {
+    private static final Object TRANSACTION_AUTHORITY = new Object();
     private final HikariDataSource dataSource;
     private final DatabaseDialect dialect;
     private final StoreRegistry stores;
@@ -51,8 +52,10 @@ public final class JdbcStorageBackend implements StorageBackend {
                         pool.getTotalConnections(),
                         pool.getThreadsAwaitingConnection());
             });
-            JdbcStoreContext context =
-                    new JdbcStoreContext(new JdbcMetricsDataSource(dataSource, runtimeMetrics), dialect, secretCipher);
+            JdbcStoreContext context = new JdbcStoreContext(
+                    new JdbcMetricsDataSource(dataSource, runtimeMetrics, TRANSACTION_AUTHORITY),
+                    dialect,
+                    secretCipher);
             StoreRegistry.Builder builder = StoreRegistry.builder();
             for (JdbcStoreModule module : storeModules()) module.register(builder, context);
             this.stores = builder.build();
@@ -60,6 +63,11 @@ public final class JdbcStorageBackend implements StorageBackend {
             dataSource.close();
             throw e;
         }
+    }
+
+    /** Only a DataSource created by this factory is trusted for cross-store transactional fences. */
+    public static boolean isAuthoritativeTransactionDomain(javax.sql.DataSource source) {
+        return source instanceof JdbcMetricsDataSource managed && managed.hasAuthority(TRANSACTION_AUTHORITY);
     }
 
     private static List<JdbcStoreModule> storeModules() {

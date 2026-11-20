@@ -29,6 +29,10 @@ public final class JdbcWorkloadStore implements WorkloadStore {
         this.dataSource = dataSource;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     @Override
     public WorkloadRecord create(WorkloadRecord record) throws Exception {
         String sql =

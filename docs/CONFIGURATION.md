@@ -21,7 +21,9 @@ For a manually provisioned MySQL database on the JVM, use the [storage runbook](
 
 ## Properties and environment
 
-Direct JAR and Native launches read `conf/clever.properties` when present, otherwise `application.properties` in the working directory. `CLEVER_CONFIG_FILE` selects one explicit file instead; a missing or unreadable selected file prevents startup. Installed distributions run from their installation directory and include `conf/clever.properties.example` as a starting point.
+The bundled `core/src/main/resources/clever-defaults.properties` supplies non-secret defaults for both JVM and Native. The legacy source-resource name `clever.properties` is excluded from packaged JARs, including stale incremental build output, because it may contain local secrets. Direct IDE, JAR and Native launches read `conf/clever.properties` when present, otherwise `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects one explicit external file instead; a missing or unreadable selected file prevents startup. Environment variables override the selected file; distribution profile defaults follow, then bundled properties and code defaults. Installed distributions run from their installation directory and include `conf/clever.properties.example` as a starting point.
+
+For local IDE runs, select GraalVM JDK 25 and main class `icu.funkye.clever.CleverApplication`, use the repository root as working directory, and copy `distribution/conf/clever.properties.example` to the ignored root `clever.properties`. Set a stable random JWT secret and bootstrap administrator credentials in that private file. Run `mvn package` to build the console resources. Existing `application.properties` users must rename it to `clever.properties`, move it to `conf/clever.properties`, or explicitly set `CLEVER_CONFIG_FILE`; if it is the only automatically discoverable file, startup fails with a migration message instead of silently ignoring it. Never commit credentials to the bundled resource.
 
 ## JVM and Native distributions
 
@@ -39,7 +41,7 @@ configured explicitly.
 
 Use UTF-8 Java properties syntax. For example, `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password` correspond to `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, and `CLEVER_BOOTSTRAP_ADMIN_PASSWORD`. Uppercase environment-style keys are also accepted in the file. Environment variables override file values; defaults apply last. Legacy environment aliases retain their existing precedence. In installed distributions, `conf/clever.env` is still sourced as shell code, so assignments in that file become part of the effective environment and can override inherited environment variables. Launcher-only settings such as `CLEVER_JAVA` and `CLEVER_MYSQL_DRIVER_JAR` remain environment or `clever.env` settings.
 
-Use your own stable JWT signing secret and initial administrator password, and protect any properties file that contains credentials. The committed example contains no real secrets.
+Use your own stable JWT signing secret and initial administrator password, and protect any properties file that contains credentials. The committed example contains no real secrets. Bootstrap credentials create the administrator only if the username does not already exist; changing them later does not reset the stored password. To change a known password, use an interactive session and `POST /users/me/change-password`; this revokes existing sessions. If the password is lost, use your organization’s verified account-recovery procedure rather than deleting persistent data. Restart after changing startup configuration.
 
 ## Core settings
 
@@ -75,4 +77,4 @@ For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALL
 
 ## Console and release build
 
-The console uses React 19.2.8, Ant Design 6.6.5, Vite 8.2.2, TypeScript 7.0.2 and an npm lockfile; Maven uses `npm ci`. The console's independent package version must **not** be bumped just to match the Maven reactor. Use [JVM GA](jvm-ga.md) and [Native GA](release-candidate.md) for exact-candidate release gates.
+The console uses React 19.2.8, Ant Design 6.7.1, Vite 8.2.2, TypeScript 7.0.2 and an npm lockfile; Maven uses `npm ci`. The console's independent package version must **not** be bumped just to match the Maven reactor. Use [JVM GA](jvm-ga.md) and [Native GA](release-candidate.md) for exact-candidate release gates.

@@ -20,6 +20,10 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
         this.dataSource = dataSource;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     @Override
     public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) throws Exception {
         if (record == null) throw new IllegalArgumentException("record is required");

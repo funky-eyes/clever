@@ -48,9 +48,11 @@ jobs:
           --health-retries 20
     env:
       CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_test
+      CLEVER_TEST_POSTGRES_SECOND_URL: jdbc:postgresql://127.0.0.1:5432/clever_test_second
       CLEVER_TEST_POSTGRES_USER: clever
       CLEVER_TEST_POSTGRES_PASSWORD: clever
       CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      CLEVER_TEST_MYSQL_SECOND_URL: jdbc:mysql://127.0.0.1:3306/clever_test_second?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       CLEVER_TEST_MYSQL_USER: root
       CLEVER_TEST_MYSQL_PASSWORD: clever
     steps:
@@ -67,10 +69,17 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: maven
 
+      - name: Create isolated secondary databases for cross-factory fencing
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres \
+            --no-psqlrc -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_test_second OWNER clever'
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
+            -e 'CREATE DATABASE clever_test_second'
+
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcCredentialFenceCrossDatabaseTest,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 

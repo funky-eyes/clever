@@ -2,8 +2,10 @@
 
 ## Configuration files
 
-Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `application.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
+Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
 
+
+The bootstrap password is used only when the administrator is first created. Editing it later does not reset an existing database account. With a valid interactive session, change the password through `POST /users/me/change-password`; existing sessions are revoked. Restart after changing startup configuration.
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guide covers the installable JVM and AOT (Native Image) distributions. Both use the same directory layout and launcher.
@@ -72,6 +74,32 @@ curl --fail-with-body -X POST \
 unset CLEVER_TOKEN
 ```
 
+## Agents, virtual servers and API tokens
+
+The console can register and invoke A2A agents, including configured authentication. A virtual server can be created with associated Tool, Resource, Prompt, A2A and gRPC IDs. Existing associations shown in the console are limited to those visible to the caller. Incremental A2A/gRPC association changes require an unnarrowed local session for an `is_admin=true` user and identity, session, Server and target stores sharing the standard JDBC storage factory transaction domain with transactional outbox; Tool/Resource/Prompt changes remain unavailable pending cross-provider fencing. Inactive or missing targets cannot be changed here. Updates to a server with hidden associations can be rejected by the backend. These operations remain subject to server-side permissions and the deployment's enabled stores.
+
+Use **Change password** with a local interactive session; success revokes all sessions. The sign-in screen offers email recovery when the deployment enables it. Configure the reset URL base to `CLEVER_PASSWORD_RESET_URL_BASE=https://<host>/console`; mail delivery requires a configured SMTP service, and the response does not disclose whether the account exists.
+
+The console also provides gRPC registration and reflection (only unary methods are projected as MCP tools), local Tools/Resources/Prompts, plugin modes and team bindings, and a local YAML MCP catalog when enabled. Import supports preview and conflict strategies; preview does not lock state, execution may partially succeed, and exported files can contain sensitive configuration and encrypted secrets.
+
+If an A2A invocation, Tool execution, or actual OpenAPI import is interrupted or its response cannot be confirmed, the operation may already have run or may finish later. Check the target system or import result and acknowledge the warning before retrying. For an OpenAPI import, a successful refresh of the Tool list is also required before acknowledging review; preview does not write data. The console stores only boolean markers in the current tab’s `sessionStorage`, not request contents or credentials. If storage is unavailable, the corresponding invocation, execution, or actual import is blocked. This does not guarantee coordination across tabs or backend idempotency.
+
+When deleting a Gateway, A2A Agent or virtual server, the console sends the version shown on screen. A stale version returns HTTP 409; refresh and review before trying again. This version protection is available only in the standard JDBC factory transaction domain; unsupported custom stores return HTTP 503 and the console cannot perform that delete. Existing API calls without a version remain compatible. For direct A2A calls the server generates the JSON-RPC request ID, so the console cannot verify whether the response ID matches; a displayed response is not proof of correlation.
+
+The version precondition does not distinguish a deleted record from a replacement with the same ID and version. This has been reproduced through the virtual-server management routes. Source inspection indicates that Gateway and A2A imports can create the same condition; those two cases have not been runtime-verified. Take care when deleting records that may have been recreated.
+
+If a configuration import returns `running` and an execution ID, copy that ID and query its status. The block is cleared only for a validated terminal result with the same ID and `dry_run=false`. A page reload does not retain the execution ID; only a boolean unknown-result warning remains. Independently check the actual state before acknowledging it.
+
+Each preview and execution has a different import ID. The preview ID cannot be used to check an execution whose response was lost. If execution is interrupted or its result is unknown, inspect the affected configuration and confirm that you understand the original request may still finish before previewing and trying again. The console stores only a boolean warning marker in the current tab's session storage before execution; it survives a same-tab refresh when that storage is available. If the marker cannot be safely stored, execution is disabled. This protection does not cover other tabs or a closed session and does not make server-side imports idempotent.
+
+Workload identities and their scoped credentials can be managed in the console. Existing credentials use the workload’s current permissions and scope; expanding the workload scope also expands them. Issued credentials appear once; if issuance has an unknown outcome, inspect the credential list before attempting it again. Version-checked issuance requires the management route and credential service to share the same Workload store and an authoritative transaction domain created by the standard JDBC storage factory. Unsupported or mismatched storage returns HTTP 503. The legacy issuance API without an expected version remains unchanged. The overview samples health and authorized metrics separately; it does not provide system logs or dependency-readiness guarantees.
+
+For gRPC management, `timeout_ms` and `max_message_bytes` must be integers in the supported range; fractional values are rejected. Creation uses defaults when these fields are omitted or null. Updates preserve omitted values and reject explicit null. For gRPC updates, an optional `version` must be a non-negative JSON integer representable as a signed 64-bit integer; omitting it preserves existing behavior.
+
+**Roots** are held in process memory and are not shared across replicas or retained on restart. The Roots API has no version precondition; verify the current value before changing or deleting it.
+
+**API Tokens** requires an interactive management session. Enter explicit permissions and optional team IDs; an empty team list requests public scope. Copy the newly issued token before dismissing it: it is displayed once and held only in page memory. Revoke compromised or unneeded tokens from the list.
+
 ## Users and teams
 
 Open **Identity & Teams** under `/console/`. The **Users** tab uses `GET /users`, which is restricted to platform administrators even when a caller has a valid token; creating a user uses `POST /users` and the backend's password policy. Newly created users are **not** granted platform administrator privileges by the UI. Passwords are never persisted in browser storage and are cleared from the form after submission succeeds or fails.
@@ -101,9 +129,11 @@ Open **My Sessions** in the console to list the current user's active sessions u
 **Search teams:** `GET /teams?search_query=engineering` filters only teams already visible to the caller, matching name or description case-insensitively (up to 500 characters). Missing or blank search returns the original unfiltered list; duplicate parameters, control characters, or overlong values return HTTP 400. Search never grants access to hidden teams. This API does not yet include the upstream team `slug`, cursor, `skip` or `limit` contracts, so it is a **partial** ContextForge team-search alignment.
 
 
+The user list can add the ordinary global `platform_viewer` role from a local interactive session. This is an additive grant, not a role replacement; the current API does not list or revoke global roles. Server-side authorization remains authoritative.
+
 ## Audit trail
 
-After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. Full audit export requires a separate `audit.export` permission and is intentionally not exposed by this read-only screen.
+After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. The page can export audit records using the current filters; the server checks the separate `audit.export` permission. Each page contains at most 250 records and downloads as a separate JSON file. Download and save each successive page when more are available; the current page can be downloaded again if needed. Changing filters or identity clears the continuation state. Files retain the server-provided record fingerprints and may contain sensitive information; downloading does not acknowledge archival. The export time boundary is not a database transaction snapshot: concurrent writes or retention cleanup can affect completeness.
 
 **JVM RC recovery acceptance:** The GA candidate runs the same JVM archive against a populated MySQL database, verifies persisted Gateway/Tool state and anonymous HTTP 401, sends `SIGKILL` to the verified JVM, then restarts the exact candidate and repeats the checks. This runs only in the standalone JVM RC and the pre-Native stage of the dual-runtime RC, not ordinary CI. It does not demonstrate cross-version schema downgrade or rollback; follow [JVM GA](../../jvm-ga.md) and [dual-runtime RC](../../release-candidate.md) for release evidence.
 

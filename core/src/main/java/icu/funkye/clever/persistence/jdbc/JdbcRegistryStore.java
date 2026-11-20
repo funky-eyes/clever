@@ -3,6 +3,7 @@ package icu.funkye.clever.persistence.jdbc;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayPreviewMetadata;
@@ -51,6 +52,11 @@ public final class JdbcRegistryStore implements RegistryStore {
     public JdbcRegistryStore(DataSource dataSource, SecretCipher secretCipher) {
         this.dataSource = dataSource;
         this.secretCipher = secretCipher;
+    }
+
+    /** Standard backend authority excludes caller-supplied or routing DataSources. */
+    public boolean supportsAuthoritativeVersionedDelete() {
+        return JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource);
     }
 
     @Override

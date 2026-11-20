@@ -31,6 +31,8 @@
   "resources" : [ {
     "glob" : "META-INF/services/**"
   }, {
+    "glob" : "clever-defaults.properties"
+  }, {
     "glob" : "logback-test.scmo"
   }, {
     "glob" : "logback.scmo"

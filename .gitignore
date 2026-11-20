@@ -6,6 +6,11 @@
 *.iml
 .DS_Store
 /application.properties
+/clever.properties
+/core/src/main/resources/clever.properties
+/data/
+**/tsconfig.tsbuildinfo
+**/__pycache__/
 /conf/clever.properties
 /distribution/conf/clever.properties
 /distribution/conf/clever.env

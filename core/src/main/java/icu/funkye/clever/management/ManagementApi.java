@@ -19,6 +19,7 @@ import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
@@ -28,6 +29,7 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.ExpectedVersionQuery;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -273,12 +275,25 @@ public final class ManagementApi {
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
         if (!can(request.principal(), "gateways.delete", existing))
             return error(403, "Missing permission for Gateway scope");
+        var expected = ExpectedVersionQuery.parse(request);
+        if (expected.isPresent()) {
+            // Interface fallbacks perform a read followed by an unconditional delete. Only the
+            // standard final JDBC store proves this new precondition atomically.
+            if (!(store instanceof JdbcRegistryStore jdbc) || !jdbc.supportsAuthoritativeVersionedDelete())
+                return error(503, "Versioned Gateway delete unavailable");
+            if (expected.getAsLong() != existing.version()) return error(409, "Gateway version conflict");
+        }
         boolean transactionalNotifications = changes != null && store.supportsTransactionalNotificationOutbox();
         boolean deleted = transactionalNotifications
                 ? store.deleteGatewayIfVersionAndEnqueueNotifications(existing)
                 : store.deleteGatewayIfVersion(existing.id(), existing.version());
         if (!deleted) {
-            if (store.getGateway(existing.id()).isPresent()) {
+            GatewayRecord current = store.getGateway(existing.id()).orElse(null);
+            if (current != null) {
+                if (expected.isPresent()
+                        && (!visible(request.principal(), current)
+                                || !can(request.principal(), "gateways.delete", current)))
+                    return error(404, "Gateway not found");
                 throw new OptimisticLockException("Gateway was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Gateway not found");

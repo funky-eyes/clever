@@ -10,7 +10,7 @@ Clever is a Java 25 / Netty-based AI and MCP gateway, with a JDBC-backed control
 
 Use **GraalVM JDK 25** (CI uses the GraalVM 25.4 release line) and Maven; the reactor compiles with `--release 25`.
 
-To configure login without exporting variables on every start, copy `distribution/conf/clever.properties.example` to `application.properties` in the working directory, then set `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. Environment variables override file values.
+To configure login without exporting variables on every start, copy `distribution/conf/clever.properties.example` to `clever.properties` in the working directory, then set `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. Environment variables override file values.
 
 ```bash
 mvn clean test

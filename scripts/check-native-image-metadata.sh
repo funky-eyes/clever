@@ -97,6 +97,7 @@ if missing_reflection_types:
 resources = data.get("resources", [])
 globs = {x.get("glob") for x in resources if isinstance(x, dict)}
 required_resources = (
+    "clever-defaults.properties",
     "META-INF/services/**",
     "logback-test.scmo",
     "logback.scmo",

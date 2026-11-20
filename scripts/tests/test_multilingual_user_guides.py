@@ -45,7 +45,7 @@ class MultilingualGuideTest(unittest.TestCase):
         self.assertIn("npm run verify:i18n", package)
         self.assertIn("antd/locale/en_US", ui)
         self.assertIn("antd/locale/zh_CN", ui)
-        self.assertIn("value={locale} onChange={onLocaleChange}", ui)
+        self.assertRegex(ui, r"value=\{locale\}\s+onChange=\{onLocaleChange\}")
         self.assertIn("document.documentElement.lang = locale", ui)
         self.assertIn("clever.console.locale", ui)
         self.assertNotIn("localStorage.setItem('token'", ui)

@@ -66,9 +66,28 @@ class AuthApiLoginProtectionTest {
         GatewayResponse response = api.login(request("missing-user", "wrong-password-123"));
         assertThat(response.status()).isEqualTo(401);
         assertSensitiveNoStore(response);
+        assertThat(response.headers()).containsEntry("www-authenticate", "Bearer realm=\"clever\"");
         assertThat(new String(response.body(), StandardCharsets.UTF_8))
                 .isEqualTo("{\"detail\":\"Invalid credentials\"}");
         assertThat(protection.recordFailureCalls).isZero();
+    }
+
+    @Test
+    void basicLoginFailureRetainsBasicChallenge() {
+        AuthApi api = api(
+                identity(null),
+                new InMemoryLoginProtectionStore(),
+                new AtomicLong(1_800_000_000_000L),
+                new LoginProtectionSettings(10, Duration.ofSeconds(60), Duration.ZERO),
+                new AtomicLong(),
+                ignored -> {});
+        String basic = java.util.Base64.getEncoder().encodeToString("missing:wrong".getBytes(StandardCharsets.UTF_8));
+        GatewayRequest request = new GatewayRequest(
+                "POST", "/auth/login", null, Map.of("authorization", List.of("Basic " + basic)), new byte[0], null);
+        GatewayResponse response = api.login(request);
+        assertThat(response.status()).isEqualTo(401);
+        assertSensitiveNoStore(response);
+        assertThat(response.headers().get("www-authenticate")).contains("Basic realm=");
     }
 
     @Test

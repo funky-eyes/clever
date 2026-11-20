@@ -43,6 +43,10 @@ public final class JdbcIdentityStore implements IdentityStore {
         this.dataSource = dataSource;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     /**
      * Idempotent and replica-race-safe built-in seeding. PostgreSQL constraint errors abort a
      * transaction, so every optimistic insert is protected by a savepoint and then re-read.
