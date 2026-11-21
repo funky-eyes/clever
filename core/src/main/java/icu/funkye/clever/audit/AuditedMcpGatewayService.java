@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpGatewayService;
+import icu.funkye.clever.mcp.McpSnapshotAccess;
 import icu.funkye.clever.routing.GatewayRequest;
 
 import java.util.Objects;
@@ -32,6 +33,15 @@ public final class AuditedMcpGatewayService implements McpGatewayService {
     }
 
     @Override
+    public ArrayNode listTools(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        return execute(
+                request,
+                "tools/list",
+                DataPlaneAuditService::toolsList,
+                () -> delegate.listTools(request, initialView));
+    }
+
+    @Override
     public ArrayNode listResources(GatewayRequest request) throws Exception {
         return execute(
                 request, "resources/list", DataPlaneAuditService::resourcesList, () -> delegate.listResources(request));
@@ -50,6 +60,16 @@ public final class AuditedMcpGatewayService implements McpGatewayService {
                 "tools/call",
                 () -> DataPlaneAuditService.tool(name),
                 () -> delegate.callTool(name, params, request));
+    }
+
+    @Override
+    public JsonNode callTool(String name, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        return execute(
+                request,
+                "tools/call",
+                () -> DataPlaneAuditService.tool(name),
+                () -> delegate.callTool(name, params, request, initialView));
     }
 
     @Override

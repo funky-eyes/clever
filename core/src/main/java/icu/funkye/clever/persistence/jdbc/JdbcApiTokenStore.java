@@ -21,6 +21,10 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
     private static final TypeReference<Set<String>> STRING_SET = new TypeReference<>() {};
     private final DataSource dataSource;
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     public JdbcApiTokenStore(DataSource dataSource) {
         this.dataSource = dataSource;
     }

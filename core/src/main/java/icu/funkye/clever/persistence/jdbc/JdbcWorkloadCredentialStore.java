@@ -19,6 +19,10 @@ import java.util.Optional;
 public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStore {
     private final DataSource dataSource;
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     public JdbcWorkloadCredentialStore(DataSource dataSource) {
         this.dataSource = dataSource;
     }

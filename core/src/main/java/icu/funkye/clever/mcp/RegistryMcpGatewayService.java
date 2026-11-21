@@ -472,7 +472,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {
-        if (snapshotAccess != null) return listSnapshotTools(request);
+        return listTools(request, null);
+    }
+
+    @Override
+    public ArrayNode listTools(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        if (snapshotAccess != null) return listSnapshotTools(request, initialView);
+        if (initialView != null) throw new IllegalStateException("Snapshot service is unavailable");
         ArrayNode result = JSON.createArrayNode();
         if (directProxy.selected(request)) {
             // Gateway-level RBAC can grant tools.read within one team even
@@ -520,11 +526,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return withoutAmbiguous(result, "name");
     }
 
-    private ArrayNode listSnapshotTools(GatewayRequest request) throws Exception {
+    private ArrayNode listSnapshotTools(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
         if (directProxy.selected(request)) {
             throw new IllegalStateException("Direct Proxy snapshot dispatch is not implemented");
         }
-        McpSnapshotAccess.View view = snapshotAccess.current(request);
+        McpSnapshotAccess.View view = checkedInitialView(request, initialView);
         Principal principal = view.principal();
         requirePermission(principal, "tools.read");
         var catalog = view.snapshot().catalog();
@@ -705,6 +711,29 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     @Override
     public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
         return callToolForAudience(name, params, request, ToolAudience.MODEL);
+    }
+
+    @Override
+    public JsonNode callTool(String name, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        if (initialView == null) return callTool(name, params, request);
+        if (snapshotAccess == null) throw new IllegalStateException("Snapshot service is unavailable");
+        McpSnapshotAccess.View view = checkedInitialView(request, initialView);
+        return callToolForAudience(name, params, request, ToolAudience.MODEL, view);
+    }
+
+    private McpSnapshotAccess.View checkedInitialView(GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        McpSnapshotAccess.View current = snapshotAccess.current(request);
+        if (initialView == null) return current;
+        // Reject a generation change rather than mixing authorization used by the handler's
+        // plugin hooks with different catalog data. Calling current also rejects expired views.
+        if (initialView.snapshot() != current.snapshot()
+                || !initialView.principal().equals(current.principal())
+                || !request.principal().equals(initialView.principal())) {
+            throw new McpServiceException(-32003, "Caller snapshot changed during request");
+        }
+        return initialView;
     }
 
     @Override

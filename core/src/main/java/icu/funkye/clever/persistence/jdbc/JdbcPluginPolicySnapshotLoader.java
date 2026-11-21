@@ -69,6 +69,21 @@ public final class JdbcPluginPolicySnapshotLoader {
             return runtime;
         }
 
+        /**
+         * Fails closed before using this prototype for production binding decisions.
+         * Database-specific equality and ordering are not reproduced by the Java resolvers.
+         * An empty, present binding set is safe for the corresponding kind at this snapshot
+         * generation; freshness and later writes remain the caller's responsibility.
+         */
+        public void requireProductionSafeResolution(boolean toolsRequired, boolean agentsRequired) {
+            if (toolsRequired && (!capabilities.toolBindings() || !toolBindings.isEmpty())) {
+                throw new IllegalStateException("Tool plugin binding snapshot compatibility is not established");
+            }
+            if (agentsRequired && (!capabilities.agentBindings() || !agentBindings.isEmpty())) {
+                throw new IllegalStateException("A2A plugin binding snapshot compatibility is not established");
+            }
+        }
+
         public List<ToolPluginBindingStore.Binding> resolveTools(Set<String> rawTeams, String rawName) {
             if (!capabilities.toolBindings()) throw new IllegalStateException("Tool binding snapshot is unavailable");
             String name = required(rawName, "tool name", 512);

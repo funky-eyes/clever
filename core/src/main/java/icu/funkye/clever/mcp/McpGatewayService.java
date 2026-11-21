@@ -15,6 +15,12 @@ public interface McpGatewayService {
 
     ArrayNode listTools(GatewayRequest request) throws Exception;
 
+    /** Passes the request's initial authentication generation without relying on thread-local state. */
+    default ArrayNode listTools(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return listTools(request);
+    }
+
     ArrayNode listResources(GatewayRequest request) throws Exception;
 
     default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
@@ -30,6 +36,12 @@ public interface McpGatewayService {
     ArrayNode listPrompts(GatewayRequest request) throws Exception;
 
     JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
+
+    default JsonNode callTool(String name, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return callTool(name, params, request);
+    }
 
     JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;
 
