@@ -46,6 +46,15 @@ public final class JdbcRegistryStore implements RegistryStore {
             """;
 
     private final DataSource dataSource;
+
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
+    DataSource snapshotDataSource() {
+        return dataSource;
+    }
+
     private final SecretCipher secretCipher;
 
     public JdbcRegistryStore(DataSource dataSource, SecretCipher secretCipher) {

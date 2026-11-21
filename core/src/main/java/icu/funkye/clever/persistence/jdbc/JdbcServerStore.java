@@ -31,6 +31,11 @@ public final class JdbcServerStore implements ServerStore {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private final DataSource dataSource;
+
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     private final SecretCipher notificationSecretCipher;
 
     /**

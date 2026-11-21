@@ -55,6 +55,12 @@ class JdbcPluginPolicySnapshotLoaderTest {
             c.commit();
         }
         assertThat(snapshot.runtimeSnapshot()).isEqualTo(runtime.snapshot());
+        assertThatThrownBy(() -> snapshot.requireProductionSafeResolution(true, false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Tool plugin binding");
+        assertThatThrownBy(() -> snapshot.requireProductionSafeResolution(false, true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("A2A plugin binding");
         for (Set<String> teams :
                 List.of(Set.of("team-a"), Set.of("team-b"), Set.of("team-a", "team-b"), Set.<String>of())) {
             assertThat(snapshot.resolveTools(teams, "tool")).isEqualTo(tools.resolve(teams, "tool"));
@@ -86,6 +92,11 @@ class JdbcPluginPolicySnapshotLoaderTest {
             c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             var none = JdbcPluginPolicySnapshotLoader.load(
                     c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, false, false));
+            none.requireProductionSafeResolution(false, false);
+            assertThatThrownBy(() -> none.requireProductionSafeResolution(true, false))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> none.requireProductionSafeResolution(false, true))
+                    .isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(none::runtimeSnapshot).isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(() -> none.resolveTools(Set.of("team"), "tool"))
                     .isInstanceOf(IllegalStateException.class);
@@ -93,6 +104,20 @@ class JdbcPluginPolicySnapshotLoaderTest {
             assertThatThrownBy(() -> JdbcPluginPolicySnapshotLoader.load(
                             c, new JdbcPluginPolicySnapshotLoader.Capabilities(true, false, false)))
                     .isInstanceOf(java.sql.SQLException.class);
+        }
+    }
+
+    @Test
+    void emptyLoadedBindingSetsAreSafeAtThatGeneration() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:plugin_safe_empty_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        try (Connection c = ds.getConnection()) {
+            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            c.setAutoCommit(false);
+            var snapshot = JdbcPluginPolicySnapshotLoader.load(
+                    c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, true, true));
+            snapshot.requireProductionSafeResolution(true, true);
         }
     }
 }

@@ -101,12 +101,16 @@ public final class McpGatewayHandler implements GatewayHandler {
     @Override
     public GatewayResponse handle(GatewayRequest request) {
         long started = metrics.startTimer();
+        McpSnapshotAccess.View initialView = null;
         if (authService != null || snapshotAccess != null) {
             Principal principal;
             try {
-                principal = snapshotAccess == null
-                        ? authService.authenticate(request)
-                        : snapshotAccess.current(request).principal();
+                if (snapshotAccess == null) {
+                    principal = authService.authenticate(request);
+                } else {
+                    initialView = snapshotAccess.current(request);
+                    principal = initialView.principal();
+                }
             } catch (AuthenticationException e) {
                 return observed("other", "client_error", started, unauthorized(e.getMessage()));
             } catch (SnapshotUnavailableException e) {
@@ -238,7 +242,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             ObjectNode response =
                     switch (method) {
                         case "server/discover" -> discover(envelope.id(), request);
-                        case "tools/list" -> list(envelope.id(), method, "tools", service.listTools(request));
+                        case "tools/list" ->
+                            list(envelope.id(), method, "tools", service.listTools(request, initialView));
                         case "resources/list" ->
                             list(envelope.id(), method, "resources", service.listResources(request));
                         case "resources/templates/list" ->
@@ -255,7 +260,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                                                             .path("name")
                                                             .asText(),
                                                     envelope.params(),
-                                                    request)));
+                                                    request,
+                                                    initialView)));
                         case "resources/read" ->
                             cacheableResult(
                                     envelope.id(),

@@ -53,6 +53,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             WHERE id=? AND version=?
             """;
     private final DataSource dataSource;
+
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     private final SecretCipher secretCipher;
 
     public JdbcLocalCatalogStore(DataSource dataSource, SecretCipher secretCipher) {

@@ -3,6 +3,12 @@ package icu.funkye.clever.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.audit.AuditRecord;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.audit.AuditedMcpGatewayService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.DataPlaneAuditSettings;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.*;
@@ -17,6 +23,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcToolDiscoverySnapshotData;
 import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.McpPreRequestContext;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginHook;
@@ -338,6 +345,7 @@ class SnapshotToolListTest {
             var loader = new JdbcCompositeSnapshotLoader(
                     ds, cipher, new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false));
             var original = loader.load();
+            var equivalentNextGeneration = loader.load();
             servers.update(new ServerRecord(
                     server.id(),
                     server.name(),
@@ -421,6 +429,76 @@ class SnapshotToolListTest {
             var params = new ObjectMapper().createObjectNode();
             params.putObject("arguments");
             McpSnapshotAccess stable = r -> new McpSnapshotAccess.View(original, Principal.bootstrap());
+            var generation = new AtomicReference<>(original);
+            McpSnapshotAccess auditedAccess = r -> new McpSnapshotAccess.View(generation.get(), Principal.bootstrap());
+            var auditRecords = new ArrayList<AuditRecord>();
+            AuditTrailStore auditStore = (AuditTrailStore) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {AuditTrailStore.class}, (p, m, a) -> {
+                        if (m.getName().equals("append")) {
+                            auditRecords.add((AuditRecord) a[0]);
+                            return null;
+                        }
+                        throw new AssertionError(m.getName());
+                    });
+            CleverPlugin refreshDuringHook = new CleverPlugin() {
+                public String name() {
+                    return "audit-generation-test";
+                }
+
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.MCP_PRE_REQUEST);
+                }
+
+                public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+                    generation.set(equivalentNextGeneration);
+                    return PluginDecision.allow(null);
+                }
+            };
+            try (var pipeline = new PluginPipeline(
+                    new PluginRegistry(true, List.of(refreshDuringHook)),
+                    new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+                var delegate = new RegistryMcpGatewayService(
+                        noReads,
+                        upstream,
+                        tasks,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        PlatformRuntimeMetrics.disabled(),
+                        null,
+                        new McpAppsPolicy(false),
+                        pipeline,
+                        false,
+                        false,
+                        null,
+                        auditedAccess);
+                var audit = new DataPlaneAuditService(
+                        new AuditTrailService(auditStore, null), new DataPlaneAuditSettings(true));
+                var handler = new McpGatewayHandler(
+                        new AuditedMcpGatewayService(delegate, audit, null),
+                        null,
+                        true,
+                        null,
+                        null,
+                        PlatformRuntimeMetrics.disabled(),
+                        pipeline,
+                        auditedAccess);
+                for (String method : List.of("tools/list", "tools/call")) {
+                    generation.set(original);
+                    var response = handler.handle(rpcRequest(method));
+                    assertThat(new ObjectMapper()
+                                    .readTree(response.body())
+                                    .path("error")
+                                    .path("code")
+                                    .asInt())
+                            .isEqualTo(-32003);
+                }
+                assertThat(calls).hasValue(0);
+                assertThat(auditRecords).hasSize(2).allMatch(record -> !record.success());
+            }
             var good = new RegistryMcpGatewayService(
                     noReads,
                     upstream,
@@ -702,6 +780,39 @@ class SnapshotToolListTest {
                         .isInstanceOf(McpServiceException.class);
                 assertThat(calls).hasValue(3);
             }
+            current.set(original);
+            try (var pipeline = new PluginPipeline(
+                    new PluginRegistry(true, List.of(retry)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+                McpSnapshotAccess changing = r -> new McpSnapshotAccess.View(current.get(), Principal.bootstrap());
+                var retrying = new RegistryMcpGatewayService(
+                        noReads,
+                        upstream,
+                        tasks,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        PlatformRuntimeMetrics.disabled(),
+                        null,
+                        new McpAppsPolicy(false),
+                        pipeline,
+                        false,
+                        false,
+                        null,
+                        changing);
+                var handler = new McpGatewayHandler(
+                        retrying, null, true, null, null, PlatformRuntimeMetrics.disabled(), pipeline, changing);
+                var response = handler.handle(rpcRequest("tools/call"));
+                assertThat(new ObjectMapper()
+                                .readTree(response.body())
+                                .path("error")
+                                .path("code")
+                                .asInt())
+                        .isEqualTo(-32003);
+                assertThat(calls).hasValue(4); // first dispatch succeeded; retry's fresh generation rejected it
+            }
         } finally {
             upstreamServer.stop(0);
         }
@@ -777,6 +888,126 @@ class SnapshotToolListTest {
         });
         assertThatThrownBy(() -> unavailable.listTools(request))
                 .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+
+        // The plugin sees the initial identity; a later generation must not be silently
+        // substituted for the catalog that follows that policy decision.
+        jdbc.deleteGateway("g");
+        var next = new JdbcCompositeSnapshotLoader(
+                        ds, cipher, new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false))
+                .load();
+        var current = new AtomicReference<>(composite);
+        var currentPrincipal = new AtomicReference<>(principal);
+        var observedSubject = new AtomicReference<String>();
+        var mutate = new java.util.concurrent.atomic.AtomicBoolean();
+        var revoke = new java.util.concurrent.atomic.AtomicBoolean();
+        CleverPlugin plugin = new CleverPlugin() {
+            public String name() {
+                return "generation-test";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.MCP_PRE_REQUEST);
+            }
+
+            public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+                observedSubject.set(context.subject());
+                if (mutate.get()) current.set(next);
+                if (revoke.get()) currentPrincipal.set(Principal.anonymous());
+                return PluginDecision.allow(null);
+            }
+        };
+        try (var pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            McpSnapshotAccess changing = r -> new McpSnapshotAccess.View(current.get(), currentPrincipal.get());
+            var handler = new McpGatewayHandler(
+                    service(noReads, tasks, changing),
+                    null,
+                    true,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    pipeline,
+                    changing);
+            var stableResponse = handler.handle(rpcRequest("tools/list"));
+            assertThat(stableResponse.status()).isEqualTo(200);
+            var json = new ObjectMapper();
+            assertThat(json.readTree(stableResponse.body()).path("result").path("tools"))
+                    .hasSize(1);
+            assertThat(observedSubject.get()).isEqualTo(principal.subject());
+            mutate.set(true);
+            for (String method : List.of("tools/list", "tools/call")) {
+                current.set(composite);
+                var response = handler.handle(rpcRequest(method));
+                assertThat(response.status()).isEqualTo(200);
+                assertThat(json.readTree(response.body())
+                                .path("error")
+                                .path("code")
+                                .asInt())
+                        .isEqualTo(-32003);
+                assertThat(observedSubject.get()).isEqualTo(principal.subject());
+            }
+            mutate.set(false);
+            revoke.set(true);
+            current.set(composite);
+            currentPrincipal.set(principal);
+            var revoked = handler.handle(rpcRequest("tools/list"));
+            assertThat(json.readTree(revoked.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32003);
+            assertThat(observedSubject.get()).isEqualTo(principal.subject());
+        }
+        var freshReads = new AtomicInteger();
+        McpSnapshotAccess expires = r -> {
+            if (freshReads.incrementAndGet() > 1) throw new BoundedSnapshot.SnapshotUnavailableException();
+            return new McpSnapshotAccess.View(composite, principal);
+        };
+        var expiredHandler = new McpGatewayHandler(
+                service(noReads, tasks, expires),
+                null,
+                true,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                PluginPipeline.disabled(),
+                expires);
+        assertThat(expiredHandler.handle(rpcRequest("tools/list")).status()).isEqualTo(503);
+        var unsupported = new McpGatewayHandler(
+                McpGatewayService.empty(new ObjectMapper()),
+                null,
+                true,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                PluginPipeline.disabled(),
+                r -> new McpSnapshotAccess.View(composite, principal));
+        for (String method : List.of("tools/list", "tools/call")) {
+            var response = unsupported.handle(rpcRequest(method));
+            assertThat(new ObjectMapper()
+                            .readTree(response.body())
+                            .path("error")
+                            .path("code")
+                            .asInt())
+                    .isEqualTo(-32603);
+        }
+    }
+
+    private static GatewayRequest rpcRequest(String method) throws Exception {
+        var json = new ObjectMapper();
+        var rpc = json.createObjectNode().put("jsonrpc", "2.0").put("id", 1).put("method", method);
+        var params = rpc.putObject("params");
+        if ("tools/call".equals(method)) {
+            params.put("name", "echo");
+            params.putObject("arguments");
+        }
+        var meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", "2026-07-28");
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        Map<String, List<String>> headers = new LinkedHashMap<>(Map.of(
+                "content-type", List.of("application/json"),
+                "accept", List.of("application/json, text/event-stream"),
+                "mcp-protocol-version", List.of("2026-07-28"),
+                "mcp-method", List.of(method)));
+        if ("tools/call".equals(method)) headers.put("mcp-name", List.of("echo"));
+        return new GatewayRequest("POST", "/mcp", "", headers, json.writeValueAsBytes(rpc), null);
     }
 
     private static RegistryMcpGatewayService service(RegistryStore store, TaskStore tasks, McpSnapshotAccess access) {
