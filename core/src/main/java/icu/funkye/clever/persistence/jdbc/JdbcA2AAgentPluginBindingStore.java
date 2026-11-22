@@ -21,6 +21,10 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
     private static final Pattern REFERENCE = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.-]*$");
     private final DataSource dataSource;
 
+    boolean usesDataSource(DataSource expected) {
+        return dataSource == expected;
+    }
+
     public JdbcA2AAgentPluginBindingStore(DataSource dataSource) {
         this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
     }

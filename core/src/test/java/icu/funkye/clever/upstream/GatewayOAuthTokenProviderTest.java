@@ -355,6 +355,7 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider replicaD = provider(1024 * 1024, 0, sharedStore);
         assertThat(replicaD.accessToken(gateway, user, "Bearer " + jwt)).isEqualTo("cluster-token-2");
         assertThat(requests.get()).isEqualTo(2);
+        assertThat(sharedStore.exchangeCleanupCalls).hasValue(0);
     }
 
     @Test
@@ -1655,6 +1656,7 @@ class GatewayOAuthTokenProviderTest {
         private final Map<String, RefreshLease> registrationLeases = new ConcurrentHashMap<>();
         private final Map<String, GatewayOAuthExchangeToken> exchangeTokens = new ConcurrentHashMap<>();
         private final Map<String, RefreshLease> exchangeLeases = new ConcurrentHashMap<>();
+        private final AtomicInteger exchangeCleanupCalls = new AtomicInteger();
         private Runnable beforeDeleteTokenIfAccessToken;
 
         void beforeDeleteTokenIfAccessToken(Runnable hook) {
@@ -1888,6 +1890,7 @@ class GatewayOAuthTokenProviderTest {
 
         @Override
         public synchronized int deleteExpiredExchangeTokens(long now) {
+            exchangeCleanupCalls.incrementAndGet();
             exchangeLeases.entrySet().removeIf(entry -> entry.getValue().until <= now);
             int before = exchangeTokens.size();
             exchangeTokens.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);

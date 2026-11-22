@@ -42,10 +42,16 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
         }
         if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
             ctx.pipeline().addLast("http1-codec", new HttpServerCodec());
+            ctx.pipeline()
+                    .addLast(
+                            "http1-timing",
+                            new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
             ctx.pipeline().addLast("http1-order", new Http1PipelineGate());
             ctx.pipeline().addLast("http1-aggregate", new Http1RequestAggregator(config.maxRequestBytes()));
             ctx.pipeline()
-                    .addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router, "https"));
+                    .addLast(
+                            "dispatch",
+                            new HttpRequestDispatcher(businessExecutor, securityGuard, router, "https", metrics));
             return;
         }
         throw new IllegalStateException("Unsupported ALPN protocol: " + protocol);

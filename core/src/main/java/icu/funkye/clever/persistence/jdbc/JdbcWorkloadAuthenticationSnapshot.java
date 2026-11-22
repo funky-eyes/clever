@@ -14,16 +14,20 @@ import java.util.Map;
 import java.util.Optional;
 
 /** Workload authentication data read on the caller's authoritative snapshot transaction.
- * This is not wired to request handling; callers must enforce freshness and use one transaction
- * for identity and all other authorization data. Raw workload credentials are never retained.
+ * Callers must enforce freshness and use one transaction for identity and other authorization data.
+ * Raw workload credentials are never retained.
  */
 public final class JdbcWorkloadAuthenticationSnapshot {
     private final WorkloadCredentialService authenticator;
+    private final Map<String, WorkloadRecord> workloads;
+    private final Map<String, WorkloadCredentialRecord> credentials;
 
     private JdbcWorkloadAuthenticationSnapshot(
             Map<String, WorkloadRecord> workloads, Map<String, WorkloadCredentialRecord> credentials) {
         Map<String, WorkloadRecord> frozenWorkloads = Map.copyOf(workloads);
         Map<String, WorkloadCredentialRecord> frozenCredentials = Map.copyOf(credentials);
+        this.workloads = frozenWorkloads;
+        this.credentials = frozenCredentials;
         WorkloadStore workloadStore = new WorkloadStore() {
             @Override
             public Optional<WorkloadRecord> get(String id) {
@@ -105,5 +109,9 @@ public final class JdbcWorkloadAuthenticationSnapshot {
 
     public WorkloadRecord authenticate(String credential, long nowEpochSecond) throws AuthenticationException {
         return authenticator.authenticate(credential, nowEpochSecond);
+    }
+
+    boolean sameData(JdbcWorkloadAuthenticationSnapshot other) {
+        return other != null && workloads.equals(other.workloads) && credentials.equals(other.credentials);
     }
 }

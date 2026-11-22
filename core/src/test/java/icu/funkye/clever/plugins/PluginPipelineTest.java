@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -14,6 +15,42 @@ import static org.assertj.core.api.Assertions.*;
 
 class PluginPipelineTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void pluginMetricsCountDenialsAndFailOpenErrorsWithoutPluginNames() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        CleverPlugin deny = plugin(
+                "private-plugin-name",
+                1,
+                PluginMode.PERMISSIVE,
+                Set.of(PluginHook.TOOL_PRE_INVOKE),
+                c -> PluginDecision.deny("private reason"));
+        CleverPlugin fail = plugin(
+                "private-failing-plugin", 2, PluginMode.ENFORCE_IGNORE_ERROR, Set.of(PluginHook.TOOL_PRE_INVOKE), c -> {
+                    throw new IllegalStateException("private error");
+                });
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(deny, fail)),
+                new PluginExecutionSettings(Duration.ofSeconds(1)),
+                null,
+                null,
+                metrics)) {
+            assertThat(pipeline.beforeTool(
+                                    "private-tool",
+                                    JSON.createObjectNode().put("x", 1),
+                                    Principal.bootstrap(),
+                                    "",
+                                    "model")
+                            .path("x")
+                            .intValue())
+                    .isEqualTo(1);
+        }
+        assertThat(metrics.prometheus())
+                .contains("clever_plugin_denials_total 1")
+                .contains("clever_plugin_failures_total{kind=\"failure\"} 1")
+                .contains("clever_plugin_invocation_duration_seconds_count 2")
+                .doesNotContain("private-plugin-name", "private-failing-plugin", "private-tool", "private error");
+    }
 
     @Test
     void preTransformsAreDeterministicByPriorityAndInputsAreIsolated() throws Exception {

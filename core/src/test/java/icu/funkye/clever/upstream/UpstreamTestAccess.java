@@ -1,5 +1,8 @@
 package icu.funkye.clever.upstream;
 
+import icu.funkye.clever.auth.IdentityPropagationSettings;
+import icu.funkye.clever.auth.IdentityPropagationSigner;
+import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 
@@ -38,5 +41,28 @@ public final class UpstreamTestAccess {
             TelemetryTracer tracer) {
         return new McpUpstreamClient(
                 client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer);
+    }
+
+    public static McpUpstreamClient mcpClient(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy,
+            GatewayOAuthTokenProvider oauthTokenProvider,
+            PlatformRuntimeMetrics metrics,
+            TelemetryTracer tracer,
+            GatewayGovernanceService governance) {
+        return new McpUpstreamClient(
+                client,
+                requestTimeout,
+                maxResponseBytes,
+                targetPolicy,
+                oauthTokenProvider,
+                metrics,
+                tracer,
+                PerUserCredentialProvider.disabled(),
+                IdentityPropagationSettings.disabled(),
+                IdentityPropagationSigner.disabled(),
+                governance);
     }
 }

@@ -81,6 +81,13 @@ class DualDistributionTest(unittest.TestCase):
                              for m in tar.getmembers()}
                     self.assertIn("bin/clever", names)
                     self.assertIn("conf/clever.env.example", names)
+                    self.assertIn("conf/clever.properties.example", names)
+                    self.assertNotIn("conf/clever.properties", names)
+                    example_name = one.name.removesuffix(".tar.gz") + "/conf/clever.properties.example"
+                    self.assertEqual(
+                        tar.extractfile(example_name).read(),
+                        (ROOT / "core/src/main/resources/clever-defaults.properties").read_bytes(),
+                    )
                     self.assertIn("meta/runtime", names)
                     self.assertIn("libs", names)
                     self.assertFalse(any(name.startswith("libs/") for name in names),

@@ -25,6 +25,10 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
         this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
     @Override
     public Optional<CircuitBreakerPolicy> circuitBreakerPolicy(String gatewayId) throws Exception {
         validateGatewayId(gatewayId);

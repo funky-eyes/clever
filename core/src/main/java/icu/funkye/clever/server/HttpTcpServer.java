@@ -52,13 +52,19 @@ final class HttpTcpServer {
                                     ch.pipeline(), config, businessExecutor, securityGuard, router, metrics);
                         } else {
                             ch.pipeline().addLast("http1-codec", new HttpServerCodec());
+                            ch.pipeline()
+                                    .addLast(
+                                            "http1-timing",
+                                            new HttpTransportMetricsHandler(
+                                                    metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
                             ch.pipeline().addLast("http1-order", new Http1PipelineGate());
                             ch.pipeline()
                                     .addLast("http1-aggregate", new Http1RequestAggregator(config.maxRequestBytes()));
                             ch.pipeline()
                                     .addLast(
                                             "dispatch",
-                                            new HttpRequestDispatcher(businessExecutor, securityGuard, router, "http"));
+                                            new HttpRequestDispatcher(
+                                                    businessExecutor, securityGuard, router, "http", metrics));
                         }
                     }
                 });

@@ -23,16 +23,20 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Hard process isolation for attacker-controlled jq filters. */
 public final class JqFilterSandbox implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int RESPONSE_OVERHEAD_BYTES = 64 * 1024;
+    private static final int UNLIMITED_MAX_IDLE_WORKERS = 2;
     private static final Duration WORKER_STARTUP_TIMEOUT = Duration.ofSeconds(5);
     private final JqFilterSettings settings;
     private final int maxInputBytes;
     private final Semaphore permits;
     private final ConcurrentLinkedQueue<Worker> idle = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger idleCount = new AtomicInteger();
+    private final AtomicInteger leasedCount = new AtomicInteger();
     private final Set<Worker> live = ConcurrentHashMap.newKeySet();
     private final ExecutorService io = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -43,7 +47,7 @@ public final class JqFilterSandbox implements AutoCloseable {
             throw new IllegalArgumentException("jq filter max input bytes must be between 1 byte and 64 MiB");
         }
         this.maxInputBytes = maxInputBytes;
-        this.permits = new Semaphore(settings.workers(), true);
+        this.permits = settings.workers() == 0 ? null : new Semaphore(settings.workers(), true);
     }
 
     public JsonNode apply(JsonNode input, String rawProgram)
@@ -52,11 +56,13 @@ public final class JqFilterSandbox implements AutoCloseable {
         if (program == null || "$".equals(program)) return input == null ? JSON.nullNode() : input.deepCopy();
         JqFilterGuard.validate(program);
         if (closed.get()) throw new JqExecutionException("jq filter sandbox is closed");
-        if (!permits.tryAcquire()) throw new BusyException();
+        if (permits != null && !permits.tryAcquire()) throw new BusyException();
+        leasedCount.incrementAndGet();
         Worker worker = null;
         boolean reusable = false;
         try {
             worker = idle.poll();
+            if (worker != null) idleCount.decrementAndGet();
             if (worker == null || !worker.alive()) {
                 if (worker != null) {
                     live.remove(worker);
@@ -106,9 +112,10 @@ public final class JqFilterSandbox implements AutoCloseable {
             throw new JqExecutionException("jq filter worker failed");
         } finally {
             if (worker != null) {
-                if (reusable && !closed.get() && worker.alive()) {
+                if (reusable && !closed.get() && worker.alive() && reserveIdleSlot()) {
                     idle.offer(worker);
                     if (closed.get() && idle.remove(worker)) {
+                        idleCount.decrementAndGet();
                         live.remove(worker);
                         worker.destroy();
                     }
@@ -117,12 +124,22 @@ public final class JqFilterSandbox implements AutoCloseable {
                     worker.destroy();
                 }
             }
-            permits.release();
+            leasedCount.decrementAndGet();
+            if (permits != null) permits.release();
+        }
+    }
+
+    private boolean reserveIdleSlot() {
+        int maxIdle = settings.workers() == 0 ? UNLIMITED_MAX_IDLE_WORKERS : settings.workers();
+        for (; ; ) {
+            int current = idleCount.get();
+            if (current >= maxIdle) return false;
+            if (idleCount.compareAndSet(current, current + 1)) return true;
         }
     }
 
     int leasedWorkersForTesting() {
-        return settings.workers() - permits.availablePermits();
+        return leasedCount.get();
     }
 
     @Override

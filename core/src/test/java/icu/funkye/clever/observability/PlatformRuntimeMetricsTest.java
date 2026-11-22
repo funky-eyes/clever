@@ -2,11 +2,110 @@ package icu.funkye.clever.observability;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 class PlatformRuntimeMetricsTest {
     @Test
-    void exportsBoundedLabelsHistogramsAndJvmGauges() {
+    void businessLocalExcludesOnlyTheCurrentVirtualThreadUpstreamAndClosesOnFailure() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> recordRequest(metrics, false));
+            var second = executor.submit(() -> recordRequest(metrics, true));
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        }
+        String text = metrics.prometheus();
+        assertThat(text)
+                .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"business\"} 2")
+                .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"business_local\"} 2")
+                .contains("clever_upstream_roundtrip_duration_seconds_count{kind=\"mcp\"} 2");
+        double total = value(text, "clever_transport_duration_seconds_sum{protocol=\"http1\",phase=\"business\"} ");
+        double local =
+                value(text, "clever_transport_duration_seconds_sum{protocol=\"http1\",phase=\"business_local\"} ");
+        double upstream = value(text, "clever_upstream_roundtrip_duration_seconds_sum{kind=\"mcp\"} ");
+        assertThat(total - local).isCloseTo(upstream, within(1e-9));
+        assertThat(local).isGreaterThanOrEqualTo(0);
+        assertThat(value(text, "clever_transport_duration_seconds_sum{protocol=\"http2\",phase=\"business\"} "))
+                .isCloseTo(
+                        value(
+                                text,
+                                "clever_transport_duration_seconds_sum{protocol=\"http2\",phase=\"business_local\"} "),
+                        within(1e-9));
+    }
+
+    private static void recordRequest(PlatformRuntimeMetrics metrics, boolean fail) {
+        try (var ignored = metrics.beginBusiness(PlatformRuntimeMetrics.Protocol.HTTP1)) {
+            long started = metrics.startTimer();
+            LockSupport.parkNanos(1_000_000L);
+            metrics.observeUpstreamRoundTrip(PlatformRuntimeMetrics.UpstreamKind.MCP, started);
+            if (fail) throw new IllegalStateException("test failure");
+        } catch (IllegalStateException expected) {
+            if (!fail) throw expected;
+        }
+        // The previous upstream measurement must not leak into the next request scope.
+        try (var ignored = metrics.beginBusiness(PlatformRuntimeMetrics.Protocol.HTTP2)) {
+            LockSupport.parkNanos(100_000L);
+        }
+    }
+
+    private static double value(String text, String prefix) {
+        return text.lines()
+                .filter(line -> line.startsWith(prefix))
+                .findFirst()
+                .map(line -> Double.parseDouble(line.substring(prefix.length())))
+                .orElseThrow();
+    }
+
+    @Test
+    void publishesUsefulPercentilesWithoutBuckets() {
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        for (int i = 1; i <= 1000; i++) {
+            metrics.observeTransport(
+                    PlatformRuntimeMetrics.Protocol.HTTP2,
+                    PlatformRuntimeMetrics.TransportPhase.REQUEST,
+                    i * 1_000_000L);
+        }
+        String text = metrics.prometheus();
+        assertThat(quantile(text, "0.95")).isBetween(0.93, 0.97);
+        assertThat(quantile(text, "0.99")).isBetween(0.97, 1.01);
+        assertThat(quantile(text, "0.999")).isBetween(0.98, 1.02);
+        assertThat(text)
+                .contains("clever_transport_duration_seconds_count{protocol=\"http2\",phase=\"request\"} 1000")
+                .doesNotContain("_bucket{");
+    }
+
+    private static double quantile(String text, String quantile) {
+        String prefix = "clever_transport_duration_seconds{protocol=\"http2\",phase=\"request\",quantile=\"" + quantile
+                + "\"} ";
+        return text.lines()
+                .filter(line -> line.startsWith(prefix))
+                .findFirst()
+                .map(line -> Double.parseDouble(line.substring(prefix.length())))
+                .orElseThrow();
+    }
+
+    @Test
+    void arbitraryRoutesAndMethodsCannotCreateUnboundedSeries() {
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        for (int i = 0; i < 10_000; i++) {
+            metrics.observeHttp("attack-" + i, "/untrusted/" + i, 200, metrics.startTimer());
+        }
+        String text = metrics.prometheus();
+        assertThat(text)
+                .contains("clever_http_requests_total{method=\"OTHER\",status_class=\"2xx\"} 10000")
+                .contains("clever_http_request_duration_seconds_count{method=\"OTHER\"} 10000")
+                .doesNotContain("/untrusted/")
+                .doesNotContain("attack-")
+                .doesNotContain("_bucket{");
+    }
+
+    @Test
+    void exportsBoundedLabelsSummariesAndJvmGauges() {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
 
         long http = metrics.startTimer();
@@ -81,12 +180,15 @@ class PlatformRuntimeMetricsTest {
 
         String text = metrics.prometheus();
 
+        assertThat(text).contains("clever_http_requests_total{method=\"POST\",status_class=\"2xx\"} 1");
         assertThat(text)
-                .contains(
-                        "clever_http_requests_total{method=\"POST\",route=\"/servers/{id}/mcp\",status_class=\"2xx\"} 1");
-        assertThat(text)
-                .contains(
-                        "clever_http_request_duration_seconds_bucket{method=\"POST\",route=\"/servers/{id}/mcp\",le=\"+Inf\"} 1");
+                .contains("clever_http_request_duration_seconds_count{method=\"POST\"} 1")
+                .contains("clever_http_request_duration_seconds{method=\"POST\",quantile=\"0.95\"}")
+                .contains("clever_http_request_duration_seconds{method=\"POST\",quantile=\"0.99\"}")
+                .contains("clever_http_request_duration_seconds{method=\"POST\",quantile=\"0.999\"}")
+                .doesNotContain("_bucket{")
+                .doesNotContain("# TYPE clever_http_request_duration_seconds histogram")
+                .doesNotContain("/servers/{id}/mcp");
         assertThat(text).contains("clever_mcp_requests_total{method=\"tools/call\",outcome=\"success\"} 1");
         assertThat(text).contains("clever_mcp_requests_total{method=\"other\",outcome=\"internal_error\"} 1");
         assertThat(text).doesNotContain("attacker-controlled-");

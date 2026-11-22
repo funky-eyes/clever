@@ -1246,7 +1246,7 @@ public final class JdbcRegistryStore implements RegistryStore {
         return JdbcRegistryRowMapper.readTool(rs);
     }
 
-    private static ResourceRecord readResource(ResultSet rs) throws Exception {
+    static ResourceRecord readResource(ResultSet rs) throws Exception {
         return new ResourceRecord(
                 rs.getString("id"),
                 rs.getString("gateway_id"),
@@ -1265,7 +1265,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 rs.getLong("version"));
     }
 
-    private static PromptRecord readPrompt(ResultSet rs) throws Exception {
+    static PromptRecord readPrompt(ResultSet rs) throws Exception {
         return new PromptRecord(
                 rs.getString("id"),
                 rs.getString("gateway_id"),

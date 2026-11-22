@@ -1,20 +1,59 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.security.SecretCipher;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.util.Objects;
 
-/** Builds authentication and catalog state from one primary repeatable-read transaction.
- * This prototype is not used to serve requests.
- */
+/** Builds authentication, catalog and enabled policy state from one primary consistent-read transaction. */
 public final class JdbcCompositeSnapshotLoader {
     public record Snapshot(
-            JdbcAuthenticationSnapshotLoader.Snapshot authentication, JdbcGatewayToolSnapshotLoader.Snapshot catalog) {
+            JdbcAuthenticationSnapshotLoader.Snapshot authentication,
+            JdbcGatewayToolSnapshotLoader.Snapshot catalog,
+            JdbcPluginPolicySnapshotLoader.Snapshot pluginPolicy,
+            JdbcGovernanceSnapshotLoader.Snapshot governancePolicy,
+            JdbcResourcePromptSnapshot resourcesAndPrompts) {
+        public Snapshot(
+                JdbcAuthenticationSnapshotLoader.Snapshot authentication,
+                JdbcGatewayToolSnapshotLoader.Snapshot catalog) {
+            this(authentication, catalog, null, null, null);
+        }
+
+        public Snapshot(
+                JdbcAuthenticationSnapshotLoader.Snapshot authentication,
+                JdbcGatewayToolSnapshotLoader.Snapshot catalog,
+                JdbcPluginPolicySnapshotLoader.Snapshot pluginPolicy) {
+            this(authentication, catalog, pluginPolicy, null, null);
+        }
+
+        public Snapshot(
+                JdbcAuthenticationSnapshotLoader.Snapshot authentication,
+                JdbcGatewayToolSnapshotLoader.Snapshot catalog,
+                JdbcPluginPolicySnapshotLoader.Snapshot pluginPolicy,
+                JdbcGovernanceSnapshotLoader.Snapshot governancePolicy) {
+            this(authentication, catalog, pluginPolicy, governancePolicy, null);
+        }
+
         public Snapshot {
             Objects.requireNonNull(authentication);
             Objects.requireNonNull(catalog);
+        }
+
+        /** Conservative full-data equality used only by a background refresh. */
+        public boolean sameData(Snapshot other) {
+            return other != null
+                    && authentication.sameData(other.authentication)
+                    && catalog.sameData(other.catalog)
+                    && (resourcesAndPrompts == null
+                            ? other.resourcesAndPrompts == null
+                            : resourcesAndPrompts.sameData(other.resourcesAndPrompts))
+                    && pluginPolicy != null
+                    && pluginPolicy.equals(other.pluginPolicy)
+                    && governancePolicy != null
+                    && governancePolicy.globallyEmpty()
+                    && governancePolicy.equals(other.governancePolicy);
         }
     }
 
@@ -22,6 +61,30 @@ public final class JdbcCompositeSnapshotLoader {
     private final JdbcAuthenticationSnapshotLoader authentication;
     private final JdbcGatewayToolSnapshotLoader catalog;
     private final boolean workloadEnabled;
+    private final JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities;
+    private final JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities;
+    private final boolean includeResourcePromptSnapshot;
+    private final boolean resourcePromptListsOnly;
+    private final boolean localCatalogEnabled;
+
+    /** Opt in only after verifying that all participating stores share the same transaction domain. */
+    public static JdbcCompositeSnapshotLoader forVerifiedResourcePrompts(StoreRegistry stores, SecretCipher cipher) {
+        var domain = JdbcCompositeSnapshotStoreDomain.verify(stores);
+        var plugins = JdbcPluginSnapshotStoreDomain.verify(stores, domain.primary());
+        var governance = JdbcGovernanceSnapshotStoreDomain.verify(stores, domain.primary());
+        return new JdbcCompositeSnapshotLoader(
+                domain.primary(), cipher, domain.capabilities(), domain.workload(), plugins, governance, true);
+    }
+
+    /** An independent coherent generation for list requests; exact lookups remain unavailable. */
+    public static JdbcCompositeSnapshotLoader forVerifiedResourcePromptLists(
+            StoreRegistry stores, SecretCipher cipher) {
+        var domain = JdbcCompositeSnapshotStoreDomain.verify(stores);
+        var plugins = JdbcPluginSnapshotStoreDomain.verify(stores, domain.primary());
+        var governance = JdbcGovernanceSnapshotStoreDomain.verify(stores, domain.primary());
+        return new JdbcCompositeSnapshotLoader(
+                domain.primary(), cipher, domain.capabilities(), domain.workload(), plugins, governance, true, true);
+    }
 
     public JdbcCompositeSnapshotLoader(
             DataSource primary, SecretCipher cipher, JdbcToolDiscoverySnapshotData.Capabilities capabilities) {
@@ -33,10 +96,66 @@ public final class JdbcCompositeSnapshotLoader {
             SecretCipher cipher,
             JdbcToolDiscoverySnapshotData.Capabilities capabilities,
             boolean workloadEnabled) {
+        this(primary, cipher, capabilities, workloadEnabled, null);
+    }
+
+    public JdbcCompositeSnapshotLoader(
+            DataSource primary,
+            SecretCipher cipher,
+            JdbcToolDiscoverySnapshotData.Capabilities capabilities,
+            boolean workloadEnabled,
+            JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities) {
+        this(primary, cipher, capabilities, workloadEnabled, pluginCapabilities, null);
+    }
+
+    public JdbcCompositeSnapshotLoader(
+            DataSource primary,
+            SecretCipher cipher,
+            JdbcToolDiscoverySnapshotData.Capabilities capabilities,
+            boolean workloadEnabled,
+            JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities,
+            JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities) {
+        this(primary, cipher, capabilities, workloadEnabled, pluginCapabilities, governanceCapabilities, false);
+    }
+
+    /** Test-only opt-in until the data-plane capability and stricter hash behavior are accepted. */
+    JdbcCompositeSnapshotLoader(
+            DataSource primary,
+            SecretCipher cipher,
+            JdbcToolDiscoverySnapshotData.Capabilities capabilities,
+            boolean workloadEnabled,
+            JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities,
+            JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities,
+            boolean includeResourcePromptSnapshot) {
+        this(
+                primary,
+                cipher,
+                capabilities,
+                workloadEnabled,
+                pluginCapabilities,
+                governanceCapabilities,
+                includeResourcePromptSnapshot,
+                false);
+    }
+
+    private JdbcCompositeSnapshotLoader(
+            DataSource primary,
+            SecretCipher cipher,
+            JdbcToolDiscoverySnapshotData.Capabilities capabilities,
+            boolean workloadEnabled,
+            JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities,
+            JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities,
+            boolean includeResourcePromptSnapshot,
+            boolean resourcePromptListsOnly) {
         this.primary = Objects.requireNonNull(primary);
         this.authentication = new JdbcAuthenticationSnapshotLoader(primary);
         this.catalog = new JdbcGatewayToolSnapshotLoader(primary, cipher, capabilities);
         this.workloadEnabled = workloadEnabled;
+        this.pluginCapabilities = pluginCapabilities;
+        this.governanceCapabilities = governanceCapabilities;
+        this.includeResourcePromptSnapshot = includeResourcePromptSnapshot;
+        this.resourcePromptListsOnly = resourcePromptListsOnly;
+        this.localCatalogEnabled = capabilities.localTools();
     }
 
     public Snapshot load() throws Exception {
@@ -60,7 +179,19 @@ public final class JdbcCompositeSnapshotLoader {
                             authenticationSnapshot.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(
                                     connection, java.time.Instant.now().getEpochSecond()));
                 }
-                Snapshot result = new Snapshot(authenticationSnapshot, catalogSnapshot);
+                var pluginPolicy = pluginCapabilities == null
+                        ? null
+                        : JdbcPluginPolicySnapshotLoader.load(connection, pluginCapabilities);
+                var governancePolicy = governanceCapabilities == null
+                        ? null
+                        : JdbcGovernanceSnapshotLoader.load(connection, governanceCapabilities);
+                var resourcesAndPrompts = includeResourcePromptSnapshot
+                        ? resourcePromptListsOnly
+                                ? JdbcResourcePromptSnapshot.loadLists(connection, localCatalogEnabled)
+                                : JdbcResourcePromptSnapshot.load(connection, localCatalogEnabled)
+                        : null;
+                Snapshot result = new Snapshot(
+                        authenticationSnapshot, catalogSnapshot, pluginPolicy, governancePolicy, resourcesAndPrompts);
                 connection.commit();
                 return result;
             } catch (Exception | Error failure) {

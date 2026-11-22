@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Popover, Select, Space, Table, Tag, Typography } from 'antd';
 import type { MessageKey } from '../i18n';
 import { readTokens, tokenPayload, type Token, type TokenFields } from '../token-data';
 import { ApiHttpError } from '../api-error';
@@ -61,7 +61,7 @@ export function TokensPage({ api, authenticated, t }: Props) {
     const signal = lifecycle.current?.signal;
     if (!signal || signal.aborted || busy || !listVerified || !access.canManage() || guard.needsReview()) return;
     let payload: ReturnType<typeof tokenPayload>;
-    try { payload = tokenPayload(values); } catch { setError(t('tokensPermissionsRequired')); return; }
+    try { payload = tokenPayload(values); } catch (cause) { setError(t(cause instanceof Error && cause.message === 'invalid_token_validity' ? 'tokensValidityInvalid' : 'tokensPermissionsRequired')); return; }
     const issue = guard.begin();
     if (issue === null) return;
     pendingIssue.current = issue;
@@ -97,16 +97,16 @@ export function TokensPage({ api, authenticated, t }: Props) {
       { title: t('name'), dataIndex: 'name' }, { title: t('tokensOwner'), dataIndex: 'subject' },
       { title: t('tokensPermissions'), render: (_v, row) => row.permissions?.join(', ') },
       { title: t('tokensTeams'), render: (_v, row) => row.teams === null ? t('tokensUnrestricted') : row.teams?.join(', ') },
-      { title: t('tokensExpires'), render: (_v, row) => new Date(row.expires_at * 1000).toLocaleString() },
+      { title: t('tokensExpires'), render: (_v, row) => { const date = new Date(row.expires_at * 1000); return Number.isNaN(date.getTime()) ? `${t('tokensExpiresEpoch')} ${row.expires_at}` : date.toLocaleString(); } },
       { title: t('tokensStatus'), render: (_v, row) => <Tag color={row.is_active ? 'green' : 'default'}>{t(row.is_active ? 'tokensActive' : 'tokensInactive')}</Tag> },
       { title: t('actions'), render: (_v, row) => <Popconfirm title={t('tokensRevokeConfirm')} onConfirm={() => revoke(row)}><Button danger disabled={!authenticated || !listVerified || !row.is_active || busy}>{t('tokensRevoke')}</Button></Popconfirm> }
     ]} />
     <Modal open={open} title={t('tokensCreate')} onCancel={() => { setOpen(false); form.resetFields(); }} onOk={() => form.submit()} confirmLoading={busy} destroyOnHidden>
-      <Form<Fields> form={form} layout="vertical" onFinish={create} initialValues={{ expires_in_days: 30 }}>
+      <Form<Fields> form={form} layout="vertical" onFinish={create} initialValues={{ validity: 30, validityUnit: 'days' }}>
         <Form.Item name="name" label={t('name')} rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item name="permissions" label={t('tokensPermissions')} rules={[{ required: true }]} extra={t('tokensComma')}><Input /></Form.Item>
+        <Form.Item name="permissions" label={<Space>{t('tokensPermissions')}<Popover trigger="click" title={t('tokensPermissionsHelpTitle')} content={<div style={{ maxWidth: 360 }}><Typography.Paragraph>{t('tokensPermissionsHelp')}</Typography.Paragraph><Typography.Paragraph>{t('tokensPermissionsDefinitions')}</Typography.Paragraph><Typography.Paragraph><Typography.Text strong>{t('tokensPermissionsExampleRead')}</Typography.Text><br /><Typography.Text code>tools.read, servers.use</Typography.Text></Typography.Paragraph><Typography.Paragraph><Typography.Text strong>{t('tokensPermissionsExampleCall')}</Typography.Text><br /><Typography.Text code>tools.read, tools.execute, servers.use</Typography.Text></Typography.Paragraph><Typography.Text type="secondary">{t('tokensPermissionsExampleNote')}</Typography.Text></div>}><Button type="text" size="small" shape="circle" aria-label={t('tokensPermissionsHelpTitle')}>?</Button></Popover></Space>} rules={[{ required: true }]} extra={t('tokensComma')}><Input /></Form.Item>
         <Form.Item name="teams" label={t('tokensTeams')} extra={t('tokensTeamHint')}><Input /></Form.Item>
-        <Form.Item name="expires_in_days" label={t('tokensDays')} rules={[{ required: true }]}><InputNumber min={1} max={3650} precision={0} /></Form.Item>
+        <Form.Item label={t('tokensValidity')} required extra={t('tokensValidityHint')}><Space.Compact block><Form.Item name="validity" noStyle rules={[{ required: true, type: 'number', min: 1 }]}><InputNumber min={1} precision={0} style={{ width: '65%' }} /></Form.Item><Form.Item name="validityUnit" noStyle rules={[{ required: true }]}><Select aria-label={t('tokensValidityUnit')} style={{ width: '35%' }} options={[{ value: 'minutes', label: t('tokensMinutes') }, { value: 'hours', label: t('tokensHours') }, { value: 'days', label: t('tokensDayUnit') }, { value: 'years', label: t('tokensYears') }]} /></Form.Item></Space.Compact></Form.Item>
       </Form>
     </Modal>
   </Card>;

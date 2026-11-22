@@ -57,7 +57,7 @@ import static org.assertj.core.api.Assertions.*;
 
 class SnapshotToolListTest {
     @Test
-    void grpcSnapshotCountsAllMatchingMethodsAndFiltersServerBeforeSelection() throws Exception {
+    void grpcSnapshotPreservesLegacyFirstMatchBeforeServerFiltering() throws Exception {
         var ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:grpc_snapshot_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
@@ -84,7 +84,7 @@ class SnapshotToolListTest {
                 1,
                 1));
         var two = store.create(new GrpcServiceRecord(
-                "g2",
+                "g1\nX",
                 "same_name",
                 "localhost:443",
                 null,
@@ -105,10 +105,16 @@ class SnapshotToolListTest {
                 1));
         var schema = new ObjectMapper().createObjectNode().put("type", "object");
         var method = new GrpcMethodDefinition(
-                "pkg.Service", "Method", "pkg.Service/Method", "Input", "Output", false, false, schema, null);
+                "pkg.Service", "Method", "X\nY", "Input", "Output", false, false, schema, null);
+        var secondMethod =
+                new GrpcMethodDefinition("pkg.Service", "Method", "Y", "Input", "Output", false, false, schema, null);
+        // Distinct identifiers and full names can yield an identical digest input.
+        assertThat(GrpcMcpToolProvider.toolName(one, method))
+                .isEqualTo(GrpcMcpToolProvider.toolName(two, secondMethod));
         store.saveDiscovery(
                 new GrpcDiscoverySnapshot(one.id(), one.version(), true, 1, List.of(method, method), null, 1));
-        store.saveDiscovery(new GrpcDiscoverySnapshot(two.id(), two.version(), true, 1, List.of(method), null, 1));
+        store.saveDiscovery(
+                new GrpcDiscoverySnapshot(two.id(), two.version(), true, 1, List.of(secondMethod), null, 1));
         var server = new JdbcServerStore(ds)
                 .create(new ServerRecord(
                         "s",
@@ -164,6 +170,11 @@ class SnapshotToolListTest {
             }
         };
         var provider = new GrpcMcpToolProvider(noGrpcReads, invoker);
+        var legacyProvider = new GrpcMcpToolProvider(store, invoker);
+        assertThat(legacyProvider.findForInvoke(GrpcMcpToolProvider.toolName(one, method), Principal.bootstrap()))
+                .get()
+                .extracting(binding -> binding.service().id())
+                .isEqualTo(one.id());
         McpSnapshotAccess access = ignored -> new McpSnapshotAccess.View(data, Principal.bootstrap());
         var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
         var params = new ObjectMapper().createObjectNode();
@@ -186,9 +197,11 @@ class SnapshotToolListTest {
                 false,
                 null,
                 access);
-        assertThatThrownBy(() -> unscoped.callTool(GrpcMcpToolProvider.toolName(one, method), params, request))
-                .isInstanceOf(McpServiceException.class);
-        assertThat(sent).hasValue(0);
+        assertThat(unscoped.callTool(GrpcMcpToolProvider.toolName(one, method), params, request)
+                        .path("resultType")
+                        .asText())
+                .isEqualTo("complete");
+        assertThat(sent).hasValue(1);
         var scoped = new RegistryMcpGatewayService(
                 noReads,
                 null,
@@ -210,12 +223,12 @@ class SnapshotToolListTest {
         assertThatThrownBy(() -> unscoped.listTools(request)).isInstanceOf(IllegalStateException.class);
         assertThat(scoped.listTools(request)).hasSize(1);
         assertThat(scoped.listTools(request).get(0).path("name").asText())
-                .isEqualTo(GrpcMcpToolProvider.toolName(two, method));
-        assertThat(scoped.callTool(GrpcMcpToolProvider.toolName(two, method), params, request)
-                        .path("resultType")
-                        .asText())
-                .isEqualTo("complete");
-        assertThat(sent).hasValue(1);
+                .isEqualTo(GrpcMcpToolProvider.toolName(two, secondMethod));
+        assertThatThrownBy(() -> scoped.callTool(GrpcMcpToolProvider.toolName(two, secondMethod), params, request))
+                .isInstanceOf(McpServiceException.class);
+        assertThat(sent)
+                .as("a Server containing only the second match must not dispatch")
+                .hasValue(1);
         var many = new ArrayList<GrpcMethodDefinition>();
         for (int i = 0; i < 4097; i++) {
             many.add(new GrpcMethodDefinition(
@@ -254,12 +267,13 @@ class SnapshotToolListTest {
                 largerAccess);
         assertThat(boundedScoped.listTools(request)).hasSize(1);
         assertThat(boundedScoped.listTools(request).get(0).path("name").asText())
-                .isEqualTo(GrpcMcpToolProvider.toolName(two, method));
+                .isEqualTo(GrpcMcpToolProvider.toolName(two, secondMethod));
     }
 
     @Test
     void federatedCallUsesSnapshotAndStopsBeforeSendWhenRegistrationChanges() throws Exception {
         var calls = new AtomicInteger();
+        var taskResponse = new java.util.concurrent.atomic.AtomicBoolean();
         var upstreamServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstreamServer.createContext("/mcp", exchange -> {
             try {
@@ -268,7 +282,17 @@ class SnapshotToolListTest {
                 var request = json.readTree(exchange.getRequestBody());
                 var response = json.createObjectNode().put("jsonrpc", "2.0");
                 response.set("id", request.get("id"));
-                response.putObject("result").put("resultType", "complete").putArray("content");
+                if (taskResponse.get()) {
+                    response.putObject("result")
+                            .put("resultType", "task")
+                            .put("taskId", "private-upstream-task")
+                            .put("status", "working")
+                            .put("createdAt", "2026-09-22T00:00:00Z")
+                            .put("lastUpdatedAt", "2026-09-22T00:00:01Z")
+                            .put("ttlMs", 60_000);
+                } else {
+                    response.putObject("result").put("resultType", "complete").putArray("content");
+                }
                 byte[] body = response.toString().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
@@ -343,7 +367,13 @@ class SnapshotToolListTest {
                     1,
                     1));
             var loader = new JdbcCompositeSnapshotLoader(
-                    ds, cipher, new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false));
+                    ds,
+                    cipher,
+                    new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                    true,
+                    new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                            true, false, false),
+                    new icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Capabilities(true));
             var original = loader.load();
             var equivalentNextGeneration = loader.load();
             servers.update(new ServerRecord(
@@ -424,7 +454,9 @@ class SnapshotToolListTest {
                     target,
                     oauth,
                     PlatformRuntimeMetrics.disabled(),
-                    TelemetryTracer.disabled());
+                    TelemetryTracer.disabled(),
+                    new icu.funkye.clever.governance.GatewayGovernanceService(
+                            new icu.funkye.clever.persistence.jdbc.JdbcGatewayGovernanceStore(ds)));
             var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
             var params = new ObjectMapper().createObjectNode();
             params.putObject("arguments");
@@ -618,6 +650,60 @@ class SnapshotToolListTest {
             assertThatThrownBy(() -> scoped.callTool("echo", params, request)).isInstanceOf(McpServiceException.class);
             assertThat(calls).hasValue(1);
             var current = new AtomicReference<>(original);
+            var changedPolicy = new JdbcCompositeSnapshotLoader.Snapshot(
+                    original.authentication(),
+                    original.catalog(),
+                    new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot(
+                            original.pluginPolicy().capabilities(),
+                            new icu.funkye.clever.plugins.PluginRuntimeStore.Snapshot(
+                                    true,
+                                    Map.of("snapshot-pre-fence", icu.funkye.clever.plugins.PluginMode.ENFORCE),
+                                    99),
+                            List.of(),
+                            List.of()),
+                    original.governancePolicy());
+            CleverPlugin enablePolicy = new CleverPlugin() {
+                public String name() {
+                    return "snapshot-pre-fence";
+                }
+
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.TOOL_PRE_INVOKE);
+                }
+
+                public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                    current.set(changedPolicy);
+                    return PluginDecision.allow(context.arguments());
+                }
+            };
+            try (var pipeline = new PluginPipeline(
+                    new PluginRegistry(true, List.of(enablePolicy)),
+                    new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+                McpSnapshotAccess changingPolicy =
+                        r -> new McpSnapshotAccess.View(current.get(), Principal.bootstrap());
+                var fenced = new RegistryMcpGatewayService(
+                        noReads,
+                        upstream,
+                        tasks,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        PlatformRuntimeMetrics.disabled(),
+                        null,
+                        new McpAppsPolicy(false),
+                        pipeline,
+                        false,
+                        false,
+                        null,
+                        changingPolicy);
+                assertThatThrownBy(() -> fenced.callTool("echo", params, request))
+                        .isInstanceOf(McpServiceException.class);
+                assertThat(calls).hasValue(1);
+            }
+            current.set(original);
             CleverPlugin retry = new CleverPlugin() {
                 public String name() {
                     return "snapshot-retry-test";
@@ -813,6 +899,125 @@ class SnapshotToolListTest {
                         .isEqualTo(-32003);
                 assertThat(calls).hasValue(4); // first dispatch succeeded; retry's fresh generation rejected it
             }
+            var retryChosen = new java.util.concurrent.CountDownLatch(1);
+            CleverPlugin delayedRetry = new CleverPlugin() {
+                public String name() {
+                    return "snapshot-interrupt-retry-test";
+                }
+
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.TOOL_POST_INVOKE);
+                }
+
+                public ToolRetryDirective onToolRetry(ToolPostInvokeContext context, int attempt, JsonNode config) {
+                    retryChosen.countDown();
+                    return ToolRetryDirective.retryAfter(30_000);
+                }
+            };
+            try (var pipeline = new PluginPipeline(
+                    new PluginRegistry(true, List.of(delayedRetry)),
+                    new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+                var retrying = new RegistryMcpGatewayService(
+                        noReads,
+                        upstream,
+                        tasks,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        PlatformRuntimeMetrics.disabled(),
+                        null,
+                        new McpAppsPolicy(false),
+                        pipeline,
+                        false,
+                        false,
+                        null,
+                        stable);
+                var failure = new AtomicReference<Throwable>();
+                var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+                Thread caller = new Thread(() -> {
+                    try {
+                        retrying.callTool("echo", params, request);
+                    } catch (Throwable caught) {
+                        failure.set(caught);
+                        interrupted.set(Thread.currentThread().isInterrupted());
+                    }
+                });
+                caller.start();
+                assertThat(retryChosen.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                long sleepDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (java.util.Arrays.stream(caller.getStackTrace())
+                                .noneMatch(frame -> frame.getClassName().equals("java.lang.Thread")
+                                        && frame.getMethodName().equals("sleep"))
+                        && System.nanoTime() < sleepDeadline) Thread.onSpinWait();
+                boolean sleeping = java.util.Arrays.stream(caller.getStackTrace())
+                        .anyMatch(frame -> frame.getClassName().equals("java.lang.Thread")
+                                && frame.getMethodName().equals("sleep"));
+                caller.interrupt();
+                caller.join(5000);
+                assertThat(sleeping).as("caller reached retry sleep").isTrue();
+                assertThat(caller.isAlive()).isFalse();
+                assertThat(interrupted).isTrue();
+                assertThat(failure.get()).isInstanceOf(McpServiceException.class);
+                var data = ((McpServiceException) failure.get()).data();
+                assertThat(data.path("prior_attempt_completed").asBoolean()).isTrue();
+                assertThat(data.path("latest_attempt_outcome").asText()).isEqualTo("not_dispatched");
+                assertThat(data.path("retryable").asBoolean(true)).isFalse();
+                assertThat(calls).hasValue(5);
+            }
+            taskResponse.set(true);
+            AtomicInteger taskWrites = new AtomicInteger();
+            TaskStore failingTaskStore = (TaskStore)
+                    Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {TaskStore.class}, (p, m, a) -> {
+                        if (m.getName().equals("available")) return true;
+                        if (m.getName().equals("create")) {
+                            taskWrites.incrementAndGet();
+                            throw new java.sql.SQLException("private-task-secret");
+                        }
+                        throw new AssertionError("unexpected task store access: " + m.getName());
+                    });
+            var taskAware = new RegistryMcpGatewayService(
+                    noReads,
+                    upstream,
+                    failingTaskStore,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    null,
+                    new McpAppsPolicy(false),
+                    PluginPipeline.disabled(),
+                    false,
+                    false,
+                    null,
+                    stable);
+            var taskRequestBody = new ObjectMapper().createObjectNode();
+            var taskParams = params.deepCopy();
+            taskParams
+                    .putObject("_meta")
+                    .putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions")
+                    .putObject("io.modelcontextprotocol/tasks");
+            taskRequestBody.set("params", taskParams);
+            var taskRequest = new GatewayRequest(
+                    "POST", "/mcp", null, Map.of(), new ObjectMapper().writeValueAsBytes(taskRequestBody), null);
+            try {
+                taskAware.callTool("echo", taskParams, taskRequest);
+                throw new AssertionError("task binding failure expected");
+            } catch (McpServiceException failure) {
+                assertThat(failure.data().path("task_binding_outcome").asText()).isEqualTo("unknown");
+                assertThat(failure.data().path("response_received").asBoolean()).isTrue();
+                assertThat(failure.data().path("retryable").asBoolean(true)).isFalse();
+                assertThat(failure.getMessage()).doesNotContain("private-task-secret", "private-upstream-task");
+            }
+            assertThat(taskWrites).hasValue(1);
+            assertThat(calls).hasValue(6);
         } finally {
             upstreamServer.stop(0);
         }
@@ -866,7 +1071,12 @@ class SnapshotToolListTest {
                 List.of(),
                 List.of());
         var composite = new JdbcCompositeSnapshotLoader(
-                        ds, cipher, new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false))
+                        ds,
+                        cipher,
+                        new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                        true,
+                        new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                                false, false, false))
                 .load();
         RegistryStore noReads = (RegistryStore)
                 Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {RegistryStore.class}, (p, m, a) -> {
@@ -883,6 +1093,13 @@ class SnapshotToolListTest {
         var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
         assertThat(svc.listTools(request)).hasSize(1);
         assertThat(svc.listTools(request).get(0).path("name").asText()).isEqualTo("echo");
+        var listReads = new AtomicInteger();
+        var expiresBeforeReturn = service(noReads, tasks, ignored -> {
+            if (listReads.incrementAndGet() == 2) throw new BoundedSnapshot.SnapshotUnavailableException();
+            return new McpSnapshotAccess.View(composite, principal);
+        });
+        assertThatThrownBy(() -> expiresBeforeReturn.listTools(request))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
         var unavailable = service(noReads, tasks, ignored -> {
             throw new BoundedSnapshot.SnapshotUnavailableException();
         });
@@ -893,7 +1110,12 @@ class SnapshotToolListTest {
         // substituted for the catalog that follows that policy decision.
         jdbc.deleteGateway("g");
         var next = new JdbcCompositeSnapshotLoader(
-                        ds, cipher, new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false))
+                        ds,
+                        cipher,
+                        new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                        true,
+                        new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                                false, false, false))
                 .load();
         var current = new AtomicReference<>(composite);
         var currentPrincipal = new AtomicReference<>(principal);
@@ -934,6 +1156,31 @@ class SnapshotToolListTest {
             assertThat(json.readTree(stableResponse.body()).path("result").path("tools"))
                     .hasSize(1);
             assertThat(observedSubject.get()).isEqualTo(principal.subject());
+            var unsafeBindings = new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot(
+                    new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                            false, true, false),
+                    null,
+                    List.of(new icu.funkye.clever.plugins.ToolPluginBindingStore.Binding(
+                            "binding",
+                            "team",
+                            "*",
+                            "missing",
+                            icu.funkye.clever.plugins.PluginMode.ENFORCE,
+                            1,
+                            "{}",
+                            null,
+                            1,
+                            "actor",
+                            1,
+                            "actor",
+                            1)),
+                    List.of());
+            current.set(new JdbcCompositeSnapshotLoader.Snapshot(
+                    composite.authentication(), composite.catalog(), unsafeBindings));
+            observedSubject.set(null);
+            assertThat(handler.handle(rpcRequest("tools/list")).status()).isEqualTo(503);
+            assertThat(observedSubject.get()).isNull();
+            current.set(composite);
             mutate.set(true);
             for (String method : List.of("tools/list", "tools/call")) {
                 current.set(composite);
@@ -954,6 +1201,75 @@ class SnapshotToolListTest {
             assertThat(json.readTree(revoked.body()).path("error").path("code").asInt())
                     .isEqualTo(-32003);
             assertThat(observedSubject.get()).isEqualTo(principal.subject());
+        }
+        var postCalls = new AtomicInteger();
+        CleverPlugin observer = new CleverPlugin() {
+            public String name() {
+                return "agent-post-observer";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.AGENT_POST_INVOKE);
+            }
+
+            public PluginDecision onAgentPostInvoke(icu.funkye.clever.plugins.AgentPostInvokeContext context) {
+                postCalls.incrementAndGet();
+                return PluginDecision.allow(context.response());
+            }
+        };
+        var postExpired = new java.util.concurrent.atomic.AtomicBoolean();
+        McpSnapshotAccess postAccess = ignored -> {
+            if (postExpired.get()) throw new BoundedSnapshot.SnapshotUnavailableException();
+            return new McpSnapshotAccess.View(composite, principal);
+        };
+        var agent = new icu.funkye.clever.a2a.A2AAgentRecord(
+                "a",
+                "agent",
+                "http://127.0.0.1:1",
+                "jsonrpc",
+                "1.0",
+                null,
+                List.of(),
+                "none",
+                null,
+                List.of(),
+                2000L,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0);
+        try (var postPipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(observer)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            var postService = new RegistryMcpGatewayService(
+                    noReads,
+                    null,
+                    tasks,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    null,
+                    new McpAppsPolicy(false),
+                    postPipeline,
+                    false,
+                    false,
+                    null,
+                    postAccess);
+            var completed = new ObjectMapper().createObjectNode().put("ok", true);
+            postService.observeAgentPostSafely(
+                    agent, completed, true, request.withPrincipal(principal), "model", composite.pluginPolicy());
+            assertThat(postCalls).hasValue(1);
+            postExpired.set(true);
+            postService.observeAgentPostSafely(
+                    agent, completed, true, request.withPrincipal(principal), "model", composite.pluginPolicy());
+            assertThat(postCalls).hasValue(1);
+            assertThat(completed.path("ok").asBoolean()).isTrue();
         }
         var freshReads = new AtomicInteger();
         McpSnapshotAccess expires = r -> {

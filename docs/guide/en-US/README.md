@@ -104,6 +104,8 @@ For gRPC management, `timeout_ms` and `max_message_bytes` must be integers in th
 
 **API Tokens** requires an interactive management session. Enter explicit permissions and optional team IDs; an empty team list requests public scope. Copy the newly issued token before dismissing it: it is displayed once and held only in page memory. Revoke compromised or unneeded tokens from the list.
 
+The question mark beside permissions explains the action names and provides examples. The token cannot exceed your own permissions in the selected scope. Enter a positive whole-number validity and select minutes, hours, days or years (365 days per year). There is no fixed day limit; values that cannot be represented precisely or exceed the server's supported time range are rejected.
+
 ## Users and teams
 
 Open **Identity & Teams** under `/console/`. The **Users** tab uses `GET /users`, which is restricted to platform administrators even when a caller has a valid token; creating a user uses `POST /users` and the backend's password policy. Newly created users are **not** granted platform administrator privileges by the UI. Passwords are never persisted in browser storage and are cleared from the form after submission succeeds or fails.

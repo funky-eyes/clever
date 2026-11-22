@@ -80,6 +80,10 @@ public final class PluginRegistry {
         return effectiveGlobal(snapshot);
     }
 
+    boolean globallyEnabled(PluginRuntimeStore.Snapshot snapshot) {
+        return effectiveGlobal(snapshot);
+    }
+
     public List<PluginDescriptor> plugins() {
         return effectiveDescriptors(snapshotOrNull());
     }
@@ -99,7 +103,11 @@ public final class PluginRegistry {
     List<RuntimePlugin> runtimePlugins(PluginHook hook) {
         // The installed hook set is immutable; runtime overrides change modes, not hooks.
         if (!installedHooks.contains(hook)) return List.of();
-        PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
+        return runtimePlugins(hook, snapshotOrNull());
+    }
+
+    List<RuntimePlugin> runtimePlugins(PluginHook hook, PluginRuntimeStore.Snapshot snapshot) {
+        if (!installedHooks.contains(hook)) return List.of();
         if (!effectiveGlobal(snapshot)) return List.of();
         List<RuntimePlugin> selected = runtimePlugins.stream()
                 .map(runtime -> effective(runtime, snapshot))

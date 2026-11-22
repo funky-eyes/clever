@@ -54,12 +54,14 @@ class RuntimeSettingsTest {
     }
 
     @Test
-    void bundledDefaultsAreOverriddenByOneExternalFileAndEnvironment() throws Exception {
+    void codeDefaultsAreOverriddenByOneExternalFileAndEnvironment() throws Exception {
         assertThat(RuntimeSettings.load(Map.of(), directory))
                 .containsEntry("CLEVER_HOST", "127.0.0.1")
                 .containsEntry("CLEVER_PORT", "8080")
                 .containsEntry("CLEVER_AUTH_REQUIRED", "true")
                 .doesNotContainKeys("CLEVER_JWT_SECRET", "CLEVER_BOOTSTRAP_ADMIN_PASSWORD");
+        // This value is present in the bundled example but must not be read automatically.
+        assertThat(RuntimeSettings.load(Map.of(), directory)).doesNotContainKey("CLEVER_SNAPSHOT_MAX_STALENESS_MS");
         Files.writeString(directory.resolve("clever.properties"), "clever.port=9000\nclever.host=localhost\n");
         Files.createDirectory(directory.resolve("conf"));
         Files.writeString(directory.resolve("conf/clever.properties"), "clever.port=9001\n");
@@ -70,6 +72,27 @@ class RuntimeSettingsTest {
         assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "clever.properties"), directory))
                 .containsEntry("CLEVER_PORT", "9000")
                 .containsEntry("CLEVER_HOST", "localhost");
+    }
+
+    @Test
+    void sourceTreePropertiesAreAnIdeFallbackAndExamplesAreNeverAutoLoaded() throws Exception {
+        Path source = directory.resolve("core/src/main/resources");
+        Files.createDirectories(source);
+        Files.writeString(source.resolve("clever-defaults.properties"), "clever.port=8123\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "8080");
+
+        Files.writeString(source.resolve("clever.properties"), "clever.port=8200\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "8200");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_PORT", "8300"), directory))
+                .containsEntry("CLEVER_PORT", "8300");
+
+        Files.writeString(directory.resolve("clever.properties"), "clever.port=8400\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "8400");
+        Files.createDirectory(directory.resolve("conf"));
+        Files.writeString(directory.resolve("conf/clever.properties"), "clever.port=8500\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "8500");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "clever.properties"), directory))
+                .containsEntry("CLEVER_PORT", "8400");
     }
 
     @Test

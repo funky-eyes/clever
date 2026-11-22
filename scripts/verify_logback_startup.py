@@ -17,7 +17,7 @@ STARTUP = re.compile(
     r"(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} "
     r"INFO\s+\[[^\]\r\n]+\] "
     r"(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*CleverApplication - "
-    r"Clever started: tcpPort=(\d+), http3Port=(\d+), "
+    r"Clever started: tcpPort=(\d+), http3Port=(disabled|\d+), "
     r"workerThreads=(\d+), protocol=2026-07-28, "
     r"storage=[^,/\r\n]+/[^,\r\n]+, management=bootstrap-token\r?$"
 )
@@ -26,7 +26,7 @@ STARTUP = re.compile(
 def has_logback_startup(content: str, tcp_port: int) -> bool:
     for match in STARTUP.finditer(content):
         if (int(match.group(1)) == tcp_port
-                and 1 <= int(match.group(2)) <= 65535
+                and (match.group(2) == "disabled" or 1 <= int(match.group(2)) <= 65535)
                 and int(match.group(3)) > 0):
             return True
     return False

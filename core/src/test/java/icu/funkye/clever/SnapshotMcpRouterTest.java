@@ -1,0 +1,248 @@
+package icu.funkye.clever;
+
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class SnapshotMcpRouterTest {
+    @Test
+    void productionSettingsAreStrictAndUseConfiguredAge() {
+        var defaults = ProductionSnapshotSettings.from(Map.of());
+        assertThat(defaults.enabled()).isTrue();
+        assertThat(defaults.explicit()).isFalse();
+        assertThat(defaults.maxStaleness().toMillis()).isEqualTo(5000);
+        var selected = ProductionSnapshotSettings.from(
+                Map.of("CLEVER_SNAPSHOT_ENABLED", "false", "CLEVER_SNAPSHOT_MAX_STALENESS_MS", "2000"));
+        assertThat(selected.enabled()).isFalse();
+        assertThat(selected.explicit()).isTrue();
+        assertThat(selected.maxStaleness().toMillis()).isEqualTo(2000);
+        assertThat(selected.refreshInterval().toMillis()).isEqualTo(500);
+        assertThatThrownBy(() -> ProductionSnapshotSettings.from(Map.of("CLEVER_SNAPSHOT_ENABLED", "yes")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void unsupportedStorageIsNotMisrepresentedAsAValidSnapshotDomain() throws Exception {
+        var core = new ApplicationComponents.Core(
+                null,
+                null,
+                null,
+                null,
+                StoreRegistry.builder().build(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+        try (var lifecycle = new ApplicationLifecycle()) {
+            assertThat(ApplicationRoutes.openProductionSnapshot(
+                            core, null, lifecycle, ProductionSnapshotSettings.from(Map.of())))
+                    .isNull();
+            assertThatThrownBy(() -> ApplicationRoutes.openProductionSnapshot(
+                            core,
+                            null,
+                            lifecycle,
+                            ProductionSnapshotSettings.from(Map.of("CLEVER_SNAPSHOT_ENABLED", "true"))))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(ApplicationRoutes.openProductionSnapshot(
+                            core,
+                            null,
+                            lifecycle,
+                            ProductionSnapshotSettings.from(Map.of("CLEVER_SNAPSHOT_ENABLED", "false"))))
+                    .isNull();
+        }
+    }
+
+    @Test
+    void unsupportedBindingsUseLegacyButUnavailableSnapshotNeverFallsBack() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var legacy = new java.util.concurrent.atomic.AtomicInteger();
+        var router = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(503),
+                request -> {
+                    legacy.incrementAndGet();
+                    return GatewayResponse.empty(205);
+                },
+                jwt,
+                false,
+                Optional.empty(),
+                () -> false);
+        assertThat(router.handle(request("tools/list", null, false)).status()).isEqualTo(205);
+        var stale = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(503),
+                request -> {
+                    legacy.incrementAndGet();
+                    return GatewayResponse.empty(205);
+                },
+                jwt,
+                false,
+                Optional.empty(),
+                () -> {
+                    throw new BoundedSnapshot.SnapshotUnavailableException();
+                });
+        assertThat(stale.handle(request("tools/list", null, false)).status()).isEqualTo(503);
+        assertThat(legacy).hasValue(1);
+        var thrownByLegacy = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(503),
+                request -> {
+                    throw new BoundedSnapshot.SnapshotUnavailableException();
+                },
+                jwt,
+                false,
+                Optional.empty(),
+                () -> false);
+        assertThatThrownBy(() -> thrownByLegacy.handle(request("tools/list", null, false)))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+    }
+
+    @Test
+    void routesOnlyStrictlyValidatedCancellationNotifications() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var router = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                false,
+                Optional.empty());
+        String valid = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}";
+        assertThat(router.handle(notification(valid, true, false)).status()).isEqualTo(204);
+        assertThat(router.handle(notification(valid, false, false)).status()).isEqualTo(204);
+        assertThat(router.handle(notification(valid, true, true)).status()).isEqualTo(205);
+        assertThat(router.handle(notification(
+                                valid.replace("notifications/cancelled", "notifications/other"), true, false))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(notification(
+                                valid.replace("\"requestId\":1", "\"requestId\":1,\"requestId\":2"), true, false))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(notification(valid + "{}", true, false)).status())
+                .isEqualTo(205);
+        assertThat(router.handle(notification(valid.replace("\"method\":", "\"id\":1,\"method\":"), true, false))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(notification(valid.replace("\"method\":", "\"id\":1,\"method\":"), false, false))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(notification(valid + "{}", false, false)).status())
+                .isEqualTo(205);
+        assertThat(router.handle(notification(valid, false, true)).status()).isEqualTo(205);
+        var oidcRouter = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                true,
+                Optional.empty());
+        var external = notification(valid, true, false);
+        var externalHeaders = new java.util.HashMap<>(external.headers());
+        externalHeaders.put("authorization", List.of("Bearer external.oidc.token"));
+        var externalRequest = new GatewayRequest("POST", "/mcp", "", externalHeaders, external.body(), null);
+        assertThat(oidcRouter.handle(externalRequest).status()).isEqualTo(205);
+    }
+
+    private static GatewayRequest notification(String body, boolean methodHeader, boolean direct) {
+        var headers = new java.util.HashMap<String, List<String>>();
+        headers.put("Content-Type", List.of("application/json"));
+        headers.put("Accept", List.of("application/json, text/event-stream"));
+        if (methodHeader) headers.put("Mcp-Method", List.of("notifications/cancelled"));
+        if (direct) headers.put("X-Context-Forge-Gateway-Id", List.of("gateway"));
+        return new GatewayRequest(
+                "POST", "/mcp", "", headers, body.getBytes(java.nio.charset.StandardCharsets.UTF_8), null);
+    }
+
+    @Test
+    void a2aInvocationsUseTheSameBoundedSnapshotRoute() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var router = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                false,
+                Optional.empty());
+        for (var names : List.of(List.of("a2a_planner"), List.of("=?base64?YTJhX3BsYW5uZXI=?="))) {
+            var req = new GatewayRequest(
+                    "POST",
+                    "/mcp",
+                    "",
+                    Map.of("Mcp-Method", List.of("tools/call"), "Mcp-Name", names),
+                    new byte[0],
+                    null);
+            assertThat(router.handle(req).status()).as(names.toString()).isEqualTo(204);
+        }
+        var ordinary = new GatewayRequest(
+                "POST",
+                "/mcp",
+                "",
+                Map.of("Mcp-Method", List.of("tools/call"), "Mcp-Name", List.of("immediate")),
+                new byte[0],
+                null);
+        assertThat(router.handle(ordinary).status()).isEqualTo(204);
+    }
+
+    @Test
+    void routesLocalToolsButPreservesExternalOidcDirectProxyAndOtherMethods() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        long now = Instant.now().getEpochSecond();
+        String local = jwt.issueSessionToken("user", null, now, now + 60);
+        var router = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                true,
+                Optional.of("bootstrap-token"));
+        assertThat(router.handle(request("tools/list", null, false)).status()).isEqualTo(204);
+        assertThat(router.handle(request("server/discover", "Bearer " + local, false))
+                        .status())
+                .isEqualTo(204);
+        assertThat(router.handle(request("server/discover", "Bearer external.oidc.token", false))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(request("server/discover", "Bearer " + local, true))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(request("tools/call", "Bearer " + local, false))
+                        .status())
+                .isEqualTo(204);
+        assertThat(router.handle(request("tools/call", "Bearer bootstrap-token", false))
+                        .status())
+                .isEqualTo(204);
+        assertThat(router.handle(request("tools/call", "Bearer cwk_test", false))
+                        .status())
+                .isEqualTo(204);
+        assertThat(router.handle(request("tools/call", "Bearer external.oidc.token", false))
+                        .status())
+                .isEqualTo(205);
+        assertThat(router.handle(request("tools/call", "Bearer " + local, true)).status())
+                .isEqualTo(205);
+        assertThat(router.handle(request("resources/list", "Bearer " + local, false))
+                        .status())
+                .isEqualTo(205);
+    }
+
+    private static GatewayRequest request(String method, String auth, boolean direct) {
+        var headers = new java.util.HashMap<String, List<String>>();
+        headers.put("Mcp-Method", List.of(method));
+        if (auth != null) headers.put("Authorization", List.of(auth));
+        if (direct) headers.put("X-Context-Forge-Gateway-Id", List.of("gateway"));
+        return new GatewayRequest("POST", "/mcp", "", headers, new byte[0], null);
+    }
+}

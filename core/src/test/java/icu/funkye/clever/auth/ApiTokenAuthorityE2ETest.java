@@ -135,6 +135,62 @@ class ApiTokenAuthorityE2ETest {
                 .containsEntry("pragma", "no-cache");
     }
 
+    @Test
+    void tokenLifetimeSupportsMinutesAndLongDurationsWithoutOverflow() throws Exception {
+        Fixture f = fixture();
+        UserRecord admin = f.identities().createUser("lifetime-admin", null, null, "unused-hash", true, List.of());
+        Router router = new Router();
+        new TokenApi(f.auth(), f.tokens(), f.jwt()).register(router);
+        String session = f.session(admin);
+        long farFutureSeconds = 8_640_000_000_000L - Instant.now().getEpochSecond() - 30;
+        for (String[] value : List.of(
+                new String[] {"minute", "\"expires_in_seconds\":60", "60"},
+                new String[] {"long", "\"expires_in_days\":4000", "345600000"},
+                new String[] {
+                    "far-future", "\"expires_in_seconds\":" + farFutureSeconds, Long.toString(farFutureSeconds)
+                },
+                new String[] {"default", "", "2592000"})) {
+            String suffix = value[1].isEmpty() ? "" : "," + value[1];
+            GatewayResponse response = call(
+                    router,
+                    "POST",
+                    "/tokens",
+                    session,
+                    "{\"name\":\"" + value[0] + "\",\"permissions\":[\"tools.read\"],\"teams\":[]" + suffix + "}");
+            assertNoStore(response, 201);
+            JsonNode body = JSON.readTree(response.body());
+            JsonNode token = body.path("token");
+            assertThat(token.path("expires_at").asLong()
+                            - token.path("created_at").asLong())
+                    .isEqualTo(Long.parseLong(value[2]));
+            assertThat(f.jwt().verify(body.path("access_token").asText()).expiresAt())
+                    .isEqualTo(token.path("expires_at").asLong());
+            assertThat(f.auth()
+                            .authenticate(bearer(body.path("access_token").asText()))
+                            .authenticated())
+                    .isTrue();
+        }
+        for (String invalid : List.of(
+                "\"expires_in_seconds\":59",
+                "\"expires_in_seconds\":0",
+                "\"expires_in_seconds\":1.5",
+                "\"expires_in_seconds\":null",
+                "\"expires_in_seconds\":9223372036854775808",
+                "\"expires_in_seconds\":8640000000000",
+                "\"expires_in_seconds\":9223372036854775807",
+                "\"expires_in_days\":9223372036854775807",
+                "\"expires_in_days\":1,\"expires_in_seconds\":60")) {
+            GatewayResponse response = call(
+                    router,
+                    "POST",
+                    "/tokens",
+                    session,
+                    "{\"name\":\"invalid\",\"permissions\":[\"tools.read\"],\"teams\":[]," + invalid + "}");
+            assertNoStore(response, 400);
+        }
+        assertThat(f.tokens().list(admin.id(), true)).hasSize(4);
+    }
+
     private static GatewayResponse call(Router router, String method, String path, String token, String body)
             throws Exception {
         Map<String, List<String>> headers = token == null

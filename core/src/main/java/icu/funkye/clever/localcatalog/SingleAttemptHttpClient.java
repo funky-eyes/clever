@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -104,16 +103,9 @@ final class SingleAttemptHttpClient implements AutoCloseable {
     private final ConnectionProvider pool;
     private final AsyncJdkAddressResolverGroup resolver;
     private final java.util.concurrent.ExecutorService fenceExecutor = Executors.newVirtualThreadPerTaskExecutor();
-    private final java.util.concurrent.ThreadPoolExecutor tlsExecutor = new java.util.concurrent.ThreadPoolExecutor(
-            8,
-            8,
-            0L,
-            TimeUnit.MILLISECONDS,
-            new java.util.concurrent.ArrayBlockingQueue<>(128),
-            Thread.ofVirtual().name("clever-tls-task-", 0).factory(),
-            new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private final java.util.concurrent.ExecutorService tlsExecutor = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("clever-tls-task-", 0).factory());
     private final Scheduler fenceScheduler = Schedulers.fromExecutorService(fenceExecutor);
-    private final Semaphore fenceCapacity = new Semaphore(128);
     private final HttpClient http;
     private final HttpClient https;
     private final HttpClient forwardProxy;
@@ -132,8 +124,8 @@ final class SingleAttemptHttpClient implements AutoCloseable {
         resolver = new AsyncJdkAddressResolverGroup(connectTimeout);
         loops = new SelectedClientLoops(threads);
         pool = ConnectionProvider.builder("clever-local-tool")
-                .maxConnections(128)
-                .pendingAcquireMaxCount(256)
+                .maxConnections(Integer.MAX_VALUE)
+                .pendingAcquireMaxCount(-1)
                 .build();
         HttpClient base = HttpClient.create(pool)
                 .disableRetry(true)
@@ -207,14 +199,11 @@ final class SingleAttemptHttpClient implements AutoCloseable {
                     var channel = new AtomicReference<io.netty.channel.Channel>();
                     out.withConnection(connection -> channel.set(connection.channel()));
                     Mono<Void> fence = Mono.fromRunnable(() -> {
-                        if (!fenceCapacity.tryAcquire()) throw new FenceDenied();
                         try {
                             if (check != null) check.check();
                         } catch (Throwable denied) {
                             failure.set(denied);
                             throw new FenceDenied();
-                        } finally {
-                            fenceCapacity.release();
                         }
                     });
                     return fence.subscribeOn(fenceScheduler)

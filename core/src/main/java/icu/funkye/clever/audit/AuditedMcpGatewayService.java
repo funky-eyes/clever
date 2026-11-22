@@ -48,9 +48,34 @@ public final class AuditedMcpGatewayService implements McpGatewayService {
     }
 
     @Override
+    public ArrayNode listResources(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        return execute(
+                request,
+                "resources/list",
+                DataPlaneAuditService::resourcesList,
+                () -> delegate.listResources(request, initialView));
+    }
+
+    @Override
+    public ArrayNode listResourceTemplates(GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        if (initialView == null) return McpGatewayService.super.listResourceTemplates(request);
+        return delegate.listResourceTemplates(request, initialView);
+    }
+
+    @Override
     public ArrayNode listPrompts(GatewayRequest request) throws Exception {
         return execute(
                 request, "prompts/list", DataPlaneAuditService::promptsList, () -> delegate.listPrompts(request));
+    }
+
+    @Override
+    public ArrayNode listPrompts(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        return execute(
+                request,
+                "prompts/list",
+                DataPlaneAuditService::promptsList,
+                () -> delegate.listPrompts(request, initialView));
     }
 
     @Override
@@ -82,12 +107,32 @@ public final class AuditedMcpGatewayService implements McpGatewayService {
     }
 
     @Override
+    public JsonNode readResource(
+            String uri, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        return execute(
+                request,
+                "resources/read",
+                () -> DataPlaneAuditService.resource(uri),
+                () -> delegate.readResource(uri, params, request, initialView));
+    }
+
+    @Override
     public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
         return execute(
                 request,
                 "prompts/get",
                 () -> DataPlaneAuditService.prompt(name),
                 () -> delegate.getPrompt(name, params, request));
+    }
+
+    @Override
+    public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        return execute(
+                request,
+                "prompts/get",
+                () -> DataPlaneAuditService.prompt(name),
+                () -> delegate.getPrompt(name, params, request, initialView));
     }
 
     @Override

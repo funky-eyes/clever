@@ -51,6 +51,7 @@ import icu.funkye.clever.mcp.DirectProxyMrtrCoordinator;
 import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.mcp.DirectProxySettings;
 import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.mcp.McpSnapshotAccess;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcpapps.AppBridgeApi;
 import icu.funkye.clever.mcpapps.AppBridgeSessionService;
@@ -62,6 +63,11 @@ import icu.funkye.clever.observability.OAuthRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcPluginSnapshotStoreDomain;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.PluginApi;
@@ -74,6 +80,7 @@ import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.roots.RootApi;
 import icu.funkye.clever.roots.RootService;
+import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.search.SearchApi;
@@ -82,6 +89,8 @@ import icu.funkye.clever.servers.ServerManagementApi;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.servers.VirtualServerMcpHandler;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskStore;
@@ -150,57 +159,289 @@ final class ApplicationRoutes {
                         new DirectProxyMrtrCleanupService(directMrtrStore));
         router.get("/", request -> GatewayResponse.redirect("/console/"));
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
-        router.post(
-                "/mcp",
-                new McpGatewayHandler(
-                        new AuditedMcpGatewayService(
-                                new RegistryMcpGatewayService(
-                                        store,
-                                        upstream,
-                                        taskStore,
-                                        serverStore,
-                                        null,
-                                        localCatalog,
-                                        localToolExecutor,
-                                        a2aAgents,
-                                        a2aExecutor,
-                                        platformMetrics,
-                                        grpcTools,
-                                        mcpAppsPolicy,
-                                        pluginPipeline,
-                                        directProxySettings.enabled(),
-                                        directProxySettings.tasksEnabled(),
-                                        directMrtr),
-                                dataPlaneAudit,
-                                null),
-                        auth,
-                        config.authRequired(),
-                        subscriptions,
-                        null,
-                        platformMetrics,
-                        pluginPipeline));
-        router.post(
-                "/servers/{id}/mcp",
-                new VirtualServerMcpHandler(
-                        serverStore,
-                        store,
-                        upstream,
-                        taskStore,
-                        auth,
-                        config.authRequired(),
-                        subscriptions,
-                        localCatalog,
-                        localToolExecutor,
-                        a2aAgents,
-                        a2aExecutor,
-                        platformMetrics,
-                        grpcTools,
-                        mcpAppsPolicy,
-                        pluginPipeline,
-                        dataPlaneAudit));
+        ProductionSnapshot productionSnapshot = openProductionSnapshot(core, auth, lifecycle);
+        McpSnapshotAccess snapshotAccess = productionSnapshot == null ? null : productionSnapshot.access();
+        GatewayHandler rootLegacy = new McpGatewayHandler(
+                new AuditedMcpGatewayService(
+                        new RegistryMcpGatewayService(
+                                store,
+                                upstream,
+                                taskStore,
+                                serverStore,
+                                null,
+                                localCatalog,
+                                localToolExecutor,
+                                a2aAgents,
+                                a2aExecutor,
+                                platformMetrics,
+                                grpcTools,
+                                mcpAppsPolicy,
+                                pluginPipeline,
+                                directProxySettings.enabled(),
+                                directProxySettings.tasksEnabled(),
+                                directMrtr),
+                        dataPlaneAudit,
+                        null),
+                auth,
+                config.authRequired(),
+                subscriptions,
+                null,
+                platformMetrics,
+                pluginPipeline);
+        GatewayHandler virtualLegacy = new VirtualServerMcpHandler(
+                serverStore,
+                store,
+                upstream,
+                taskStore,
+                auth,
+                config.authRequired(),
+                subscriptions,
+                localCatalog,
+                localToolExecutor,
+                a2aAgents,
+                a2aExecutor,
+                platformMetrics,
+                grpcTools,
+                mcpAppsPolicy,
+                pluginPipeline,
+                dataPlaneAudit);
+        if (snapshotAccess == null) {
+            router.post("/mcp", rootLegacy);
+            router.post("/servers/{id}/mcp", virtualLegacy);
+        } else {
+            GatewayHandler rootSnapshot = new McpGatewayHandler(
+                    new AuditedMcpGatewayService(
+                            new RegistryMcpGatewayService(
+                                    store,
+                                    upstream,
+                                    taskStore,
+                                    serverStore,
+                                    null,
+                                    localCatalog,
+                                    localToolExecutor,
+                                    a2aAgents,
+                                    a2aExecutor,
+                                    platformMetrics,
+                                    grpcTools,
+                                    mcpAppsPolicy,
+                                    pluginPipeline,
+                                    directProxySettings.enabled(),
+                                    directProxySettings.tasksEnabled(),
+                                    directMrtr,
+                                    snapshotAccess),
+                            dataPlaneAudit,
+                            null),
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    null,
+                    platformMetrics,
+                    pluginPipeline,
+                    snapshotAccess);
+            GatewayHandler virtualSnapshot = new VirtualServerMcpHandler(
+                    serverStore,
+                    store,
+                    upstream,
+                    taskStore,
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    localCatalog,
+                    localToolExecutor,
+                    a2aAgents,
+                    a2aExecutor,
+                    platformMetrics,
+                    grpcTools,
+                    mcpAppsPolicy,
+                    pluginPipeline,
+                    dataPlaneAudit,
+                    snapshotAccess);
+            java.util.function.BooleanSupplier bindingSafe = () -> {
+                var generation = productionSnapshot.snapshot().get();
+                var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
+                var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
+                return policy.toolBindings().isEmpty()
+                        && policy.agentBindings().isEmpty()
+                        && governance.globallyEmpty();
+            };
+            GatewayHandler rootToolRouter = new SnapshotMcpRouter(
+                    rootSnapshot,
+                    rootLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    bindingSafe);
+            GatewayHandler virtualToolRouter = new SnapshotMcpRouter(
+                    virtualSnapshot,
+                    virtualLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    bindingSafe);
+            ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle);
+            McpSnapshotAccess listAccess = listSnapshot.access();
+            GatewayHandler rootList = new McpGatewayHandler(
+                    new AuditedMcpGatewayService(
+                            new RegistryMcpGatewayService(
+                                    store,
+                                    upstream,
+                                    taskStore,
+                                    serverStore,
+                                    null,
+                                    localCatalog,
+                                    localToolExecutor,
+                                    a2aAgents,
+                                    a2aExecutor,
+                                    platformMetrics,
+                                    grpcTools,
+                                    mcpAppsPolicy,
+                                    pluginPipeline,
+                                    directProxySettings.enabled(),
+                                    directProxySettings.tasksEnabled(),
+                                    directMrtr,
+                                    listAccess),
+                            dataPlaneAudit,
+                            null),
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    null,
+                    platformMetrics,
+                    pluginPipeline,
+                    listAccess);
+            GatewayHandler virtualList = new VirtualServerMcpHandler(
+                    serverStore,
+                    store,
+                    upstream,
+                    taskStore,
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    localCatalog,
+                    localToolExecutor,
+                    a2aAgents,
+                    a2aExecutor,
+                    platformMetrics,
+                    grpcTools,
+                    mcpAppsPolicy,
+                    pluginPipeline,
+                    dataPlaneAudit,
+                    listAccess);
+            java.util.function.BooleanSupplier listPolicySafe = () -> {
+                var generation = listSnapshot.snapshot().get();
+                var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
+                var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
+                return policy.toolBindings().isEmpty()
+                        && policy.agentBindings().isEmpty()
+                        && governance.globallyEmpty();
+            };
+            GatewayHandler rootListRouter = new SnapshotMcpRouter(
+                    rootList,
+                    rootLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    listPolicySafe,
+                    true);
+            GatewayHandler virtualListRouter = new SnapshotMcpRouter(
+                    virtualList,
+                    virtualLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    listPolicySafe,
+                    true);
+            router.post(
+                    "/mcp",
+                    request ->
+                            isResourceList(request) ? rootListRouter.handle(request) : rootToolRouter.handle(request));
+            router.post(
+                    "/servers/{id}/mcp",
+                    request -> isResourceList(request)
+                            ? virtualListRouter.handle(request)
+                            : virtualToolRouter.handle(request));
+        }
         GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
         return new Routes(router, directMrtrCleanup);
+    }
+
+    record ProductionSnapshot(
+            McpSnapshotAccess access, BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot) {}
+
+    private static boolean isResourceList(icu.funkye.clever.routing.GatewayRequest request) {
+        var methods = request.headerValues("mcp-method");
+        return methods.size() == 1
+                && (methods.getFirst().equals("resources/list")
+                        || methods.getFirst().equals("resources/templates/list")
+                        || methods.getFirst().equals("prompts/list"));
+    }
+
+    private static ProductionSnapshot openResourceListSnapshot(
+            ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
+        var settings = ProductionSnapshotSettings.fromSystem();
+        var loader = JdbcCompositeSnapshotLoader.forVerifiedResourcePromptLists(core.stores(), core.secretCipher());
+        BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
+                ApplicationLifecycle.Resource.RESOURCE_LIST_SNAPSHOT,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcCompositeSnapshotLoader.Snapshot::sameData));
+        snapshot.start();
+        return new ProductionSnapshot(
+                request -> {
+                    var current = snapshot.get();
+                    return new McpSnapshotAccess.View(
+                            current, auth.authenticateMcpSnapshot(request, current.authentication()));
+                },
+                snapshot);
+    }
+
+    static ProductionSnapshot openProductionSnapshot(
+            ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
+        return openProductionSnapshot(core, auth, lifecycle, ProductionSnapshotSettings.fromSystem());
+    }
+
+    static ProductionSnapshot openProductionSnapshot(
+            ApplicationComponents.Core core,
+            AuthService auth,
+            ApplicationLifecycle lifecycle,
+            ProductionSnapshotSettings settings)
+            throws Exception {
+        if (!settings.enabled()) return null;
+        JdbcCompositeSnapshotStoreDomain.Verified domain;
+        icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities;
+        JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities;
+        try {
+            domain = JdbcCompositeSnapshotStoreDomain.verify(core.stores());
+            pluginCapabilities = JdbcPluginSnapshotStoreDomain.verify(core.stores(), domain.primary());
+            governanceCapabilities = JdbcGovernanceSnapshotStoreDomain.verify(core.stores(), domain.primary());
+        } catch (IllegalStateException unsupported) {
+            if (settings.explicit()) throw unsupported;
+            LOG.warn("Production MCP snapshot is unavailable for this storage backend; using established routes");
+            return null;
+        }
+        var loader = new JdbcCompositeSnapshotLoader(
+                domain.primary(),
+                core.secretCipher(),
+                domain.capabilities(),
+                domain.workload(),
+                pluginCapabilities,
+                governanceCapabilities);
+        BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
+                ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcCompositeSnapshotLoader.Snapshot::sameData));
+        snapshot.start();
+        McpSnapshotAccess access = request -> {
+            var current = snapshot.get();
+            return new McpSnapshotAccess.View(current, auth.authenticateMcpSnapshot(request, current.authentication()));
+        };
+        return new ProductionSnapshot(access, snapshot);
     }
 
     private static GrpcReflectionService registerManagement(

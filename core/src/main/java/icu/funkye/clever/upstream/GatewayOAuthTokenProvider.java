@@ -28,7 +28,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicLong;
 
 /** Runtime OAuth acquisition, Authorization Code lifecycle, and RFC 8693 token exchange for Gateway upstream authentication. */
 public final class GatewayOAuthTokenProvider {
@@ -49,7 +48,6 @@ public final class GatewayOAuthTokenProvider {
     private final GatewayOAuthProtectedResourceResolver protectedResourceResolver;
     private final GatewayOAuthTokenExchangeCache tokenExchangeCache;
     private final OAuthRuntimeMetrics metrics;
-    private final AtomicLong nextExchangeCleanupEpochSeconds = new AtomicLong();
 
     public GatewayOAuthTokenProvider(CleverConfig config) {
         this(config, null);
@@ -558,7 +556,6 @@ public final class GatewayOAuthTokenProvider {
         }
 
         long now = Instant.now().getEpochSecond();
-        cleanupExpiredExchangeTokensBestEffort(now);
         GatewayOAuthTokenExchangeCache.Value existing =
                 findDistributedExchangeToken(gateway.id(), subject.userId(), key, now);
         if (existing != null) return existing;
@@ -616,24 +613,6 @@ public final class GatewayOAuthTokenProvider {
 
     private boolean distributedExchangeCacheAvailable() {
         return store != null && store.available() && store.supportsTokenExchangeCache();
-    }
-
-    private void cleanupExpiredExchangeTokensBestEffort(long now) {
-        long next = nextExchangeCleanupEpochSeconds.get();
-        if (now < next) return;
-        long scheduled;
-        try {
-            scheduled = Math.addExact(now, 60L);
-        } catch (ArithmeticException e) {
-            scheduled = Long.MAX_VALUE;
-        }
-        if (!nextExchangeCleanupEpochSeconds.compareAndSet(next, scheduled)) return;
-        try {
-            store.deleteExpiredExchangeTokens(now);
-        } catch (Exception ignored) {
-            // Cache maintenance is opportunistic. Lookup/lease operations still determine whether this request can
-            // proceed.
-        }
     }
 
     private GatewayOAuthTokenExchangeCache.Value findDistributedExchangeToken(

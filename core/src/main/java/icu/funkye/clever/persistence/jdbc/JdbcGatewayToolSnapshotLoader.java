@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.security.SecretCipher;
@@ -79,9 +80,14 @@ public final class JdbcGatewayToolSnapshotLoader {
             while (rows.next()) gateways.add(JdbcRegistryRowMapper.readGateway(rows, cipher));
         }
         List<ToolRecord> tools = new ArrayList<>();
+        Map<String, String> hashes = new LinkedHashMap<>();
         try (var statement = connection.prepareStatement("SELECT t.* FROM clever_tool t ORDER BY t.name,t.id");
                 var rows = statement.executeQuery()) {
-            while (rows.next()) tools.add(JdbcRegistryRowMapper.readTool(rows));
+            while (rows.next()) {
+                ToolRecord tool = JdbcRegistryRowMapper.readTool(rows);
+                tools.add(tool);
+                hashes.put(tool.id(), checkedHash(rows.getString("name_hash")));
+            }
         }
         List<String> toolIdOrder = new ArrayList<>();
         try (var statement = connection.prepareStatement("SELECT id FROM clever_tool ORDER BY id");
@@ -90,7 +96,18 @@ public final class JdbcGatewayToolSnapshotLoader {
         }
         JdbcToolDiscoverySnapshotData discovery =
                 JdbcToolDiscoverySnapshotData.load(connection, dataSource, cipher, capabilities);
-        return new Snapshot(gateways, tools, toolIdOrder, discovery);
+        return new Snapshot(gateways, tools, toolIdOrder, hashes, discovery);
+    }
+
+    /** A noncanonical digest has database-collation-dependent lookup semantics. */
+    static String checkedHash(String hash) {
+        if (hash == null || hash.length() != 64) throw new IllegalStateException("Invalid persisted lookup hash");
+        for (int i = 0; i < hash.length(); i++) {
+            char c = hash.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                throw new IllegalStateException("Invalid persisted lookup hash");
+        }
+        return hash;
     }
 
     /** Immutable indexed view; returned records are copied because Jackson nodes are mutable. */
@@ -100,14 +117,17 @@ public final class JdbcGatewayToolSnapshotLoader {
         private final List<String> gatewayOrder;
         private final List<String> toolOrder;
         private final Map<String, List<String>> toolsByName;
+        private final Map<String, String> toolHashes;
         private final JdbcToolDiscoverySnapshotData discovery;
 
         private Snapshot(
                 List<GatewayRecord> gatewayRecords,
                 List<ToolRecord> toolRecords,
                 List<String> toolIdOrder,
+                Map<String, String> toolHashes,
                 JdbcToolDiscoverySnapshotData discovery) {
             this.discovery = Objects.requireNonNull(discovery);
+            this.toolHashes = Map.copyOf(toolHashes);
             Map<String, GatewayRecord> gs = new LinkedHashMap<>();
             for (GatewayRecord value : gatewayRecords) gs.put(value.id(), copy(value));
             Map<String, ToolRecord> ts = new LinkedHashMap<>();
@@ -119,7 +139,7 @@ public final class JdbcGatewayToolSnapshotLoader {
             Map<String, List<String>> names = new LinkedHashMap<>();
             for (String id : toolIdOrder) {
                 ToolRecord tool = ts.get(id);
-                if (tool != null)
+                if (tool != null && StableKeyHash.sha256(tool.name()).equals(toolHashes.get(id)))
                     names.computeIfAbsent(tool.name(), ignored -> new ArrayList<>())
                             .add(id);
             }
@@ -129,6 +149,24 @@ public final class JdbcGatewayToolSnapshotLoader {
 
         public JdbcToolDiscoverySnapshotData discovery() {
             return discovery;
+        }
+
+        boolean sameData(Snapshot other) {
+            if (other == null
+                    || !gateways.keySet().equals(other.gateways.keySet())
+                    || !tools.keySet().equals(other.tools.keySet())
+                    || !gatewayOrder.equals(other.gatewayOrder)
+                    || !toolOrder.equals(other.toolOrder)
+                    || !toolHashes.equals(other.toolHashes)
+                    || !toolsByName.equals(other.toolsByName)
+                    || !discovery.sameData(other.discovery)) return false;
+            for (var entry : gateways.entrySet()) {
+                if (!ExactSnapshotRecords.gateway(entry.getValue(), other.gateways.get(entry.getKey()))) return false;
+            }
+            for (var entry : tools.entrySet()) {
+                if (!ExactSnapshotRecords.tool(entry.getValue(), other.tools.get(entry.getKey()))) return false;
+            }
+            return true;
         }
 
         public List<GatewayRecord> listGateways() {

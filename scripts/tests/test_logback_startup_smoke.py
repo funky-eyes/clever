@@ -21,6 +21,7 @@ STARTUP = ("2026-10-09 15:31:04,123 INFO  [main] "
 class LogbackStartupSmokeTest(unittest.TestCase):
     def test_expected_logback_layout_and_tcp_port_are_required(self):
         self.assertTrue(has_logback_startup(STARTUP, 8080))
+        self.assertTrue(has_logback_startup(STARTUP.replace("http3Port=8443", "http3Port=disabled"), 8080))
         self.assertFalse(has_logback_startup(STARTUP, 18080))
         abbreviated = STARTUP.replace("icu.funkye.clever.CleverApplication", "i.f.c.CleverApplication")
         self.assertTrue(has_logback_startup(abbreviated, 8080))

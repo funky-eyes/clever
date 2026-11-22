@@ -206,6 +206,14 @@ public final class JdbcAuthenticationSnapshotLoader {
             return new Snapshot(users, sessions, tokens, Objects.requireNonNull(value));
         }
 
+        boolean sameData(Snapshot other) {
+            return other != null
+                    && users.equals(other.users)
+                    && sessions.equals(other.sessions)
+                    && tokens.equals(other.tokens)
+                    && (workloads == null ? other.workloads == null : workloads.sameData(other.workloads));
+        }
+
         @Override
         public icu.funkye.clever.auth.WorkloadRecord authenticateWorkload(String credential, long now)
                 throws AuthenticationException {

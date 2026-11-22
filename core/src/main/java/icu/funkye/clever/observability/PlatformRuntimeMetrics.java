@@ -5,6 +5,7 @@ import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -19,18 +20,45 @@ import java.util.function.Supplier;
 /**
  * Low-cardinality process-local platform metrics.
  *
- * <p>All labels are either fixed internal operation names or route templates registered at startup. Runtime entity
- * identifiers (user, gateway, task, token, audience, target URI, etc.) must never be passed as labels.</p>
+ * <p>All labels are fixed internal operation names or bounded enums. Runtime entity identifiers and
+ * paths (user, gateway, task, token, audience, target URI, etc.) must never be exported as labels.</p>
  */
 public final class PlatformRuntimeMetrics {
-    private static final double[] LATENCY_BUCKETS_SECONDS = {
-        0.001, 0.005, 0.010, 0.025, 0.050, 0.100, 0.250, 0.500, 1.0, 2.5, 5.0, 10.0
-    };
+    public enum Protocol {
+        HTTP1,
+        HTTP2,
+        HTTP3
+    }
+
+    public enum TransportPhase {
+        READ,
+        IO,
+        BUSINESS,
+        BUSINESS_LOCAL,
+        WRITE,
+        REQUEST,
+        WRITE_FAILED,
+        REQUEST_FAILED
+    }
+
+    public enum UpstreamKind {
+        MCP,
+        A2A,
+        REST
+    }
+
+    public enum PluginFailure {
+        TIMEOUT,
+        FAILURE,
+        INVALID_TRANSFORM
+    }
+
     private static final Set<String> MCP_METHODS = Set.of(
             "server/discover",
             "tools/list",
             "tools/call",
             "resources/list",
+            "resources/templates/list",
             "resources/read",
             "prompts/list",
             "prompts/get",
@@ -49,8 +77,15 @@ public final class PlatformRuntimeMetrics {
     private static final Set<String> TASK_RUNTIME_SOURCES = Set.of("explicit", "poll");
     private static final Set<String> TASK_RUNTIME_REJECTION_REASONS =
             Set.of("stale_version", "active_lease", "lease_lost", "version_fence", "other");
-    private static final Set<String> OUTCOMES =
-            Set.of("success", "client_error", "upstream_error", "internal_error", "rejected", "cancelled", "closed");
+    private static final Set<String> OUTCOMES = Set.of(
+            "success",
+            "client_error",
+            "upstream_error",
+            "tool_error",
+            "internal_error",
+            "rejected",
+            "cancelled",
+            "closed");
     private static final Set<String> JDBC_OPERATIONS =
             Set.of("select", "insert", "update", "delete", "merge", "call", "ddl", "other");
     private static final Set<String> JDBC_OUTCOMES = Set.of("success", "error");
@@ -59,8 +94,21 @@ public final class PlatformRuntimeMetrics {
     private static final Set<String> NETTY_EVENT_LOOP_GROUPS = Set.of("boss", "worker");
 
     private final boolean enabled;
+    private final ThreadLocal<BusinessScope> businessScope = new ThreadLocal<>();
+    private final Map<Protocol, Map<TransportPhase, Histogram>> transportDurations = new EnumMap<>(Protocol.class);
+    private final Map<Protocol, LongAdder> transportReadBytes = new EnumMap<>(Protocol.class);
+    private final Map<Protocol, LongAdder> transportWrittenBytes = new EnumMap<>(Protocol.class);
+    private final Map<Protocol, LongAdder> transportWriteFailures = new EnumMap<>(Protocol.class);
+    private final Map<Protocol, AtomicInteger> transportRequestsInFlight = new EnumMap<>(Protocol.class);
+    private final Map<Protocol, LongAdder> transportTimingDropped = new EnumMap<>(Protocol.class);
+    private final Map<Protocol, Map<String, LongAdder>> transportResponses = new EnumMap<>(Protocol.class);
+    private final Map<UpstreamKind, Histogram> upstreamRoundTrip = new EnumMap<>(UpstreamKind.class);
+    private final Map<PluginFailure, LongAdder> pluginFailures = new EnumMap<>(PluginFailure.class);
+    private final LongAdder pluginDenials = new LongAdder();
+    private final LongAdder accessLogDropped = new LongAdder();
+    private final Histogram pluginDuration;
     private final Map<HttpKey, LongAdder> httpRequests = new ConcurrentHashMap<>();
-    private final Map<RouteKey, Histogram> httpLatency = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> httpLatency = new ConcurrentHashMap<>();
     private final Map<OperationKey, LongAdder> mcpRequests = new ConcurrentHashMap<>();
     private final Map<String, Histogram> mcpLatency = new ConcurrentHashMap<>();
     private final Map<UpstreamKey, LongAdder> upstreamRequests = new ConcurrentHashMap<>();
@@ -151,6 +199,25 @@ public final class PlatformRuntimeMetrics {
 
     private PlatformRuntimeMetrics(boolean enabled) {
         this.enabled = enabled;
+        this.pluginDuration = new Histogram(enabled);
+        if (enabled) {
+            for (Protocol protocol : Protocol.values()) {
+                Map<TransportPhase, Histogram> phases = new EnumMap<>(TransportPhase.class);
+                for (TransportPhase phase : TransportPhase.values()) phases.put(phase, new Histogram(true));
+                transportDurations.put(protocol, phases);
+                transportReadBytes.put(protocol, new LongAdder());
+                transportWrittenBytes.put(protocol, new LongAdder());
+                transportWriteFailures.put(protocol, new LongAdder());
+                transportRequestsInFlight.put(protocol, new AtomicInteger());
+                transportTimingDropped.put(protocol, new LongAdder());
+                Map<String, LongAdder> statuses = new java.util.LinkedHashMap<>();
+                for (String status : List.of("1xx", "2xx", "3xx", "4xx", "5xx", "6xx", "7xx", "8xx", "9xx", "other"))
+                    statuses.put(status, new LongAdder());
+                transportResponses.put(protocol, statuses);
+            }
+            for (UpstreamKind kind : UpstreamKind.values()) upstreamRoundTrip.put(kind, new Histogram(true));
+            for (PluginFailure failure : PluginFailure.values()) pluginFailures.put(failure, new LongAdder());
+        }
     }
 
     /** A reusable no-op instance for compatibility constructors and tests that do not care about metrics. */
@@ -162,17 +229,110 @@ public final class PlatformRuntimeMetrics {
         return enabled ? System.nanoTime() : 0L;
     }
 
+    public void observeTransport(Protocol protocol, TransportPhase phase, long elapsedNanos) {
+        if (enabled) transportDurations.get(protocol).get(phase).observe(nanosToSeconds(elapsedNanos));
+    }
+
+    /** A virtual-thread request scope; upstream time is attributed only on the same request thread. */
+    public BusinessScope beginBusiness(Protocol protocol) {
+        if (!enabled) return null;
+        BusinessScope scope = new BusinessScope(protocol, businessScope.get(), System.nanoTime());
+        businessScope.set(scope);
+        return scope;
+    }
+
+    public final class BusinessScope implements AutoCloseable {
+        private final Protocol protocol;
+        private final BusinessScope previous;
+        private final long started;
+        private long upstreamNanos;
+        private boolean closed;
+
+        private BusinessScope(Protocol protocol, BusinessScope previous, long started) {
+            this.protocol = protocol;
+            this.previous = previous;
+            this.started = started;
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            if (previous == null) businessScope.remove();
+            else businessScope.set(previous);
+            long elapsed = elapsedNanos(started);
+            observeTransport(protocol, TransportPhase.BUSINESS, elapsed);
+            observeTransport(protocol, TransportPhase.BUSINESS_LOCAL, elapsed - Math.min(elapsed, upstreamNanos));
+        }
+    }
+
+    public void transportBytesRead(Protocol protocol, long bytes) {
+        if (enabled && bytes > 0) transportReadBytes.get(protocol).add(bytes);
+    }
+
+    public void transportBytesWritten(Protocol protocol, long bytes) {
+        if (enabled && bytes > 0) transportWrittenBytes.get(protocol).add(bytes);
+    }
+
+    public void transportWriteFailed(Protocol protocol) {
+        if (enabled) {
+            transportWriteFailures.get(protocol).increment();
+            transportRequestsInFlight.get(protocol).decrementAndGet();
+        }
+    }
+
+    public void transportRequestStarted(Protocol protocol) {
+        if (enabled) transportRequestsInFlight.get(protocol).incrementAndGet();
+    }
+
+    public void transportTimingDropped(Protocol protocol) {
+        if (enabled) {
+            transportTimingDropped.get(protocol).increment();
+            transportRequestsInFlight.get(protocol).decrementAndGet();
+        }
+    }
+
+    public void transportResponseCompleted(Protocol protocol, int status) {
+        if (enabled) {
+            transportResponses.get(protocol).get(statusClass(status)).increment();
+            transportRequestsInFlight.get(protocol).decrementAndGet();
+        }
+    }
+
+    public void observeUpstreamRoundTrip(UpstreamKind kind, long startedNanos) {
+        if (!enabled) return;
+        long elapsed = elapsedNanos(startedNanos);
+        upstreamRoundTrip.get(kind).observe(nanosToSeconds(elapsed));
+        for (BusinessScope scope = businessScope.get(); scope != null; scope = scope.previous) {
+            scope.upstreamNanos =
+                    scope.upstreamNanos > Long.MAX_VALUE - elapsed ? Long.MAX_VALUE : scope.upstreamNanos + elapsed;
+        }
+    }
+
+    public void observePlugin(long startedNanos) {
+        if (enabled) pluginDuration.observe(elapsedSeconds(startedNanos));
+    }
+
+    public void pluginDenied() {
+        if (enabled) pluginDenials.increment();
+    }
+
+    public void accessLogDropped() {
+        if (enabled) accessLogDropped.increment();
+    }
+
+    public void pluginFailure(PluginFailure failure) {
+        if (enabled) pluginFailures.get(failure).increment();
+    }
+
     public void observeHttp(String method, String routeTemplate, int status, long startedNanos) {
         if (!enabled) return;
         String safeMethod = normalizeHttpMethod(method);
-        String safeRoute = normalizeRouteTemplate(routeTemplate);
         String statusClass = statusClass(status);
         httpRequests
-                .computeIfAbsent(new HttpKey(safeMethod, safeRoute, statusClass), ignored -> new LongAdder())
+                .computeIfAbsent(new HttpKey(safeMethod, statusClass), ignored -> new LongAdder())
                 .increment();
-        httpLatency
-                .computeIfAbsent(new RouteKey(safeMethod, safeRoute), ignored -> new Histogram())
-                .observe(elapsedSeconds(startedNanos));
+        httpLatency.computeIfAbsent(safeMethod, ignored -> new Histogram(true)).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeMcp(String method, String outcome, long startedNanos) {
@@ -182,7 +342,7 @@ public final class PlatformRuntimeMetrics {
         mcpRequests
                 .computeIfAbsent(new OperationKey(safeMethod, safeOutcome), ignored -> new LongAdder())
                 .increment();
-        mcpLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+        mcpLatency.computeIfAbsent(safeMethod, ignored -> new Histogram(true)).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeUpstreamMcp(String method, int status, String outcome, long startedNanos) {
@@ -193,7 +353,9 @@ public final class PlatformRuntimeMetrics {
                 .computeIfAbsent(
                         new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder())
                 .increment();
-        upstreamLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+        upstreamLatency
+                .computeIfAbsent(safeMethod, ignored -> new Histogram(true))
+                .observe(elapsedSeconds(startedNanos));
     }
 
     public void observeA2A(String method, int status, String outcome, long startedNanos) {
@@ -204,7 +366,7 @@ public final class PlatformRuntimeMetrics {
                 .computeIfAbsent(
                         new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder())
                 .increment();
-        a2aLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+        a2aLatency.computeIfAbsent(safeMethod, ignored -> new Histogram(true)).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeRestTool(String method, int status, String outcome, long startedNanos) {
@@ -215,7 +377,9 @@ public final class PlatformRuntimeMetrics {
                 .computeIfAbsent(
                         new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder())
                 .increment();
-        restToolLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+        restToolLatency
+                .computeIfAbsent(safeMethod, ignored -> new Histogram(true))
+                .observe(elapsedSeconds(startedNanos));
     }
 
     public void restToolOutputSchemaFailed() {
@@ -633,8 +797,34 @@ public final class PlatformRuntimeMetrics {
     public String prometheus() {
         if (!enabled) return "";
         StringBuilder out = new StringBuilder(16 * 1024);
+        appendTransport(out);
         appendHttp(out);
         appendMcp(out);
+        histogram(
+                out,
+                "clever_plugin_invocation_duration_seconds",
+                "Plugin invocation duration, including permit waiting.",
+                pluginDuration);
+        scalarCounter(
+                out,
+                "clever_plugin_denials_total",
+                "Plugin deny decisions, including non-enforcing plugins.",
+                pluginDenials.sum());
+        scalarCounter(
+                out,
+                "clever_access_log_admission_dropped_total",
+                "Access logs dropped before asynchronous logging due to timing bounds or logger failure.",
+                accessLogDropped.sum());
+        helpType(
+                out,
+                "clever_plugin_failures_total",
+                "Plugin timeouts, execution failures and invalid transforms.",
+                "counter");
+        pluginFailures.forEach((kind, count) -> out.append("clever_plugin_failures_total{kind=\"")
+                .append(kind.name().toLowerCase(Locale.ROOT))
+                .append("\"} ")
+                .append(count.sum())
+                .append('\n'));
         appendUpstream(out, "clever_upstream_mcp", "Upstream MCP", upstreamRequests, upstreamLatency);
         appendUpstream(out, "clever_a2a", "A2A outbound", a2aRequests, a2aLatency);
         appendUpstream(out, "clever_rest_tool", "REST Tool outbound", restToolRequests, restToolLatency);
@@ -656,14 +846,84 @@ public final class PlatformRuntimeMetrics {
         return out.toString();
     }
 
+    private void appendTransport(StringBuilder out) {
+        Map<TransportKey, Histogram> phases = new java.util.HashMap<>();
+        transportDurations.forEach((protocol, durations) ->
+                durations.forEach((phase, histogram) -> phases.put(new TransportKey(protocol, phase), histogram)));
+        histogramFamily(
+                out,
+                "clever_transport_duration_seconds",
+                "Transport phase durations; request completion is the final successful local write.",
+                phases,
+                key -> "protocol=\"" + key.protocol().name().toLowerCase(Locale.ROOT) + "\",phase=\""
+                        + key.phase().name().toLowerCase(Locale.ROOT) + "\"");
+        transportCounter(
+                out, "clever_transport_request_body_bytes_total", "Decoded request body bytes.", transportReadBytes);
+        transportCounter(
+                out,
+                "clever_transport_response_body_bytes_total",
+                "Successfully written response body bytes.",
+                transportWrittenBytes);
+        transportCounter(
+                out,
+                "clever_transport_response_write_failures_total",
+                "Failed final response writes.",
+                transportWriteFailures);
+        transportCounter(
+                out,
+                "clever_transport_timing_dropped_total",
+                "Requests no longer tracked because the per-connection timing bound was reached.",
+                transportTimingDropped);
+        helpType(
+                out,
+                "clever_transport_requests_in_flight",
+                "Tracked requests awaiting a final response write.",
+                "gauge");
+        transportRequestsInFlight.forEach(
+                (protocol, count) -> out.append("clever_transport_requests_in_flight{protocol=\"")
+                        .append(protocol.name().toLowerCase(Locale.ROOT))
+                        .append("\"} ")
+                        .append(count.get())
+                        .append('\n'));
+        helpType(
+                out,
+                "clever_transport_responses_total",
+                "Responses with a successfully completed final write.",
+                "counter");
+        transportResponses.forEach((protocol, statuses) ->
+                statuses.forEach((status, count) -> out.append("clever_transport_responses_total{protocol=\"")
+                        .append(protocol.name().toLowerCase(Locale.ROOT))
+                        .append("\",status_class=\"")
+                        .append(status)
+                        .append("\"} ")
+                        .append(count.sum())
+                        .append('\n')));
+        histogramFamily(
+                out,
+                "clever_upstream_roundtrip_duration_seconds",
+                "Outbound transport through complete upstream response body, including errors.",
+                upstreamRoundTrip,
+                key -> "kind=\"" + key.name().toLowerCase(Locale.ROOT) + "\"");
+    }
+
+    private static void transportCounter(StringBuilder out, String name, String help, Map<Protocol, LongAdder> values) {
+        helpType(out, name, help, "counter");
+        for (Protocol protocol : Protocol.values()) {
+            out.append(name)
+                    .append("{protocol=\"")
+                    .append(protocol.name().toLowerCase(Locale.ROOT))
+                    .append("\"} ")
+                    .append(values.get(protocol).sum())
+                    .append('\n');
+        }
+    }
+
     private void appendHttp(StringBuilder out) {
         helpType(out, "clever_http_requests_total", "HTTP requests handled by registered Clever routes.", "counter");
         sortedEntries(httpRequests).forEach(entry -> {
             HttpKey key = entry.getKey();
             out.append("clever_http_requests_total{method=\"")
                     .append(escapeLabel(key.method()))
-                    .append("\",route=\"")
-                    .append(escapeLabel(key.route()))
                     .append("\",status_class=\"")
                     .append(key.statusClass())
                     .append("\"} ")
@@ -675,7 +935,7 @@ public final class PlatformRuntimeMetrics {
                 "clever_http_request_duration_seconds",
                 "HTTP route handler latency in seconds.",
                 httpLatency,
-                key -> "method=\"" + escapeLabel(key.method()) + "\",route=\"" + escapeLabel(key.route()) + "\"");
+                key -> "method=\"" + escapeLabel(key) + "\"");
     }
 
     private void appendMcp(StringBuilder out) {
@@ -1289,22 +1549,9 @@ public final class PlatformRuntimeMetrics {
     }
 
     private static void histogram(StringBuilder out, String name, String help, Histogram histogram) {
-        helpType(out, name, help, "histogram");
+        helpType(out, name, help, "summary");
         Histogram.Snapshot snapshot = histogram.snapshot();
-        long cumulative = 0L;
-        for (int i = 0; i < LATENCY_BUCKETS_SECONDS.length; i++) {
-            cumulative += snapshot.bucketCounts()[i];
-            out.append(name)
-                    .append("_bucket{le=\"")
-                    .append(formatBucket(LATENCY_BUCKETS_SECONDS[i]))
-                    .append("\"} ")
-                    .append(cumulative)
-                    .append('\n');
-        }
-        out.append(name)
-                .append("_bucket{le=\"+Inf\"} ")
-                .append(snapshot.count())
-                .append('\n');
+        appendQuantiles(out, name, "", snapshot);
         out.append(name)
                 .append("_sum ")
                 .append(formatDouble(snapshot.sumSeconds()))
@@ -1348,28 +1595,11 @@ public final class PlatformRuntimeMetrics {
 
     private static <K> void histogramFamily(
             StringBuilder out, String name, String help, Map<K, Histogram> histograms, LabelRenderer<K> labels) {
-        helpType(out, name, help, "histogram");
+        helpType(out, name, help, "summary");
         sortedEntries(histograms).forEach(entry -> {
             String renderedLabels = labels.render(entry.getKey());
             Histogram.Snapshot snapshot = entry.getValue().snapshot();
-            long cumulative = 0L;
-            for (int i = 0; i < LATENCY_BUCKETS_SECONDS.length; i++) {
-                cumulative += snapshot.bucketCounts()[i];
-                out.append(name)
-                        .append("_bucket{")
-                        .append(renderedLabels)
-                        .append(",le=\"")
-                        .append(formatBucket(LATENCY_BUCKETS_SECONDS[i]))
-                        .append("\"} ")
-                        .append(cumulative)
-                        .append('\n');
-            }
-            out.append(name)
-                    .append("_bucket{")
-                    .append(renderedLabels)
-                    .append(",le=\"+Inf\"} ")
-                    .append(snapshot.count())
-                    .append('\n');
+            appendQuantiles(out, name, renderedLabels, snapshot);
             out.append(name)
                     .append("_sum{")
                     .append(renderedLabels)
@@ -1383,6 +1613,22 @@ public final class PlatformRuntimeMetrics {
                     .append(snapshot.count())
                     .append('\n');
         });
+    }
+
+    private static void appendQuantiles(StringBuilder out, String name, String labels, Histogram.Snapshot snapshot) {
+        if (snapshot.count() == 0) return;
+        String[] quantiles = {"0.95", "0.99", "0.999"};
+        double[] values = snapshot.percentiles();
+        if (values.length != quantiles.length) return;
+        for (int i = 0; i < quantiles.length; i++) {
+            out.append(name).append('{');
+            if (!labels.isEmpty()) out.append(labels).append(',');
+            out.append("quantile=\"")
+                    .append(quantiles[i])
+                    .append("\"} ")
+                    .append(formatDouble(values[i]))
+                    .append('\n');
+        }
     }
 
     private static void scalarCounter(StringBuilder out, String name, String help, long value) {
@@ -1412,14 +1658,6 @@ public final class PlatformRuntimeMetrics {
             case "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD" -> upper;
             default -> "OTHER";
         };
-    }
-
-    private static String normalizeRouteTemplate(String route) {
-        if (route == null || route.isBlank()) return "unmatched";
-        String value = route.length() > 256 ? route.substring(0, 256) : route;
-        // Templates originate only from Router registration. Strip line/control characters defensively before
-        // exposition.
-        return value.replace('\n', '_').replace('\r', '_').replace('\0', '_');
     }
 
     public static String normalizeMcpMethod(String method) {
@@ -1487,11 +1725,6 @@ public final class PlatformRuntimeMetrics {
                 .replace("\"", "\\\"");
     }
 
-    private static String formatBucket(double value) {
-        if (value < 1.0) return String.format(Locale.ROOT, "%.3f", value);
-        return value == Math.rint(value) ? Long.toString((long) value) : String.format(Locale.ROOT, "%.1f", value);
-    }
-
     private static String formatDouble(double value) {
         if (!Double.isFinite(value)) return "0";
         return Double.toString(value);
@@ -1517,9 +1750,9 @@ public final class PlatformRuntimeMetrics {
         }
     }
 
-    private record HttpKey(String method, String route, String statusClass) {}
+    private record HttpKey(String method, String statusClass) {}
 
-    private record RouteKey(String method, String route) {}
+    private record TransportKey(Protocol protocol, TransportPhase phase) {}
 
     private record OperationKey(String operation, String outcome) {}
 
@@ -1541,33 +1774,30 @@ public final class PlatformRuntimeMetrics {
     }
 
     private static final class Histogram {
-        private final LongAdder[] buckets = new LongAdder[LATENCY_BUCKETS_SECONDS.length];
         private final LongAdder count = new LongAdder();
         private final DoubleAdder sum = new DoubleAdder();
+        private final LatencySummary percentiles;
 
         private Histogram() {
-            for (int i = 0; i < buckets.length; i++) buckets[i] = new LongAdder();
+            this(false);
+        }
+
+        private Histogram(boolean withPercentiles) {
+            percentiles = withPercentiles ? new LatencySummary() : null;
         }
 
         private void observe(double seconds) {
             double safe = Double.isFinite(seconds) && seconds >= 0.0 ? seconds : 0.0;
-            boolean recorded = false;
-            for (int i = 0; i < LATENCY_BUCKETS_SECONDS.length; i++) {
-                if (!recorded && safe <= LATENCY_BUCKETS_SECONDS[i]) {
-                    buckets[i].increment();
-                    recorded = true;
-                }
-            }
             count.increment();
             sum.add(safe);
+            if (percentiles != null) percentiles.observe(safe);
         }
 
         private Snapshot snapshot() {
-            long[] values = new long[buckets.length];
-            for (int i = 0; i < buckets.length; i++) values[i] = buckets[i].sum();
-            return new Snapshot(values, count.sum(), sum.sum());
+            return new Snapshot(
+                    count.sum(), sum.sum(), percentiles == null ? new double[0] : percentiles.percentilesSeconds());
         }
 
-        private record Snapshot(long[] bucketCounts, long count, double sumSeconds) {}
+        private record Snapshot(long count, double sumSeconds, double[] percentiles) {}
     }
 }

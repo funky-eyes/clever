@@ -16,6 +16,8 @@ import icu.funkye.clever.registry.*;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.VirtualServerMcpHandler;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.*;
@@ -76,7 +78,7 @@ class McpJdbcRequestProbeTest {
                 UUID.randomUUID().toString(),
                 user.id(),
                 "probe",
-                Set.of("tools.read", "tools.execute"),
+                Set.of("tools.read", "tools.execute", "servers.use"),
                 Set.of(),
                 false,
                 now,
@@ -143,6 +145,23 @@ class McpJdbcRequestProbeTest {
                     3L);
             registry.createGateway(gateway);
             registry.replaceSnapshot("g1", List.of(tool), List.of(), List.of());
+            var serverStore = new JdbcServerStore(ds);
+            serverStore.create(new ServerRecord(
+                    "server-1",
+                    "server",
+                    null,
+                    null,
+                    List.of(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Set.of("t1"),
+                    Set.of(),
+                    Set.of(),
+                    1L,
+                    1L,
+                    1L));
             var target = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var oauth = UpstreamTestAccess.oauthTokenProvider(client, Duration.ofSeconds(5), 65536, 0, target);
             var upstream = UpstreamTestAccess.mcpClient(
@@ -152,7 +171,9 @@ class McpJdbcRequestProbeTest {
                     target,
                     oauth,
                     PlatformRuntimeMetrics.disabled(),
-                    TelemetryTracer.disabled());
+                    TelemetryTracer.disabled(),
+                    new icu.funkye.clever.governance.GatewayGovernanceService(
+                            new icu.funkye.clever.persistence.jdbc.JdbcGatewayGovernanceStore(ds)));
             var tasks = (TaskStore) Proxy.newProxyInstance(
                     TaskStore.class.getClassLoader(), new Class<?>[] {TaskStore.class}, (ignored, method, args) -> {
                         if (method.getName().equals("available")) return false;
@@ -207,15 +228,24 @@ class McpJdbcRequestProbeTest {
             var snapshot = new JdbcCompositeSnapshotLoader(
                             ds,
                             SecretCipher.fromBase64(Optional.empty()),
-                            new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false))
+                            new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                            true,
+                            new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                                    false, false, false),
+                            new icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Capabilities(true))
                     .load();
             var expiry = new java.util.concurrent.atomic.AtomicBoolean();
             var accessCalls = new AtomicInteger();
             var expireAt = new AtomicInteger(Integer.MAX_VALUE);
+            var switchAt = new AtomicInteger(Integer.MAX_VALUE);
+            var changedSnapshot =
+                    new java.util.concurrent.atomic.AtomicReference<JdbcCompositeSnapshotLoader.Snapshot>();
             McpSnapshotAccess access = r -> {
-                if (expiry.get() || accessCalls.incrementAndGet() == expireAt.get())
-                    throw new BoundedSnapshot.SnapshotUnavailableException();
-                return new McpSnapshotAccess.View(snapshot, auth.authenticateMcpSnapshot(r, snapshot.authentication()));
+                int attempt = accessCalls.incrementAndGet();
+                if (expiry.get() || attempt == expireAt.get()) throw new BoundedSnapshot.SnapshotUnavailableException();
+                var generation = attempt >= switchAt.get() ? changedSnapshot.get() : snapshot;
+                return new McpSnapshotAccess.View(
+                        generation, auth.authenticateMcpSnapshot(r, generation.authentication()));
             };
             var snapshotService = new RegistryMcpGatewayService(
                     registry,
@@ -247,6 +277,26 @@ class McpJdbcRequestProbeTest {
                             PlatformRuntimeMetrics.disabled(),
                             PluginPipeline.disabled(),
                             access));
+            snapshotRouter.post(
+                    "/servers/{id}/mcp",
+                    new VirtualServerMcpHandler(
+                            serverStore,
+                            registry,
+                            upstream,
+                            tasks,
+                            auth,
+                            true,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            PlatformRuntimeMetrics.disabled(),
+                            null,
+                            new McpAppsPolicy(false),
+                            PluginPipeline.disabled(),
+                            null,
+                            access));
             try (var netty = new NettyHttp1TestServer(snapshotRouter)) {
                 for (String credential : List.of(session, api)) {
                     for (String method : List.of("tools/list", "tools/call")) {
@@ -276,6 +326,14 @@ class McpJdbcRequestProbeTest {
                                 .as(response.body())
                                 .isTrue();
                         assertThat(counts).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                        probe.start();
+                        var virtual = netty.post("/servers/server-1/mcp", credential, rpc.toString(), headers);
+                        var virtualCounts = probe.stop();
+                        assertThat(virtual.statusCode()).isEqualTo(200);
+                        assertThat(JSON.readTree(virtual.body()).has("result"))
+                                .as(virtual.body())
+                                .isTrue();
+                        assertThat(virtualCounts).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
                     }
                 }
                 var params = JSON.createObjectNode();
@@ -324,13 +382,43 @@ class McpJdbcRequestProbeTest {
                 var expiredDuringCall = netty.post("/mcp", session, call.toString(), callHeaders);
                 assertThat(probe.stop()).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
                 assertThat(expiredDuringCall.statusCode()).isEqualTo(503);
-                assertThat(calls).hasValue(4);
+                assertThat(calls).hasValue(6);
                 expiry.set(true);
                 probe.start();
                 var expired = netty.post("/mcp", session, rpc.toString(), headers);
                 assertThat(probe.stop()).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
                 assertThat(expired.statusCode()).isEqualTo(503);
-                assertThat(calls).hasValue(4);
+                probe.start();
+                var expiredVirtual = netty.post("/servers/server-1/mcp", session, rpc.toString(), headers);
+                assertThat(probe.stop()).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                assertThat(expiredVirtual.statusCode()).isEqualTo(503);
+                assertThat(calls).hasValue(6);
+
+                // A virtual Server removed after request authorization must not be used at dispatch.
+                expiry.set(false);
+                expireAt.set(Integer.MAX_VALUE);
+                assertThat(serverStore.delete("server-1")).isTrue();
+                changedSnapshot.set(new JdbcCompositeSnapshotLoader(
+                                ds,
+                                SecretCipher.fromBase64(Optional.empty()),
+                                new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                                true,
+                                new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                                        false, false, false),
+                                new icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Capabilities(true))
+                        .load());
+                accessCalls.set(0);
+                switchAt.set(4);
+                probe.start();
+                var removed = netty.post("/servers/server-1/mcp", session, call.toString(), callHeaders);
+                assertThat(probe.stop()).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                assertThat(removed.statusCode()).isEqualTo(200);
+                assertThat(JSON.readTree(removed.body())
+                                .path("error")
+                                .path("code")
+                                .asInt())
+                        .isEqualTo(-32003);
+                assertThat(calls).hasValue(6);
             }
         } finally {
             upstreamServer.stop(0);

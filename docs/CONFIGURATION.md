@@ -21,9 +21,11 @@ For a manually provisioned MySQL database on the JVM, use the [storage runbook](
 
 ## Properties and environment
 
-The bundled `core/src/main/resources/clever-defaults.properties` supplies non-secret defaults for both JVM and Native. The legacy source-resource name `clever.properties` is excluded from packaged JARs, including stale incremental build output, because it may contain local secrets. Direct IDE, JAR and Native launches read `conf/clever.properties` when present, otherwise `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects one explicit external file instead; a missing or unreadable selected file prevents startup. Environment variables override the selected file; distribution profile defaults follow, then bundled properties and code defaults. Installed distributions run from their installation directory and include `conf/clever.properties.example` as a starting point.
+`core/src/main/resources/clever-defaults.properties` is an annotated example only; it is never loaded as configuration. The equivalent `conf/clever.properties.example` ships with installed distributions. Copy an example to an actual `clever.properties` file and change the settings you need; commented entries do not set values. Defaults are defined by the implementation and distribution profile, and environment variables override file values.
 
-For local IDE runs, select GraalVM JDK 25 and main class `icu.funkye.clever.CleverApplication`, use the repository root as working directory, and copy `distribution/conf/clever.properties.example` to the ignored root `clever.properties`. Set a stable random JWT secret and bootstrap administrator credentials in that private file. Run `mvn package` to build the console resources. Existing `application.properties` users must rename it to `clever.properties`, move it to `conf/clever.properties`, or explicitly set `CLEVER_CONFIG_FILE`; if it is the only automatically discoverable file, startup fails with a migration message instead of silently ignoring it. Never commit credentials to the bundled resource.
+Direct IDE, JAR and Native launches select exactly one file: `CLEVER_CONFIG_FILE` when set; otherwise `conf/clever.properties`, then `clever.properties` in the working directory. For IDE runs from a source checkout, `core/src/main/resources/clever.properties` is a final fallback. A missing or unreadable explicitly selected file prevents startup. The source-tree `clever.properties` is ignored by Git and excluded from packaged JARs, including stale incremental output, because it can contain local secrets. It is read from the source tree for local development, never bundled into a release.
+
+For local IDE runs, select GraalVM JDK 25 and main class `icu.funkye.clever.CleverApplication`, use the repository root as working directory, and copy either example to an ignored `clever.properties` location. Set a stable random JWT secret and bootstrap administrator credentials in that private file. Run `mvn package` to build the console resources. Existing `application.properties` users must rename it to `clever.properties`, move it to `conf/clever.properties`, or explicitly set `CLEVER_CONFIG_FILE`; if it is the only automatically discoverable file, startup fails with a migration message instead of silently ignoring it. Never commit credentials to the example.
 
 ## JVM and Native distributions
 
@@ -56,6 +58,9 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
 | Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_ENABLED` | Opt-in tracing / synchronous data-plane audit; see [operations](OPERATIONS.md) |
+| MCP snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000) | Use verified JDBC request snapshots; see the scope and freshness limits below |
+| Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
+| jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
 Typical local overrides, **not a production template**:
 
@@ -67,11 +72,28 @@ CLEVER_JWT_SECRET=<long random secret>
 CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
 ```
 
+### MCP request snapshots
+
+The production snapshot path defaults to enabled for a verified JDBC store domain. Set
+`CLEVER_SNAPSHOT_ENABLED=false` to disable it, or explicitly set it to `true` to require support at
+startup; with the implicit default, unsupported storage uses the established routes. The maximum age
+defaults to five seconds and the refresh interval is one quarter of that value. A selected snapshot
+that is missing or expired fails closed instead of silently using stale data. This age limit is local
+to each process; it is not proof of a five-second propagation bound across replicas or proxies.
+
+Supported Tool discovery and calls use a combined authentication and catalog generation. Resource and
+prompt list requests use a separate generation. MCP-projected A2A calls recheck that generation before
+each dispatch and retry; credential rotation or revocation may take up to the configured age to become
+effective, and cannot recall an already-sent request. Direct Proxy, external OIDC authentication, and
+paths with active Tool/Agent bindings or non-empty Gateway governance continue through their established
+handlers. Direct A2A APIs retain their existing durable checks. This does not make Task, audit, OAuth
+lease, or every data-plane path free of synchronous database access.
+
 ## Outbound target policy
 
 For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=mcp.internal.example,*.trusted.example`. The broader `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS=true` option **does not** automatically allow loopback, link-local or metadata endpoints. Do not disable SSRF checking to make tests or demo Gateways pass.
 
-The Local Tool outbound transport resolves hostnames with the JDK's system resolver outside Netty I/O threads. Its queued and active resolution attempts expire after `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms); this is separate from the full request deadline. An operating-system resolver call that does not respond to interruption can continue occupying a worker after its result expires. The resolver limits active calls and queued lookups to prevent unbounded resource use. Upstream target security validation performs a separate hostname lookup before transport and is not covered by this deadline.
+The Local Tool outbound transport resolves hostnames with the JDK's system resolver outside Netty I/O threads. Each resolution expires after `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms); this is separate from the full request deadline. Cancellation interrupts the resolver task, but an operating-system resolver call that does not respond to interruption can continue after its result expires. There is no default concurrent lookup limit. Upstream target security validation performs a separate hostname lookup before transport and is not covered by this deadline.
 
 ## Configuration import/export
 

@@ -1,6 +1,7 @@
 package icu.funkye.clever.governance;
 
 import icu.funkye.clever.auth.IdentityPropagationCodec;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 
 import java.util.HashSet;
 import java.util.Locale;
@@ -31,14 +32,24 @@ public final class GatewayGovernanceService {
     }
 
     public HeaderRules headerRules(String gatewayId, Iterable<String> gatewayRemovals) throws Exception {
+        return headerRules(gatewayId, gatewayRemovals, null);
+    }
+
+    /** Explicit snapshot use is valid only when the entire policy catalog was proven empty. */
+    public HeaderRules headerRules(
+            String gatewayId, Iterable<String> gatewayRemovals, JdbcGovernanceSnapshotLoader.Snapshot snapshot)
+            throws Exception {
         HashSet<String> removed = new HashSet<>();
         if (gatewayRemovals != null) {
             for (String value : gatewayRemovals) {
                 if (value != null) removed.add(value.toLowerCase(Locale.ROOT));
             }
         }
+        if (snapshot != null && !snapshot.globallyEmpty()) {
+            throw new IllegalArgumentException("A globally empty governance snapshot is required");
+        }
         GatewayGovernanceStore.HeaderPolicy policy =
-                store.headerPolicy(gatewayId).orElse(null);
+                snapshot == null ? store.headerPolicy(gatewayId).orElse(null) : null;
         if (policy == null) return new HeaderRules(DEFAULT_PASSTHROUGH, Set.copyOf(removed));
         removed.addAll(policy.removeHeaders());
         HashSet<String> passthrough = new HashSet<>(DEFAULT_PASSTHROUGH);

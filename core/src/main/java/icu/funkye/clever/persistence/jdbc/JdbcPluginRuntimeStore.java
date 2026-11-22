@@ -18,6 +18,10 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
     private static final String GLOBAL_KEY = "global";
     private final DataSource dataSource;
 
+    boolean usesDataSource(DataSource expected) {
+        return dataSource == expected;
+    }
+
     public JdbcPluginRuntimeStore(DataSource dataSource) {
         this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
     }

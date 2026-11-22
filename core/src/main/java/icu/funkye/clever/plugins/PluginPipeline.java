@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpResultSemantics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import org.slf4j.Logger;
@@ -34,6 +36,7 @@ public final class PluginPipeline implements AutoCloseable {
     private final Semaphore permits;
     private final ToolPluginBindingStore toolBindings;
     private final A2AAgentPluginBindingStore agentBindings;
+    private final PlatformRuntimeMetrics metrics;
 
     public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings) {
         this(registry, settings, null, null);
@@ -49,16 +52,28 @@ public final class PluginPipeline implements AutoCloseable {
             PluginExecutionSettings settings,
             ToolPluginBindingStore toolBindings,
             A2AAgentPluginBindingStore agentBindings) {
+        this(registry, settings, toolBindings, agentBindings, PlatformRuntimeMetrics.disabled());
+    }
+
+    public PluginPipeline(
+            PluginRegistry registry,
+            PluginExecutionSettings settings,
+            ToolPluginBindingStore toolBindings,
+            A2AAgentPluginBindingStore agentBindings,
+            PlatformRuntimeMetrics metrics) {
         this.registry = Objects.requireNonNull(registry, "registry");
         PluginExecutionSettings resolved = Objects.requireNonNull(settings, "settings");
         this.timeout = resolved.timeout();
         this.stageTimeout = resolved.stageTimeout();
         this.toolBindings = toolBindings;
         this.agentBindings = agentBindings;
-        // Keep the bounded executor alive even when runtime state starts disabled: an admin can enable
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
+        // Keep the executor alive even when runtime state starts disabled: an admin can enable
         // plugins without restarting the process. Hook resolution still returns an empty stage while disabled.
         this.executor = registry.hasInstalledPlugins() ? Executors.newVirtualThreadPerTaskExecutor() : null;
-        this.permits = executor == null ? null : new Semaphore(resolved.maxConcurrent(), true);
+        this.permits = executor == null || resolved.maxConcurrent() == 0
+                ? null
+                : new Semaphore(resolved.maxConcurrent(), true);
     }
 
     public static PluginPipeline disabled() {
@@ -66,12 +81,29 @@ public final class PluginPipeline implements AutoCloseable {
                 new PluginRegistry(false, List.of()), new PluginExecutionSettings(Duration.ofSeconds(1)));
     }
 
+    public boolean hasInstalledPlugins() {
+        return executor != null;
+    }
+
     /** Execute policy-only MCP request hooks after protocol validation and before business dispatch. */
     public void beforeMcp(String method, boolean notification, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        beforeMcp(method, notification, principal, serverId, audience, null);
+    }
+
+    public void beforeMcp(
+            String method,
+            boolean notification,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         if (executor == null) return;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.MCP_PRE_REQUEST)) {
+        for (PluginRegistry.RuntimePlugin runtime : policy == null
+                ? registry.runtimePlugins(PluginHook.MCP_PRE_REQUEST)
+                : registry.runtimePlugins(PluginHook.MCP_PRE_REQUEST, policy.runtime())) {
             McpPreRequestContext context = McpPreRequestContext.of(method, notification, principal, serverId, audience);
             PluginDecision decision =
                     invoke(runtime, stageDeadline, () -> runtime.plugin().onMcpPreRequest(context));
@@ -99,10 +131,22 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode beforeTool(
             String name, JsonNode arguments, Principal principal, String serverId, String audience, String activeTeamId)
             throws PluginExecutionException {
+        return beforeTool(name, arguments, principal, serverId, audience, activeTeamId, null);
+    }
+
+    public JsonNode beforeTool(
+            String name,
+            JsonNode arguments,
+            Principal principal,
+            String serverId,
+            String audience,
+            String activeTeamId,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "tool arguments");
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_PRE_INVOKE, activeTeamId, name)) {
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_PRE_INVOKE, activeTeamId, name, policy)) {
             PluginRegistry.RuntimePlugin runtime = execution.runtime();
             ToolPreInvokeContext context =
                     ToolPreInvokeContext.of(name, current, principal, serverId, audience, activeTeamId);
@@ -146,12 +190,25 @@ public final class PluginPipeline implements AutoCloseable {
             String audience,
             String activeTeamId)
             throws PluginExecutionException {
+        return afterTool(name, arguments, result, principal, serverId, audience, activeTeamId, null);
+    }
+
+    public JsonNode afterTool(
+            String name,
+            JsonNode arguments,
+            JsonNode result,
+            Principal principal,
+            String serverId,
+            String audience,
+            String activeTeamId,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         JsonNode current = result == null ? null : result.deepCopy();
         if (McpResultSemantics.isInputRequired(current)) return current;
         TaskEnvelope taskEnvelope = TaskEnvelope.capture(current);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name)) {
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name, policy)) {
             PluginRegistry.RuntimePlugin runtime = execution.runtime();
             ToolPostInvokeContext context =
                     ToolPostInvokeContext.of(name, arguments, current, principal, serverId, audience, activeTeamId);
@@ -196,10 +253,24 @@ public final class PluginPipeline implements AutoCloseable {
             String activeTeamId,
             int attempt)
             throws PluginExecutionException {
+        return retryAfterTool(name, arguments, result, principal, serverId, audience, activeTeamId, attempt, null);
+    }
+
+    public ToolRetryDirective retryAfterTool(
+            String name,
+            JsonNode arguments,
+            JsonNode result,
+            Principal principal,
+            String serverId,
+            String audience,
+            String activeTeamId,
+            int attempt,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         if (McpResultSemantics.isInputRequired(result)) return ToolRetryDirective.none();
         if (executor == null) return ToolRetryDirective.none();
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name)) {
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name, policy)) {
             PluginRegistry.RuntimePlugin runtime = execution.runtime();
             ToolPostInvokeContext context =
                     ToolPostInvokeContext.of(name, arguments, result, principal, serverId, audience, activeTeamId);
@@ -293,17 +364,30 @@ public final class PluginPipeline implements AutoCloseable {
 
     private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
             throws PluginExecutionException {
+        return toolExecutions(hook, activeTeamId, toolName, null);
+    }
+
+    private List<ToolExecution> toolExecutions(
+            PluginHook hook, String activeTeamId, String toolName, JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         if (toolBindings == null || activeTeamId == null || activeTeamId.isBlank()) {
-            return registry.runtimePlugins(hook).stream()
-                    .map(runtime -> new ToolExecution(runtime, null, false))
-                    .toList();
+            return (policy == null ? registry.runtimePlugins(hook) : registry.runtimePlugins(hook, policy.runtime()))
+                    .stream()
+                            .map(runtime -> new ToolExecution(runtime, null, false))
+                            .toList();
         }
-        if (!registry.globallyEnabled()) return List.of();
-        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
+        if (!(policy == null ? registry.globallyEnabled() : registry.globallyEnabled(policy.runtime())))
+            return List.of();
+        List<PluginRegistry.RuntimePlugin> globals =
+                policy == null ? registry.runtimePlugins(hook) : registry.runtimePlugins(hook, policy.runtime());
 
         List<ToolPluginBindingStore.Binding> bindings;
         try {
-            bindings = toolBindings.resolve(Set.of(activeTeamId), toolName);
+            if (policy == null) bindings = toolBindings.resolve(Set.of(activeTeamId), toolName);
+            else {
+                policy.requireProductionSafeResolution(true, false);
+                bindings = policy.resolveTools(Set.of(activeTeamId), toolName);
+            }
         } catch (Exception failure) {
             LOG.warn(
                     "Tool plugin binding resolution failed; causeType={}",
@@ -373,10 +457,23 @@ public final class PluginPipeline implements AutoCloseable {
 
     public JsonNode beforePrompt(String name, JsonNode arguments, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        return beforePrompt(name, arguments, principal, serverId, audience, null);
+    }
+
+    public JsonNode beforePrompt(
+            String name,
+            JsonNode arguments,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "prompt arguments");
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.PROMPT_PRE_FETCH)) {
+        for (PluginRegistry.RuntimePlugin runtime : policy == null
+                ? registry.runtimePlugins(PluginHook.PROMPT_PRE_FETCH)
+                : registry.runtimePlugins(PluginHook.PROMPT_PRE_FETCH, policy.runtime())) {
             PromptPreFetchContext context = PromptPreFetchContext.of(name, current, principal, serverId, audience);
             PluginDecision decision =
                     invoke(runtime, stageDeadline, () -> runtime.plugin().onPromptPreFetch(context));
@@ -402,11 +499,25 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterPrompt(
             String name, JsonNode arguments, JsonNode result, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        return afterPrompt(name, arguments, result, principal, serverId, audience, null);
+    }
+
+    public JsonNode afterPrompt(
+            String name,
+            JsonNode arguments,
+            JsonNode result,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         JsonNode current = requireObject(result == null ? null : result.deepCopy(), "prompt result");
         if (McpResultSemantics.isInputRequired(current)) return current;
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.PROMPT_POST_FETCH)) {
+        for (PluginRegistry.RuntimePlugin runtime : policy == null
+                ? registry.runtimePlugins(PluginHook.PROMPT_POST_FETCH)
+                : registry.runtimePlugins(PluginHook.PROMPT_POST_FETCH, policy.runtime())) {
             PromptPostFetchContext context =
                     PromptPostFetchContext.of(name, arguments, current, principal, serverId, audience);
             PluginDecision decision =
@@ -433,11 +544,24 @@ public final class PluginPipeline implements AutoCloseable {
     public ResourceFetchInput beforeResource(
             String uri, JsonNode metadata, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        return beforeResource(uri, metadata, principal, serverId, audience, null);
+    }
+
+    public ResourceFetchInput beforeResource(
+            String uri,
+            JsonNode metadata,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         String currentUri = requiredText(uri, "resource uri");
         JsonNode currentMetadata = requireObject(metadata == null ? null : metadata.deepCopy(), "resource metadata");
         if (executor == null) return new ResourceFetchInput(currentUri, currentMetadata);
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.RESOURCE_PRE_FETCH)) {
+        for (PluginRegistry.RuntimePlugin runtime : policy == null
+                ? registry.runtimePlugins(PluginHook.RESOURCE_PRE_FETCH)
+                : registry.runtimePlugins(PluginHook.RESOURCE_PRE_FETCH, policy.runtime())) {
             ResourcePreFetchContext context =
                     ResourcePreFetchContext.of(currentUri, currentMetadata, principal, serverId, audience);
             PluginDecision decision =
@@ -474,6 +598,17 @@ public final class PluginPipeline implements AutoCloseable {
 
     public JsonNode afterResource(String uri, JsonNode result, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        return afterResource(uri, result, principal, serverId, audience, null);
+    }
+
+    public JsonNode afterResource(
+            String uri,
+            JsonNode result,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         JsonNode copied = requireObject(result == null ? null : result.deepCopy(), "resource result");
         if (McpResultSemantics.isInputRequired(copied)) return copied;
         ObjectNode current = (ObjectNode) copied;
@@ -484,7 +619,9 @@ public final class PluginPipeline implements AutoCloseable {
         validateResourceContents((ArrayNode) rawContents);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.RESOURCE_POST_FETCH)) {
+        for (PluginRegistry.RuntimePlugin runtime : policy == null
+                ? registry.runtimePlugins(PluginHook.RESOURCE_POST_FETCH)
+                : registry.runtimePlugins(PluginHook.RESOURCE_POST_FETCH, policy.runtime())) {
             ArrayNode nextContents = JsonNodeFactory.instance.arrayNode();
             for (JsonNode content : current.withArray("contents")) {
                 if (content == null || !content.isObject()) {
@@ -758,11 +895,25 @@ public final class PluginPipeline implements AutoCloseable {
             String serverId,
             String audience)
             throws PluginExecutionException {
+        return beforeAgent(agentId, agentName, activeTeamId, parameters, headers, principal, serverId, audience, null);
+    }
+
+    public AgentInvocationInput beforeAgent(
+            String agentId,
+            String agentName,
+            String activeTeamId,
+            JsonNode parameters,
+            JsonNode headers,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         JsonNode currentParameters = requireAgentParameters(parameters == null ? null : parameters.deepCopy());
         JsonNode currentHeaders = requireObject(headers == null ? null : headers.deepCopy(), "agent headers");
         if (executor == null) return new AgentInvocationInput(currentParameters, currentHeaders);
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (AgentExecution execution : agentExecutions(PluginHook.AGENT_PRE_INVOKE, activeTeamId, agentName)) {
+        for (AgentExecution execution : agentExecutions(PluginHook.AGENT_PRE_INVOKE, activeTeamId, agentName, policy)) {
             PluginRegistry.RuntimePlugin runtime = execution.runtime();
             try {
                 AgentPreInvokeContext context = AgentPreInvokeContext.of(
@@ -820,11 +971,24 @@ public final class PluginPipeline implements AutoCloseable {
             Principal principal,
             String serverId,
             String audience) {
+        observeAgentPost(agentId, agentName, activeTeamId, response, success, principal, serverId, audience, null);
+    }
+
+    public void observeAgentPost(
+            String agentId,
+            String agentName,
+            String activeTeamId,
+            JsonNode response,
+            boolean success,
+            Principal principal,
+            String serverId,
+            String audience,
+            JdbcPluginPolicySnapshotLoader.Snapshot policy) {
         if (executor == null) return;
         long stageDeadline = deadlineAfter(stageTimeout);
         List<AgentExecution> executions;
         try {
-            executions = agentExecutions(PluginHook.AGENT_POST_INVOKE, activeTeamId, agentName);
+            executions = agentExecutions(PluginHook.AGENT_POST_INVOKE, activeTeamId, agentName, policy);
         } catch (PluginExecutionException failure) {
             LOG.warn("A2A post-invoke binding resolution failed; preserving agent result");
             return;
@@ -857,20 +1021,33 @@ public final class PluginPipeline implements AutoCloseable {
 
     private List<AgentExecution> agentExecutions(PluginHook hook, String activeTeamId, String agentName)
             throws PluginExecutionException {
+        return agentExecutions(hook, activeTeamId, agentName, null);
+    }
+
+    private List<AgentExecution> agentExecutions(
+            PluginHook hook, String activeTeamId, String agentName, JdbcPluginPolicySnapshotLoader.Snapshot policy)
+            throws PluginExecutionException {
         if (agentBindings == null
                 || activeTeamId == null
                 || activeTeamId.isBlank()
                 || agentName == null
                 || agentName.isBlank()) {
-            return registry.runtimePlugins(hook).stream()
-                    .map(runtime -> new AgentExecution(runtime, null, false, null, "fail"))
-                    .toList();
+            return (policy == null ? registry.runtimePlugins(hook) : registry.runtimePlugins(hook, policy.runtime()))
+                    .stream()
+                            .map(runtime -> new AgentExecution(runtime, null, false, null, "fail"))
+                            .toList();
         }
-        if (!registry.globallyEnabled()) return List.of();
-        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
+        if (!(policy == null ? registry.globallyEnabled() : registry.globallyEnabled(policy.runtime())))
+            return List.of();
+        List<PluginRegistry.RuntimePlugin> globals =
+                policy == null ? registry.runtimePlugins(hook) : registry.runtimePlugins(hook, policy.runtime());
         List<A2AAgentPluginBindingStore.Binding> bindings;
         try {
-            bindings = agentBindings.resolve(activeTeamId, agentName);
+            if (policy == null) bindings = agentBindings.resolve(activeTeamId, agentName);
+            else {
+                policy.requireProductionSafeResolution(false, true);
+                bindings = policy.resolveAgents(activeTeamId, agentName);
+            }
         } catch (Exception failure) {
             LOG.warn(
                     "A2A plugin binding resolution failed; causeType={}",
@@ -967,6 +1144,19 @@ public final class PluginPipeline implements AutoCloseable {
     private PluginDecision invoke(
             PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<PluginDecision> call)
             throws PluginExecutionException {
+        long started = metrics.startTimer();
+        try {
+            PluginDecision decision = invokeInternal(runtime, stageDeadline, call);
+            if (decision != null && !decision.allowed()) metrics.pluginDenied();
+            return decision;
+        } finally {
+            metrics.observePlugin(started);
+        }
+    }
+
+    private PluginDecision invokeInternal(
+            PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<PluginDecision> call)
+            throws PluginExecutionException {
         long now = System.nanoTime();
         long stageRemaining = remainingNanos(stageDeadline, now);
         if (stageRemaining <= 0) {
@@ -978,9 +1168,9 @@ public final class PluginPipeline implements AutoCloseable {
         if (permitBudget <= 0) {
             return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy timed out", null);
         }
-        boolean acquired;
+        boolean acquired = permits == null;
         try {
-            acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
+            if (permits != null) acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
@@ -995,11 +1185,11 @@ public final class PluginPipeline implements AutoCloseable {
                 try {
                     return call.call();
                 } finally {
-                    permits.release();
+                    if (permits != null) permits.release();
                 }
             });
         } catch (RejectedExecutionException e) {
-            permits.release();
+            if (permits != null) permits.release();
             return handleFailure(runtime, PluginExecutionException.Kind.FAILURE, "Plugin policy unavailable", e);
         }
         long remaining = deadline - System.nanoTime();
@@ -1024,13 +1214,24 @@ public final class PluginPipeline implements AutoCloseable {
     private ToolRetryDirective invokeRetry(
             PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<ToolRetryDirective> call)
             throws PluginExecutionException {
+        long started = metrics.startTimer();
+        try {
+            return invokeRetryInternal(runtime, stageDeadline, call);
+        } finally {
+            metrics.observePlugin(started);
+        }
+    }
+
+    private ToolRetryDirective invokeRetryInternal(
+            PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<ToolRetryDirective> call)
+            throws PluginExecutionException {
         long now = System.nanoTime();
         long deadline = Math.min(saturatedAdd(now, timeout.toNanos()), stageDeadline);
         long permitBudget = remainingNanos(deadline, System.nanoTime());
         if (permitBudget <= 0) return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, null);
-        boolean acquired;
+        boolean acquired = permits == null;
         try {
-            acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
+            if (permits != null) acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
@@ -1042,11 +1243,11 @@ public final class PluginPipeline implements AutoCloseable {
                 try {
                     return call.call();
                 } finally {
-                    permits.release();
+                    if (permits != null) permits.release();
                 }
             });
         } catch (RejectedExecutionException e) {
-            permits.release();
+            if (permits != null) permits.release();
             return retryFailure(runtime, PluginExecutionException.Kind.FAILURE, e);
         }
         long remaining = remainingNanos(deadline, System.nanoTime());
@@ -1072,6 +1273,10 @@ public final class PluginPipeline implements AutoCloseable {
     private ToolRetryDirective retryFailure(
             PluginRegistry.RuntimePlugin runtime, PluginExecutionException.Kind kind, Throwable failure)
             throws PluginExecutionException {
+        metrics.pluginFailure(
+                kind == PluginExecutionException.Kind.TIMEOUT
+                        ? PlatformRuntimeMetrics.PluginFailure.TIMEOUT
+                        : PlatformRuntimeMetrics.PluginFailure.FAILURE);
         LOG.warn(
                 "Plugin {} retry action {} at hook execution{}",
                 runtime.name(),
@@ -1089,6 +1294,10 @@ public final class PluginPipeline implements AutoCloseable {
             String safeMessage,
             Throwable failure)
             throws PluginExecutionException {
+        metrics.pluginFailure(
+                kind == PluginExecutionException.Kind.TIMEOUT
+                        ? PlatformRuntimeMetrics.PluginFailure.TIMEOUT
+                        : PlatformRuntimeMetrics.PluginFailure.FAILURE);
         if (failure == null) {
             LOG.warn(
                     "Plugin {} {} at hook execution",
@@ -1107,6 +1316,7 @@ public final class PluginPipeline implements AutoCloseable {
     }
 
     private void handleInvalid(PluginRegistry.RuntimePlugin runtime, String detail) throws PluginExecutionException {
+        metrics.pluginFailure(PlatformRuntimeMetrics.PluginFailure.INVALID_TRANSFORM);
         LOG.warn("Plugin {} produced invalid transform: {}", runtime.name(), detail);
         if (runtime.mode() == PluginMode.ENFORCE) {
             throw new PluginExecutionException(

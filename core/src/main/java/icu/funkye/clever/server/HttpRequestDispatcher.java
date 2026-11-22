@@ -1,11 +1,10 @@
 package icu.funkye.clever.server;
 
 import icu.funkye.clever.execution.BusinessExecutor;
-import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.HttpSecurityGuard;
-import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFutureListener;
@@ -36,6 +35,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     private final HttpSecurityGuard securityGuard;
     private final Router router;
     private final String requestScheme;
+    private final PlatformRuntimeMetrics metrics;
     private final ArrayDeque<PendingResponse> pendingResponses = new ArrayDeque<>();
     private boolean responseInProgress;
     private boolean readsPaused;
@@ -60,10 +60,20 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
 
     HttpRequestDispatcher(
             BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard, Router router, String requestScheme) {
+        this(businessExecutor, securityGuard, router, requestScheme, PlatformRuntimeMetrics.disabled());
+    }
+
+    HttpRequestDispatcher(
+            BusinessExecutor businessExecutor,
+            HttpSecurityGuard securityGuard,
+            Router router,
+            String requestScheme,
+            PlatformRuntimeMetrics metrics) {
         this.businessExecutor = businessExecutor;
         this.securityGuard = securityGuard;
         this.router = router;
         this.requestScheme = requestScheme;
+        this.metrics = metrics;
     }
 
     @Override
@@ -97,17 +107,15 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         // reference until the virtual-thread conversion and dispatch have finished.
         nettyRequest.retain();
         if (pending != null) pending.request = nettyRequest;
-        Runnable start = () -> businessExecutor
-                .submit(() -> {
-                    GatewayRequest request;
-                    try {
-                        request = NettyRequestAdapter.copy(
-                                nettyRequest, ctx.channel().remoteAddress());
-                    } catch (IllegalArgumentException invalidTarget) {
-                        return GatewayResponse.text(400, "invalid request target");
-                    }
-                    return dispatch(request, effectiveScheme);
-                })
+        Runnable start = () -> HttpRequestDispatch.submit(
+                        businessExecutor,
+                        metrics,
+                        http2Stream ? PlatformRuntimeMetrics.Protocol.HTTP2 : PlatformRuntimeMetrics.Protocol.HTTP1,
+                        router,
+                        securityGuard,
+                        () -> NettyRequestAdapter.copy(
+                                nettyRequest, ctx.channel().remoteAddress()),
+                        effectiveScheme)
                 .whenComplete((response, error) -> {
                     GatewayResponse ready =
                             error == null ? response : GatewayResponse.text(500, "internal server error");
@@ -132,25 +140,6 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         List<String> values = nettyRequest.headers().getAll(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text());
         if (values.size() != 1) return null;
         return RequestSchemePolicy.normalize(values.getFirst());
-    }
-
-    private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
-        // Wire-level Host/Origin/singleton security invariants are evaluated before any HTTP plugin sees the request.
-        // This prevents a pre-request transform from deleting an Origin or normalizing an ambiguous credential field
-        // into a request that would otherwise pass the core transport guard. The effective request scheme is resolved
-        // before plugins and reused after them, so request transforms cannot rewrite same-origin identity.
-        GatewayResponse rawRejected = securityGuard.validate(original, effectiveScheme);
-        if (rawRejected != null) return router.afterHttp(original, rawRejected);
-
-        GatewayRequest request = router.beforeHttp(original);
-        // Validate once more after allowed plugin transforms so plugins cannot create a malformed transport state.
-        GatewayResponse transformedRejected = securityGuard.validate(request, effectiveScheme);
-        if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
-        RouteMatch route = router.lookup(request.method(), request.path());
-        if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
-        GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
-        if (response == null) response = GatewayResponse.text(500, "internal server error");
-        return router.afterHttp(request, response);
     }
 
     private PendingResponse enqueue(ChannelHandlerContext ctx, boolean keepAlive) {
