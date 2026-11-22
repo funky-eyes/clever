@@ -213,6 +213,28 @@ class SnapshotMcpRouterTest {
         assertThat(router.handle(request("server/discover", "Bearer " + local, false))
                         .status())
                 .isEqualTo(204);
+        // The unsigned header selects the snapshot handler, which must still authenticate the token.
+        String forged = local.substring(0, local.lastIndexOf('.') + 1) + "AA";
+        assertThat(router.handle(request("tools/list", "Bearer " + forged, false))
+                        .status())
+                .isEqualTo(204);
+        // Oversized but valid local headers are still routed through the verified fallback.
+        String header = java.util.Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(("{\"alg\":\"HS256\",\"padding\":\"" + "a".repeat(2500) + "\"}")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String claims = local.split("\\.")[1];
+        var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new javax.crypto.spec.SecretKeySpec(
+                "01234567890123456789012345678901".getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = java.util.Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(
+                        mac.doFinal((header + "." + claims).getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        String oversizedHeaderToken = header + "." + claims + "." + signature;
+        assertThat(router.handle(request("tools/list", "Bearer " + oversizedHeaderToken, false))
+                        .status())
+                .isEqualTo(204);
         assertThat(router.handle(request("server/discover", "Bearer external.oidc.token", false))
                         .status())
                 .isEqualTo(205);

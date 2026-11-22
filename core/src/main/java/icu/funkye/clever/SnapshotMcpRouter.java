@@ -1,5 +1,6 @@
 package icu.funkye.clever;
 
+import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.WorkloadCredentialService;
@@ -102,6 +103,9 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 && MessageDigest.isEqual(
                         token.getBytes(StandardCharsets.UTF_8),
                         bootstrap.orElseThrow().getBytes(StandardCharsets.UTF_8))) return true;
+        // This unsigned hint only selects a handler; snapshot authentication still verifies the JWT.
+        // It avoids a redundant full signature/claims verification for ordinary local credentials.
+        if (AuthService.isLocalJwtAlgorithm(token)) return true;
         try {
             jwt.verify(token);
             return true;

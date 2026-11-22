@@ -304,6 +304,21 @@ class ApplicationRoutesSnapshotTest {
                     driver.pauseRefresh.set(false);
                     awaitStatus(netty, session, 200, 8);
                     awaitListStatus(netty, session, "resources/list", 200, 8);
+                    String forgedSession = session.substring(0, session.lastIndexOf('.') + 1) + "AA";
+                    for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
+                        driver.executions.set(0);
+                        driver.commits.set(0);
+                        driver.borrows.set(0);
+                        int callsBefore = upstreamCalls.get();
+                        driver.measuring.set(true);
+                        var rejected = post(netty, path, forgedSession, "tools/list");
+                        driver.measuring.set(false);
+                        assertThat(rejected.statusCode()).isEqualTo(401);
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.commits).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                        assertThat(upstreamCalls).hasValue(callsBefore);
+                    }
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         for (String credential : List.of(session, api)) {
                             driver.executions.set(0);
@@ -806,7 +821,9 @@ class ApplicationRoutesSnapshotTest {
                 case "jwtSecret" -> Optional.of("route-test-secret-at-least-32-characters");
                 case "managementBootstrapToken" -> Optional.empty();
                 case "bootstrapAdminUsername", "bootstrapAdminEmail", "bootstrapAdminPassword" -> Optional.empty();
-                case "oidcIssuer", "oidcAudience", "oidcJwksUri", "encryptionKey", "exportSecret" -> Optional.empty();
+                case "oidcIssuer" -> Optional.of("https://oidc.example.invalid");
+                case "oidcAudience" -> Optional.of("snapshot-route-test");
+                case "oidcJwksUri", "encryptionKey", "exportSecret" -> Optional.empty();
                 case "oidcJitProvisioning" -> false;
                 case "upstreamAllowedPrivateHosts" -> Set.of("127.0.0.1");
                 case "upstreamAllowPrivateNetworks" -> true;
