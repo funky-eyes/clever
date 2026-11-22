@@ -272,8 +272,8 @@ public final class AuthService {
         return workloadCredentials.authenticate(raw, Instant.now().getEpochSecond());
     }
 
-    /** Only a negative dispatch hint: unsigned header data never authorizes a principal. */
-    static boolean isLocalJwtAlgorithm(String raw) {
+    /** Only a dispatch hint: unsigned header data never authenticates or authorizes a principal. */
+    public static boolean isLocalJwtAlgorithm(String raw) {
         if (raw == null || raw.length() > 64 * 1024) return false;
         int dot = raw.indexOf('.');
         if (dot <= 0 || dot > 2048) return false;
