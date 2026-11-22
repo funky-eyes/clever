@@ -102,7 +102,7 @@ final class SingleAttemptHttpClient implements AutoCloseable {
 
     private final SelectedClientLoops loops;
     private final ConnectionProvider pool;
-    private final AsyncJdkAddressResolverGroup resolver = new AsyncJdkAddressResolverGroup();
+    private final AsyncJdkAddressResolverGroup resolver;
     private final java.util.concurrent.ExecutorService fenceExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final java.util.concurrent.ThreadPoolExecutor tlsExecutor = new java.util.concurrent.ThreadPoolExecutor(
             8,
@@ -129,6 +129,7 @@ final class SingleAttemptHttpClient implements AutoCloseable {
             javax.net.ssl.SSLContext sslContext,
             java.net.ProxySelector proxySelector) {
         this.proxySelector = proxySelector;
+        resolver = new AsyncJdkAddressResolverGroup(connectTimeout);
         loops = new SelectedClientLoops(threads);
         pool = ConnectionProvider.builder("clever-local-tool")
                 .maxConnections(128)

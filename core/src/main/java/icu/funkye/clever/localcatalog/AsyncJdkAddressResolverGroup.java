@@ -8,6 +8,7 @@ import io.netty.util.concurrent.Promise;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -22,6 +23,7 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
     }
 
     private final Lookup lookup;
+    private final long timeoutNanos;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
             16,
             16,
@@ -32,11 +34,22 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
             new ThreadPoolExecutor.AbortPolicy());
 
     AsyncJdkAddressResolverGroup() {
-        this(InetAddress::getAllByName);
+        this(InetAddress::getAllByName, Duration.ofSeconds(5));
     }
 
     AsyncJdkAddressResolverGroup(Lookup lookup) {
+        this(lookup, Duration.ofSeconds(5));
+    }
+
+    AsyncJdkAddressResolverGroup(Duration timeout) {
+        this(InetAddress::getAllByName, timeout);
+    }
+
+    AsyncJdkAddressResolverGroup(Lookup lookup, Duration timeout) {
         this.lookup = java.util.Objects.requireNonNull(lookup);
+        if (timeout.isNegative() || timeout.isZero())
+            throw new IllegalArgumentException("DNS timeout must be positive");
+        this.timeoutNanos = timeout.toNanos();
     }
 
     @Override
@@ -49,45 +62,59 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
 
             @Override
             protected void doResolve(InetSocketAddress address, Promise<InetSocketAddress> result) {
-                submit(address, result);
+                submit(address, result, eventLoop);
             }
 
             @Override
             protected void doResolveAll(InetSocketAddress address, Promise<List<InetSocketAddress>> result) {
-                submitAll(address, result);
+                submitAll(address, result, eventLoop);
             }
         };
     }
 
-    private void submit(InetSocketAddress address, Promise<InetSocketAddress> result) {
-        try {
-            workers.execute(() -> {
-                try {
-                    InetAddress[] addresses = lookup.resolve(address.getHostString());
-                    if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
-                    result.trySuccess(new InetSocketAddress(addresses[0], address.getPort()));
-                } catch (Exception failure) {
-                    result.tryFailure(failure);
-                }
-            });
-        } catch (java.util.concurrent.RejectedExecutionException rejected) {
-            result.tryFailure(new java.net.UnknownHostException("DNS resolver capacity exhausted"));
-        }
+    private void submit(InetSocketAddress address, Promise<InetSocketAddress> result, EventExecutor eventLoop) {
+        execute(result, eventLoop, () -> {
+            if (result.isDone()) return;
+            try {
+                InetAddress[] addresses = lookup.resolve(address.getHostString());
+                if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
+                result.trySuccess(new InetSocketAddress(addresses[0], address.getPort()));
+            } catch (Exception failure) {
+                result.tryFailure(failure);
+            }
+        });
     }
 
-    private void submitAll(InetSocketAddress address, Promise<List<InetSocketAddress>> result) {
+    private void submitAll(
+            InetSocketAddress address, Promise<List<InetSocketAddress>> result, EventExecutor eventLoop) {
+        execute(result, eventLoop, () -> {
+            if (result.isDone()) return;
+            try {
+                InetAddress[] addresses = lookup.resolve(address.getHostString());
+                if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
+                result.trySuccess(Arrays.stream(addresses)
+                        .map(value -> new InetSocketAddress(value, address.getPort()))
+                        .toList());
+            } catch (Exception failure) {
+                result.tryFailure(failure);
+            }
+        });
+    }
+
+    private void execute(Promise<?> result, EventExecutor eventLoop, Runnable task) {
+        var expiry = eventLoop.schedule(
+                () -> result.tryFailure(new java.net.UnknownHostException("DNS resolution timed out")),
+                timeoutNanos,
+                TimeUnit.NANOSECONDS);
+        result.addListener(future -> {
+            expiry.cancel(false);
+            if (!future.isSuccess()) workers.remove(task);
+        });
+        if (result.isDone()) return;
         try {
-            workers.execute(() -> {
-                try {
-                    InetAddress[] addresses = lookup.resolve(address.getHostString());
-                    if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
-                    result.trySuccess(Arrays.stream(addresses)
-                            .map(value -> new InetSocketAddress(value, address.getPort()))
-                            .toList());
-                } catch (Exception failure) {
-                    result.tryFailure(failure);
-                }
-            });
+            workers.execute(task);
+            // Completion can race with enqueueing and its listener can run first.
+            if (result.isDone()) workers.remove(task);
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
             result.tryFailure(new java.net.UnknownHostException("DNS resolver capacity exhausted"));
         }

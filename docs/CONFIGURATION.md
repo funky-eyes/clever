@@ -71,6 +71,8 @@ CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
 
 For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=mcp.internal.example,*.trusted.example`. The broader `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS=true` option **does not** automatically allow loopback, link-local or metadata endpoints. Do not disable SSRF checking to make tests or demo Gateways pass.
 
+The Local Tool outbound transport resolves hostnames with the JDK's system resolver outside Netty I/O threads. Its queued and active resolution attempts expire after `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms); this is separate from the full request deadline. An operating-system resolver call that does not respond to interruption can continue occupying a worker after its result expires. The resolver limits active calls and queued lookups to prevent unbounded resource use. Upstream target security validation performs a separate hostname lookup before transport and is not covered by this deadline.
+
 ## Configuration import/export
 
 `GET /export` and `POST /import` support an encrypted portable secret envelope. `POST /import` supports `dry_run`, `conflict_strategy=skip|update|rename|fail` and `rekey_secret`. Imported owner/team/visibility data must never become authorization without re-binding to the importing principal; the source environment's UUIDs are not an authorization grant. gRPC/A2A extensions live under versioned `clever_extensions`, with gRPC entries under `clever_extensions.grpc_services`.
