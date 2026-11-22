@@ -43,26 +43,35 @@ python3 -m venv .venv
 python -m pip install -r examples/mcp-benchmark-server/benchmark/requirements.txt
 ```
 
-Use a certificate whose name matches the gateway URL and a CA file that verifies it. Put the test token in `CLEVER_MCP_BENCH_TOKEN`; the driver does not write the token into its output. The following runs **only the immediate scenario**, one protocol at a time. The exact approved host must match the URL; omit `--approved-host` for loopback.
+Put the test token in `CLEVER_MCP_BENCH_TOKEN`; the driver does not write it into its output. The following runs **only the immediate scenario**, one protocol at a time. The exact approved host must match the URL; omit `--approved-host` for loopback. Run HTTP/1.1 and HTTP/2 as cleartext on the isolated test network; use certificate-verified TLS for HTTP/3. The HTTP/2 driver uses h2c prior knowledge, and the gateway must have `CLEVER_H2C_ENABLED=true`.
+
+The current gateway configuration enables TLS on TCP when its certificate and key are configured, and HTTP/3 requires those credentials. Run the same candidate with the same port and resource limits in separate configurations: no TLS certificate/key and HTTP/3 disabled for HTTP/1.1 and h2c; configure the certificate/key and enable HTTP/3 for its run. Do not interpret the differences as protocol-only comparisons, because HTTP/3 includes TLS costs while the other two do not.
 
 ```sh
 export CLEVER_MCP_BENCH_TOKEN='YOUR_TEST_TOKEN'
 export CLEVER_BENCH_HOST='gateway.example.test'
-export CLEVER_BENCH_CA='/path/to/test-ca.pem'
 mkdir -p benchmark-results
 
-for protocol in h1 h2 h3; do
+for protocol in h1 h2; do
   python examples/mcp-benchmark-server/benchmark/benchmark_mcp_protocols.py \
-    --url "https://${CLEVER_BENCH_HOST}:8443/mcp" \
-    --approved-host "${CLEVER_BENCH_HOST}" --ca-file "${CLEVER_BENCH_CA}" \
+    --url "http://${CLEVER_BENCH_HOST}:8443/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
     --protocol "$protocol" --method tools/call --tool immediate \
-    --warmup 2000 --requests 500000 --concurrency 16 \
+    --warmup 2000 --requests 500000 --concurrency 16 --processes 4 \
     --raw-out "benchmark-results/${protocol}-immediate.samples.gz" \
     > "benchmark-results/${protocol}-immediate.json" || break
 done
+
+export CLEVER_BENCH_CA='/path/to/test-ca.pem'
+python examples/mcp-benchmark-server/benchmark/benchmark_mcp_protocols.py \
+  --url "https://${CLEVER_BENCH_HOST}:8443/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
+  --ca-file "${CLEVER_BENCH_CA}" --protocol h3 --method tools/call --tool immediate \
+  --warmup 2000 --requests 500000 --concurrency 16 --processes 4 \
+  --raw-out benchmark-results/h3-immediate.samples.gz > benchmark-results/h3-immediate.json
 ```
 
-Choose the actual gateway port; HTTP/3 uses UDP, while HTTP/1.1 and HTTP/2 use TCP. The driver verifies certificates, HTTP version or `h3` ALPN, response content and JSON-RPC IDs. It reports successful requests per second, mean, P95/P99/P99.9, error counts and failed-request latency separately. Signed per-request nanoseconds and their SHA-256 are saved when `--raw-out` is used. The driver is closed-loop, single-process, and permits at most 64 concurrent workers; verify that the load generator is not saturated before interpreting throughput. Failed requests are excluded from successful-request latency percentiles but included in elapsed measurement time.
+Choose the actual gateway port; HTTP/3 uses UDP, while HTTP/1.1 and HTTP/2 use TCP. The driver verifies TLS certificates when TLS is used, the negotiated HTTP version or `h3` ALPN, response content and JSON-RPC IDs. It reports successful requests per second, mean, P95/P99/P99.9, error counts and failed-request latency separately. Signed per-request nanoseconds and their SHA-256 are saved when `--raw-out` is used. The driver is closed-loop and permits at most 64 total concurrent workers. `--processes` defaults to 1; when greater than 1, requests, warmups and concurrency are divided across processes, which finish warming before a shared start. Multiprocess samples are ordered by process and then local request ID. The reported client CPU percentage uses 100% for one logical CPU and includes only the measured client processes. Independently verify client CPU quota and throttling and confirm that the generator has spare capacity before interpreting throughput. Failed requests are excluded from successful-request latency percentiles but included in elapsed measurement time.
+
+In multiprocess mode, `client.process_peak_rss_kib` is the lifetime high-water RSS of each client process, including setup and warmup. If `--pid` is supplied, `resources_by_process` contains each worker's separate samples of that PID; these overlapping observations must not be added together.
 
 Before running any sleep scenario, verify that **each** immediate run completed 500,000 requests with zero errors and an end-to-end mean RT below 2 ms, that neither service was CPU-throttled, and that the load generator had capacity. For a mean near 2 ms, recompute from the raw nanosecond samples rather than relying on the rounded JSON value. Only after that gate passes, repeat the same command with `--tool sleep_1ms`, `sleep_5ms`, then `sleep_10ms`, using distinct output names. For `tools/list`, use `--method tools/list` and omit `--tool`.
 
