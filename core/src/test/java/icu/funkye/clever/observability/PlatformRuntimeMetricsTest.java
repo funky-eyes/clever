@@ -11,6 +11,44 @@ import static org.assertj.core.api.Assertions.within;
 
 class PlatformRuntimeMetricsTest {
     @Test
+    void requestMetricsRetainSparseBoundedSeriesUnderConcurrentFirstUse() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        assertThat(metrics.prometheus())
+                .doesNotContain("clever_http_requests_total{method=")
+                .doesNotContain("clever_mcp_requests_total{method=")
+                .doesNotContain("clever_upstream_mcp_requests_total{method=");
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < 500; i++) {
+                int id = i;
+                tasks.add(executor.submit(() -> {
+                    long started = metrics.startTimer();
+                    metrics.observeHttp("random-" + id, "/private/" + id, 200, started);
+                    metrics.observeMcp("tools/call", "success", started);
+                    metrics.observeUpstreamMcp("tools/call", 200, "success", started);
+                    metrics.observeA2A("random-" + id, 0, null, started);
+                    metrics.observeRestTool("random-" + id, 0, null, started);
+                }));
+            }
+            for (var task : tasks) task.get(10, TimeUnit.SECONDS);
+        }
+        String text = metrics.prometheus();
+        assertThat(text)
+                .contains("clever_http_requests_total{method=\"OTHER\",status_class=\"2xx\"} 500")
+                .contains("clever_mcp_requests_total{method=\"tools/call\",outcome=\"success\"} 500")
+                .contains(
+                        "clever_upstream_mcp_requests_total{method=\"tools/call\",status_class=\"2xx\",outcome=\"success\"} 500")
+                .contains(
+                        "clever_a2a_requests_total{method=\"other\",status_class=\"other\",outcome=\"internal_error\"} 500")
+                .contains(
+                        "clever_rest_tool_requests_total{method=\"OTHER\",status_class=\"other\",outcome=\"internal_error\"} 500")
+                .doesNotContain("random-")
+                .doesNotContain("/private/")
+                .doesNotContain("clever_http_requests_total{method=\"GET\"")
+                .doesNotContain("clever_mcp_request_duration_seconds_count{method=\"tools/list\"");
+    }
+
+    @Test
     void concurrentNettyChannelEventsKeepBoundedLabelsAndCounts() throws Exception {
         var metrics = new PlatformRuntimeMetrics();
         assertThat(metrics.prometheus()).doesNotContain("clever_netty_channels_active{kind=");
