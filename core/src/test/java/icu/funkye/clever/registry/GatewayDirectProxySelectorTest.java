@@ -92,6 +92,42 @@ class GatewayDirectProxySelectorTest {
                         "tools.preview",
                         false))
                 .isEmpty();
+        var snapshot = new GatewayRecord(
+                "proxy-1",
+                "private-proxy",
+                "https://example.test/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner-1",
+                Map.of(),
+                List.of(),
+                0,
+                0,
+                12,
+                0,
+                0,
+                0,
+                GatewayMode.DIRECT_PROXY);
+        assertThat(GatewayDirectProxySelector.authorizedSnapshot(request, owner, "tools.preview", false, snapshot))
+                .contains(DIRECT);
+        assertThat(GatewayDirectProxySelector.authorizedSnapshot(request, unrelated, "tools.preview", false, snapshot))
+                .isEmpty();
+        assertThat(GatewayDirectProxySelector.authorizedSnapshot(request, owner, "tools.execute", false, snapshot))
+                .isEmpty();
+        assertThat(GatewayDirectProxySelector.authorizedSnapshot(request, owner, "tools.preview", true, snapshot))
+                .isEmpty();
+        assertThat(GatewayDirectProxySelector.authorizedSnapshot(
+                        request(Map.of("X-Context-Forge-Gateway-Id", List.of("another"))),
+                        owner,
+                        "tools.preview",
+                        false,
+                        snapshot))
+                .isEmpty();
+        assertThat(reads.get() - before).isEqualTo(2);
     }
 
     private static GatewayRequest request(Map<String, List<String>> headers) {

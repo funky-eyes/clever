@@ -76,11 +76,13 @@ import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.plugins.PluginRuntimeStore;
 import icu.funkye.clever.plugins.ToolPluginBindingApi;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.roots.RootApi;
 import icu.funkye.clever.roots.RootService;
 import icu.funkye.clever.routing.GatewayHandler;
+import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.search.SearchApi;
@@ -115,6 +117,17 @@ final class ApplicationRoutes {
             ApplicationComponents.Plugins plugins,
             ApplicationLifecycle lifecycle)
             throws Exception {
+        return create(core, identity, gateway, plugins, lifecycle, DirectProxySettings.fromSystem());
+    }
+
+    static Routes create(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle,
+            DirectProxySettings directProxySettings)
+            throws Exception {
         CleverConfig config = core.config();
         SecretCipher secretCipher = core.secretCipher();
         PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
@@ -139,7 +152,6 @@ final class ApplicationRoutes {
                 "/health",
                 request -> GatewayResponse.json(
                         200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
-        DirectProxySettings directProxySettings = DirectProxySettings.fromSystem();
         if (directProxySettings.mrtrEnabled() && !secretCipher.configured()) {
             throw new IllegalStateException(
                     "CLEVER_DIRECT_PROXY_MRTR_ENABLED requires CLEVER_ENCRYPTION_KEY and durable JDBC storage");
@@ -264,13 +276,31 @@ final class ApplicationRoutes {
                         && policy.agentBindings().isEmpty()
                         && governance.globallyEmpty();
             };
+            java.util.function.Predicate<GatewayRequest> directSafe = request -> {
+                if (!directProxySettings.enabled()
+                        || directProxySettings.tasksEnabled()
+                        || directProxySettings.mrtrEnabled()) {
+                    return false;
+                }
+                final String id;
+                try {
+                    id = GatewayDirectProxySelector.selectorId(request);
+                } catch (IllegalArgumentException invalid) {
+                    return false;
+                }
+                if (id == null) return false;
+                var target = productionSnapshot.snapshot().get().catalog().getGateway(id);
+                return target.isEmpty() || "open".equals(target.orElseThrow().authType());
+            };
             GatewayHandler rootToolRouter = new SnapshotMcpRouter(
                     rootSnapshot,
                     rootLegacy,
                     identity.jwt(),
                     config.oidcIssuer().isPresent(),
                     config.managementBootstrapToken(),
-                    bindingSafe);
+                    bindingSafe,
+                    false,
+                    directSafe);
             GatewayHandler virtualToolRouter = new SnapshotMcpRouter(
                     virtualSnapshot,
                     virtualLegacy,

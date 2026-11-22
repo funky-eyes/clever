@@ -48,6 +48,8 @@ chmod 600 conf/clever.env
 
 ### 선택적 Direct Proxy 다중 라운드 상호작용
 
+스냅샷 조건을 충족하면 루트 Direct Proxy의 개방형 업스트림 `tools/list`와 `tools/call`은 메모리 스냅샷을 사용합니다. 권한 취소나 설정 변경은 스냅샷 유효 기간이 끝날 때까지 반영되지 않을 수 있습니다(기본 5초, `CLEVER_SNAPSHOT_MAX_STALENESS_MS`로 조정). 만료된 스냅샷은 요청을 거부하지만 이미 전송한 요청은 취소할 수 없습니다. Tasks, MRTR, OAuth 업스트림 및 데이터베이스 조정이 필요한 거버넌스 정책은 기존 경로를 사용합니다. Vault 자격 증명 조회에는 네트워크 요청이 필요할 수 있습니다.
+
 루트 `/mcp`의 Direct Proxy `input_required` 기능은 **기본적으로 비활성화**되어 있습니다. 영구 JDBC 스토리지와 `CLEVER_ENCRYPTION_KEY`를 설정한 후 `CLEVER_DIRECT_PROXY_ENABLED=true` 및 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`를 명시적으로 활성화해야 합니다. 비동기 Tasks 설정은 별개입니다. 업스트림 연속 상태는 암호화되며 클라이언트에는 만료 시간이 2분인 일회용 로컬 핸들만 전달됩니다. 핸들은 원래 Tool 인수, 인증 주체, Gateway 버전 및 요청 메서드에 연결되고 매 라운드 새로 발급됩니다. 이미 소비한 핸들이 업스트림 실패 또는 OAuth 401을 만나면 **자동 재시도하지 않습니다**. Tool 상호작용을 처음부터 다시 시작하세요. 업스트림에 비어 있지 않은 `requestState`와 `inputRequests`가 모두 없으면 거부합니다. Virtual Server 및 AppBridge 경로는 지원하지 않습니다.
 
 ## 관리 콘솔 및 로그인

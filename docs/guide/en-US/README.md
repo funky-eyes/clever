@@ -48,6 +48,8 @@ chmod 600 conf/clever.env
 
 ### Optional Direct Proxy interactive continuations
 
+When snapshot prerequisites are met, root Direct Proxy `tools/list` and `tools/call` for open upstreams use an in-memory snapshot. A revocation or configuration change can remain unseen until the snapshot expires (five seconds by default, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`). Expired snapshots reject requests; an already dispatched request cannot be recalled. Tasks, MRTR, OAuth upstreams, and governance policies requiring database coordination retain their existing paths. Vault credential lookup can still require network I/O.
+
 MCP `input_required` on the root Direct Proxy endpoint is **disabled by default**. Enable it only with `CLEVER_DIRECT_PROXY_ENABLED=true`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`, durable JDBC storage, and a configured `CLEVER_ENCRYPTION_KEY`. Async Tasks use a separate flag. The upstream continuation state is encrypted and replaced with a local single-use handle that expires after two minutes. It is bound to the original Tool arguments, identity, Gateway version, and issued input methods; every round receives a fresh handle. There is **no automatic retry** after a consumed handle encounters an upstream failure or OAuth 401: restart the Tool interaction. Upstream responses without both nonempty `requestState` and `inputRequests` fail closed. This opt-in does not authorize Virtual Server or AppBridge routing.
 
 ## Control plane and login

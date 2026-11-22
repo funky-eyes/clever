@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /** Routes supported MCP methods to snapshots; unsupported modes retain their established handler. */
 final class SnapshotMcpRouter implements GatewayHandler {
@@ -26,6 +27,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
     private final Optional<String> bootstrap;
     private final BooleanSupplier policySafe;
     private final boolean resourceLists;
+    private final Predicate<GatewayRequest> directSafe;
 
     SnapshotMcpRouter(
             GatewayHandler cached,
@@ -54,6 +56,18 @@ final class SnapshotMcpRouter implements GatewayHandler {
             Optional<String> bootstrap,
             BooleanSupplier policySafe,
             boolean resourceLists) {
+        this(cached, legacy, jwt, oidcConfigured, bootstrap, policySafe, resourceLists, ignored -> false);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe) {
         this.cached = cached;
         this.legacy = legacy;
         this.jwt = jwt;
@@ -61,11 +75,18 @@ final class SnapshotMcpRouter implements GatewayHandler {
         this.bootstrap = bootstrap;
         this.policySafe = policySafe;
         this.resourceLists = resourceLists;
+        this.directSafe = directSafe;
     }
 
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
-        if (!useSnapshot(request)) return legacy.handle(request);
+        boolean snapshot;
+        try {
+            snapshot = useSnapshot(request);
+        } catch (SnapshotUnavailableException unavailable) {
+            return cached.handle(request);
+        }
+        if (!snapshot) return legacy.handle(request);
         boolean safe;
         try {
             safe = policySafe.getAsBoolean();
@@ -89,9 +110,15 @@ final class SnapshotMcpRouter implements GatewayHandler {
                         || method.equals("server/discover")
                         || (method.equals("notifications/cancelled")
                                 && McpGatewayHandler.isCancelledNotification(request)))) return false;
-        // Preserve direct-proxy validation and semantics, including malformed selector errors.
-        if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) return false;
-        if (!oidcConfigured) return true;
+        if (oidcConfigured && !usesLocalCredential(request)) return false;
+        if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()
+                && (resourceLists
+                        || !(method.equals("tools/list") || method.equals("tools/call"))
+                        || !directSafe.test(request))) return false;
+        return true;
+    }
+
+    private boolean usesLocalCredential(GatewayRequest request) {
         List<String> authorizations = request.headerValues("authorization");
         if (authorizations.isEmpty()) return true;
         if (authorizations.size() != 1) return false;

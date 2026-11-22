@@ -40,20 +40,43 @@ public final class GatewayDirectProxySelector {
         String id = selectorId(request);
         // hasPermission is the coarse gate across global AND team grants;
         // the following PermissionPolicy.can checks this exact Gateway team.
-        if (id == null
-                || store == null
-                || principal == null
-                || !principal.authenticated()
-                || !principal.hasPermission(permission)
-                || serverScoped
-                || (principal.workloadIdentity() != null
-                        && !principal.workloadIdentity().unrestrictedServers())) {
+        if (id == null || store == null || !eligible(principal, permission, serverScoped)) {
             return Optional.empty();
         }
-        return store.getGatewayPreviewMetadata(id)
-                .filter(GatewayPreviewMetadata::enabled)
-                .filter(gateway -> gateway.mode() == GatewayMode.DIRECT_PROXY)
-                .filter(gateway -> PermissionPolicy.can(
-                        principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId()));
+        return store.getGatewayPreviewMetadata(id).filter(gateway -> permitted(gateway, principal, permission));
+    }
+
+    /** Applies the same selector and authorization rules to an already-fresh catalog generation. */
+    public static Optional<GatewayPreviewMetadata> authorizedSnapshot(
+            GatewayRequest request,
+            Principal principal,
+            String permission,
+            boolean serverScoped,
+            GatewayRecord gateway) {
+        String id = selectorId(request);
+        if (id == null
+                || gateway == null
+                || !id.equals(gateway.id())
+                || !eligible(principal, permission, serverScoped)) {
+            return Optional.empty();
+        }
+        GatewayPreviewMetadata metadata = GatewayPreviewMetadata.from(gateway);
+        return permitted(metadata, principal, permission) ? Optional.of(metadata) : Optional.empty();
+    }
+
+    private static boolean eligible(Principal principal, String permission, boolean serverScoped) {
+        return principal != null
+                && principal.authenticated()
+                && principal.hasPermission(permission)
+                && !serverScoped
+                && (principal.workloadIdentity() == null
+                        || principal.workloadIdentity().unrestrictedServers());
+    }
+
+    private static boolean permitted(GatewayPreviewMetadata gateway, Principal principal, String permission) {
+        return gateway.enabled()
+                && gateway.mode() == GatewayMode.DIRECT_PROXY
+                && PermissionPolicy.can(
+                        principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId());
     }
 }

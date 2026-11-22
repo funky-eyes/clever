@@ -53,6 +53,7 @@ class ApplicationRoutesSnapshotTest {
         var pauseUpstream = new AtomicBoolean();
         var upstreamReached = new CountDownLatch(1);
         var resumeUpstream = new CountDownLatch(1);
+        var directDiscoveryGate = new java.util.concurrent.atomic.AtomicReference<Gate>();
         HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/mcp", exchange -> {
             try {
@@ -61,7 +62,27 @@ class ApplicationRoutesSnapshotTest {
                 var response = JSON.createObjectNode().put("jsonrpc", "2.0");
                 response.set("id", request.get("id"));
                 var result = response.putObject("result").put("resultType", "complete");
-                result.putArray("content").addObject().put("type", "text").put("text", "sensitive-probe-result");
+                if ("tools/list".equals(request.path("method").asText())) {
+                    result.put("ttlMs", 0).put("cacheScope", "private");
+                    result.putArray("tools")
+                            .addObject()
+                            .put("name", "echo")
+                            .putObject("inputSchema")
+                            .put("type", "object");
+                    Gate gate = directDiscoveryGate.getAndSet(null);
+                    if (gate != null) {
+                        gate.reached.countDown();
+                        try {
+                            if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                throw new IllegalStateException("direct discovery gate timeout");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new java.io.IOException(interrupted);
+                        }
+                    }
+                } else {
+                    result.putArray("content").addObject().put("type", "text").put("text", "sensitive-probe-result");
+                }
                 if (pauseUpstream.compareAndSet(true, false)) {
                     upstreamReached.countDown();
                     try {
@@ -152,6 +173,27 @@ class ApplicationRoutesSnapshotTest {
                     1L,
                     3L);
             core.store().createGateway(record);
+            core.store()
+                    .createGateway(new GatewayRecord(
+                            "direct-g",
+                            "direct-gateway",
+                            url,
+                            "streamable-http",
+                            "open",
+                            null,
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Map.of(),
+                            List.of(),
+                            1L,
+                            1L,
+                            1L,
+                            0,
+                            0,
+                            0,
+                            icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY));
             var resource = new icu.funkye.clever.registry.ResourceRecord(
                     "route-r",
                     record.id(),
@@ -291,7 +333,13 @@ class ApplicationRoutesSnapshotTest {
                         plugins.appBridgeCleanup(),
                         plugins.appBridgeSessionService());
                 driver.pauseRefresh.set(true);
-                var routes = ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle);
+                var routes = ApplicationRoutes.create(
+                        core,
+                        identity,
+                        gateway,
+                        plugins,
+                        lifecycle,
+                        new icu.funkye.clever.mcp.DirectProxySettings(true));
                 assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS)).isTrue();
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
                     assertThat(post(netty, session, "tools/list").statusCode()).isEqualTo(503);
@@ -319,6 +367,73 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(driver.borrows).hasValue(0);
                         assertThat(upstreamCalls).hasValue(callsBefore);
                     }
+                    int callsBeforeDirectTests = upstreamCalls.get();
+                    for (String credential : List.of(session, api)) {
+                        for (String method : List.of("tools/list", "tools/call")) {
+                            driver.executions.set(0);
+                            driver.commits.set(0);
+                            driver.borrows.set(0);
+                            int before = upstreamCalls.get();
+                            driver.measuring.set(true);
+                            var response = post(netty, "/mcp", credential, method, "direct-g");
+                            driver.measuring.set(false);
+                            assertThat(response.statusCode())
+                                    .as(response.body())
+                                    .isEqualTo(200);
+                            assertThat(JSON.readTree(response.body()).has("error"))
+                                    .as(response.body())
+                                    .isFalse();
+                            assertThat(upstreamCalls).hasValue(before + (method.equals("tools/call") ? 2 : 1));
+                            assertThat(driver.executions).hasValue(0);
+                            assertThat(driver.commits).hasValue(0);
+                            assertThat(driver.borrows).hasValue(0);
+                        }
+                    }
+                    Gate directGate = new Gate();
+                    directDiscoveryGate.set(directGate);
+                    int directCallsBefore = upstreamCalls.get();
+                    driver.executions.set(0);
+                    driver.commits.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    var directCall = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return post(netty, "/mcp", session, "tools/call", "direct-g");
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    assertThat(directGate.reached.await(5, TimeUnit.SECONDS)).isTrue();
+                    int directRefresh = driver.refreshCommits.get();
+                    try (var c = DriverManager.getConnection(rawUrl, "sa", "");
+                            var update = c.prepareStatement("UPDATE clever_gateway SET enabled=FALSE WHERE id=?")) {
+                        update.setString(1, "direct-g");
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    try {
+                        awaitRefreshes(driver, directRefresh + 2);
+                    } finally {
+                        directGate.resume.countDown();
+                    }
+                    var directRejected = directCall.get(10, TimeUnit.SECONDS);
+                    driver.measuring.set(false);
+                    assertThat(JSON.readTree(directRejected.body()).has("error"))
+                            .as(directRejected.body())
+                            .isTrue();
+                    assertThat(upstreamCalls)
+                            .as("no tool invocation after revocation")
+                            .hasValue(directCallsBefore + 1);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.commits).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    directRefresh = driver.refreshCommits.get();
+                    try (var c = DriverManager.getConnection(rawUrl, "sa", "");
+                            var update = c.prepareStatement("UPDATE clever_gateway SET enabled=TRUE WHERE id=?")) {
+                        update.setString(1, "direct-g");
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    awaitRefreshes(driver, directRefresh + 2);
+                    upstreamCalls.set(callsBeforeDirectTests);
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         for (String credential : List.of(session, api)) {
                             driver.executions.set(0);
@@ -761,6 +876,12 @@ class ApplicationRoutesSnapshotTest {
 
     private static java.net.http.HttpResponse<String> post(
             NettyHttp1TestServer netty, String path, String credential, String method) throws Exception {
+        return post(netty, path, credential, method, null);
+    }
+
+    private static java.net.http.HttpResponse<String> post(
+            NettyHttp1TestServer netty, String path, String credential, String method, String directGateway)
+            throws Exception {
         var params = JSON.createObjectNode();
         if (method.equals("tools/call")) {
             params.put("name", "echo");
@@ -776,6 +897,7 @@ class ApplicationRoutesSnapshotTest {
         headers.put("Mcp-Protocol-Version", List.of("2026-07-28"));
         headers.put("Mcp-Method", List.of(method));
         if (method.equals("tools/call")) headers.put("Mcp-Name", List.of("echo"));
+        if (directGateway != null) headers.put("X-Context-Forge-Gateway-Id", List.of(directGateway));
         return netty.post(path, credential, body.toString(), headers);
     }
 

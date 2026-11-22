@@ -45,6 +45,7 @@ public final class DirectProxyMcpDispatcher {
     private final boolean enabled;
     private final TaskProxyService tasks;
     private final DirectProxyMrtrCoordinator mrtr;
+    private final McpSnapshotAccess snapshotAccess;
 
     public DirectProxyMcpDispatcher(
             RegistryStore registry, McpUpstreamClient upstream, McpAppsPolicy mcpApps, boolean enabled) {
@@ -67,12 +68,24 @@ public final class DirectProxyMcpDispatcher {
             boolean enabled,
             TaskProxyService tasks,
             DirectProxyMrtrCoordinator mrtr) {
+        this(registry, upstream, mcpApps, enabled, tasks, mrtr, null);
+    }
+
+    public DirectProxyMcpDispatcher(
+            RegistryStore registry,
+            McpUpstreamClient upstream,
+            McpAppsPolicy mcpApps,
+            boolean enabled,
+            TaskProxyService tasks,
+            DirectProxyMrtrCoordinator mrtr,
+            McpSnapshotAccess snapshotAccess) {
         this.registry = registry;
         this.upstream = upstream;
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
         this.tasks = tasks;
         this.mrtr = mrtr;
+        this.snapshotAccess = snapshotAccess;
     }
 
     public boolean tasksSupported() {
@@ -88,11 +101,21 @@ public final class DirectProxyMcpDispatcher {
     }
 
     public ArrayNode listTools(GatewayRequest request, boolean scoped) throws Exception {
-        Target target = resolve(request, "tools.read", scoped);
+        return listTools(request, scoped, null);
+    }
+
+    public ArrayNode listTools(GatewayRequest request, boolean scoped, McpSnapshotAccess.View view) throws Exception {
+        Target target = resolve(request, "tools.read", scoped, view);
         return fetchTools(target, request, "tools.read");
     }
 
     public JsonNode callTool(String name, JsonNode params, GatewayRequest request, boolean scoped) throws Exception {
+        return callTool(name, params, request, scoped, null);
+    }
+
+    public JsonNode callTool(
+            String name, JsonNode params, GatewayRequest request, boolean scoped, McpSnapshotAccess.View view)
+            throws Exception {
         if (name == null || name.isBlank() || params == null || !params.isObject()) {
             throw new McpServiceException(-32602, "Direct-proxy tools/call params are invalid");
         }
@@ -131,7 +154,7 @@ public final class DirectProxyMcpDispatcher {
         if (!enabled) {
             throw new McpServiceException(-32601, "Direct-proxy tools/call is not enabled in this release");
         }
-        Target target = resolve(request, "tools.execute", scoped);
+        Target target = resolve(request, "tools.execute", scoped, view);
         ArrayNode definitions = fetchTools(target, request, "tools.execute");
         ObjectNode definition = null;
         for (JsonNode entry : definitions) {
@@ -188,7 +211,8 @@ public final class DirectProxyMcpDispatcher {
                     forwarded,
                     trustedHeaders,
                     target.metadata().teamId(),
-                    beforeAttempt);
+                    beforeAttempt,
+                    governanceFastPath(target, trustedHeaders));
         }
         if ("task".equals(result.path("resultType").asText())) {
             if (tasksSupported() && TaskCapability.declared(params)) {
@@ -292,7 +316,8 @@ public final class DirectProxyMcpDispatcher {
                     params,
                     request,
                     target.metadata().teamId(),
-                    () -> check(target, request, "tools.execute"));
+                    () -> check(target, request, "tools.execute"),
+                    governanceFastPath(target, request));
         } catch (Exception ignored) {
             // Cleanup must never reveal secrets, task IDs or credentials.
         }
@@ -341,7 +366,8 @@ public final class DirectProxyMcpDispatcher {
                     params,
                     request,
                     target.metadata().teamId(),
-                    () -> check(target, request, permission));
+                    () -> check(target, request, permission),
+                    governanceFastPath(target, request));
             // The current registration must still be authorized after remote
             // discovery; never disclose a catalog obtained before revocation.
             check(target, request, permission);
@@ -379,8 +405,39 @@ public final class DirectProxyMcpDispatcher {
     }
 
     private Target resolve(GatewayRequest request, String permission, boolean scoped) throws Exception {
+        return resolve(request, permission, scoped, null);
+    }
+
+    private Target resolve(GatewayRequest request, String permission, boolean scoped, McpSnapshotAccess.View view)
+            throws Exception {
         if (!enabled || upstream == null || registry == null) {
             throw new McpServiceException(-32601, "Direct Proxy is disabled");
+        }
+        if (snapshotAccess != null && view == null) {
+            throw new IllegalStateException("Direct-proxy snapshot view is required");
+        }
+        if (view != null) {
+            if (snapshotAccess == null || tasks != null || mrtr != null) {
+                throw new McpServiceException(-32003, "Direct-proxy snapshot is unavailable");
+            }
+            var current = snapshotAccess.current(request);
+            if (view.snapshot() != current.snapshot()
+                    || !view.principal().equals(current.principal())
+                    || !view.principal().equals(request.principal())) {
+                throw new McpServiceException(-32003, "Direct-proxy authorization changed during invocation");
+            }
+            String id = GatewayDirectProxySelector.selectorId(request);
+            GatewayRecord gateway =
+                    id == null ? null : view.snapshot().catalog().getGateway(id).orElse(null);
+            GatewayPreviewMetadata metadata = GatewayDirectProxySelector.authorizedSnapshot(
+                            request, view.principal(), permission, scoped, gateway)
+                    .orElseThrow(() -> new McpServiceException(-32601, "Unknown Tool Gateway"));
+            if (!"open".equals(gateway.authType())
+                    || view.snapshot().governancePolicy() == null
+                    || !view.snapshot().governancePolicy().globallyEmpty()) {
+                throw new McpServiceException(-32003, "Direct-proxy snapshot is unavailable");
+            }
+            return new Target(metadata, gateway, view);
         }
         GatewayPreviewMetadata metadata = GatewayDirectProxySelector.authorized(
                         registry, request, request.principal(), permission, scoped)
@@ -389,10 +446,22 @@ public final class DirectProxyMcpDispatcher {
         if (gateway == null || !metadata.equals(GatewayPreviewMetadata.from(gateway))) {
             throw new McpServiceException(-32003, "Direct-proxy Gateway changed during invocation");
         }
-        return new Target(metadata, gateway);
+        return new Target(metadata, gateway, null);
     }
 
     private void check(Target target, GatewayRequest request, String permission) throws Exception {
+        if (target.view() != null) {
+            var current = snapshotAccess.current(request);
+            if (target.view().snapshot() != current.snapshot()
+                    || !target.view().principal().equals(current.principal())
+                    || !target.view().principal().equals(request.principal())
+                    || GatewayDirectProxySelector.authorizedSnapshot(
+                                    request, current.principal(), permission, false, target.gateway())
+                            .isEmpty()) {
+                throw new McpServiceException(-32003, "Direct-proxy Gateway changed during invocation");
+            }
+            return;
+        }
         GatewayPreviewMetadata current =
                 registry.getGatewayPreviewMetadata(target.metadata().id()).orElse(null);
         Principal principal = request.principal();
@@ -410,5 +479,17 @@ public final class DirectProxyMcpDispatcher {
         }
     }
 
-    private record Target(GatewayPreviewMetadata metadata, GatewayRecord gateway) {}
+    private McpUpstreamClient.GovernanceFastPath governanceFastPath(Target target, GatewayRequest request) {
+        if (target.view() == null) return null;
+        return new McpUpstreamClient.GovernanceFastPath(target.view().snapshot().governancePolicy(), () -> {
+            var current = snapshotAccess.current(request);
+            if (target.view().snapshot() != current.snapshot()
+                    || !target.view().principal().equals(current.principal())) {
+                throw new McpServiceException(-32003, "Direct-proxy authorization changed during invocation");
+            }
+            return current.snapshot().governancePolicy();
+        });
+    }
+
+    private record Target(GatewayPreviewMetadata metadata, GatewayRecord gateway, McpSnapshotAccess.View view) {}
 }
