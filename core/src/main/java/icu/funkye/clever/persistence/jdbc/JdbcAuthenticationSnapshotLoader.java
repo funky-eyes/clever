@@ -26,9 +26,9 @@ import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
- * Unwired primary-database loader for session/API-token authentication state.
- * Do not wire this prototype into request handling until its authorization logic is shared with
- * the existing path and database-specific concurrent snapshot tests have passed.
+ * Primary-database loader for session/API-token authentication state. Production MCP routing
+ * uses it as part of a verified composite snapshot with a bounded lifetime; unsupported credential
+ * and request modes retain their existing authentication paths.
  */
 public final class JdbcAuthenticationSnapshotLoader {
     private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
