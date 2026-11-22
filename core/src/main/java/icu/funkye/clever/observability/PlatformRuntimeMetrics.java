@@ -221,6 +221,7 @@ public final class PlatformRuntimeMetrics {
             for (UpstreamKind kind : UpstreamKind.values()) upstreamRoundTrip.put(kind, new Histogram(true));
             for (PluginFailure failure : PluginFailure.values()) pluginFailures.put(failure, new LongAdder());
             initializeRequestMetrics();
+            initializeTaskAndIoMetrics();
             // Netty invokes these counters on its event loops. Populate the bounded set before
             // the server starts so a first connection never initializes a map entry there.
             for (String kind : NETTY_CHANNEL_KINDS) {
@@ -260,6 +261,31 @@ public final class PlatformRuntimeMetrics {
                 }
             }
         }
+    }
+
+    private void initializeTaskAndIoMetrics() {
+        var taskOperationsWithOther = new ArrayList<>(TASK_OPERATIONS);
+        taskOperationsWithOther.add("other");
+        for (String operation : taskOperationsWithOther) {
+            taskLatency.put(operation, new Histogram());
+            for (String outcome : OUTCOMES) taskOperations.put(new OperationKey(operation, outcome), new LongAdder());
+        }
+        var sources = new ArrayList<>(TASK_RUNTIME_SOURCES);
+        sources.add("other");
+        for (String source : sources) {
+            for (String reason : TASK_RUNTIME_REJECTION_REASONS) {
+                taskRuntimeObservationsRejected.put(new TaskRuntimeRejectionKey(source, reason), new LongAdder());
+            }
+        }
+        for (String outcome : List.of("success", "failure")) taskCleanupRuns.put(outcome, new LongAdder());
+        for (String outcome : JDBC_OUTCOMES) {
+            restToolOauthTokenAcquisitions.put(outcome, new LongAdder());
+            jdbcConnectionAcquires.put(outcome, new LongAdder());
+            for (String operation : JDBC_OPERATIONS) {
+                jdbcStatements.put(new OperationKey(operation, outcome), new LongAdder());
+            }
+        }
+        for (String operation : JDBC_OPERATIONS) jdbcStatementLatency.put(operation, new Histogram());
     }
 
     /** A reusable no-op instance for compatibility constructors and tests that do not care about metrics. */
@@ -439,21 +465,17 @@ public final class PlatformRuntimeMetrics {
 
     public void observeRestToolOauthTokenAcquisition(String outcome, long startedNanos) {
         if (!enabled) return;
-        String safeOutcome = JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
-        restToolOauthTokenAcquisitions
-                .computeIfAbsent(safeOutcome, ignored -> new LongAdder())
-                .increment();
+        String safeOutcome = outcome != null && JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
+        restToolOauthTokenAcquisitions.get(safeOutcome).increment();
         restToolOauthTokenAcquisitionLatency.observe(elapsedSeconds(startedNanos));
     }
 
     public void observeTask(String operation, String outcome, long startedNanos) {
         if (!enabled) return;
-        String safeOperation = TASK_OPERATIONS.contains(operation) ? operation : "other";
+        String safeOperation = operation != null && TASK_OPERATIONS.contains(operation) ? operation : "other";
         String safeOutcome = normalizeOutcome(outcome);
-        taskOperations
-                .computeIfAbsent(new OperationKey(safeOperation, safeOutcome), ignored -> new LongAdder())
-                .increment();
-        taskLatency.computeIfAbsent(safeOperation, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+        taskOperations.get(new OperationKey(safeOperation, safeOutcome)).increment();
+        taskLatency.get(safeOperation).observe(elapsedSeconds(startedNanos));
     }
 
     public void taskRuntimeObservationRejected(String source) {
@@ -462,18 +484,16 @@ public final class PlatformRuntimeMetrics {
 
     public void taskRuntimeObservationRejected(String source, String reason) {
         if (!enabled) return;
-        String safeSource = TASK_RUNTIME_SOURCES.contains(source) ? source : "other";
-        String safeReason = TASK_RUNTIME_REJECTION_REASONS.contains(reason) ? reason : "other";
+        String safeSource = source != null && TASK_RUNTIME_SOURCES.contains(source) ? source : "other";
+        String safeReason = reason != null && TASK_RUNTIME_REJECTION_REASONS.contains(reason) ? reason : "other";
         taskRuntimeObservationsRejected
-                .computeIfAbsent(new TaskRuntimeRejectionKey(safeSource, safeReason), ignored -> new LongAdder())
+                .get(new TaskRuntimeRejectionKey(safeSource, safeReason))
                 .increment();
     }
 
     public void observeTaskCleanup(boolean success, int deleted, long startedNanos) {
         if (!enabled) return;
-        taskCleanupRuns
-                .computeIfAbsent(success ? "success" : "failure", ignored -> new LongAdder())
-                .increment();
+        taskCleanupRuns.get(success ? "success" : "failure").increment();
         if (deleted > 0) taskCleanupDeleted.add(deleted);
         taskCleanupLatency.observe(elapsedSeconds(startedNanos));
     }
@@ -767,23 +787,17 @@ public final class PlatformRuntimeMetrics {
 
     public void observeJdbcConnectionAcquire(String outcome, long startedNanos) {
         if (!enabled) return;
-        String safeOutcome = JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
-        jdbcConnectionAcquires
-                .computeIfAbsent(safeOutcome, ignored -> new LongAdder())
-                .increment();
+        String safeOutcome = outcome != null && JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
+        jdbcConnectionAcquires.get(safeOutcome).increment();
         jdbcConnectionAcquireLatency.observe(elapsedSeconds(startedNanos));
     }
 
     public void observeJdbcStatement(String operation, String outcome, long startedNanos) {
         if (!enabled) return;
         String safeOperation = normalizeJdbcOperation(operation);
-        String safeOutcome = JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
-        jdbcStatements
-                .computeIfAbsent(new OperationKey(safeOperation, safeOutcome), ignored -> new LongAdder())
-                .increment();
-        jdbcStatementLatency
-                .computeIfAbsent(safeOperation, ignored -> new Histogram())
-                .observe(elapsedSeconds(startedNanos));
+        String safeOutcome = outcome != null && JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
+        jdbcStatements.get(new OperationKey(safeOperation, safeOutcome)).increment();
+        jdbcStatementLatency.get(safeOperation).observe(elapsedSeconds(startedNanos));
     }
 
     public void registerJdbcPoolSnapshotSupplier(Supplier<JdbcPoolSnapshot> supplier) {
@@ -1017,7 +1031,7 @@ public final class PlatformRuntimeMetrics {
 
     private void appendTasks(StringBuilder out) {
         helpType(out, "clever_task_operations_total", "Task operations by bounded operation and outcome.", "counter");
-        sortedEntries(taskOperations).forEach(entry -> {
+        sortedNonzeroCounters(taskOperations).forEach(entry -> {
             OperationKey key = entry.getKey();
             out.append("clever_task_operations_total{operation=\"")
                     .append(key.operation())
@@ -1032,13 +1046,14 @@ public final class PlatformRuntimeMetrics {
                 "clever_task_operation_duration_seconds",
                 "Task operation latency in seconds.",
                 taskLatency,
-                key -> "operation=\"" + key + "\"");
+                key -> "operation=\"" + key + "\"",
+                true);
         helpType(
                 out,
                 "clever_task_runtime_observations_rejected_total",
                 "Task runtime snapshots rejected by the upstream-version or poll-lease fence.",
                 "counter");
-        sortedEntries(taskRuntimeObservationsRejected).forEach(entry -> {
+        sortedNonzeroCounters(taskRuntimeObservationsRejected).forEach(entry -> {
             TaskRuntimeRejectionKey key = entry.getKey();
             out.append("clever_task_runtime_observations_rejected_total{source=\"")
                     .append(key.source())
@@ -1049,7 +1064,7 @@ public final class PlatformRuntimeMetrics {
                     .append('\n');
         });
         helpType(out, "clever_task_cleanup_runs_total", "Task cleanup runs by outcome.", "counter");
-        sortedEntries(taskCleanupRuns).forEach(entry -> out.append("clever_task_cleanup_runs_total{outcome=\"")
+        sortedNonzeroCounters(taskCleanupRuns).forEach(entry -> out.append("clever_task_cleanup_runs_total{outcome=\"")
                 .append(entry.getKey())
                 .append("\"} ")
                 .append(entry.getValue().sum())
@@ -1097,7 +1112,7 @@ public final class PlatformRuntimeMetrics {
                 "clever_rest_tool_oauth_token_acquisitions_total",
                 "Logical REST Tool OAuth token acquisitions by outcome.",
                 "counter");
-        sortedEntries(restToolOauthTokenAcquisitions)
+        sortedNonzeroCounters(restToolOauthTokenAcquisitions)
                 .forEach(entry -> out.append("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"")
                         .append(entry.getKey())
                         .append("\"} ")
@@ -1413,7 +1428,7 @@ public final class PlatformRuntimeMetrics {
                 "clever_jdbc_connection_acquires_total",
                 "JDBC connection acquisition attempts by outcome.",
                 "counter");
-        sortedEntries(jdbcConnectionAcquires)
+        sortedNonzeroCounters(jdbcConnectionAcquires)
                 .forEach(entry -> out.append("clever_jdbc_connection_acquires_total{outcome=\"")
                         .append(entry.getKey())
                         .append("\"} ")
@@ -1430,7 +1445,7 @@ public final class PlatformRuntimeMetrics {
                 "clever_jdbc_statements_total",
                 "JDBC statements executed by bounded SQL operation and outcome.",
                 "counter");
-        sortedEntries(jdbcStatements).forEach(entry -> {
+        sortedNonzeroCounters(jdbcStatements).forEach(entry -> {
             OperationKey key = entry.getKey();
             out.append("clever_jdbc_statements_total{operation=\"")
                     .append(key.operation())
@@ -1445,7 +1460,8 @@ public final class PlatformRuntimeMetrics {
                 "clever_jdbc_statement_duration_seconds",
                 "JDBC statement latency in seconds.",
                 jdbcStatementLatency,
-                key -> "operation=\"" + key + "\"");
+                key -> "operation=\"" + key + "\"",
+                true);
 
         JdbcPoolSnapshot pool = safeJdbcPoolSnapshot();
         if (pool != null) {
