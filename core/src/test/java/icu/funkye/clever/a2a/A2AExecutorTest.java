@@ -60,13 +60,15 @@ class A2AExecutorTest {
         });
         server.start();
         try {
+            PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
             A2AExecutor executor = new A2AExecutor(
                     HttpClient.newBuilder()
                             .followRedirects(HttpClient.Redirect.NEVER)
                             .build(),
                     Duration.ofSeconds(5),
                     64 * 1024,
-                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    metrics);
             A2AAgentRecord agent = new A2AAgentRecord(
                     "a1",
                     "planner",
@@ -112,6 +114,8 @@ class A2AExecutorTest {
             assertThat(authorization.get()).isEqualTo("Bearer upstream-token");
             assertThat(tenant.get()).isEqualTo("tenant-42");
             assertThat(cookie.get()).isNull();
+            assertThat(metrics.prometheus())
+                    .contains("clever_upstream_roundtrip_duration_seconds_count{kind=\"a2a\"} 1");
         } finally {
             server.stop(0);
         }

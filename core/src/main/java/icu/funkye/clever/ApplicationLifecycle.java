@@ -6,10 +6,13 @@ import java.util.Objects;
 final class ApplicationLifecycle implements AutoCloseable {
     enum Resource {
         SHADOW_SNAPSHOT,
+        PRODUCTION_SNAPSHOT,
+        RESOURCE_LIST_SNAPSHOT,
         OUTBOX,
         JOURNAL_RETENTION,
         SUBSCRIPTIONS,
         TASK_CLEANUP,
+        OAUTH_EXCHANGE_CLEANUP,
         AUDIT_RETENTION,
         APP_BRIDGE_CLEANUP,
         DIRECT_PROXY_CLEANUP,

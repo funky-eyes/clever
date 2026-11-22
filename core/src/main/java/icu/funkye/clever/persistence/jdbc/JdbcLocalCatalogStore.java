@@ -1226,7 +1226,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 rs.getLong("version"));
     }
 
-    private static LocalResourceRecord readResource(ResultSet rs) throws Exception {
+    static LocalResourceRecord readResource(ResultSet rs) throws Exception {
         return new LocalResourceRecord(
                 rs.getString("id"),
                 rs.getString("uri"),
@@ -1245,7 +1245,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 rs.getLong("version"));
     }
 
-    private static LocalPromptRecord readPrompt(ResultSet rs) throws Exception {
+    static LocalPromptRecord readPrompt(ResultSet rs) throws Exception {
         return new LocalPromptRecord(
                 rs.getString("id"),
                 rs.getString("name"),

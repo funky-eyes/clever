@@ -40,18 +40,20 @@ An observation of `pending` alone is not proof of a promotion bottleneck. Ready 
 <= 2 * clever_notification_outbox_status_sample_interval_seconds
 ```
 
-**Fence wait p95** (substitute `hold` or `outside_fence` for the other histogram):
+**Mean fence wait** (substitute `hold` or `outside_fence` for other durations):
 
 ```promql
-histogram_quantile(0.95,
-  sum by (le) (rate(clever_notification_outbox_publish_fence_wait_duration_seconds_bucket[5m])))
+sum(rate(clever_notification_outbox_publish_fence_wait_duration_seconds_sum[5m]))
+/
+sum(rate(clever_notification_outbox_publish_fence_wait_duration_seconds_count[5m]))
 ```
 
-**Fence phase p95:**
+**Mean fence phase duration:**
 
 ```promql
-histogram_quantile(0.95,
-  sum by (phase, le) (rate(clever_notification_outbox_publish_fence_phase_duration_seconds_bucket[5m])))
+sum by (phase) (rate(clever_notification_outbox_publish_fence_phase_duration_seconds_sum[5m]))
+/
+sum by (phase) (rate(clever_notification_outbox_publish_fence_phase_duration_seconds_count[5m]))
 ```
 
 **Empty fence ratio / budget exhaustion ratio:**
@@ -66,7 +68,7 @@ sum(rate(clever_notification_outbox_dispatch_runs_total{outcome="batch_budget_ex
 sum(rate(clever_notification_outbox_dispatch_runs_total[5m]))
 ```
 
-Never divide histogram p95 values as if they were additive. Fence-external residual comes from **the same attempt**: `max(0, attempt elapsed − fence wait − fence hold)`. A ratio with zero traffic is **no evidence**, not a zero performance cost.
+The outbox duration summaries do not publish percentiles. Existing queries using `_bucket` or `histogram_quantile` must be replaced. Fence-external residual comes from **the same attempt**: `max(0, attempt elapsed − fence wait − fence hold)`. A ratio with zero traffic is **no evidence**, not a zero performance cost.
 
 ## Optimization decision table
 

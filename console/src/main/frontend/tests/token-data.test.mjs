@@ -4,9 +4,19 @@ import { readTokens, tokenPayload } from '../src/token-data.ts';
 import { createTokenAccessGuard, createTokenIssueGuard, isTokenAccessDenied, shouldHandleTokenListFailure, tokenIssueGuard } from '../src/token-issue-guard.ts';
 
 test('token requests explicitly restrict empty team scope and reject empty permissions', () => {
-  assert.deepEqual(tokenPayload({ name: 'x', permissions: ' tools.read, servers.use ', expires_in_days: 30 }), { name: 'x', permissions: ['tools.read', 'servers.use'], teams: [], expires_in_days: 30 });
-  assert.deepEqual(tokenPayload({ name: 'x', permissions: 'a', teams: 'red, blue', expires_in_days: 1 }).teams, ['red', 'blue']);
-  assert.throws(() => tokenPayload({ name: 'x', permissions: ' , ', expires_in_days: 1 }));
+  assert.deepEqual(tokenPayload({ name: 'x', permissions: ' tools.read, servers.use ', validity: 30, validityUnit: 'days' }), { name: 'x', permissions: ['tools.read', 'servers.use'], teams: [], expires_in_seconds: 2592000 });
+  assert.deepEqual(tokenPayload({ name: 'x', permissions: 'a', teams: 'red, blue', validity: 1, validityUnit: 'minutes' }).teams, ['red', 'blue']);
+  assert.throws(() => tokenPayload({ name: 'x', permissions: ' , ', validity: 1, validityUnit: 'days' }));
+});
+
+test('validity accepts minute precision and long durations without rounding unsafe numbers', () => {
+  const fields = { name: 'x', permissions: 'tools.read', validity: 1, validityUnit: 'minutes' };
+  assert.equal(tokenPayload(fields).expires_in_seconds, 60);
+  assert.equal(tokenPayload({ ...fields, validity: 2, validityUnit: 'hours' }).expires_in_seconds, 7200);
+  assert.equal(tokenPayload({ ...fields, validity: 5000, validityUnit: 'days' }).expires_in_seconds, 432000000);
+  assert.equal(tokenPayload({ ...fields, validity: 2, validityUnit: 'years' }).expires_in_seconds, 63072000);
+  for (const validity of [0, -1, 1.5, Number.MAX_SAFE_INTEGER, Infinity, NaN]) assert.throws(() => tokenPayload({ ...fields, validity }));
+  assert.throws(() => tokenPayload({ ...fields, validityUnit: 'invalid' }));
 });
 
 test('token listings reject malformed permission and team scopes', () => {

@@ -18,6 +18,22 @@ CLEVER_OTEL_TRACE_SAMPLE_RATIO=0.10
 
 Review `CLEVER_OTEL_QUEUE_CAPACITY`, `CLEVER_OTEL_BATCH_SIZE`, `CLEVER_OTEL_MAX_REQUEST_BYTES` and exporter timeout before production use. Never put collector credentials in public logs or documentation.
 
+### Asynchronous logs
+
+The bundled Logback configuration sends business and access logs to standard output through a
+bounded `AsyncAppender` queue of 8,192 events. It does not wait for queue space: a full queue can
+drop events, including errors. Logback's queue uses an internal lock; asynchronous logging is not a
+claim that the entire logging implementation is lock-free. Shutdown attempts to flush for up to
+five seconds, but concurrent shutdown hooks, forced termination, or a blocked output can lose logs.
+
+Access records are submitted to the async appender directly from the final local response write
+callback. They contain protocol, a normalized HTTP method, status, write outcome,
+and elapsed time from the first decoded request headers; they do not contain the URI, headers,
+credentials or body. `clever_access_log_admission_dropped_total` counts records rejected by the
+timing bounds or logger failure. It does not count events dropped later
+inside Logback's own full queue. Access logs are operational diagnostics and do not replace the
+separately configured durable audit trail.
+
 ## Durable audit
 
 - `GET /audit` and `GET /audit/{id}` require global `audit.read`; `GET /audit/export` uses global `audit.export`. Archive acknowledgement uses global `audit.archive.ack`. Team-narrowed permissions do not implicitly become global.

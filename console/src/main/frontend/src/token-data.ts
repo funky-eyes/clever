@@ -1,5 +1,8 @@
 export type Token = { id: string; name: string; subject: string; permissions: string[]; teams: string[] | null; expires_at: number; is_active: boolean; is_revoked: boolean };
-export type TokenFields = { name: string; permissions: string; teams?: string; expires_in_days: number };
+export type TokenValidityUnit = 'minutes' | 'hours' | 'days' | 'years';
+export type TokenFields = { name: string; permissions: string; teams?: string; validity: number; validityUnit: TokenValidityUnit };
+
+const secondsPerUnit: Record<TokenValidityUnit, number> = { minutes: 60, hours: 3600, days: 86400, years: 31536000 };
 
 export function readTokens(body: unknown): Token[] {
   if (!body || typeof body !== 'object' || !('tokens' in body) || !Array.isArray(body.tokens)) throw new Error('invalid_token_response');
@@ -15,5 +18,8 @@ export function tokenPayload(fields: TokenFields) {
   const permissions = fields.permissions.split(',').map(s => s.trim()).filter(Boolean);
   if (!permissions.length) throw new Error('permissions_required');
   const teams = (fields.teams ?? '').split(',').map(s => s.trim()).filter(Boolean);
-  return { name: fields.name, permissions, teams, expires_in_days: fields.expires_in_days };
+  const multiplier = secondsPerUnit[fields.validityUnit];
+  const seconds = fields.validity * multiplier;
+  if (!multiplier || !Number.isSafeInteger(fields.validity) || fields.validity < 1 || !Number.isSafeInteger(seconds) || Math.floor(Date.now() / 1000) + seconds > 8_640_000_000_000) throw new Error('invalid_token_validity');
+  return { name: fields.name, permissions, teams, expires_in_seconds: seconds };
 }

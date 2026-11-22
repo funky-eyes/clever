@@ -1,5 +1,53 @@
 {
   "reflection" : [ {
+    "condition" : {
+      "typeReached" : "ch.qos.logback.classic.LoggerContext"
+    },
+    "type" : "ch.qos.logback.classic.AsyncAppender",
+    "methods" : [ {
+      "name" : "<init>",
+      "parameterTypes" : [ ]
+    } ]
+  }, {
+    "condition" : {
+      "typeReached" : "ch.qos.logback.classic.LoggerContext"
+    },
+    "type" : "ch.qos.logback.core.hook.DefaultShutdownHook",
+    "methods" : [ {
+      "name" : "<init>",
+      "parameterTypes" : [ ]
+    } ]
+  }, {
+    "condition" : {
+      "typeReached" : "ch.qos.logback.classic.LoggerContext"
+    },
+    "type" : "ch.qos.logback.core.AsyncAppenderBase",
+    "methods" : [ {
+      "name" : "setQueueSize",
+      "parameterTypes" : [ "int" ]
+    }, {
+      "name" : "getQueueSize",
+      "parameterTypes" : [ ]
+    }, {
+      "name" : "setDiscardingThreshold",
+      "parameterTypes" : [ "int" ]
+    }, {
+      "name" : "getDiscardingThreshold",
+      "parameterTypes" : [ ]
+    }, {
+      "name" : "setNeverBlock",
+      "parameterTypes" : [ "boolean" ]
+    }, {
+      "name" : "isNeverBlock",
+      "parameterTypes" : [ ]
+    }, {
+      "name" : "setMaxFlushTime",
+      "parameterTypes" : [ "int" ]
+    }, {
+      "name" : "getMaxFlushTime",
+      "parameterTypes" : [ ]
+    } ]
+  }, {
     "type" : {
       "proxy" : [ "java.sql.Connection" ]
     }
@@ -17,6 +65,8 @@
     }
   }, {
     "type" : "icu.funkye.clever.server.NettyChannelMetricsHandler"
+  }, {
+    "type" : "icu.funkye.clever.server.HttpTransportMetricsHandler"
   }, {
     "type" : "icu.funkye.clever.localcatalog.ForwardProxyRequestHandler"
   }, {

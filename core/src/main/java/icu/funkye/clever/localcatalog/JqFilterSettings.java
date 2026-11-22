@@ -12,8 +12,8 @@ public record JqFilterSettings(Duration timeout, int workers, int maxOutputBytes
                 || timeout.compareTo(Duration.ofSeconds(60)) > 0) {
             throw new IllegalArgumentException("jq filter timeout must be > 0 and <= 60 seconds");
         }
-        if (workers < 1 || workers > 32)
-            throw new IllegalArgumentException("jq filter workers must be between 1 and 32");
+        if (workers < 0 || workers > 32)
+            throw new IllegalArgumentException("jq filter workers must be between 0 and 32; 0 disables the limit");
         if (maxOutputBytes < 1024 || maxOutputBytes > 64 * 1024 * 1024) {
             throw new IllegalArgumentException("jq filter max output bytes must be between 1 KiB and 64 MiB");
         }
@@ -25,7 +25,7 @@ public record JqFilterSettings(Duration timeout, int workers, int maxOutputBytes
 
     static JqFilterSettings from(Map<String, String> env) {
         long timeoutMs = number(env, "CLEVER_JQ_FILTER_TIMEOUT_MS", 2000);
-        int workers = Math.toIntExact(number(env, "CLEVER_JQ_FILTER_WORKERS", 2));
+        int workers = Math.toIntExact(number(env, "CLEVER_JQ_FILTER_WORKERS", 0));
         int maxOutput = Math.toIntExact(number(env, "CLEVER_JQ_FILTER_MAX_OUTPUT_BYTES", 4L * 1024 * 1024));
         return new JqFilterSettings(Duration.ofMillis(timeoutMs), workers, maxOutput);
     }

@@ -23,6 +23,11 @@ public interface McpGatewayService {
 
     ArrayNode listResources(GatewayRequest request) throws Exception;
 
+    default ArrayNode listResources(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return listResources(request);
+    }
+
     default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
         if (request != null
                 && request.principal() != null
@@ -33,7 +38,18 @@ public interface McpGatewayService {
         return JsonNodeFactory.instance.arrayNode();
     }
 
+    default ArrayNode listResourceTemplates(GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return listResourceTemplates(request);
+    }
+
     ArrayNode listPrompts(GatewayRequest request) throws Exception;
+
+    default ArrayNode listPrompts(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return listPrompts(request);
+    }
 
     JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
 
@@ -45,7 +61,19 @@ public interface McpGatewayService {
 
     JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;
 
+    default JsonNode readResource(
+            String uri, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return readResource(uri, params, request);
+    }
+
     JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception;
+
+    default JsonNode getPrompt(String name, JsonNode params, GatewayRequest request, McpSnapshotAccess.View initialView)
+            throws Exception {
+        if (initialView != null) throw new IllegalStateException("Snapshot-aware service is required");
+        return getPrompt(name, params, request);
+    }
 
     JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception;
 

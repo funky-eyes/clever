@@ -29,6 +29,23 @@ reflection_types = {
     for item in reflection
     if isinstance(item, dict) and isinstance(item.get("type"), str)
 }
+logback_methods = {
+    (item.get("type"), method.get("name"), tuple(method.get("parameterTypes", [])))
+    for item in reflection
+    if isinstance(item, dict) and item.get("condition", {}).get("typeReached") == "ch.qos.logback.classic.LoggerContext"
+    for method in item.get("methods", [])
+    if isinstance(method, dict)
+}
+required_logback_methods = {
+    ("ch.qos.logback.classic.AsyncAppender", "<init>", ()),
+    ("ch.qos.logback.core.hook.DefaultShutdownHook", "<init>", ()),
+    ("ch.qos.logback.core.AsyncAppenderBase", "setQueueSize", ("int",)),
+    ("ch.qos.logback.core.AsyncAppenderBase", "setDiscardingThreshold", ("int",)),
+    ("ch.qos.logback.core.AsyncAppenderBase", "setNeverBlock", ("boolean",)),
+    ("ch.qos.logback.core.AsyncAppenderBase", "setMaxFlushTime", ("int",)),
+}
+if required_logback_methods - logback_methods:
+    raise SystemExit("missing scoped AsyncAppender metadata: " + str(sorted(required_logback_methods - logback_methods)))
 jni = json.loads(jni_path.read_text())
 jni_methods = {
     (item.get("name"), method.get("name"), tuple(method.get("parameterTypes", [])))

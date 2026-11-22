@@ -19,6 +19,7 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
@@ -314,6 +315,29 @@ public final class McpUpstreamClient {
         void check() throws Exception;
     }
 
+    @FunctionalInterface
+    public interface GovernanceSnapshotLookup {
+        JdbcGovernanceSnapshotLoader.Snapshot current() throws Exception;
+    }
+
+    /** Empty governance policy is only usable with fresh pre-dispatch and settlement checks. */
+    public record GovernanceFastPath(
+            JdbcGovernanceSnapshotLoader.Snapshot snapshot, GovernanceSnapshotLookup freshLookup) {
+        public GovernanceFastPath {
+            if (snapshot == null || !snapshot.globallyEmpty()) {
+                throw new IllegalArgumentException("A globally empty governance snapshot is required");
+            }
+            java.util.Objects.requireNonNull(freshLookup, "freshLookup");
+        }
+
+        private void checkBeforeDispatch() throws Exception {
+            var current = freshLookup.current();
+            if (current == null || !current.globallyEmpty()) {
+                throw new McpServiceException(-32003, "Gateway governance changed during request");
+            }
+        }
+    }
+
     public JsonNode invoke(
             GatewayRecord gateway,
             String method,
@@ -323,7 +347,21 @@ public final class McpUpstreamClient {
             String identityTeamId,
             PreDispatchAuthorizationCheck authorizationCheck)
             throws Exception {
-        return invokeInternal(gateway, method, name, params, inbound, identityTeamId, authorizationCheck, true);
+        return invokeInternal(gateway, method, name, params, inbound, identityTeamId, authorizationCheck, true, null);
+    }
+
+    public JsonNode invoke(
+            GatewayRecord gateway,
+            String method,
+            String name,
+            JsonNode params,
+            GatewayRequest inbound,
+            String identityTeamId,
+            PreDispatchAuthorizationCheck authorizationCheck,
+            GovernanceFastPath fastPath)
+            throws Exception {
+        return invokeInternal(
+                gateway, method, name, params, inbound, identityTeamId, authorizationCheck, true, fastPath);
     }
 
     /**
@@ -341,7 +379,7 @@ public final class McpUpstreamClient {
             String identityTeamId,
             PreDispatchAuthorizationCheck authorizationCheck)
             throws Exception {
-        return invokeInternal(gateway, method, name, params, inbound, identityTeamId, authorizationCheck, false);
+        return invokeInternal(gateway, method, name, params, inbound, identityTeamId, authorizationCheck, false, null);
     }
 
     private JsonNode invokeInternal(
@@ -352,8 +390,12 @@ public final class McpUpstreamClient {
             GatewayRequest inbound,
             String identityTeamId,
             PreDispatchAuthorizationCheck authorizationCheck,
-            boolean allowExchange401Retry)
+            boolean allowExchange401Retry,
+            GovernanceFastPath fastPath)
             throws Exception {
+        if (fastPath != null && governance == null) {
+            throw new IllegalStateException("Governance fast path requires the matching governance service");
+        }
         URI uri = targetPolicy.validate(gateway.url());
         Principal upstreamPrincipal =
                 inbound == null || inbound.principal() == null ? Principal.anonymous() : inbound.principal();
@@ -396,8 +438,10 @@ public final class McpUpstreamClient {
             builder.header("Mcp-Name", McpHeaderCodec.encodeHeaderValue(name));
         }
 
-        GatewayGovernanceService.HeaderRules governanceHeaders =
-                governance == null ? null : governance.headerRules(gateway.id(), gateway.removeHeaders());
+        GatewayGovernanceService.HeaderRules governanceHeaders = governance == null
+                ? null
+                : governance.headerRules(
+                        gateway.id(), gateway.removeHeaders(), fastPath == null ? null : fastPath.snapshot());
         Set<String> removed =
                 governanceHeaders == null ? lowerSet(gateway.removeHeaders()) : governanceHeaders.removedHeaders();
         boolean appBridgeInbound = inbound != null
@@ -466,41 +510,80 @@ public final class McpUpstreamClient {
         }
 
         String outboundBody = JSON.writeValueAsString(body);
-        GatewayGovernanceStore.CircuitPermit circuitPermit = governance == null
+        GatewayGovernanceStore.CircuitPermit circuitPermit = governance == null || fastPath != null
                 ? GatewayGovernanceStore.CircuitPermit.closed()
                 : governance.beforeCall(gateway.id());
         if (!circuitPermit.allowed()) {
             throw new McpServiceException(-32001, "Upstream Gateway circuit breaker is open");
         }
-        CircuitSettlement circuit = new CircuitSettlement(governance, gateway.id());
+        CircuitSettlement circuit = new CircuitSettlement(governance, gateway.id(), fastPath);
         try {
             if (authorizationCheck != null) authorizationCheck.check();
-            UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
+            if (fastPath != null) fastPath.checkBeforeDispatch();
+            UpstreamResponse response =
+                    sendGoverned(gateway.id(), builder, outboundBody, method, circuit::markDispatch);
+            circuit.markResponseReceived();
             boolean tokenExchangeRetried = false;
-            if (allowExchange401Retry
-                    && oauth
-                    && response.statusCode() == 401
-                    && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
+            boolean exchangeInvalidated = false;
+            if (allowExchange401Retry && oauth && response.statusCode() == 401) {
+                try {
+                    exchangeInvalidated = oauthTokenProvider.invalidateTokenExchange(oauthCredential);
+                } catch (Exception invalidationFailure) {
+                    if ("tools/call".equals(method)) {
+                        finishResponseObservation(response, true);
+                        if (invalidationFailure instanceof InterruptedException)
+                            Thread.currentThread().interrupt();
+                        throw oauthRetryPreparationOutcome();
+                    }
+                    throw invalidationFailure;
+                }
+            }
+            if (exchangeInvalidated) {
                 finishResponseObservation(response, true);
                 // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
                 // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
                 tokenExchangeRetried = true;
                 oauthTokenProvider.metrics().upstream401Retry();
-                oauthCredential = oauthTokenProvider.resolveAccessToken(
-                        gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
-                builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
-                if (authorizationCheck != null) authorizationCheck.check();
-                response = sendGoverned(
-                        gateway.id(),
-                        builder,
-                        outboundBody,
-                        method,
-                        Map.of("retry.reason", "oauth_token_exchange_401", "retry.attempt", 2));
+                AtomicBoolean secondAttemptStarted = new AtomicBoolean();
+                try {
+                    oauthCredential = oauthTokenProvider.resolveAccessToken(
+                            gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
+                    builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
+                    if (authorizationCheck != null) authorizationCheck.check();
+                    if (fastPath != null) fastPath.checkBeforeDispatch();
+                    response = sendGoverned(
+                            gateway.id(),
+                            builder,
+                            outboundBody,
+                            method,
+                            Map.of("retry.reason", "oauth_token_exchange_401", "retry.attempt", 2),
+                            () -> {
+                                secondAttemptStarted.set(true);
+                                circuit.markDispatch();
+                            });
+                } catch (Exception retryFailure) {
+                    if ("tools/call".equals(method) && !secondAttemptStarted.get()) {
+                        if (retryFailure instanceof InterruptedException)
+                            Thread.currentThread().interrupt();
+                        throw oauthRetryPreparationOutcome();
+                    }
+                    throw retryFailure;
+                }
+                circuit.markResponseReceived();
             }
             if (tokenExchangeRetried && response.statusCode() == 401) {
                 finishResponseObservation(response, true);
                 oauthTokenProvider.metrics().upstream401Failure();
-                oauthTokenProvider.invalidateTokenExchange(oauthCredential);
+                try {
+                    oauthTokenProvider.invalidateTokenExchange(oauthCredential);
+                } catch (Exception invalidationFailure) {
+                    if ("tools/call".equals(method)) {
+                        if (invalidationFailure instanceof InterruptedException)
+                            Thread.currentThread().interrupt();
+                        throw oauthSecondResponseOutcome();
+                    }
+                    throw invalidationFailure;
+                }
                 throw new McpServiceException(
                         -32001, "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
             }
@@ -526,6 +609,7 @@ public final class McpUpstreamClient {
                 }
             } catch (McpServiceException protocolFailure) {
                 finishResponseObservation(response, false);
+                if ("tools/call".equals(method)) throw invalidToolResponse(protocolFailure);
                 throw protocolFailure;
             }
 
@@ -543,7 +627,15 @@ public final class McpUpstreamClient {
             }
             return result;
         } catch (Exception | Error failure) {
-            circuit.failIfOpen(failure);
+            McpServiceException uncertain = circuit.failIfOpen(failure);
+            if (uncertain != null
+                    && !(failure instanceof Error)
+                    && !(failure instanceof McpServiceException mcp
+                            && mcp.data() != null
+                            && (mcp.data().path("second_attempt_not_dispatched").asBoolean(false)
+                                    || mcp.data()
+                                            .path("second_response_received")
+                                            .asBoolean(false)))) throw uncertain;
             throw failure;
         }
     }
@@ -570,9 +662,10 @@ public final class McpUpstreamClient {
                 gateway, method, null, JSON.createObjectNode(), inbound, gateway == null ? null : gateway.teamId());
     }
 
-    private UpstreamResponse sendGoverned(String gatewayId, HttpRequest.Builder builder, String body, String method)
+    private UpstreamResponse sendGoverned(
+            String gatewayId, HttpRequest.Builder builder, String body, String method, Runnable onDispatchAttempt)
             throws Exception {
-        return sendGoverned(gatewayId, builder, body, method, null);
+        return sendGoverned(gatewayId, builder, body, method, null, onDispatchAttempt);
     }
 
     private UpstreamResponse sendGoverned(
@@ -580,17 +673,18 @@ public final class McpUpstreamClient {
             HttpRequest.Builder builder,
             String body,
             String method,
-            java.util.Map<String, ?> retryEventAttributes)
+            java.util.Map<String, ?> retryEventAttributes,
+            Runnable onDispatchAttempt)
             throws Exception {
-        return send(builder, body, method, retryEventAttributes);
-    }
-
-    private UpstreamResponse send(HttpRequest.Builder builder, String body, String method) throws Exception {
-        return send(builder, body, method, null);
+        return send(builder, body, method, retryEventAttributes, onDispatchAttempt);
     }
 
     private UpstreamResponse send(
-            HttpRequest.Builder builder, String body, String method, Map<String, ?> retryEventAttributes)
+            HttpRequest.Builder builder,
+            String body,
+            String method,
+            Map<String, ?> retryEventAttributes,
+            Runnable onDispatchAttempt)
             throws Exception {
         long started = metrics.startTimer();
         String metricMethod = PlatformRuntimeMetrics.normalizeMcpMethod(method);
@@ -605,14 +699,33 @@ public final class McpUpstreamClient {
             if (span.tracestate() != null) builder.setHeader("tracestate", span.tracestate());
             HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                     .build();
+            // Validate arguments before marking an actual transport attempt.
+            if (requestTimeout.isZero() || requestTimeout.isNegative())
+                throw new IllegalArgumentException("deadline must be positive");
+            if (maxResponseBytes <= 0) throw new IllegalArgumentException("maxBytes must be positive");
             HttpResponse<byte[]> response;
             try {
-                response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+                onDispatchAttempt.run();
+                long roundTripStarted = metrics.startTimer();
+                try {
+                    response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+                } finally {
+                    metrics.observeUpstreamRoundTrip(PlatformRuntimeMetrics.UpstreamKind.MCP, roundTripStarted);
+                }
             } catch (IOException failure) {
+                if ("tools/call".equals(method))
+                    throw transportOutcomeUnknown(false, BoundedHttpClient.isResponseLimitFailure(failure));
                 if (BoundedHttpClient.isResponseLimitFailure(failure)) {
                     throw new McpServiceException(
                             -32001, "Upstream MCP response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
                 }
+                throw failure;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                if ("tools/call".equals(method)) throw transportOutcomeUnknown(false, false);
+                throw interrupted;
+            } catch (RuntimeException failure) {
+                if ("tools/call".equals(method)) throw transportOutcomeUnknown(false, false);
                 throw failure;
             }
             String responseBody = new String(response.body(), StandardCharsets.UTF_8);
@@ -632,6 +745,64 @@ public final class McpUpstreamClient {
             span.close();
             throw failure;
         }
+    }
+
+    private static McpServiceException transportOutcomeUnknown(boolean responseReceived, boolean oversized) {
+        var data = JSON.createObjectNode();
+        data.put("dispatch_attempted", true);
+        if (responseReceived) data.put("response_received", true);
+        data.put("outcome", "unknown");
+        data.put("retryable", false);
+        return new McpServiceException(
+                oversized ? -32001 : -32003,
+                oversized
+                        ? "Upstream MCP response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES"
+                        : "Upstream request attempted; outcome unknown. Do not retry automatically.",
+                data);
+    }
+
+    private static McpServiceException invalidToolResponse(McpServiceException failure) {
+        var data = JSON.createObjectNode();
+        data.put("dispatch_attempted", true);
+        data.put("response_received", true);
+        data.put("outcome", "unknown");
+        data.put("retryable", false);
+        String message = "Upstream Tool response is invalid; outcome unknown. Do not retry automatically.";
+        if (failure.code() == McpResultSemantics.MISSING_REQUIRED_CLIENT_CAPABILITY) {
+            if (failure.data() != null
+                    && failure.data().path("requiredCapabilities").isObject())
+                data.set(
+                        "requiredCapabilities",
+                        failure.data().path("requiredCapabilities").deepCopy());
+            message = "Client did not declare capabilities required by result";
+        } else if ("tools/call content image block mimeType must be a string".equals(failure.getMessage())
+                || "tools/call content audio block mimeType must be a string".equals(failure.getMessage())) {
+            // Both strings are generated locally from an exact known block type, not from upstream text.
+            message = failure.getMessage();
+        }
+        return new McpServiceException(failure.code(), message, data);
+    }
+
+    private static McpServiceException oauthRetryPreparationOutcome() {
+        var data = JSON.createObjectNode();
+        data.put("first_response_received", true);
+        data.put("second_attempt_not_dispatched", true);
+        data.put("outcome", "unknown");
+        data.put("retryable", false);
+        return new McpServiceException(
+                -32003,
+                "First upstream response received; second Tool attempt not dispatched. Do not retry automatically.",
+                data);
+    }
+
+    private static McpServiceException oauthSecondResponseOutcome() {
+        var data = JSON.createObjectNode();
+        data.put("first_response_received", true);
+        data.put("second_response_received", true);
+        data.put("outcome", "unknown");
+        data.put("retryable", false);
+        return new McpServiceException(
+                -32003, "Both upstream responses received; outcome unknown. Do not retry automatically.", data);
     }
 
     private void finishResponseObservation(UpstreamResponse response, boolean protocolValid) {
@@ -793,12 +964,25 @@ public final class McpUpstreamClient {
     private static final class CircuitSettlement {
         private final GatewayGovernanceService governance;
         private final String gatewayId;
+        private final GovernanceFastPath fastPath;
         private boolean settled;
+        private boolean dispatched;
+        private boolean responseReceived;
 
-        private CircuitSettlement(GatewayGovernanceService governance, String gatewayId) {
+        private CircuitSettlement(GatewayGovernanceService governance, String gatewayId, GovernanceFastPath fastPath) {
             this.governance = governance;
             this.gatewayId = gatewayId;
+            this.fastPath = fastPath;
             this.settled = governance == null;
+        }
+
+        private void markDispatch() {
+            dispatched = true;
+            responseReceived = false;
+        }
+
+        private void markResponseReceived() {
+            responseReceived = true;
         }
 
         private void settle(boolean success) throws Exception {
@@ -806,16 +990,54 @@ public final class McpUpstreamClient {
             // Mark first: recordCall may persist the transition and then throw. Retrying from a catch/finally path
             // could otherwise consume the same HALF_OPEN probe twice.
             settled = true;
+            if (fastPath != null) {
+                if (!dispatched) return;
+                try {
+                    var current = fastPath.freshLookup().current();
+                    if (current == null || !current.available()) throw new IllegalStateException();
+                    // Admission was fenced against an empty policy immediately before dispatch.
+                    // A policy appearing after that point governs later attempts, not this one;
+                    // retroactively writing it would add JDBC to the data plane and settle an
+                    // attempt that never acquired a permit under that policy.
+                } catch (Exception failure) {
+                    // The remote tool may already have side effects. Never expose policy,
+                    // credential, or JDBC exception details, and never suggest a safe retry.
+                    throw dispatchedOutcomeUnknown(responseReceived);
+                }
+                return;
+            }
             governance.recordCall(gatewayId, success);
         }
 
-        private void failIfOpen(Throwable failure) {
-            if (settled) return;
+        private McpServiceException failIfOpen(Throwable failure) {
+            if (settled) return null;
             try {
                 settle(false);
             } catch (Exception governanceFailure) {
-                failure.addSuppressed(governanceFailure);
+                if (fastPath != null && dispatched) return dispatchedOutcomeUnknown(responseReceived);
+                // Transport uncertainty is a sanitized public result; attaching a
+                // storage exception can expose JDBC addresses or credentials.
+                if (!(failure instanceof McpServiceException mcp
+                        && mcp.data() != null
+                        && (mcp.data().path("dispatch_attempted").asBoolean(false)
+                                || mcp.data()
+                                        .path("second_attempt_not_dispatched")
+                                        .asBoolean(false)
+                                || mcp.data().path("second_response_received").asBoolean(false)))) {
+                    failure.addSuppressed(governanceFailure);
+                }
             }
+            return null;
+        }
+
+        private static McpServiceException dispatchedOutcomeUnknown(boolean responseReceived) {
+            var data = JSON.createObjectNode();
+            data.put("dispatch_attempted", true);
+            if (responseReceived) data.put("response_received", true);
+            data.put("outcome", "unknown");
+            data.put("retryable", false);
+            return new McpServiceException(
+                    -32003, "Upstream request attempted; outcome unknown. Do not retry automatically.", data);
         }
     }
 

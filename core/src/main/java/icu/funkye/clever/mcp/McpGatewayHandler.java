@@ -18,12 +18,20 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCapability;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
     static final String SERVER_VERSION = CleverVersion.VERSION;
     private static final int CACHE_TTL_MS = 0;
     private static final int PLUGIN_POLICY_DENIED = -32004;
+    private static final Logger LOG = LoggerFactory.getLogger(McpGatewayHandler.class);
+    private static final long FAILURE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
+    static final AtomicLong LAST_FAILURE_LOG_NANOS = new AtomicLong();
     private static final ObjectMapper JSON =
             new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
@@ -36,6 +44,16 @@ public final class McpGatewayHandler implements GatewayHandler {
     private final PlatformRuntimeMetrics metrics;
     private final PluginPipeline plugins;
     private final McpSnapshotAccess snapshotAccess;
+
+    /** Classify only a fully validated cancellation; other notifications retain their existing route. */
+    public static boolean isCancelledNotification(GatewayRequest request) {
+        try {
+            McpEnvelope envelope = new McpRequestValidator(JSON, PROTOCOL_VERSION).validate(request);
+            return envelope.notification() && "notifications/cancelled".equals(envelope.method());
+        } catch (McpProtocolException invalid) {
+            return false;
+        }
+    }
 
     public McpGatewayHandler() {
         this(McpGatewayService.empty(JSON), null, false);
@@ -144,11 +162,34 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
 
         String method = envelope.method();
+        if (initialView != null && initialView.snapshot().pluginPolicy() == null && plugins.hasInstalledPlugins()) {
+            return observed(method, "internal_error", started, snapshotUnavailable());
+        }
+        if (initialView != null && initialView.snapshot().pluginPolicy() != null) {
+            var policy = initialView.snapshot().pluginPolicy();
+            try {
+                policy.requireProductionSafeResolution(
+                        policy.capabilities().toolBindings(),
+                        policy.capabilities().agentBindings());
+            } catch (IllegalStateException unavailable) {
+                // The router may have inspected an older empty binding generation. Never
+                // execute hooks against a later non-empty, collation-unproven snapshot.
+                return observed(method, "internal_error", started, snapshotUnavailable());
+            }
+        }
         try {
-            plugins.beforeMcp(method, envelope.notification(), request.principal(), serverId, "model");
+            plugins.beforeMcp(
+                    method,
+                    envelope.notification(),
+                    request.principal(),
+                    serverId,
+                    "model",
+                    initialView == null ? null : initialView.snapshot().pluginPolicy());
         } catch (PluginExecutionException e) {
             String outcome = e.kind() == PluginExecutionException.Kind.DENIED ? "client_error" : "internal_error";
             if (envelope.notification()) {
+                if (!notificationViewIsCurrent(request, initialView))
+                    return observed(method, "internal_error", started, snapshotUnavailable());
                 return observed(method, outcome, started, GatewayResponse.empty(202));
             }
             if (e.kind() == PluginExecutionException.Kind.DENIED) {
@@ -171,6 +212,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                                     .toString()));
         }
         if (envelope.notification()) {
+            if (!notificationViewIsCurrent(request, initialView))
+                return observed(method, "internal_error", started, snapshotUnavailable());
             return observed(method, "success", started, GatewayResponse.empty(202));
         }
 
@@ -216,6 +259,7 @@ public final class McpGatewayHandler implements GatewayHandler {
                 int httpStatus = isMissingRequiredCapability(e) ? 400 : 200;
                 return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
             } catch (Exception e) {
+                logUnexpectedFailure(method, e);
                 return observed(
                         method,
                         "internal_error",
@@ -241,14 +285,29 @@ public final class McpGatewayHandler implements GatewayHandler {
         try {
             ObjectNode response =
                     switch (method) {
-                        case "server/discover" -> discover(envelope.id(), request);
+                        case "server/discover" -> {
+                            ObjectNode result = discover(envelope.id(), request);
+                            if (initialView != null) {
+                                McpSnapshotAccess.View current = snapshotAccess.current(request);
+                                if (initialView.snapshot() != current.snapshot()
+                                        || !initialView.principal().equals(current.principal())) {
+                                    throw new SnapshotUnavailableException();
+                                }
+                            }
+                            yield result;
+                        }
                         case "tools/list" ->
                             list(envelope.id(), method, "tools", service.listTools(request, initialView));
                         case "resources/list" ->
-                            list(envelope.id(), method, "resources", service.listResources(request));
+                            list(envelope.id(), method, "resources", service.listResources(request, initialView));
                         case "resources/templates/list" ->
-                            list(envelope.id(), method, "resourceTemplates", service.listResourceTemplates(request));
-                        case "prompts/list" -> list(envelope.id(), method, "prompts", service.listPrompts(request));
+                            list(
+                                    envelope.id(),
+                                    method,
+                                    "resourceTemplates",
+                                    service.listResourceTemplates(request, initialView));
+                        case "prompts/list" ->
+                            list(envelope.id(), method, "prompts", service.listPrompts(request, initialView));
                         case "tools/call" ->
                             result(
                                     envelope.id(),
@@ -273,7 +332,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                                                             .path("uri")
                                                             .asText(),
                                                     envelope.params(),
-                                                    request)));
+                                                    request,
+                                                    initialView)));
                         case "prompts/get" ->
                             result(
                                     envelope.id(),
@@ -285,7 +345,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                                                             .path("name")
                                                             .asText(),
                                                     envelope.params(),
-                                                    request)));
+                                                    request,
+                                                    initialView)));
                         case "tasks/get" ->
                             result(
                                     envelope.id(),
@@ -313,7 +374,11 @@ public final class McpGatewayHandler implements GatewayHandler {
                                 rpcError(envelope.id(), -32601, "Method not found: " + method)
                                         .toString()));
             }
-            return observed(method, "success", started, GatewayResponse.json(200, response.toString()));
+            JsonNode toolError = response.path("result").path("isError");
+            String outcome = "tools/call".equals(method) && toolError.isBoolean() && toolError.booleanValue()
+                    ? "tool_error"
+                    : "success";
+            return observed(method, outcome, started, GatewayResponse.json(200, response.toString()));
         } catch (SnapshotUnavailableException e) {
             return observed(method, "internal_error", started, snapshotUnavailable());
         } catch (AuthenticationException e) {
@@ -332,6 +397,7 @@ public final class McpGatewayHandler implements GatewayHandler {
                     GatewayResponse.json(
                             404, rpcError(envelope.id(), -32601, e.getMessage()).toString()));
         } catch (Exception e) {
+            logUnexpectedFailure(method, e);
             return observed(
                     method,
                     "internal_error",
@@ -341,6 +407,46 @@ public final class McpGatewayHandler implements GatewayHandler {
                             rpcError(envelope.id(), -32603, "Gateway execution failed")
                                     .toString()));
         }
+    }
+
+    static void logUnexpectedFailure(String method, Exception failure) {
+        long now = System.nanoTime();
+        long previous = LAST_FAILURE_LOG_NANOS.get();
+        if (previous != 0 && now - previous < FAILURE_LOG_INTERVAL_NANOS) return;
+        if (!LAST_FAILURE_LOG_NANOS.compareAndSet(previous, now == 0 ? 1 : now)) return;
+        String safeMethod =
+                switch (method == null ? "" : method) {
+                    case "server/discover",
+                            "tools/list",
+                            "tools/call",
+                            "resources/list",
+                            "resources/read",
+                            "resources/templates/list",
+                            "prompts/list",
+                            "prompts/get",
+                            "tasks/get",
+                            "tasks/update",
+                            "tasks/cancel",
+                            "subscriptions/listen" -> method;
+                    default -> "other";
+                };
+        Class<?> type = failure.getClass();
+        String safeType = type == java.io.IOException.class
+                ? "java.io.IOException"
+                : type == java.net.ConnectException.class
+                        ? "java.net.ConnectException"
+                        : type == java.net.http.HttpTimeoutException.class
+                                ? "java.net.http.HttpTimeoutException"
+                                : type == IllegalStateException.class
+                                        ? "java.lang.IllegalStateException"
+                                        : type == IllegalArgumentException.class
+                                                ? "java.lang.IllegalArgumentException"
+                                                : type == NullPointerException.class
+                                                        ? "java.lang.NullPointerException"
+                                                        : type == RuntimeException.class
+                                                                ? "java.lang.RuntimeException"
+                                                                : "other";
+        LOG.warn("MCP request failed: method={}, exceptionType={}", safeMethod, safeType);
     }
 
     static boolean methodAdvertised(String method, JsonNode capabilities) {
@@ -362,6 +468,17 @@ public final class McpGatewayHandler implements GatewayHandler {
             return tasks != null && tasks.isObject() && tasks.isEmpty();
         }
         return true;
+    }
+
+    private boolean notificationViewIsCurrent(GatewayRequest request, McpSnapshotAccess.View initialView) {
+        if (initialView == null) return true;
+        try {
+            McpSnapshotAccess.View current = snapshotAccess.current(request);
+            return initialView.snapshot() == current.snapshot()
+                    && initialView.principal().equals(current.principal());
+        } catch (Exception unavailable) {
+            return false;
+        }
     }
 
     private GatewayResponse observed(String method, String outcome, long started, GatewayResponse response) {

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 import java.util.function.LongSupplier;
 
 /** Background-loaded, bounded-age snapshot. No loader work occurs on the reader thread.
@@ -37,6 +38,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     private record Value<T>(T data, long startedNanos, long startedMillis) {}
 
     private final SnapshotLoader<T> loader;
+    private final BiPredicate<T, T> equivalent;
     private final long intervalNanos;
     private final long maxStalenessNanos;
     private final LongSupplier ticker;
@@ -56,11 +58,23 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     }
 
     public BoundedSnapshot(SnapshotLoader<T> loader, Duration interval, Duration maxStaleness) {
-        this(loader, interval, maxStaleness, System::nanoTime, System::currentTimeMillis);
+        this(loader, interval, maxStaleness, System::nanoTime, System::currentTimeMillis, null);
+    }
+
+    /** The predicate must compare every security-relevant field of deeply immutable values. */
+    public BoundedSnapshot(
+            SnapshotLoader<T> loader, Duration interval, Duration maxStaleness, BiPredicate<T, T> equivalent) {
+        this(
+                loader,
+                interval,
+                maxStaleness,
+                System::nanoTime,
+                System::currentTimeMillis,
+                Objects.requireNonNull(equivalent, "equivalent"));
     }
 
     BoundedSnapshot(SnapshotLoader<T> loader, Duration interval, Duration maxStaleness, LongSupplier ticker) {
-        this(loader, interval, maxStaleness, ticker, System::currentTimeMillis);
+        this(loader, interval, maxStaleness, ticker, System::currentTimeMillis, null);
     }
 
     BoundedSnapshot(
@@ -69,7 +83,18 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
             Duration maxStaleness,
             LongSupplier ticker,
             LongSupplier wallClock) {
+        this(loader, interval, maxStaleness, ticker, wallClock, null);
+    }
+
+    BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            LongSupplier ticker,
+            LongSupplier wallClock,
+            BiPredicate<T, T> equivalent) {
         this.loader = Objects.requireNonNull(loader, "loader");
+        this.equivalent = equivalent;
         this.ticker = Objects.requireNonNull(ticker, "ticker");
         this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
         this.intervalNanos = Objects.requireNonNull(interval, "interval").toNanos();
@@ -144,14 +169,42 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                     if (!closed.get()) recordFailure();
                     return;
                 }
-                if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
+                if (equivalent == null) {
+                    if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
+                        if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
+                        return;
+                    }
+                    continue;
+                }
+                boolean reuse = previous != null
+                        && !expired(
+                                previous.startedNanos(), previous.startedMillis(), ticker.getAsLong(), completedMillis)
+                        && equivalent.test(previous.data(), value);
+                // Equality may be O(N); neither the new candidate nor the old instance
+                // may expire while comparison runs. Always age from the new load start.
+                long publishMillis = wallClock.getAsLong();
+                boolean publishObserved = observeWallTime(publishMillis);
+                if (!publishObserved) {
+                    publishMillis = wallClock.getAsLong();
+                    publishObserved = observeWallTime(publishMillis);
+                }
+                long publishNanos = ticker.getAsLong();
+                if (!publishObserved || expired(startedNanos, startedMillis, publishNanos, publishMillis)) {
+                    if (!closed.get()) recordFailure();
+                    return;
+                }
+                if (reuse && expired(previous.startedNanos(), previous.startedMillis(), publishNanos, publishMillis)) {
+                    reuse = false;
+                }
+                if (current.compareAndSet(
+                        previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis))) {
                     if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
                     return;
                 }
                 // An expiring reader may have cleared the old generation after it was sampled.
                 // Retry only after checking the candidate's age and the close sentinel again.
             }
-        } catch (Exception ignored) {
+        } catch (Exception | StackOverflowError ignored) {
             // Preserve the previous value only until its original deadline; the next run retries.
             if (!closed.get()) recordFailure();
         } finally {

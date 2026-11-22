@@ -1,5 +1,9 @@
 package icu.funkye.clever.mcp;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -20,6 +24,7 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.tasks.TaskCapability;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -233,6 +238,57 @@ class McpGatewayHandlerTest {
                         .path("extensions")
                         .has("com.example/relay-capability"))
                 .isTrue();
+    }
+
+    @Test
+    void unexpectedFailuresAreRateLimitedAndLogOnlyControlledClassification() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(McpGatewayHandler.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        McpGatewayHandler.LAST_FAILURE_LOG_NANOS.set(0);
+        try {
+            Exception failure = new IllegalStateException("message-secret", new Exception("cause-secret"));
+            McpGatewayHandler handler = new McpGatewayHandler(failingListService(failure));
+            GatewayRequest request = request(
+                    "tools/list",
+                    Map.of("cursor", "body-secret"),
+                    Map.of("authorization", List.of("Bearer header-secret")),
+                    "2026-07-28");
+
+            GatewayResponse first = handler.handle(request);
+            GatewayResponse second = handler.handle(request);
+            assertThat(first.status()).isEqualTo(200);
+            assertThat(JSON.readTree(first.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32603);
+            assertThat(second.body()).isEqualTo(first.body());
+            assertThat(appender.list).hasSize(1);
+            ILoggingEvent event = appender.list.get(0);
+            assertThat(event.getFormattedMessage())
+                    .isEqualTo("MCP request failed: method=tools/list, exceptionType=java.lang.IllegalStateException")
+                    .doesNotContain("message-secret", "cause-secret", "body-secret", "header-secret");
+            assertThat(event.getThrowableProxy()).isNull();
+
+            McpGatewayHandler.LAST_FAILURE_LOG_NANOS.set(0);
+            McpGatewayHandler.logUnexpectedFailure("untrusted-method-secret", failure);
+            assertThat(appender.list.get(1).getFormattedMessage())
+                    .isEqualTo("MCP request failed: method=other, exceptionType=java.lang.IllegalStateException");
+            assertThat(appender.list.get(1).getThrowableProxy()).isNull();
+
+            McpGatewayHandler.LAST_FAILURE_LOG_NANOS.set(0);
+            McpGatewayHandler.logUnexpectedFailure("tools/list", new PrivateClassNameSecret());
+            assertThat(appender.list.get(2).getFormattedMessage())
+                    .isEqualTo("MCP request failed: method=tools/list, exceptionType=other")
+                    .doesNotContain("PrivateClassNameSecret");
+            assertThat(appender.list.get(2).getThrowableProxy()).isNull();
+        } finally {
+            McpGatewayHandler.LAST_FAILURE_LOG_NANOS.set(0);
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
     }
 
     @Test
@@ -841,7 +897,9 @@ class McpGatewayHandlerTest {
         assertThat(exposition).doesNotContain("attacker/method/");
     }
 
-    private static McpGatewayService failingListService(McpServiceException failure) {
+    private static final class PrivateClassNameSecret extends Exception {}
+
+    private static McpGatewayService failingListService(Exception failure) {
         return testService(failure, null, null);
     }
 
@@ -857,13 +915,12 @@ class McpGatewayHandlerTest {
         return testService(null, null, null, result);
     }
 
-    private static McpGatewayService testService(
-            McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult) {
+    private static McpGatewayService testService(Exception listFailure, JsonNode toolResult, JsonNode resourceResult) {
         return testService(listFailure, toolResult, resourceResult, null);
     }
 
     private static McpGatewayService testService(
-            McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult, ArrayNode toolListResult) {
+            Exception listFailure, JsonNode toolResult, JsonNode resourceResult, ArrayNode toolListResult) {
         McpGatewayService delegate = McpGatewayService.empty(JSON);
         return new McpGatewayService() {
             @Override

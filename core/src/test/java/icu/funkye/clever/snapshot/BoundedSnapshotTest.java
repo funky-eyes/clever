@@ -20,6 +20,133 @@ class BoundedSnapshotTest {
     private static final long FIVE_SECONDS = Duration.ofSeconds(5).toNanos();
 
     @Test
+    void scheduledRefreshRecoversAfterStackOverflowWithoutPublishingFailedValue() throws Exception {
+        var calls = new AtomicInteger();
+        var recovered = new CountDownLatch(1);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    if (calls.incrementAndGet() == 1) throw new StackOverflowError("private-payload");
+                    recovered.countDown();
+                    return "safe";
+                },
+                Duration.ofMillis(20),
+                Duration.ofSeconds(2))) {
+            snapshot.start();
+            assertThat(recovered.await(3, TimeUnit.SECONDS)).isTrue();
+            // The loader signals immediately before publication; wait briefly for publication.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (true) {
+                try {
+                    assertThat(snapshot.get()).isEqualTo("safe");
+                    break;
+                } catch (BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                    if (System.nanoTime() >= deadline) throw unavailable;
+                    Thread.yield();
+                }
+            }
+            assertThat(snapshot.refreshFailures()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void equivalentDataReusesIdentityButRenewsFromNewLoadStart() {
+        AtomicLong monotonic = new AtomicLong();
+        AtomicLong wall = new AtomicLong(1_000_000);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> new String("same"),
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                wall::get,
+                String::equals)) {
+            snapshot.refresh();
+            String first = snapshot.get();
+            monotonic.set(Duration.ofSeconds(2).toNanos());
+            wall.addAndGet(2000);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isSameAs(first);
+            monotonic.set(Duration.ofSeconds(6).toNanos());
+            wall.addAndGet(4000);
+            assertThat(snapshot.get()).isSameAs(first);
+            monotonic.set(Duration.ofSeconds(7).toNanos());
+            wall.addAndGet(1000);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
+
+    @Test
+    void expiredOldIdentityIsNeverReusedEvenWhenNewDataIsEqual() {
+        AtomicLong clock = new AtomicLong();
+        AtomicLong wall = new AtomicLong(1_000_000);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> new String("same"),
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                clock::get,
+                wall::get,
+                String::equals)) {
+            snapshot.refresh();
+            var first = snapshot.get();
+            clock.set(FIVE_SECONDS);
+            wall.addAndGet(5000);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isNotSameAs(first).isEqualTo(first);
+        }
+    }
+
+    @Test
+    void closingDuringComparisonCannotRepublishOldIdentity() throws Exception {
+        CountDownLatch comparing = new CountDownLatch(1), release = new CountDownLatch(1);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> new String("same"),
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                () -> 0L,
+                () -> 1_000_000L,
+                (a, b) -> {
+                    comparing.countDown();
+                    try {
+                        return release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                })) {
+            snapshot.refresh();
+            Thread refresh = Thread.ofPlatform().start(snapshot::refresh);
+            assertThat(comparing.await(5, TimeUnit.SECONDS)).isTrue();
+            snapshot.close();
+            release.countDown();
+            refresh.join(5000);
+            assertThat(refresh.isAlive()).isFalse();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void comparisonThatOutlivesCandidateDeadlineCannotPublish() {
+        AtomicLong clock = new AtomicLong(), wall = new AtomicLong(1_000_000);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> new String("same"),
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                clock::get,
+                wall::get,
+                (a, b) -> {
+                    clock.addAndGet(FIVE_SECONDS);
+                    wall.addAndGet(5000);
+                    return true;
+                })) {
+            snapshot.refresh();
+            snapshot.refresh();
+            assertThat(snapshot.refreshFailures()).isEqualTo(1);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
+
+    @Test
     void expiresOnWallClockAdvanceEvenIfMonotonicClockStoppedDuringSleep() {
         AtomicLong monotonic = new AtomicLong(10);
         AtomicLong wall = new AtomicLong(1_000_000);

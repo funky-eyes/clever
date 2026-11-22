@@ -85,6 +85,7 @@ import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCleanupService;
 import icu.funkye.clever.tasks.TaskCleanupSettings;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.GatewayOAuthExchangeCleanupService;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -138,6 +139,7 @@ final class ApplicationComponents {
             GatewayOAuthStore gatewayOAuthStore,
             OAuthRuntimeMetrics oauthMetrics,
             GatewayOAuthTokenProvider gatewayOAuth,
+            GatewayOAuthExchangeCleanupService gatewayOAuthExchangeCleanup,
             GatewayGovernanceStore gatewayGovernanceStore,
             McpUpstreamClient upstream,
             GatewayRegistryService gatewayRegistry,
@@ -159,7 +161,10 @@ final class ApplicationComponents {
             AppBridgeSessionService appBridgeSessionService) {}
 
     static Core openCore(ApplicationLifecycle lifecycle) throws Exception {
-        CleverConfig config = CleverConfig.fromSystem();
+        return openCore(lifecycle, CleverConfig.fromSystem());
+    }
+
+    static Core openCore(ApplicationLifecycle lifecycle, CleverConfig config) throws Exception {
         SecretCipher secretCipher = SecretCipher.fromBase64(config.encryptionKey());
         PlatformRuntimeMetrics platformMetrics = new PlatformRuntimeMetrics();
         StorageBackend storage =
@@ -287,6 +292,8 @@ final class ApplicationComponents {
                 stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
+        GatewayOAuthExchangeCleanupService gatewayOAuthExchangeCleanup =
+                lifecycle.own(OAUTH_EXCHANGE_CLEANUP, new GatewayOAuthExchangeCleanupService(gatewayOAuthStore));
         GatewayGovernanceStore gatewayGovernanceStore =
                 stores.find(GatewayGovernanceStore.class).orElse(null);
         GatewayGovernanceService gatewayGovernance =
@@ -327,6 +334,7 @@ final class ApplicationComponents {
                 gatewayOAuthStore,
                 oauthMetrics,
                 gatewayOAuth,
+                gatewayOAuthExchangeCleanup,
                 gatewayGovernanceStore,
                 upstream,
                 gatewayRegistry,
@@ -370,7 +378,11 @@ final class ApplicationComponents {
         PluginPipeline pluginPipeline = lifecycle.own(
                 PLUGINS,
                 new PluginPipeline(
-                        plugins, PluginExecutionSettings.fromSystem(), toolPluginBindings, a2aPluginBindings));
+                        plugins,
+                        PluginExecutionSettings.fromSystem(),
+                        toolPluginBindings,
+                        a2aPluginBindings,
+                        core.platformMetrics()));
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionStore appBridgeSessions = stores.require(AppBridgeSessionStore.class);

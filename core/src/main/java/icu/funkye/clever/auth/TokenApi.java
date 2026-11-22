@@ -21,6 +21,8 @@ import java.util.UUID;
 /** ContextForge-like API token catalog with a hard Management Plane credential gate. */
 public final class TokenApi {
     private static final ObjectMapper JSON = new ObjectMapper();
+    // JWT numeric dates, JSON numbers and browser Date must all represent the exact value.
+    private static final long MAX_EXPIRY_EPOCH_SECONDS = 8_640_000_000_000L;
     private final AuthService auth;
     private final ApiTokenStore store;
     private final LocalJwtService jwt;
@@ -116,15 +118,20 @@ public final class TokenApi {
         }
 
         long now = Instant.now().getEpochSecond();
-        long days = 30;
-        if (body.has("expires_in_days")) {
-            if (!body.get("expires_in_days").isIntegralNumber()) {
-                throw new IllegalArgumentException("expires_in_days must be an integer");
-            }
-            days = body.get("expires_in_days").longValue();
+        if (body.has("expires_in_days") && body.has("expires_in_seconds")) {
+            throw new IllegalArgumentException("expires_in_days and expires_in_seconds are mutually exclusive");
         }
-        if (days < 1 || days > 3650) throw new IllegalArgumentException("expires_in_days must be between 1 and 3650");
-        long expires = Math.addExact(now, Math.multiplyExact(days, 86_400L));
+        String ttlField = body.has("expires_in_seconds") ? "expires_in_seconds" : "expires_in_days";
+        JsonNode ttlNode = body.get(ttlField);
+        long ttl = ttlNode == null ? 30 : checkedDuration(ttlNode, ttlField);
+        long expires;
+        try {
+            long seconds = ttlField.equals("expires_in_seconds") ? ttl : Math.multiplyExact(ttl, 86_400L);
+            expires = Math.addExact(now, seconds);
+            if (expires > MAX_EXPIRY_EPOCH_SECONDS) throw new ArithmeticException();
+        } catch (ArithmeticException overflow) {
+            throw new IllegalArgumentException("Token expiry exceeds the supported time range");
+        }
         String jti = UUID.randomUUID().toString();
         boolean admin = caller.adminBypass();
         ApiTokenRecord record =
@@ -140,6 +147,16 @@ public final class TokenApi {
         response.set("token", tokenJson(record));
         response.put("access_token", jwt.issueApiToken(record));
         return GatewayResponse.json(201, response.toString());
+    }
+
+    private static long checkedDuration(JsonNode node, String field) {
+        if (!node.isIntegralNumber() || !node.canConvertToLong()) {
+            throw new IllegalArgumentException(field + " must be a positive integer in the supported range");
+        }
+        long value = node.longValue();
+        long minimum = field.equals("expires_in_seconds") ? 60 : 1;
+        if (value < minimum) throw new IllegalArgumentException(field + " must be at least " + minimum);
+        return value;
     }
 
     private GatewayResponse list(GatewayRequest request) throws Exception {

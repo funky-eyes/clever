@@ -16,6 +16,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpGatewayService;
+import icu.funkye.clever.mcp.McpSnapshotAccess;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -24,6 +25,7 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -51,6 +53,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
     private final McpAppsPolicy mcpApps;
     private final PluginPipeline plugins;
     private final DataPlaneAuditService dataPlaneAudit;
+    private final McpSnapshotAccess snapshotAccess;
 
     public VirtualServerMcpHandler(
             ServerStore servers,
@@ -259,6 +262,44 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
             McpAppsPolicy mcpApps,
             PluginPipeline plugins,
             DataPlaneAuditService dataPlaneAudit) {
+        this(
+                servers,
+                registry,
+                upstream,
+                tasks,
+                auth,
+                authRequired,
+                subscriptions,
+                localCatalog,
+                localToolExecutor,
+                a2aAgents,
+                a2aExecutor,
+                metrics,
+                grpcTools,
+                mcpApps,
+                plugins,
+                dataPlaneAudit,
+                null);
+    }
+
+    public VirtualServerMcpHandler(
+            ServerStore servers,
+            RegistryStore registry,
+            McpUpstreamClient upstream,
+            TaskStore tasks,
+            AuthService auth,
+            boolean authRequired,
+            SubscriptionService subscriptions,
+            LocalCatalogStore localCatalog,
+            LocalToolExecutor localToolExecutor,
+            A2AAgentStore a2aAgents,
+            A2AExecutor a2aExecutor,
+            PlatformRuntimeMetrics metrics,
+            GrpcMcpToolProvider grpcTools,
+            McpAppsPolicy mcpApps,
+            PluginPipeline plugins,
+            DataPlaneAuditService dataPlaneAudit,
+            McpSnapshotAccess snapshotAccess) {
         this.servers = servers;
         this.registry = registry;
         this.upstream = upstream;
@@ -275,20 +316,36 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
         this.dataPlaneAudit = dataPlaneAudit;
+        this.snapshotAccess = snapshotAccess;
     }
 
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
         Principal principal;
+        McpSnapshotAccess.View initialView = null;
         try {
-            principal = auth.authenticate(request);
+            if (snapshotAccess == null) {
+                principal = auth.authenticate(request);
+            } else {
+                initialView = snapshotAccess.current(request);
+                principal = initialView.principal();
+            }
         } catch (AuthenticationException e) {
             return unauthorized(e.getMessage());
+        } catch (SnapshotUnavailableException e) {
+            return error(503, "MCP snapshot unavailable");
+        } catch (Exception e) {
+            if (snapshotAccess == null) throw e;
+            return error(503, "MCP snapshot unavailable");
         }
         if (authRequired && !principal.authenticated()) return unauthorized("Authentication required");
 
         String serverId = request.pathParam("id");
-        ServerRecord server = serverId == null ? null : servers.get(serverId).orElse(null);
+        ServerRecord server = serverId == null
+                ? null
+                : initialView == null
+                        ? servers.get(serverId).orElse(null)
+                        : initialView.snapshot().catalog().discovery().servers().get(serverId);
         if (server == null
                 || !server.enabled()
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
@@ -304,8 +361,6 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                     : error(404, "Server not found");
         }
 
-        // The Server row is loaded on every request, so disabling it, changing its team/owner, or removing
-        // associations takes effect immediately without connection-affinity or in-memory session state.
         McpGatewayService service = new RegistryMcpGatewayService(
                 registry,
                 upstream,
@@ -319,10 +374,26 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 metrics,
                 grpcTools,
                 mcpApps,
-                plugins);
+                plugins,
+                false,
+                false,
+                null,
+                snapshotAccess);
         if (dataPlaneAudit != null) service = new AuditedMcpGatewayService(service, dataPlaneAudit, server.id());
+        McpSnapshotAccess.View selectedView = initialView;
+        McpSnapshotAccess firstView = selectedView == null
+                ? null
+                : currentRequest -> {
+                    // Recheck freshness and identity before executing any MCP plugin, while ensuring the
+                    // Server scope and the handler both use the same original generation.
+                    McpSnapshotAccess.View current = snapshotAccess.current(currentRequest);
+                    if (selectedView.snapshot() != current.snapshot()
+                            || !selectedView.principal().equals(current.principal()))
+                        throw new SnapshotUnavailableException();
+                    return selectedView;
+                };
         McpGatewayHandler scoped =
-                new McpGatewayHandler(service, null, false, subscriptions, server.id(), metrics, plugins);
+                new McpGatewayHandler(service, null, false, subscriptions, server.id(), metrics, plugins, firstView);
         return scoped.handle(request.withPrincipal(principal));
     }
 

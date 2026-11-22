@@ -1,8 +1,6 @@
 package icu.funkye.clever.config;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -41,9 +39,12 @@ public final class RuntimeSettings {
         } else {
             Path packaged = workingDirectory.resolve("conf/clever.properties");
             Path standalone = workingDirectory.resolve("clever.properties");
+            Path source = workingDirectory.resolve("core/src/main/resources/clever.properties");
             file = Files.exists(packaged, LinkOption.NOFOLLOW_LINKS)
                     ? packaged
-                    : Files.exists(standalone, LinkOption.NOFOLLOW_LINKS) ? standalone : null;
+                    : Files.exists(standalone, LinkOption.NOFOLLOW_LINKS)
+                            ? standalone
+                            : Files.exists(source, LinkOption.NOFOLLOW_LINKS) ? source : null;
             if (file == null
                     && Files.exists(workingDirectory.resolve("application.properties"), LinkOption.NOFOLLOW_LINKS)) {
                 throw new IllegalArgumentException(
@@ -93,24 +94,11 @@ public final class RuntimeSettings {
                 defaultIfBlank(values, key, "false");
             }
         }
-        // Profile defaults outrank bundled defaults; neither may override operator settings.
-        Properties defaults = new Properties();
-        try (InputStream input = RuntimeSettings.class.getResourceAsStream("/clever-defaults.properties")) {
-            if (input == null) throw new IllegalStateException("Missing bundled clever-defaults.properties");
-            try (Reader reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
-                defaults.load(reader);
-            }
-        } catch (IOException | IllegalArgumentException e) {
-            throw new IllegalStateException("Cannot read bundled clever-defaults.properties", e);
-        }
-        Map<String, String> bundled = new HashMap<>();
-        for (String name : defaults.stringPropertyNames()) {
-            String key = canonicalKey(name);
-            if (bundled.putIfAbsent(key, defaults.getProperty(name)) != null) {
-                throw new IllegalStateException("Duplicate bundled Clever configuration key: " + key);
-            }
-        }
-        bundled.forEach(values::putIfAbsent);
+        // The bundled clever-defaults.properties is documentation only, never a configuration source.
+        // Retain the former built-in values even when no operator properties file is present.
+        values.putIfAbsent("CLEVER_HOST", "127.0.0.1");
+        values.putIfAbsent("CLEVER_PORT", "8080");
+        values.putIfAbsent("CLEVER_AUTH_REQUIRED", "true");
         return Map.copyOf(values);
     }
 

@@ -1,11 +1,13 @@
 package icu.funkye.clever.server;
 
 import icu.funkye.clever.execution.BusinessExecutor;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.Protocol;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.TransportPhase;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.HttpSecurityGuard;
-import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
@@ -34,6 +36,13 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private final BusinessExecutor businessExecutor;
     private final HttpSecurityGuard securityGuard;
     private final Router router;
+    private final PlatformRuntimeMetrics metrics;
+    private long started;
+    private long ioNanos;
+    private long writeStarted;
+    private int responseStatus;
+    private final java.util.concurrent.atomic.AtomicBoolean writeObserved =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private final ByteArrayOutputStream body = new ByteArrayOutputStream();
     private final Map<String, List<String>> headers = new LinkedHashMap<>();
     private String method;
@@ -44,14 +53,29 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     Http3RequestDispatcher(
             int maxRequestBytes, BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard, Router router) {
+        this(maxRequestBytes, businessExecutor, securityGuard, router, PlatformRuntimeMetrics.disabled());
+    }
+
+    Http3RequestDispatcher(
+            int maxRequestBytes,
+            BusinessExecutor businessExecutor,
+            HttpSecurityGuard securityGuard,
+            Router router,
+            PlatformRuntimeMetrics metrics) {
         this.maxRequestBytes = maxRequestBytes;
         this.businessExecutor = businessExecutor;
         this.securityGuard = securityGuard;
         this.router = router;
+        this.metrics = metrics;
     }
 
     @Override
     protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
+        long began = metrics.startTimer();
+        if (started == 0) {
+            started = began == 0 ? System.nanoTime() : began;
+            if (started != 0) metrics.transportRequestStarted(Protocol.HTTP3);
+        }
         Http3Headers source = frame.headers();
         if (mergeInitialRequestHeaders(headers, source, initialHeadersReceived)) {
             initialHeadersReceived = true;
@@ -60,6 +84,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             if (source.scheme() != null) requestScheme = source.scheme().toString();
         }
         ReferenceCountUtil.release(frame);
+        if (began != 0) ioNanos += Math.max(0, System.nanoTime() - began);
     }
 
     /**
@@ -110,7 +135,9 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     @Override
     protected void channelRead(ChannelHandlerContext ctx, Http3DataFrame frame) {
+        long began = metrics.startTimer();
         int readable = frame.content().readableBytes();
+        metrics.transportBytesRead(Protocol.HTTP3, readable);
         if (body.size() + readable > maxRequestBytes) {
             tooLarge = true;
         } else {
@@ -119,10 +146,15 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             body.writeBytes(bytes);
         }
         ReferenceCountUtil.release(frame);
+        if (began != 0) ioNanos += Math.max(0, System.nanoTime() - began);
     }
 
     @Override
     protected void channelInputClosed(ChannelHandlerContext ctx) {
+        if (started != 0) {
+            metrics.observeTransport(Protocol.HTTP3, TransportPhase.READ, System.nanoTime() - started);
+            metrics.observeTransport(Protocol.HTTP3, TransportPhase.IO, ioNanos);
+        }
         if (tooLarge) {
             write(ctx, GatewayResponse.text(413, "request too large"));
             return;
@@ -147,51 +179,39 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             return;
         }
         byte[] requestBody = body.toByteArray();
-        businessExecutor
-                .submit(() -> {
-                    RequestTargetParser.Parsed target;
-                    try {
-                        target = RequestTargetParser.parse(uri);
-                    } catch (IllegalArgumentException invalidTarget) {
-                        return GatewayResponse.text(400, "invalid request target");
-                    }
-                    GatewayRequest request = new GatewayRequest(
-                            method,
-                            target.path(),
-                            target.query(),
-                            headers,
-                            requestBody,
-                            ctx.channel().remoteAddress());
-                    return dispatch(request, effectiveScheme);
-                })
+        HttpRequestDispatch.submit(
+                        businessExecutor,
+                        metrics,
+                        Protocol.HTTP3,
+                        router,
+                        securityGuard,
+                        () -> {
+                            RequestTargetParser.Parsed target = RequestTargetParser.parse(uri);
+                            return new GatewayRequest(
+                                    method,
+                                    target.path(),
+                                    target.query(),
+                                    headers,
+                                    requestBody,
+                                    ctx.channel().remoteAddress());
+                        },
+                        effectiveScheme)
                 .whenComplete((response, error) -> {
                     GatewayResponse ready =
                             error == null ? response : GatewayResponse.text(500, "internal server error");
                     if (!executeOnEventLoop(ctx, () -> write(ctx, ready))) {
+                        recordWrite(false);
                         StreamAbort.submit(businessExecutor, ready);
                     }
                 });
     }
 
-    private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
-        // Match HTTP/1.1 and HTTP/2: reject wire-level routing/origin/credential ambiguity before any HTTP plugin
-        // observes the request, then validate the allowed transformed request again before route dispatch. :scheme is
-        // captured from the initial HTTP/3 HEADERS frame and cannot be rewritten by application-header plugins.
-        GatewayResponse rawRejected = securityGuard.validate(original, effectiveScheme);
-        if (rawRejected != null) return router.afterHttp(original, rawRejected);
-
-        GatewayRequest request = router.beforeHttp(original);
-        GatewayResponse transformedRejected = securityGuard.validate(request, effectiveScheme);
-        if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
-        RouteMatch route = router.lookup(request.method(), request.path());
-        if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
-        GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
-        if (response == null) response = GatewayResponse.text(500, "internal server error");
-        return router.afterHttp(request, response);
-    }
-
     private void write(ChannelHandlerContext ctx, GatewayResponse response) {
+        writeStarted = metrics.startTimer();
+        if (writeStarted == 0) writeStarted = System.nanoTime();
+        responseStatus = response.status();
         if (!ctx.channel().isActive()) {
+            recordWrite(false);
             StreamAbort.submit(businessExecutor, response);
             return;
         }
@@ -205,7 +225,35 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         headersFrame.headers().setInt("content-length", response.body().length);
         ctx.write(headersFrame);
         ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(response.body())))
+                .addListener(written -> {
+                    if (written.isSuccess()) metrics.transportBytesWritten(Protocol.HTTP3, response.body().length);
+                    recordWrite(written.isSuccess());
+                })
                 .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
+    }
+
+    private void recordWrite(boolean success) {
+        if (!writeObserved.compareAndSet(false, true)) return;
+        if (!success && started != 0) {
+            metrics.transportWriteFailed(Protocol.HTTP3);
+            long now = System.nanoTime();
+            metrics.observeTransport(Protocol.HTTP3, TransportPhase.REQUEST_FAILED, now - started);
+            AccessLog.record(metrics, Protocol.HTTP3, method, responseStatus, false, now - started);
+            if (writeStarted != 0)
+                metrics.observeTransport(Protocol.HTTP3, TransportPhase.WRITE_FAILED, now - writeStarted);
+        } else if (started != 0 && writeStarted != 0) {
+            metrics.transportResponseCompleted(Protocol.HTTP3, responseStatus);
+            long now = System.nanoTime();
+            metrics.observeTransport(Protocol.HTTP3, TransportPhase.REQUEST, now - started);
+            metrics.observeTransport(Protocol.HTTP3, TransportPhase.WRITE, now - writeStarted);
+            AccessLog.record(metrics, Protocol.HTTP3, method, responseStatus, true, now - started);
+        }
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        if (started != 0) recordWrite(false);
+        super.channelInactive(ctx);
     }
 
     private void writeStream(ChannelHandlerContext ctx, GatewayResponse response) {
@@ -213,7 +261,10 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         Runnable abort = () -> {
             if (aborted.compareAndSet(false, true)) StreamAbort.submit(businessExecutor, response);
         };
-        io.netty.channel.ChannelFutureListener onClose = ignored -> abort.run();
+        io.netty.channel.ChannelFutureListener onClose = ignored -> {
+            recordWrite(false);
+            abort.run();
+        };
         ctx.channel().closeFuture().addListener(onClose);
         DefaultHttp3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
         headersFrame.headers().status(Integer.toString(response.status()));
@@ -225,18 +276,22 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         });
         ctx.writeAndFlush(headersFrame).addListener(headerFuture -> {
             if (!headerFuture.isSuccess()) {
+                recordWrite(false);
                 abort.run();
                 ctx.close();
                 return;
             }
             businessExecutor
                     .submit(() -> {
-                        response.stream().produce(new Http3StreamSink(ctx));
+                        response.stream().produce(new Http3StreamSink(ctx, metrics));
                         return null;
                     })
                     .whenComplete((ignored, error) -> {
                         if (!executeOnEventLoop(ctx, () -> {
-                            if (error != null) abort.run();
+                            if (error != null) {
+                                recordWrite(false);
+                                abort.run();
+                            }
                             if (!ctx.channel().isActive()) return;
                             if (error != null) {
                                 ctx.close();
@@ -244,11 +299,15 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                             }
                             var end = ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER));
                             end.addListener(written -> {
+                                recordWrite(written.isSuccess());
                                 if (!written.isSuccess()) abort.run();
                                 else ctx.channel().closeFuture().removeListener(onClose);
                             });
                             end.addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
-                        })) abort.run();
+                        })) {
+                            recordWrite(false);
+                            abort.run();
+                        }
                     });
         });
     }
@@ -266,9 +325,11 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     private static final class Http3StreamSink implements GatewayStreamSink {
         private final ChannelHandlerContext ctx;
+        private final PlatformRuntimeMetrics metrics;
 
-        private Http3StreamSink(ChannelHandlerContext ctx) {
+        private Http3StreamSink(ChannelHandlerContext ctx, PlatformRuntimeMetrics metrics) {
             this.ctx = ctx;
+            this.metrics = metrics;
         }
 
         @Override
@@ -288,8 +349,10 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                     }
                     ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(copy)))
                             .addListener(future -> {
-                                if (future.isSuccess()) completion.complete(null);
-                                else completion.completeExceptionally(future.cause());
+                                if (future.isSuccess()) {
+                                    metrics.transportBytesWritten(Protocol.HTTP3, copy.length);
+                                    completion.complete(null);
+                                } else completion.completeExceptionally(future.cause());
                             });
                 });
             } catch (RejectedExecutionException e) {

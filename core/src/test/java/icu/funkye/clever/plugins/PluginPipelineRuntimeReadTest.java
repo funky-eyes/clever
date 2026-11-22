@@ -2,6 +2,7 @@ package icu.funkye.clever.plugins;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -16,6 +17,141 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PluginPipelineRuntimeReadTest {
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
+
+    @Test
+    void resourceAndPromptHooksUseExplicitPolicyWithoutRuntimeReadsAndPreserveDenials() throws Exception {
+        CountingRuntime runtime = new CountingRuntime(true);
+        AtomicInteger invoked = new AtomicInteger();
+        CleverPlugin plugin = new CleverPlugin() {
+            public String name() {
+                return "resource-prompt-policy";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(
+                        PluginHook.RESOURCE_PRE_FETCH,
+                        PluginHook.RESOURCE_POST_FETCH,
+                        PluginHook.PROMPT_PRE_FETCH,
+                        PluginHook.PROMPT_POST_FETCH);
+            }
+
+            public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                invoked.incrementAndGet();
+                return PluginDecision.deny("resource pre denied");
+            }
+
+            public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+                invoked.incrementAndGet();
+                return PluginDecision.deny("resource post denied");
+            }
+
+            public PluginDecision onPromptPreFetch(PromptPreFetchContext context) {
+                invoked.incrementAndGet();
+                return PluginDecision.deny("prompt pre denied");
+            }
+
+            public PluginDecision onPromptPostFetch(PromptPostFetchContext context) {
+                invoked.incrementAndGet();
+                return PluginDecision.deny("prompt post denied");
+            }
+        };
+        var caps = new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true);
+        var enabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                caps, new PluginRuntimeStore.Snapshot(true, Map.of(), 1), List.of(), List.of());
+        var disabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                caps, new PluginRuntimeStore.Snapshot(false, Map.of(), 2), List.of(), List.of());
+        var result = JSON.objectNode();
+        result.putArray("contents").addObject().put("uri", "test://resource").put("text", "value");
+        try (PluginPipeline pipeline = pipeline(runtime, plugin, null, null)) {
+            assertThatThrownBy(() -> pipeline.beforeResource(
+                            "test://resource", JSON.objectNode(), Principal.bootstrap(), "server", "model", enabled))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessage("resource pre denied");
+            assertThatThrownBy(() -> pipeline.afterResource(
+                            "test://resource", result, Principal.bootstrap(), "server", "model", enabled))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessage("resource post denied");
+            assertThatThrownBy(() -> pipeline.beforePrompt(
+                            "prompt", JSON.objectNode(), Principal.bootstrap(), "server", "model", enabled))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessage("prompt pre denied");
+            assertThatThrownBy(() -> pipeline.afterPrompt(
+                            "prompt",
+                            JSON.objectNode(),
+                            JSON.objectNode(),
+                            Principal.bootstrap(),
+                            "server",
+                            "model",
+                            enabled))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessage("prompt post denied");
+            pipeline.beforeResource(
+                    "test://resource", JSON.objectNode(), Principal.bootstrap(), "server", "model", disabled);
+            pipeline.afterResource("test://resource", result, Principal.bootstrap(), "server", "model", disabled);
+            pipeline.beforePrompt("prompt", JSON.objectNode(), Principal.bootstrap(), "server", "model", disabled);
+            pipeline.afterPrompt(
+                    "prompt", JSON.objectNode(), JSON.objectNode(), Principal.bootstrap(), "server", "model", disabled);
+            assertThat(invoked).hasValue(4);
+            assertThat(runtime.reads).hasValue(0);
+            assertThatThrownBy(() -> pipeline.beforePrompt(
+                            "prompt", JSON.objectNode(), Principal.bootstrap(), "server", "model"))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessage("prompt pre denied");
+            assertThat(runtime.reads).hasValue(1);
+        }
+    }
+
+    @Test
+    void mcpPreHookUsesExplicitRuntimeGenerationWithoutDatabaseAccess() throws Exception {
+        CountingRuntime runtime = new CountingRuntime(true);
+        AtomicInteger invoked = new AtomicInteger();
+        CleverPlugin mcp = new CleverPlugin() {
+            public String name() {
+                return "mcp-policy";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.MCP_PRE_REQUEST);
+            }
+
+            public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+                invoked.incrementAndGet();
+                return PluginDecision.allow(null);
+            }
+        };
+        var caps = new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true);
+        var enabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                caps, new PluginRuntimeStore.Snapshot(true, Map.of(), 1), List.of(), List.of());
+        var disabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                caps, new PluginRuntimeStore.Snapshot(false, Map.of(), 2), List.of(), List.of());
+        try (PluginPipeline pipeline = pipeline(runtime, mcp, null, null)) {
+            pipeline.beforeMcp("tools/list", false, Principal.bootstrap(), null, "model", enabled);
+            pipeline.beforeMcp("tools/list", false, Principal.bootstrap(), null, "model", disabled);
+            assertThat(invoked).hasValue(1);
+            assertThat(runtime.reads).hasValue(0);
+        }
+    }
+
+    @Test
+    void explicitPolicyUsesSameGenerationWithoutRuntimeOrBindingStoreReads() throws Exception {
+        CountingRuntime runtime = new CountingRuntime(true);
+        ToolBindings tools = new ToolBindings();
+        CleverPlugin tool = plugin(Set.of(PluginHook.TOOL_PRE_INVOKE));
+        var caps = new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true);
+        var enabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                caps, new PluginRuntimeStore.Snapshot(true, Map.of(), 1), List.of(), List.of());
+        var disabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                caps, new PluginRuntimeStore.Snapshot(false, Map.of(), 2), List.of(), List.of());
+        try (PluginPipeline pipeline = pipeline(runtime, tool, tools, null)) {
+            assertThatThrownBy(() -> pipeline.beforeTool(
+                            "tool", JSON.objectNode(), Principal.bootstrap(), "server", "model", "team", enabled))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessage("denied");
+            pipeline.beforeTool("tool", JSON.objectNode(), Principal.bootstrap(), "server", "model", "team", disabled);
+            assertThat(runtime.reads).hasValue(0);
+            assertThat(tools.reads).hasValue(0);
+        }
+    }
 
     @Test
     void absentHooksWithoutApplicableBindingsDoNotReadRuntimeState() throws Exception {

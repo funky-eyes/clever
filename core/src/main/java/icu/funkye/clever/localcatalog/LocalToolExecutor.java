@@ -9,15 +9,23 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -26,6 +34,8 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
@@ -33,6 +43,9 @@ import java.util.zip.InflaterInputStream;
 
 /** Executes locally-authored ContextForge-style REST tools without coupling MCP dispatch to JDBC. */
 public final class LocalToolExecutor implements AutoCloseable {
+    private static final Logger LOG = LoggerFactory.getLogger(LocalToolExecutor.class);
+    private static final long FAILURE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
+    static final AtomicLong LAST_TRANSPORT_FAILURE_LOG_NANOS = new AtomicLong();
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host",
@@ -355,6 +368,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         } catch (IOException failure) {
             if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
+            logTransportFailure(failure);
             if (SingleAttemptHttpClient.isResponseLimitFailure(failure)) {
                 throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
             }
@@ -363,7 +377,38 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
             throw failure;
+        } finally {
+            if (authorizationFailure.get() == null) {
+                metrics.observeUpstreamRoundTrip(PlatformRuntimeMetrics.UpstreamKind.REST, started);
+            }
         }
+    }
+
+    static void logTransportFailure(Throwable failure) {
+        long now = System.nanoTime();
+        long previous = LAST_TRANSPORT_FAILURE_LOG_NANOS.get();
+        if (previous != 0 && now - previous < FAILURE_LOG_INTERVAL_NANOS) return;
+        if (!LAST_TRANSPORT_FAILURE_LOG_NANOS.compareAndSet(previous, now == 0 ? 1 : now)) return;
+        String kind = failure instanceof HttpTimeoutException || failure instanceof SocketTimeoutException
+                ? "timeout"
+                : failure instanceof ConnectException ? "connect" : failure instanceof IOException ? "io" : "other";
+        LOG.warn(
+                "MCP request failed: component=local_tool_transport, exceptionType={}, causeType={}",
+                kind,
+                transportCauseCategory(failure));
+    }
+
+    // Only publish fixed categories; messages and exception class names can contain secrets.
+    static String transportCauseCategory(Throwable failure) {
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+            if (cause instanceof EOFException) return "eof";
+            if (cause instanceof ClosedChannelException) return "closed_channel";
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) return "timeout";
+            if (cause instanceof ConnectException) return "connect";
+            if (cause instanceof SocketException) return "socket";
+        }
+        return "other";
     }
 
     private HttpRequest buildRequest(

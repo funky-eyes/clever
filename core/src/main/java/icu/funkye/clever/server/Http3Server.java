@@ -40,7 +40,9 @@ final class Http3Server {
                 .initialMaxData(16 * 1024 * 1024)
                 .initialMaxStreamDataBidirectionalLocal(config.maxRequestBytes())
                 .initialMaxStreamDataBidirectionalRemote(config.maxRequestBytes())
-                .initialMaxStreamsBidirectional(256)
+                // QUIC requires finite stream credit. The RFC 9000 maximum does not impose an
+                // operational default concurrency limit on HTTP/3 requests.
+                .initialMaxStreamsBidirectional(1L << 60)
                 .tokenHandler(tokenHandler)
                 .handler(new ChannelInitializer<QuicChannel>() {
                     @Override
@@ -59,7 +61,8 @@ final class Http3Server {
                                                         config.maxRequestBytes(),
                                                         businessExecutor,
                                                         securityGuard,
-                                                        router));
+                                                        router,
+                                                        metrics));
                                     }
                                 }));
                     }

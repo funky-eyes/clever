@@ -212,6 +212,7 @@ public final class A2AExecutor {
             // deadline and the size cap while releasing the transport on
             // timeout/overflow.
             HttpResponse<byte[]> response;
+            long roundTripStarted = metrics.startTimer();
             try {
                 response = BoundedHttpClient.send(client, builder.build(), timeout, maxResponseBytes);
             } catch (IOException failed) {
@@ -219,6 +220,8 @@ public final class A2AExecutor {
                     throw new IllegalStateException("A2A response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES", failed);
                 }
                 throw failed;
+            } finally {
+                metrics.observeUpstreamRoundTrip(PlatformRuntimeMetrics.UpstreamKind.A2A, roundTripStarted);
             }
             byte[] bytes = response.body();
             // Content-Type is a singleton HTTP field. In particular, do not

@@ -48,7 +48,12 @@ final class CleartextHttp2Initializer {
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
                 if (!installed && msg instanceof HttpMessage) {
                     installed = true;
-                    ctx.pipeline().addAfter(ctx.name(), "http1-order", new Http1PipelineGate());
+                    ctx.pipeline()
+                            .addAfter(
+                                    ctx.name(),
+                                    "http1-timing",
+                                    new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
+                    ctx.pipeline().addAfter("http1-timing", "http1-order", new Http1PipelineGate());
                     ctx.pipeline()
                             .addAfter(
                                     "http1-order",
@@ -58,7 +63,8 @@ final class CleartextHttp2Initializer {
                             .addAfter(
                                     "http1-aggregate",
                                     "dispatch",
-                                    new HttpRequestDispatcher(businessExecutor, securityGuard, router, "http"));
+                                    new HttpRequestDispatcher(
+                                            businessExecutor, securityGuard, router, "http", metrics));
                     ctx.pipeline().remove(this);
                 }
                 ctx.fireChannelRead(ReferenceCountUtil.retain(msg));

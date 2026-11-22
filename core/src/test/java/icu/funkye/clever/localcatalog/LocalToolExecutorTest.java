@@ -1,14 +1,20 @@
 package icu.funkye.clever.localcatalog;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
@@ -1152,7 +1158,50 @@ class LocalToolExecutorTest {
     }
 
     @Test
+    void truncatedPostResponseDoesNotRetryAnAlreadyDispatchedTool() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        AtomicInteger authorizationChecks = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/tool", exchange -> {
+            requests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(200, 10);
+            exchange.getResponseBody().write(new byte[] {1, 2});
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/tool",
+                    null,
+                    null,
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
+            try (LocalToolExecutor executor = executor()) {
+                assertThatThrownBy(() ->
+                                executor.execute(tool, JSON.createObjectNode(), authorizationChecks::incrementAndGet))
+                        .isInstanceOf(IOException.class);
+            }
+            assertThat(requests).hasValue(1);
+            assertThat(authorizationChecks).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void responseBodyStallAfterHeadersRespectsLocalToolDeadline() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(LocalToolExecutor.class);
+        Level oldLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        logger.setLevel(Level.WARN);
+        LocalToolExecutor.LAST_TRANSPORT_FAILURE_LOG_NANOS.set(0);
         CountDownLatch bodyStarted = new CountDownLatch(1);
         CountDownLatch releaseBody = new CountDownLatch(1);
         AtomicInteger requests = new AtomicInteger();
@@ -1199,9 +1248,62 @@ class LocalToolExecutorTest {
             }
             assertThat(bodyStarted.getCount()).isZero();
             assertThat(requests).hasValue(1);
+            assertThat(events.list).hasSize(1);
+            assertThat(events.list.get(0).getFormattedMessage())
+                    .isEqualTo(
+                            "MCP request failed: component=local_tool_transport, exceptionType=timeout, causeType=timeout");
+            assertThat(events.list.get(0).getThrowableProxy()).isNull();
         } finally {
             releaseBody.countDown();
             server.stop(0);
+            LocalToolExecutor.LAST_TRANSPORT_FAILURE_LOG_NANOS.set(0);
+            logger.detachAppender(events);
+            logger.setLevel(oldLevel);
+            events.stop();
+        }
+    }
+
+    @Test
+    void transportFailureLoggingIsRateLimitedAndUsesOnlyFixedCategories() {
+        Logger logger = (Logger) LoggerFactory.getLogger(LocalToolExecutor.class);
+        Level oldLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        logger.setLevel(Level.WARN);
+        try {
+            LocalToolExecutor.LAST_TRANSPORT_FAILURE_LOG_NANOS.set(0);
+            LocalToolExecutor.logTransportFailure(new ConnectException("message-secret"));
+            LocalToolExecutor.logTransportFailure(new IOException("suppressed-secret"));
+            assertThat(events.list).hasSize(1);
+            assertThat(events.list.get(0).getFormattedMessage())
+                    .isEqualTo(
+                            "MCP request failed: component=local_tool_transport, exceptionType=connect, causeType=connect");
+            LocalToolExecutor.LAST_TRANSPORT_FAILURE_LOG_NANOS.set(0);
+            LocalToolExecutor.logTransportFailure(new IOException("message-secret", new Exception("cause-secret")));
+            LocalToolExecutor.LAST_TRANSPORT_FAILURE_LOG_NANOS.set(0);
+            LocalToolExecutor.logTransportFailure(new IllegalStateException("message-secret"));
+            assertThat(events.list).hasSize(3);
+            assertThat(events.list.get(1).getFormattedMessage())
+                    .isEqualTo("MCP request failed: component=local_tool_transport, exceptionType=io, causeType=other");
+            assertThat(events.list.get(2).getFormattedMessage())
+                    .isEqualTo(
+                            "MCP request failed: component=local_tool_transport, exceptionType=other, causeType=other");
+            assertThat(LocalToolExecutor.transportCauseCategory(
+                            new IOException("message-secret", new java.io.EOFException("cause-secret"))))
+                    .isEqualTo("eof");
+            assertThat(LocalToolExecutor.transportCauseCategory(
+                            new IOException("message-secret", new java.net.SocketException("cause-secret"))))
+                    .isEqualTo("socket");
+            for (ILoggingEvent event : events.list) {
+                assertThat(event.getFormattedMessage()).doesNotContain("secret");
+                assertThat(event.getThrowableProxy()).isNull();
+            }
+        } finally {
+            LocalToolExecutor.LAST_TRANSPORT_FAILURE_LOG_NANOS.set(0);
+            logger.detachAppender(events);
+            logger.setLevel(oldLevel);
+            events.stop();
         }
     }
 

@@ -7,6 +7,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcMethodDefinition;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerRecord;
 
@@ -40,6 +41,8 @@ public final class JdbcToolDiscoverySnapshotData {
     private final Map<String, List<A2AAgentRecord>> agentsByName;
     private final Map<String, A2AAgentRecord> agentsById;
     private final Map<String, List<GrpcEntry>> grpcByName;
+    private final Map<String, String> localHashes;
+    private final Map<String, String> agentHashes;
 
     private record GrpcEntry(GrpcServiceRecord service, GrpcDiscoverySnapshot discovery, GrpcMethodDefinition method) {}
 
@@ -49,8 +52,12 @@ public final class JdbcToolDiscoverySnapshotData {
             List<A2AAgentRecord> agents,
             List<GrpcServiceRecord> services,
             Map<String, GrpcDiscoverySnapshot> discoveries,
-            Map<String, ServerRecord> servers) {
+            Map<String, ServerRecord> servers,
+            Map<String, String> localHashes,
+            Map<String, String> agentHashes) {
         this.capabilities = capabilities;
+        this.localHashes = Map.copyOf(localHashes);
+        this.agentHashes = Map.copyOf(agentHashes);
         this.localTools = List.copyOf(localTools);
         this.agents = List.copyOf(agents);
         this.services = List.copyOf(services);
@@ -59,9 +66,10 @@ public final class JdbcToolDiscoverySnapshotData {
         var localNames = new LinkedHashMap<String, List<LocalToolRecord>>();
         var localIds = new LinkedHashMap<String, LocalToolRecord>();
         for (var tool : this.localTools) {
-            localNames
-                    .computeIfAbsent(tool.name(), ignored -> new ArrayList<>())
-                    .add(tool);
+            if (StableKeyHash.sha256(tool.name()).equals(localHashes.get(tool.id())))
+                localNames
+                        .computeIfAbsent(tool.name(), ignored -> new ArrayList<>())
+                        .add(tool);
             localIds.put(tool.id(), tool);
         }
         this.localToolsByName = freezeLists(localNames);
@@ -69,9 +77,10 @@ public final class JdbcToolDiscoverySnapshotData {
         var agentNames = new LinkedHashMap<String, List<A2AAgentRecord>>();
         var agentIds = new LinkedHashMap<String, A2AAgentRecord>();
         for (var agent : this.agents) {
-            agentNames
-                    .computeIfAbsent(agent.name(), ignored -> new ArrayList<>())
-                    .add(agent);
+            if (StableKeyHash.sha256(agent.name()).equals(agentHashes.get(agent.id())))
+                agentNames
+                        .computeIfAbsent(agent.name(), ignored -> new ArrayList<>())
+                        .add(agent);
             agentIds.put(agent.id(), agent);
         }
         this.agentsByName = freezeLists(agentNames);
@@ -100,23 +109,31 @@ public final class JdbcToolDiscoverySnapshotData {
             throws Exception {
         // Each enabled store is mandatory; an explicitly disabled module is never queried.
         List<LocalToolRecord> local = new ArrayList<>();
+        Map<String, String> localHashes = new LinkedHashMap<>();
         if (capabilities.localTools()) {
             var store = new JdbcLocalCatalogStore(dataSource, cipher);
             try (var st = connection.prepareStatement(
                             "SELECT * FROM clever_local_tool WHERE enabled=TRUE ORDER BY name,id");
                     var rows = st.executeQuery()) {
                 while (rows.next()) {
-                    local.add(store.readTool(rows));
+                    var tool = store.readTool(rows);
+                    local.add(tool);
+                    localHashes.put(tool.id(), JdbcGatewayToolSnapshotLoader.checkedHash(rows.getString("name_hash")));
                 }
             }
         }
         List<A2AAgentRecord> agents = new ArrayList<>();
+        Map<String, String> agentHashes = new LinkedHashMap<>();
         if (capabilities.a2a()) {
             var store = new JdbcA2AAgentStore(dataSource, cipher);
             try (var st = connection.prepareStatement(
                             "SELECT * FROM clever_a2a_agent WHERE enabled=TRUE ORDER BY name,id");
                     var rows = st.executeQuery()) {
-                while (rows.next()) agents.add(store.read(rows));
+                while (rows.next()) {
+                    var agent = store.read(rows);
+                    agents.add(agent);
+                    agentHashes.put(agent.id(), JdbcGatewayToolSnapshotLoader.checkedHash(rows.getString("name_hash")));
+                }
             }
         }
         List<GrpcServiceRecord> services = new ArrayList<>();
@@ -156,7 +173,8 @@ public final class JdbcToolDiscoverySnapshotData {
                 servers.put(server.id(), server);
             }
         }
-        return new JdbcToolDiscoverySnapshotData(capabilities, local, agents, services, discoveries, servers);
+        return new JdbcToolDiscoverySnapshotData(
+                capabilities, local, agents, services, discoveries, servers, localHashes, agentHashes);
     }
 
     private static JsonNode copy(JsonNode value) {
@@ -206,6 +224,31 @@ public final class JdbcToolDiscoverySnapshotData {
 
     public Capabilities capabilities() {
         return capabilities;
+    }
+
+    boolean sameData(JdbcToolDiscoverySnapshotData other) {
+        if (other == null
+                || !capabilities.equals(other.capabilities)
+                || !localHashes.equals(other.localHashes)
+                || !agentHashes.equals(other.agentHashes)
+                || localTools.size() != other.localTools.size()
+                || agents.size() != other.agents.size()
+                || services.size() != other.services.size()
+                || !discoveries.keySet().equals(other.discoveries.keySet())
+                || !servers.equals(other.servers)) return false;
+        for (int i = 0; i < localTools.size(); i++) {
+            if (!ExactSnapshotRecords.local(localTools.get(i), other.localTools.get(i))) return false;
+        }
+        for (int i = 0; i < agents.size(); i++) {
+            if (!ExactSnapshotRecords.agent(agents.get(i), other.agents.get(i))) return false;
+        }
+        for (int i = 0; i < services.size(); i++) {
+            if (!ExactSnapshotRecords.service(services.get(i), other.services.get(i))) return false;
+        }
+        for (var entry : discoveries.entrySet()) {
+            if (!ExactSnapshotRecords.discovery(entry.getValue(), other.discoveries.get(entry.getKey()))) return false;
+        }
+        return true;
     }
 
     private static void require(boolean available, String module) {

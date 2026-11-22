@@ -11,11 +11,12 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
-/** Runs JDK DNS outside event loops while bounding stalled resolver calls. */
+/** Runs JDK DNS outside event loops with a per-resolution deadline. */
 final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocketAddress> {
     @FunctionalInterface
     interface Lookup {
@@ -24,14 +25,8 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
 
     private final Lookup lookup;
     private final long timeoutNanos;
-    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
-            16,
-            16,
-            0L,
-            TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(128),
-            Thread.ofVirtual().name("clever-dns-", 0).factory(),
-            new ThreadPoolExecutor.AbortPolicy());
+    private final java.util.concurrent.ExecutorService workers = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("clever-dns-", 0).factory());
 
     AsyncJdkAddressResolverGroup() {
         this(InetAddress::getAllByName, Duration.ofSeconds(5));
@@ -102,21 +97,26 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
     }
 
     private void execute(Promise<?> result, EventExecutor eventLoop, Runnable task) {
+        var submitted = new AtomicReference<Future<?>>();
         var expiry = eventLoop.schedule(
                 () -> result.tryFailure(new java.net.UnknownHostException("DNS resolution timed out")),
                 timeoutNanos,
                 TimeUnit.NANOSECONDS);
         result.addListener(future -> {
             expiry.cancel(false);
-            if (!future.isSuccess()) workers.remove(task);
+            if (!future.isSuccess()) {
+                Future<?> pending = submitted.get();
+                if (pending != null) pending.cancel(true);
+            }
         });
         if (result.isDone()) return;
         try {
-            workers.execute(task);
-            // Completion can race with enqueueing and its listener can run first.
-            if (result.isDone()) workers.remove(task);
+            Future<?> pending = workers.submit(task);
+            submitted.set(pending);
+            // Completion can race with submission and its listener can run first.
+            if (result.isDone() && !result.isSuccess()) pending.cancel(true);
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
-            result.tryFailure(new java.net.UnknownHostException("DNS resolver capacity exhausted"));
+            result.tryFailure(new java.net.UnknownHostException("DNS resolver is closed"));
         }
     }
 

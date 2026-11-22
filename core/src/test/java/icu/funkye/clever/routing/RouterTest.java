@@ -26,7 +26,7 @@ class RouterTest {
     }
 
     @Test
-    void metricsUseRegisteredRouteTemplateInsteadOfConcretePath() throws Exception {
+    void metricsDoNotExposeRouteTemplatesOrConcretePaths() throws Exception {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         Router router = new Router(metrics);
         router.get("/gateways/{id}", request -> GatewayResponse.empty(200));
@@ -37,8 +37,8 @@ class RouterTest {
                         "GET", "/gateways/secret-gateway-id", "", Map.of(), new byte[0], null, match.pathParams()));
 
         String exposition = metrics.prometheus();
-        assertThat(exposition).contains("route=\"/gateways/{id}\"");
-        assertThat(exposition).doesNotContain("secret-gateway-id");
+        assertThat(exposition).contains("clever_http_requests_total{method=\"GET\",status_class=\"2xx\"} 1");
+        assertThat(exposition).doesNotContain("/gateways/{id}", "secret-gateway-id");
     }
 
     @Test

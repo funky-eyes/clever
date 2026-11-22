@@ -42,13 +42,16 @@ public final class CleverApplication {
             core.notificationOutboxDispatcher().start();
             core.notificationJournalRetention().start();
             core.taskCleanup().start();
+            gateway.gatewayOAuthExchangeCleanup().start();
             gateway.auditRetention().start();
             plugins.appBridgeCleanup().start();
             if (routes.directMrtrCleanup() != null) routes.directMrtrCleanup().start();
             LOG.info(
                     "Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
                     core.config().tcpPort(),
-                    core.config().http3Port(),
+                    core.config().http3Enabled()
+                            ? Integer.toString(core.config().http3Port())
+                            : "disabled",
                     core.config().workerThreads(),
                     core.config().mcpProtocolVersion(),
                     core.storage().backendType(),

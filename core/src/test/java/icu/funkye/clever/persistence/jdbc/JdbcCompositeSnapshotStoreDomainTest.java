@@ -7,10 +7,14 @@ import icu.funkye.clever.auth.SessionTokenStore;
 import icu.funkye.clever.auth.WorkloadCredentialStore;
 import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.governance.GatewayGovernanceStore;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
+import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerStore;
@@ -46,6 +50,34 @@ class JdbcCompositeSnapshotStoreDomainTest {
             assertThat(verified.capabilities())
                     .isEqualTo(new JdbcToolDiscoverySnapshotData.Capabilities(true, true, true));
             assertThat(verified.workload()).isTrue();
+            var included = JdbcCompositeSnapshotLoader.forVerifiedResourcePrompts(stores, cipher)
+                    .load();
+            assertThat(included.resourcesAndPrompts()).isNotNull();
+            assertThat(included.resourcesAndPrompts().hasLocalCatalog()).isTrue();
+
+            var noLocal = copy(stores, LocalCatalogStore.class, null);
+            var withoutLocal = JdbcCompositeSnapshotLoader.forVerifiedResourcePrompts(noLocal, cipher)
+                    .load();
+            assertThat(withoutLocal.resourcesAndPrompts()).isNotNull();
+            assertThat(withoutLocal.resourcesAndPrompts().hasLocalCatalog()).isFalse();
+            assertThatThrownBy(() -> withoutLocal.resourcesAndPrompts().listLocalResources(true))
+                    .isInstanceOf(IllegalStateException.class);
+            for (var type : List.of(
+                    PluginRuntimeStore.class,
+                    ToolPluginBindingStore.class,
+                    A2AAgentPluginBindingStore.class,
+                    GatewayGovernanceStore.class)) {
+                assertThatThrownBy(() -> JdbcCompositeSnapshotLoader.forVerifiedResourcePrompts(
+                                copy(stores, type, second.stores().require(type)), cipher))
+                        .as("different policy pool for %s", type.getSimpleName())
+                        .isInstanceOf(IllegalStateException.class);
+                Object wrapper =
+                        Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (p, m, a) -> null);
+                assertThatThrownBy(() -> JdbcCompositeSnapshotLoader.forVerifiedResourcePrompts(
+                                copy(stores, type, wrapper), cipher))
+                        .as("untrusted policy wrapper for %s", type.getSimpleName())
+                        .isInstanceOf(IllegalStateException.class);
+            }
 
             assertThat(JdbcCompositeSnapshotStoreDomain.verify(copy(stores, LocalCatalogStore.class, null))
                             .capabilities())
