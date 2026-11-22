@@ -11,6 +11,40 @@ import static org.assertj.core.api.Assertions.within;
 
 class PlatformRuntimeMetricsTest {
     @Test
+    void concurrentNettyChannelEventsKeepBoundedLabelsAndCounts() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        assertThat(metrics.prometheus()).doesNotContain("clever_netty_channels_active{kind=");
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < 1_000; i++) {
+                int id = i;
+                tasks.add(executor.submit(() -> {
+                    String kind = id % 2 == 0 ? "HTTP3_STREAM" : "untrusted-" + id;
+                    metrics.nettyChannelOpened(kind);
+                    metrics.nettyChannelException(kind);
+                    metrics.nettyChannelClosed(kind);
+                }));
+            }
+            for (var task : tasks) task.get(10, TimeUnit.SECONDS);
+        }
+        String text = metrics.prometheus();
+        for (String kind : java.util.List.of("http3_stream", "other")) {
+            assertThat(text)
+                    .contains("clever_netty_channels_opened_total{kind=\"" + kind + "\"} 500")
+                    .contains("clever_netty_channels_closed_total{kind=\"" + kind + "\"} 500")
+                    .contains("clever_netty_channel_exceptions_total{kind=\"" + kind + "\"} 500")
+                    .contains("clever_netty_channels_active{kind=\"" + kind + "\"} 0");
+        }
+        assertThat(text).doesNotContain("untrusted-").doesNotContain("clever_netty_channels_active{kind=\"tcp\"}");
+
+        var disabled = PlatformRuntimeMetrics.disabled();
+        disabled.nettyChannelOpened(null);
+        disabled.nettyChannelException(null);
+        disabled.nettyChannelClosed(null);
+        assertThat(disabled.prometheus()).isEmpty();
+    }
+
+    @Test
     void businessLocalExcludesOnlyTheCurrentVirtualThreadUpstreamAndClosesOnFailure() throws Exception {
         var metrics = new PlatformRuntimeMetrics();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {

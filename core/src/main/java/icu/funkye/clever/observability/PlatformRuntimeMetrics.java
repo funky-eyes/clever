@@ -217,6 +217,14 @@ public final class PlatformRuntimeMetrics {
             }
             for (UpstreamKind kind : UpstreamKind.values()) upstreamRoundTrip.put(kind, new Histogram(true));
             for (PluginFailure failure : PluginFailure.values()) pluginFailures.put(failure, new LongAdder());
+            // Netty invokes these counters on its event loops. Populate the bounded set before
+            // the server starts so a first connection never initializes a map entry there.
+            for (String kind : NETTY_CHANNEL_KINDS) {
+                nettyChannelsOpened.put(kind, new LongAdder());
+                nettyChannelsClosed.put(kind, new LongAdder());
+                nettyChannelExceptions.put(kind, new LongAdder());
+                nettyChannelsActive.put(kind, new AtomicInteger());
+            }
         }
     }
 
@@ -762,31 +770,21 @@ public final class PlatformRuntimeMetrics {
     public void nettyChannelOpened(String kind) {
         if (!enabled) return;
         String safeKind = normalizeNettyChannelKind(kind);
-        nettyChannelsOpened
-                .computeIfAbsent(safeKind, ignored -> new LongAdder())
-                .increment();
-        nettyChannelsActive
-                .computeIfAbsent(safeKind, ignored -> new AtomicInteger())
-                .incrementAndGet();
+        nettyChannelsOpened.get(safeKind).increment();
+        nettyChannelsActive.get(safeKind).incrementAndGet();
     }
 
     public void nettyChannelClosed(String kind) {
         if (!enabled) return;
         String safeKind = normalizeNettyChannelKind(kind);
-        nettyChannelsClosed
-                .computeIfAbsent(safeKind, ignored -> new LongAdder())
-                .increment();
-        nettyChannelsActive
-                .computeIfAbsent(safeKind, ignored -> new AtomicInteger())
-                .updateAndGet(value -> Math.max(0, value - 1));
+        nettyChannelsClosed.get(safeKind).increment();
+        nettyChannelsActive.get(safeKind).updateAndGet(value -> Math.max(0, value - 1));
     }
 
     public void nettyChannelException(String kind) {
         if (!enabled) return;
         String safeKind = normalizeNettyChannelKind(kind);
-        nettyChannelExceptions
-                .computeIfAbsent(safeKind, ignored -> new LongAdder())
-                .increment();
+        nettyChannelExceptions.get(safeKind).increment();
     }
 
     public void registerNettyEventLoopSnapshotSupplier(Supplier<List<NettyEventLoopSnapshot>> supplier) {
@@ -1465,11 +1463,14 @@ public final class PlatformRuntimeMetrics {
                 "Netty channel exceptions observed by bounded kind.",
                 nettyChannelExceptions);
         helpType(out, "clever_netty_channels_active", "Currently active Netty channels by bounded kind.", "gauge");
-        sortedEntries(nettyChannelsActive).forEach(entry -> out.append("clever_netty_channels_active{kind=\"")
-                .append(entry.getKey())
-                .append("\"} ")
-                .append(entry.getValue().get())
-                .append('\n'));
+        sortedEntries(nettyChannelsActive).stream()
+                .filter(entry -> nettyChannelsOpened.get(entry.getKey()).sum() != 0
+                        || nettyChannelsClosed.get(entry.getKey()).sum() != 0)
+                .forEach(entry -> out.append("clever_netty_channels_active{kind=\"")
+                        .append(entry.getKey())
+                        .append("\"} ")
+                        .append(entry.getValue().get())
+                        .append('\n'));
 
         List<NettyEventLoopSnapshot> snapshots = safeNettyEventLoopSnapshots();
         if (!snapshots.isEmpty()) {
@@ -1513,12 +1514,14 @@ public final class PlatformRuntimeMetrics {
 
     private static void appendNettyCounter(StringBuilder out, String name, String help, Map<String, LongAdder> values) {
         helpType(out, name, help, "counter");
-        sortedEntries(values).forEach(entry -> out.append(name)
-                .append("{kind=\"")
-                .append(entry.getKey())
-                .append("\"} ")
-                .append(entry.getValue().sum())
-                .append('\n'));
+        sortedEntries(values).stream()
+                .filter(entry -> entry.getValue().sum() != 0)
+                .forEach(entry -> out.append(name)
+                        .append("{kind=\"")
+                        .append(entry.getKey())
+                        .append("\"} ")
+                        .append(entry.getValue().sum())
+                        .append('\n'));
     }
 
     private JdbcPoolSnapshot safeJdbcPoolSnapshot() {
