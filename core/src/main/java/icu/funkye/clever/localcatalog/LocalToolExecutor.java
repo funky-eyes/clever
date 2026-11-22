@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
-import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
@@ -19,7 +18,6 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -48,7 +46,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             "accept-encoding");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^{}]+)}");
 
-    private final HttpClient client;
+    private final SingleAttemptHttpClient client;
     private final Duration defaultTimeout;
     private final int maxRequestBytes;
     private final int maxResponseBytes;
@@ -71,7 +69,9 @@ public final class LocalToolExecutor implements AutoCloseable {
                 config.upstreamMaxResponseBytes(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
                 new LocalToolOAuthTokenProvider(config, metrics),
-                metrics);
+                metrics,
+                new JqFilterSandbox(JqFilterSettings.fromSystem(), config.upstreamMaxResponseBytes()),
+                config.workerThreads());
     }
 
     LocalToolExecutor(
@@ -147,10 +147,37 @@ public final class LocalToolExecutor implements AutoCloseable {
             LocalToolOAuthTokenProvider oauthTokens,
             PlatformRuntimeMetrics metrics,
             JqFilterSandbox jqFilters) {
-        this.client = java.util.Objects.requireNonNull(client, "client");
+        this(
+                client,
+                defaultTimeout,
+                maxRequestBytes,
+                maxResponseBytes,
+                targetPolicy,
+                oauthTokens,
+                metrics,
+                jqFilters,
+                Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
+    }
+
+    private LocalToolExecutor(
+            HttpClient client,
+            Duration defaultTimeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy,
+            LocalToolOAuthTokenProvider oauthTokens,
+            PlatformRuntimeMetrics metrics,
+            JqFilterSandbox jqFilters,
+            int networkThreads) {
+        java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
         if (maxResponseBytes <= 0) throw new IllegalArgumentException("maxResponseBytes must be positive");
+        this.client = new SingleAttemptHttpClient(
+                networkThreads,
+                client.connectTimeout().orElse(defaultTimeout),
+                client.sslContext(),
+                client.proxy().orElseGet(java.net.ProxySelector::getDefault));
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
@@ -161,7 +188,11 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     @Override
     public void close() {
-        jqFilters.close();
+        try {
+            jqFilters.close();
+        } finally {
+            client.close();
+        }
     }
 
     private static HttpClient newHttpClient(CleverConfig config) {
@@ -208,7 +239,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
 
         ObjectNode requestRemaining = remaining.deepCopy();
-        HttpResponse<byte[]> response = sendObserved(
+        SingleAttemptHttpClient.Response response = sendObserved(
                 method,
                 buildRequest(tool, args, requestRemaining, target, method, timeout, beforeDispatch),
                 timeout,
@@ -228,7 +259,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
         }
         String body;
-        // BoundedHttpClient caps the wire bytes and covers the entire body, not
+        // The outbound client caps the wire bytes and covers the entire body, not
         // only the response headers. Also bound the decompressed representation.
         try (InputStream raw = new ByteArrayInputStream(response.body());
                 InputStream stream = decodeResponse(
@@ -297,19 +328,24 @@ public final class LocalToolExecutor implements AutoCloseable {
         return result;
     }
 
-    private HttpResponse<byte[]> sendObserved(
+    private SingleAttemptHttpClient.Response sendObserved(
             String method,
             HttpRequest request,
             Duration timeout,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
-        if (beforeDispatch != null) beforeDispatch.check();
+        var authorizationFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         long started = metrics.startTimer();
         try {
-            // BodyHandlers.ofInputStream completes at response headers, leaving
-            // later body reads outside HttpRequest.timeout. Share the cancellable
-            // bounded full-body deadline used by OAuth and A2A transports.
-            HttpResponse<byte[]> response = BoundedHttpClient.send(client, request, timeout, maxResponseBytes);
+            // Enforce a cancellable, bounded deadline through the entire response body.
+            SingleAttemptHttpClient.Response response = client.send(request, timeout, maxResponseBytes, () -> {
+                try {
+                    if (beforeDispatch != null) beforeDispatch.check();
+                } catch (Exception | Error failure) {
+                    authorizationFailure.set(failure);
+                    throw failure;
+                }
+            });
             metrics.observeRestTool(
                     method,
                     response.statusCode(),
@@ -317,12 +353,14 @@ public final class LocalToolExecutor implements AutoCloseable {
                     started);
             return response;
         } catch (IOException failure) {
+            if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
-            if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+            if (SingleAttemptHttpClient.isResponseLimitFailure(failure)) {
                 throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
             }
             throw failure;
         } catch (Exception failure) {
+            if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
             throw failure;
         }

@@ -249,6 +249,9 @@ class MITBinaryAttributionGuardTest(unittest.TestCase):
             # https://github.com/wrandelshofer/FastDoubleParser/blob/2e1235766719b2db4f24c5c28920012850333833/LICENSE
             ("fastdoubleparser-2.0.1-LICENSE.txt", "2138aa2a4dd6aa4fba881f54f88c3562ad0d674d",
              b"Copyright (c) 2024 Werner Randelshofer, Switzerland."),
+            # https://github.com/reactive-streams/reactive-streams-jvm/blob/v1.0.4/LICENSE
+            ("reactive-streams-1.0.4-LICENSE.txt", "1e141c13ddba2ddfb78f7d4893ea56d810eda16d",
+             b"Copyright 2014 Reactive Streams"),
         )
         core = (root / "core/pom.xml").read_text()
         notice = (root / "NOTICE").read_text()
