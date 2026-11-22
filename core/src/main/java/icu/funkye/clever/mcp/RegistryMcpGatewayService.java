@@ -1696,9 +1696,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         if (policy != null) {
             try {
-                policy.requireProductionSafeResolution(
-                        policy.capabilities().toolBindings(),
-                        policy.capabilities().agentBindings());
+                policy.requireProductionSafeExecution();
             } catch (IllegalStateException unavailable) {
                 throw new McpServiceException(-32003, "Plugin policy changed during invocation");
             }

@@ -69,6 +69,12 @@ public final class JdbcPluginPolicySnapshotLoader {
             return runtime;
         }
 
+        /** Checks whether plugin execution can use this generation without resolving unsupported bindings. */
+        public void requireProductionSafeExecution() {
+            if (capabilities.runtime() && runtime != null && Boolean.FALSE.equals(runtime.globallyEnabled())) return;
+            requireProductionSafeResolution(capabilities.toolBindings(), capabilities.agentBindings());
+        }
+
         /**
          * Fails closed before using this prototype for production binding decisions.
          * Database-specific equality and ordering are not reproduced by the Java resolvers.

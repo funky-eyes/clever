@@ -680,6 +680,53 @@ class ApplicationRoutesSnapshotTest {
                                     "test")
                             .getFirst();
                     awaitJdbcPath(netty, session, driver, true);
+                    plugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                    awaitJdbcPath(netty, session, driver, false);
+                    int callsBeforeDisabledPlugin = upstreamCalls.get();
+                    driver.executions.set(0);
+                    driver.commits.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    var disabledPluginCall = post(netty, session, "tools/call");
+                    driver.measuring.set(false);
+                    assertThat(disabledPluginCall.statusCode())
+                            .as(disabledPluginCall.body())
+                            .isEqualTo(200);
+                    assertThat(JSON.readTree(disabledPluginCall.body()).has("result"))
+                            .isTrue();
+                    assertThat(upstreamCalls).hasValue(callsBeforeDisabledPlugin + 1);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.commits).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    upstreamCalls.set(callsBeforeDisabledPlugin);
+                    Gate enablePluginGate = new Gate();
+                    directDiscoveryGate.set(enablePluginGate);
+                    int callsBeforePluginEnable = upstreamCalls.get();
+                    var enablingPlugin = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return post(netty, "/mcp", session, "tools/call", "direct-g");
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    assertThat(enablePluginGate.reached.await(5, TimeUnit.SECONDS))
+                            .isTrue();
+                    int pluginEnableRefresh = driver.refreshCommits.get();
+                    plugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                    try {
+                        awaitRefreshes(driver, pluginEnableRefresh + 2);
+                    } finally {
+                        enablePluginGate.resume.countDown();
+                    }
+                    var enableRejected = enablingPlugin.get(10, TimeUnit.SECONDS);
+                    assertThat(JSON.readTree(enableRejected.body()).has("error"))
+                            .as(enableRejected.body())
+                            .isTrue();
+                    assertThat(upstreamCalls)
+                            .as("no tool call after plugin policy changes")
+                            .hasValue(callsBeforePluginEnable + 1);
+                    upstreamCalls.set(callsBeforePluginEnable);
+                    awaitJdbcPath(netty, session, driver, true);
                     bindings.deleteById(binding.id());
                     awaitJdbcPath(netty, session, driver, false);
                     pauseUpstream.set(true);

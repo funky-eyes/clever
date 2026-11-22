@@ -141,7 +141,23 @@ class PluginPipelineRuntimeReadTest {
         var enabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
                 caps, new PluginRuntimeStore.Snapshot(true, Map.of(), 1), List.of(), List.of());
         var disabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
-                caps, new PluginRuntimeStore.Snapshot(false, Map.of(), 2), List.of(), List.of());
+                caps,
+                new PluginRuntimeStore.Snapshot(false, Map.of(), 2),
+                List.of(new ToolPluginBindingStore.Binding(
+                        "binding",
+                        "team",
+                        "tool",
+                        "guard",
+                        PluginMode.ENFORCE,
+                        1,
+                        "{}",
+                        null,
+                        1,
+                        "test",
+                        1,
+                        "test",
+                        1)),
+                List.of());
         try (PluginPipeline pipeline = pipeline(runtime, tool, tools, null)) {
             assertThatThrownBy(() -> pipeline.beforeTool(
                             "tool", JSON.objectNode(), Principal.bootstrap(), "server", "model", "team", enabled))

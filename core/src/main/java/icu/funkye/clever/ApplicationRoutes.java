@@ -272,9 +272,12 @@ final class ApplicationRoutes {
                 var generation = productionSnapshot.snapshot().get();
                 var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
                 var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
-                return policy.toolBindings().isEmpty()
-                        && policy.agentBindings().isEmpty()
-                        && governance.globallyEmpty();
+                try {
+                    policy.requireProductionSafeExecution();
+                    return governance.globallyEmpty();
+                } catch (IllegalStateException unsupported) {
+                    return false;
+                }
             };
             java.util.function.Predicate<GatewayRequest> directSafe = request -> {
                 if (!directProxySettings.enabled()
@@ -361,9 +364,12 @@ final class ApplicationRoutes {
                 var generation = listSnapshot.snapshot().get();
                 var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
                 var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
-                return policy.toolBindings().isEmpty()
-                        && policy.agentBindings().isEmpty()
-                        && governance.globallyEmpty();
+                try {
+                    policy.requireProductionSafeExecution();
+                    return governance.globallyEmpty();
+                } catch (IllegalStateException unsupported) {
+                    return false;
+                }
             };
             GatewayHandler rootListRouter = new SnapshotMcpRouter(
                     rootList,

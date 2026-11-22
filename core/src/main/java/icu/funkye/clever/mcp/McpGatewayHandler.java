@@ -168,12 +168,10 @@ public final class McpGatewayHandler implements GatewayHandler {
         if (initialView != null && initialView.snapshot().pluginPolicy() != null) {
             var policy = initialView.snapshot().pluginPolicy();
             try {
-                policy.requireProductionSafeResolution(
-                        policy.capabilities().toolBindings(),
-                        policy.capabilities().agentBindings());
+                policy.requireProductionSafeExecution();
             } catch (IllegalStateException unavailable) {
-                // The router may have inspected an older empty binding generation. Never
-                // execute hooks against a later non-empty, collation-unproven snapshot.
+                // The router may have inspected an older generation. Never resolve
+                // active bindings against a later collation-unproven snapshot.
                 return observed(method, "internal_error", started, snapshotUnavailable());
             }
         }

@@ -61,6 +61,7 @@ class JdbcPluginPolicySnapshotLoaderTest {
         assertThatThrownBy(() -> snapshot.requireProductionSafeResolution(false, true))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("A2A plugin binding");
+        assertThatThrownBy(snapshot::requireProductionSafeExecution).isInstanceOf(IllegalStateException.class);
         for (Set<String> teams :
                 List.of(Set.of("team-a"), Set.of("team-b"), Set.of("team-a", "team-b"), Set.<String>of())) {
             assertThat(snapshot.resolveTools(teams, "tool")).isEqualTo(tools.resolve(teams, "tool"));
@@ -70,6 +71,18 @@ class JdbcPluginPolicySnapshotLoaderTest {
                 .isEqualTo(PluginMode.DISABLED));
         assertThat(snapshot.resolveAgents("team-b", "agent")).isEqualTo(agents.resolve("team-b", "agent"));
         runtime.setGloballyEnabled(false, "admin");
+        var disabled = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                snapshot.capabilities(), runtime.snapshot(), snapshot.toolBindings(), snapshot.agentBindings());
+        disabled.requireProductionSafeExecution();
+        // Disabling hooks does not make Java's binding resolver database-equivalent.
+        assertThatThrownBy(() -> disabled.requireProductionSafeResolution(true, false))
+                .isInstanceOf(IllegalStateException.class);
+        var inherited = new JdbcPluginPolicySnapshotLoader.Snapshot(
+                snapshot.capabilities(),
+                new icu.funkye.clever.plugins.PluginRuntimeStore.Snapshot(null, java.util.Map.of(), 1),
+                snapshot.toolBindings(),
+                snapshot.agentBindings());
+        assertThatThrownBy(inherited::requireProductionSafeExecution).isInstanceOf(IllegalStateException.class);
         tools.deleteById(
                 snapshot.resolveTools(Set.of("team-a"), "tool").getFirst().id());
         assertThat(snapshot.runtimeSnapshot().globallyEnabled()).isTrue();
