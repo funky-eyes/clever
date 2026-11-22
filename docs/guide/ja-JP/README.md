@@ -48,6 +48,8 @@ chmod 600 conf/clever.env
 
 ### オプションの Direct Proxy 多段階対話
 
+スナップショットの条件を満たす場合、ルート Direct Proxy のオープンな上流に対する `tools/list` と `tools/call` はメモリ上のスナップショットを使います。権限取消や設定変更は有効期限まで反映されない場合があります（既定 5 秒、`CLEVER_SNAPSHOT_MAX_STALENESS_MS` で変更可能）。期限切れ後は要求を拒否しますが、送信済みの要求は取り消せません。Tasks、MRTR、OAuth 上流、データベース調整が必要なガバナンスは従来の経路を使います。Vault の認証情報取得にはネットワーク通信が必要な場合があります。
+
 ルート `/mcp` の Direct Proxy `input_required` は**デフォルトで無効**です。有効にするには、永続 JDBC ストレージと `CLEVER_ENCRYPTION_KEY` を設定し、`CLEVER_DIRECT_PROXY_ENABLED=true` および `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` を明示してください。非同期 Tasks の設定は別です。上流の継続状態は暗号化され、クライアントには有効期限 2 分の使い捨てローカルハンドルのみを返します。ハンドルは元の Tool 引数、認証情報、Gateway バージョン、要求メソッドに結び付き、各段階で新しく発行されます。消費済みハンドルの上流失敗や OAuth 401 を**自動再送しません**。その場合は Tool 対話を最初からやり直してください。上流応答に空でない `requestState` と `inputRequests` の両方がない場合は拒否します。Virtual Server と AppBridge には適用されません。
 
 ## 管理コンソールと認証

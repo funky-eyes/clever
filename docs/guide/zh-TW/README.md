@@ -48,6 +48,8 @@ chmod 600 conf/clever.env
 
 ### 可選的 Direct Proxy 多輪互動
 
+符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；撤權或設定變更可能要到快照有效期屆滿才生效（預設 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整）。快照過期後拒絕請求，但已送出的請求無法撤回。啟用 Tasks、MRTR、OAuth 上游或需要資料庫協調的治理策略時仍使用既有路徑；Vault 憑證查詢仍可能產生網路請求。
+
 根路徑 `/mcp` 的 Direct Proxy `input_required` **預設停用**。僅在使用持久化 JDBC、已設定 `CLEVER_ENCRYPTION_KEY`，且明確開啟 `CLEVER_DIRECT_PROXY_ENABLED=true` 與 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 時啟用。非同步 Tasks 使用獨立開關。上游續傳狀態在資料庫中加密保存，客戶端只取得有效期限兩分鐘的一次性本機不透明權杖；每輪互動核發新權杖，並綁定原始 Tool 參數、身分、Gateway 版本與請求方法。領取權杖後若遇上游失敗或 OAuth 401，**不會自動重試**，請重新啟動 Tool 互動。上游未同時提供非空的 `requestState` 與 `inputRequests` 時將拒絕續傳。本功能不適用於 Virtual Server 或 AppBridge 路由。
 
 ## 管理主控台與登入

@@ -115,6 +115,64 @@ class SnapshotMcpRouterTest {
     }
 
     @Test
+    void directProxyUsesSnapshotOnlyWhenEligibleAndFailsClosedWhenStale() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var eligible = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                false,
+                Optional.empty(),
+                () -> true,
+                false,
+                request -> true);
+        assertThat(eligible.handle(request("tools/list", null, true)).status()).isEqualTo(204);
+        assertThat(eligible.handle(request("tools/call", null, true)).status()).isEqualTo(204);
+        assertThat(eligible.handle(request("server/discover", null, true)).status())
+                .isEqualTo(205);
+        var unsupported = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                false,
+                Optional.empty(),
+                () -> true,
+                false,
+                request -> false);
+        assertThat(unsupported.handle(request("tools/call", null, true)).status())
+                .isEqualTo(205);
+        var stale = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(503),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                false,
+                Optional.empty(),
+                () -> true,
+                false,
+                request -> {
+                    throw new BoundedSnapshot.SnapshotUnavailableException();
+                });
+        assertThat(stale.handle(request("tools/call", null, true)).status()).isEqualTo(503);
+        var staleWithOidc = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(503),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                true,
+                Optional.empty(),
+                () -> true,
+                false,
+                request -> {
+                    throw new BoundedSnapshot.SnapshotUnavailableException();
+                });
+        assertThat(staleWithOidc
+                        .handle(request("tools/call", "Bearer external.oidc.token", true))
+                        .status())
+                .isEqualTo(205);
+        assertThat(staleWithOidc.handle(request("tools/call", null, true)).status())
+                .isEqualTo(503);
+    }
+
+    @Test
     void routesOnlyStrictlyValidatedCancellationNotifications() throws Exception {
         var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
         var router = new SnapshotMcpRouter(

@@ -387,7 +387,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 mcpApps,
                 directProxyEnabled,
                 directProxyTasksEnabled && tasksAvailable ? tasks : null,
-                mrtrCoordinator);
+                mrtrCoordinator,
+                snapshotAccess);
     }
 
     @Override
@@ -478,6 +479,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     @Override
     public ArrayNode listTools(GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        if (snapshotAccess != null && directProxy.selected(request)) {
+            return directProxy.listTools(request, serverScope != null, checkedInitialView(request, initialView));
+        }
         if (snapshotAccess != null) return listSnapshotTools(request, initialView);
         if (initialView != null) throw new IllegalStateException("Snapshot service is unavailable");
         ArrayNode result = JSON.createArrayNode();
@@ -870,11 +874,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // validate its current upstream schema, then invoke with a fresh
         // version-bound permission fence at each HTTP send/retry.
         if (directProxy.selected(request)) {
-            if (view != null) throw new IllegalStateException("Direct Proxy snapshot dispatch is not implemented");
             if (audience != ToolAudience.MODEL) {
                 throw new McpServiceException(-32601, "Direct Proxy is unavailable to MCP Apps");
             }
-            return directProxy.callTool(name, params, request, serverScope != null);
+            return directProxy.callTool(name, params, request, serverScope != null, view);
         }
         requirePermission(request.principal(), "tools.execute");
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
