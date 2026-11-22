@@ -1,41 +1,91 @@
 package icu.funkye.clever.observability;
 
-import io.micrometer.core.instrument.Timer;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.HdrHistogram.Histogram;
+import org.HdrHistogram.Recorder;
 
-import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.LongSupplier;
 
-/** A fixed-size, per-instance rolling percentile estimate with no exported histogram buckets. */
+/** Fixed-cardinality rolling percentile estimate with no request-thread monitor or exported buckets. */
 final class LatencySummary {
-    private final Timer timer;
+    private static final long LOWEST_NANOS = 1_000;
+    private static final long MAX_NANOS = TimeUnit.HOURS.toNanos(1);
+    private static final long SLOT_NANOS = TimeUnit.SECONDS.toNanos(100);
+    private static final int SLOT_COUNT = 3;
+    private static final int PRECISION = 2;
+
+    private final AtomicReferenceArray<Window> windows = new AtomicReferenceArray<>(SLOT_COUNT);
+    private final LongSupplier nanoClock;
 
     LatencySummary() {
-        timer = Timer.builder("clever.latency")
-                .publishPercentiles(0.95, 0.99, 0.999)
-                .publishPercentileHistogram(false)
-                .percentilePrecision(2)
-                .minimumExpectedValue(Duration.ofNanos(1_000))
-                .maximumExpectedValue(Duration.ofHours(1))
-                .distributionStatisticExpiry(Duration.ofSeconds(100))
-                .distributionStatisticBufferLength(3)
-                .register(new SimpleMeterRegistry());
+        this(System::nanoTime);
+    }
+
+    LatencySummary(LongSupplier nanoClock) {
+        this.nanoClock = java.util.Objects.requireNonNull(nanoClock, "nanoClock");
     }
 
     void observe(double seconds) {
         if (!Double.isFinite(seconds) || seconds < 0) return;
-        // Keep the estimator's numeric range bounded, including for indefinitely long streams.
         try {
-            timer.record((long) (Math.min(seconds, 3600d) * 1_000_000_000d), TimeUnit.NANOSECONDS);
+            long epoch = Math.floorDiv(nanoClock.getAsLong(), SLOT_NANOS);
+            int index = (int) Math.floorMod(epoch, SLOT_COUNT);
+            Window window;
+            while (true) {
+                window = windows.get(index);
+                if (window != null && window.epoch == epoch) break;
+                // A thread delayed for multiple windows must never replace newer data.
+                if (window != null && window.epoch > epoch) return;
+                Window next = new Window(epoch);
+                if (windows.compareAndSet(index, window, next)) {
+                    window = next;
+                    break;
+                }
+            }
+            long nanos = (long) (Math.min(seconds, 3600d) * 1_000_000_000d);
+            window.recorder.recordValue(Math.max(LOWEST_NANOS, nanos));
         } catch (RuntimeException ignored) {
             // Metrics must not change the outcome of a network or business operation.
         }
     }
 
     double[] percentilesSeconds() {
-        var values = timer.takeSnapshot().percentileValues();
-        double[] result = new double[values.length];
-        for (int i = 0; i < values.length; i++) result[i] = values[i].value(TimeUnit.SECONDS);
-        return result;
+        long epoch = Math.floorDiv(nanoClock.getAsLong(), SLOT_NANOS);
+        Histogram aggregate = new Histogram(LOWEST_NANOS, MAX_NANOS, PRECISION);
+        for (int i = 0; i < SLOT_COUNT; i++) {
+            Window window = windows.get(i);
+            if (window != null && window.epoch >= epoch - SLOT_COUNT + 1 && window.epoch <= epoch) {
+                window.collectInto(aggregate);
+            }
+        }
+        if (aggregate.getTotalCount() == 0) return new double[] {Double.NaN, Double.NaN, Double.NaN};
+        return new double[] {
+            percentileSeconds(aggregate, 95), percentileSeconds(aggregate, 99), percentileSeconds(aggregate, 99.9)
+        };
+    }
+
+    private static double percentileSeconds(Histogram histogram, double quantile) {
+        return Math.min(3600d, histogram.getValueAtPercentile(quantile) / 1_000_000_000d);
+    }
+
+    private static final class Window {
+        private final long epoch;
+        private final Recorder recorder = new Recorder(LOWEST_NANOS, MAX_NANOS, PRECISION);
+        private Histogram accumulated;
+        private Histogram recyclable;
+
+        private Window(long epoch) {
+            this.epoch = epoch;
+        }
+
+        // Scrapes serialize only with other scrapes; Recorder.recordValue never takes this monitor.
+        private synchronized void collectInto(Histogram aggregate) {
+            Histogram interval = recorder.getIntervalHistogram(recyclable);
+            if (accumulated == null) accumulated = interval.copy();
+            else accumulated.add(interval);
+            recyclable = interval;
+            aggregate.add(accumulated);
+        }
     }
 }

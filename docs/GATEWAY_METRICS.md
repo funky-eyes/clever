@@ -6,6 +6,10 @@ latencies publish approximate client-side P95, P99 and P99.9 for a rotating five
 process-lifetime `_sum` and `_count`. Values above one hour are capped at one hour **for the percentile
 estimator only**; the cumulative sum keeps the original duration. Other existing duration families
 currently publish sum/count only. Summaries cannot be aggregated into a meaningful cluster percentile.
+The percentile estimator uses three aligned 100-second windows, covering approximately 200–300 seconds
+depending on the current window boundary. Durations below one microsecond are rounded up to one
+microsecond for the estimate. Recording uses HdrHistogram's concurrent recorder; histogram
+collection and merging occur during metrics scrapes, away from the request path.
 
 For instance-level average over five minutes, divide `rate(..._sum[5m])` by
 `rate(..._count[5m])` with matching labels. Percentiles are selected directly using the `quantile`
