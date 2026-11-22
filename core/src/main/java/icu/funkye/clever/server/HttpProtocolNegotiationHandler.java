@@ -6,7 +6,6 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
@@ -43,7 +42,8 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
         }
         if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
             ctx.pipeline().addLast("http1-codec", new HttpServerCodec());
-            ctx.pipeline().addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+            ctx.pipeline().addLast("http1-order", new Http1PipelineGate());
+            ctx.pipeline().addLast("http1-aggregate", new Http1RequestAggregator(config.maxRequestBytes()));
             ctx.pipeline()
                     .addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router, "https"));
             return;

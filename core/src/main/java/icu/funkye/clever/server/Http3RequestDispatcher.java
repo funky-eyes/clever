@@ -146,26 +146,31 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.text(400, "invalid request scheme"));
             return;
         }
-        RequestTargetParser.Parsed target;
-        try {
-            target = RequestTargetParser.parse(uri);
-        } catch (IllegalArgumentException invalidTarget) {
-            write(ctx, GatewayResponse.text(400, "invalid request target"));
-            return;
-        }
-        GatewayRequest request = new GatewayRequest(
-                method,
-                target.path(),
-                target.query(),
-                headers,
-                body.toByteArray(),
-                ctx.channel().remoteAddress());
+        byte[] requestBody = body.toByteArray();
         businessExecutor
-                .submit(() -> dispatch(request, effectiveScheme))
-                .whenComplete((response, error) -> executeOnEventLoop(
-                        ctx,
-                        () -> write(
-                                ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
+                .submit(() -> {
+                    RequestTargetParser.Parsed target;
+                    try {
+                        target = RequestTargetParser.parse(uri);
+                    } catch (IllegalArgumentException invalidTarget) {
+                        return GatewayResponse.text(400, "invalid request target");
+                    }
+                    GatewayRequest request = new GatewayRequest(
+                            method,
+                            target.path(),
+                            target.query(),
+                            headers,
+                            requestBody,
+                            ctx.channel().remoteAddress());
+                    return dispatch(request, effectiveScheme);
+                })
+                .whenComplete((response, error) -> {
+                    GatewayResponse ready =
+                            error == null ? response : GatewayResponse.text(500, "internal server error");
+                    if (!executeOnEventLoop(ctx, () -> write(ctx, ready))) {
+                        StreamAbort.submit(businessExecutor, ready);
+                    }
+                });
     }
 
     private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
@@ -186,6 +191,10 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     }
 
     private void write(ChannelHandlerContext ctx, GatewayResponse response) {
+        if (!ctx.channel().isActive()) {
+            StreamAbort.submit(businessExecutor, response);
+            return;
+        }
         if (response.streaming()) {
             writeStream(ctx, response);
             return;
@@ -200,6 +209,12 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     }
 
     private void writeStream(ChannelHandlerContext ctx, GatewayResponse response) {
+        var aborted = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable abort = () -> {
+            if (aborted.compareAndSet(false, true)) StreamAbort.submit(businessExecutor, response);
+        };
+        io.netty.channel.ChannelFutureListener onClose = ignored -> abort.run();
+        ctx.channel().closeFuture().addListener(onClose);
         DefaultHttp3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
         headersFrame.headers().status(Integer.toString(response.status()));
         response.headers().forEach((k, v) -> {
@@ -210,7 +225,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         });
         ctx.writeAndFlush(headersFrame).addListener(headerFuture -> {
             if (!headerFuture.isSuccess()) {
-                response.abortStream();
+                abort.run();
                 ctx.close();
                 return;
             }
@@ -219,25 +234,33 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                         response.stream().produce(new Http3StreamSink(ctx));
                         return null;
                     })
-                    .whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
-                        if (error != null) response.abortStream();
-                        if (!ctx.channel().isActive()) return;
-                        if (error != null) {
-                            ctx.close();
-                            return;
-                        }
-                        ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER))
-                                .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
-                    }));
+                    .whenComplete((ignored, error) -> {
+                        if (!executeOnEventLoop(ctx, () -> {
+                            if (error != null) abort.run();
+                            if (!ctx.channel().isActive()) return;
+                            if (error != null) {
+                                ctx.close();
+                                return;
+                            }
+                            var end = ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER));
+                            end.addListener(written -> {
+                                if (!written.isSuccess()) abort.run();
+                                else ctx.channel().closeFuture().removeListener(onClose);
+                            });
+                            end.addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
+                        })) abort.run();
+                    });
         });
     }
 
-    private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
+    private static boolean executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
         try {
             if (ctx.executor().inEventLoop()) action.run();
             else ctx.executor().execute(action);
+            return true;
         } catch (RejectedExecutionException ignored) {
             // Event-loop shutdown raced the business completion.
+            return false;
         }
     }
 

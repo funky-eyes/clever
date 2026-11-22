@@ -8,7 +8,6 @@ import icu.funkye.clever.routing.Router;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.HttpMessage;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpServerUpgradeHandler;
 import io.netty.handler.codec.http2.CleartextHttp2ServerUpgradeHandler;
@@ -49,9 +48,12 @@ final class CleartextHttp2Initializer {
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
                 if (!installed && msg instanceof HttpMessage) {
                     installed = true;
+                    ctx.pipeline().addAfter(ctx.name(), "http1-order", new Http1PipelineGate());
                     ctx.pipeline()
                             .addAfter(
-                                    ctx.name(), "http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+                                    "http1-order",
+                                    "http1-aggregate",
+                                    new Http1RequestAggregator(config.maxRequestBytes()));
                     ctx.pipeline()
                             .addAfter(
                                     "http1-aggregate",
