@@ -170,6 +170,7 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 ## Security and production checklist
 
 - Use TLS and enforce authentication in production; do not place bearer tokens into version control.
+- TCP TLS defaults to enabled when the certificate and key are configured. For an isolated cleartext h1/h2c test alongside TLS HTTP/3, set `CLEVER_TCP_TLS_ENABLED=false`, enable h2c and HTTP/3, and configure matching TCP/UDP port numbers.
 - Protect database credentials, the JWT signing secret, and the encryption key; store only a reviewed, private `conf/clever.env` if environment injection is unavailable.
 - Allow specific private-network upstream hosts only when needed, to preserve SSRF protection.
 - JVM and Native release acceptance are independent. Check the exact candidate SHA, archive hashes, and deployment smoke evidence before rollout.

@@ -37,6 +37,7 @@ class CleverConfigBooleanSettingsTest {
     void rejects_typos_that_previously_disabled_auth_or_changed_security_scope() {
         for (String key : new String[] {
             "CLEVER_AUTH_REQUIRED",
+            "CLEVER_TCP_TLS_ENABLED",
             "CLEVER_OAUTH_DISCOVERY_ENABLED",
             "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED",
             "CLEVER_DCR_ENABLED",
