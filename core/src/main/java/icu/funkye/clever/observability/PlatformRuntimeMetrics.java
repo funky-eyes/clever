@@ -92,6 +92,10 @@ public final class PlatformRuntimeMetrics {
     private static final Set<String> NETTY_CHANNEL_KINDS =
             Set.of("tcp", "http2_stream", "quic", "http3_stream", "other");
     private static final Set<String> NETTY_EVENT_LOOP_GROUPS = Set.of("boss", "worker");
+    private static final List<String> HTTP_METHODS =
+            List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "OTHER");
+    private static final List<String> STATUS_CLASSES =
+            List.of("1xx", "2xx", "3xx", "4xx", "5xx", "6xx", "7xx", "8xx", "9xx", "other");
 
     private final boolean enabled;
     private final ThreadLocal<BusinessScope> businessScope = new ThreadLocal<>();
@@ -211,12 +215,12 @@ public final class PlatformRuntimeMetrics {
                 transportRequestsInFlight.put(protocol, new AtomicInteger());
                 transportTimingDropped.put(protocol, new LongAdder());
                 Map<String, LongAdder> statuses = new java.util.LinkedHashMap<>();
-                for (String status : List.of("1xx", "2xx", "3xx", "4xx", "5xx", "6xx", "7xx", "8xx", "9xx", "other"))
-                    statuses.put(status, new LongAdder());
+                for (String status : STATUS_CLASSES) statuses.put(status, new LongAdder());
                 transportResponses.put(protocol, statuses);
             }
             for (UpstreamKind kind : UpstreamKind.values()) upstreamRoundTrip.put(kind, new Histogram(true));
             for (PluginFailure failure : PluginFailure.values()) pluginFailures.put(failure, new LongAdder());
+            initializeRequestMetrics();
             // Netty invokes these counters on its event loops. Populate the bounded set before
             // the server starts so a first connection never initializes a map entry there.
             for (String kind : NETTY_CHANNEL_KINDS) {
@@ -224,6 +228,36 @@ public final class PlatformRuntimeMetrics {
                 nettyChannelsClosed.put(kind, new LongAdder());
                 nettyChannelExceptions.put(kind, new LongAdder());
                 nettyChannelsActive.put(kind, new AtomicInteger());
+            }
+        }
+    }
+
+    private void initializeRequestMetrics() {
+        var mcpMethods = new ArrayList<>(MCP_METHODS);
+        mcpMethods.add("other");
+        var a2aMethods = new ArrayList<>(A2A_METHODS);
+        a2aMethods.add("other");
+        for (String method : HTTP_METHODS) {
+            httpLatency.put(method, new Histogram(true));
+            for (String status : STATUS_CLASSES) httpRequests.put(new HttpKey(method, status), new LongAdder());
+        }
+        for (String method : mcpMethods) {
+            mcpLatency.put(method, new Histogram(true));
+            for (String outcome : OUTCOMES) mcpRequests.put(new OperationKey(method, outcome), new LongAdder());
+        }
+        initializeUpstreamMetrics(upstreamRequests, upstreamLatency, mcpMethods);
+        initializeUpstreamMetrics(a2aRequests, a2aLatency, a2aMethods);
+        initializeUpstreamMetrics(restToolRequests, restToolLatency, HTTP_METHODS);
+    }
+
+    private static void initializeUpstreamMetrics(
+            Map<UpstreamKey, LongAdder> counters, Map<String, Histogram> durations, List<String> methods) {
+        for (String method : methods) {
+            durations.put(method, new Histogram(true));
+            for (String outcome : OUTCOMES) {
+                for (String status : STATUS_CLASSES) {
+                    counters.put(new UpstreamKey(method, outcome, status), new LongAdder());
+                }
             }
         }
     }
@@ -337,20 +371,16 @@ public final class PlatformRuntimeMetrics {
         if (!enabled) return;
         String safeMethod = normalizeHttpMethod(method);
         String statusClass = statusClass(status);
-        httpRequests
-                .computeIfAbsent(new HttpKey(safeMethod, statusClass), ignored -> new LongAdder())
-                .increment();
-        httpLatency.computeIfAbsent(safeMethod, ignored -> new Histogram(true)).observe(elapsedSeconds(startedNanos));
+        httpRequests.get(new HttpKey(safeMethod, statusClass)).increment();
+        httpLatency.get(safeMethod).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeMcp(String method, String outcome, long startedNanos) {
         if (!enabled) return;
         String safeMethod = normalizeMcpMethod(method);
         String safeOutcome = normalizeOutcome(outcome);
-        mcpRequests
-                .computeIfAbsent(new OperationKey(safeMethod, safeOutcome), ignored -> new LongAdder())
-                .increment();
-        mcpLatency.computeIfAbsent(safeMethod, ignored -> new Histogram(true)).observe(elapsedSeconds(startedNanos));
+        mcpRequests.get(new OperationKey(safeMethod, safeOutcome)).increment();
+        mcpLatency.get(safeMethod).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeUpstreamMcp(String method, int status, String outcome, long startedNanos) {
@@ -358,12 +388,9 @@ public final class PlatformRuntimeMetrics {
         String safeMethod = normalizeMcpMethod(method);
         String safeOutcome = normalizeOutcome(outcome);
         upstreamRequests
-                .computeIfAbsent(
-                        new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder())
+                .get(new UpstreamKey(safeMethod, safeOutcome, statusClass(status)))
                 .increment();
-        upstreamLatency
-                .computeIfAbsent(safeMethod, ignored -> new Histogram(true))
-                .observe(elapsedSeconds(startedNanos));
+        upstreamLatency.get(safeMethod).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeA2A(String method, int status, String outcome, long startedNanos) {
@@ -371,10 +398,9 @@ public final class PlatformRuntimeMetrics {
         String safeMethod = normalizeA2AMethod(method);
         String safeOutcome = normalizeOutcome(outcome);
         a2aRequests
-                .computeIfAbsent(
-                        new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder())
+                .get(new UpstreamKey(safeMethod, safeOutcome, statusClass(status)))
                 .increment();
-        a2aLatency.computeIfAbsent(safeMethod, ignored -> new Histogram(true)).observe(elapsedSeconds(startedNanos));
+        a2aLatency.get(safeMethod).observe(elapsedSeconds(startedNanos));
     }
 
     public void observeRestTool(String method, int status, String outcome, long startedNanos) {
@@ -382,12 +408,9 @@ public final class PlatformRuntimeMetrics {
         String safeMethod = normalizeHttpMethod(method);
         String safeOutcome = normalizeOutcome(outcome);
         restToolRequests
-                .computeIfAbsent(
-                        new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder())
+                .get(new UpstreamKey(safeMethod, safeOutcome, statusClass(status)))
                 .increment();
-        restToolLatency
-                .computeIfAbsent(safeMethod, ignored -> new Histogram(true))
-                .observe(elapsedSeconds(startedNanos));
+        restToolLatency.get(safeMethod).observe(elapsedSeconds(startedNanos));
     }
 
     public void restToolOutputSchemaFailed() {
@@ -918,7 +941,7 @@ public final class PlatformRuntimeMetrics {
 
     private void appendHttp(StringBuilder out) {
         helpType(out, "clever_http_requests_total", "HTTP requests handled by registered Clever routes.", "counter");
-        sortedEntries(httpRequests).forEach(entry -> {
+        sortedNonzeroCounters(httpRequests).forEach(entry -> {
             HttpKey key = entry.getKey();
             out.append("clever_http_requests_total{method=\"")
                     .append(escapeLabel(key.method()))
@@ -933,7 +956,8 @@ public final class PlatformRuntimeMetrics {
                 "clever_http_request_duration_seconds",
                 "HTTP route handler latency in seconds.",
                 httpLatency,
-                key -> "method=\"" + escapeLabel(key) + "\"");
+                key -> "method=\"" + escapeLabel(key) + "\"",
+                true);
     }
 
     private void appendMcp(StringBuilder out) {
@@ -942,7 +966,7 @@ public final class PlatformRuntimeMetrics {
                 "clever_mcp_requests_total",
                 "MCP JSON-RPC requests by bounded protocol method and outcome.",
                 "counter");
-        sortedEntries(mcpRequests).forEach(entry -> {
+        sortedNonzeroCounters(mcpRequests).forEach(entry -> {
             OperationKey key = entry.getKey();
             out.append("clever_mcp_requests_total{method=\"")
                     .append(escapeLabel(key.operation()))
@@ -957,7 +981,8 @@ public final class PlatformRuntimeMetrics {
                 "clever_mcp_request_duration_seconds",
                 "MCP request latency in seconds.",
                 mcpLatency,
-                key -> "method=\"" + escapeLabel(key) + "\"");
+                key -> "method=\"" + escapeLabel(key) + "\"",
+                true);
     }
 
     private static void appendUpstream(
@@ -968,7 +993,7 @@ public final class PlatformRuntimeMetrics {
             Map<String, Histogram> latency) {
         String counter = prefix + "_requests_total";
         helpType(out, counter, helpPrefix + " requests by bounded method, status class and outcome.", "counter");
-        sortedEntries(requests).forEach(entry -> {
+        sortedNonzeroCounters(requests).forEach(entry -> {
             UpstreamKey key = entry.getKey();
             out.append(counter)
                     .append("{method=\"")
@@ -986,7 +1011,8 @@ public final class PlatformRuntimeMetrics {
                 prefix + "_request_duration_seconds",
                 helpPrefix + " request latency in seconds.",
                 latency,
-                key -> "method=\"" + escapeLabel(key) + "\"");
+                key -> "method=\"" + escapeLabel(key) + "\"",
+                true);
     }
 
     private void appendTasks(StringBuilder out) {
@@ -1598,10 +1624,21 @@ public final class PlatformRuntimeMetrics {
 
     private static <K> void histogramFamily(
             StringBuilder out, String name, String help, Map<K, Histogram> histograms, LabelRenderer<K> labels) {
+        histogramFamily(out, name, help, histograms, labels, false);
+    }
+
+    private static <K> void histogramFamily(
+            StringBuilder out,
+            String name,
+            String help,
+            Map<K, Histogram> histograms,
+            LabelRenderer<K> labels,
+            boolean skipEmpty) {
         helpType(out, name, help, "summary");
         sortedEntries(histograms).forEach(entry -> {
-            String renderedLabels = labels.render(entry.getKey());
+            if (skipEmpty && entry.getValue().count.sum() == 0) return;
             Histogram.Snapshot snapshot = entry.getValue().snapshot();
+            String renderedLabels = labels.render(entry.getKey());
             appendQuantiles(out, name, renderedLabels, snapshot);
             out.append(name)
                     .append("_sum{")
@@ -1735,6 +1772,15 @@ public final class PlatformRuntimeMetrics {
 
     private static <K, V> List<Map.Entry<K, V>> sortedEntries(Map<K, V> map) {
         List<Map.Entry<K, V>> entries = new ArrayList<>(map.entrySet());
+        entries.sort(Comparator.comparing(entry -> entry.getKey().toString()));
+        return entries;
+    }
+
+    private static <K> List<Map.Entry<K, LongAdder>> sortedNonzeroCounters(Map<K, LongAdder> map) {
+        List<Map.Entry<K, LongAdder>> entries = new ArrayList<>();
+        map.forEach((key, value) -> {
+            if (value.sum() != 0) entries.add(Map.entry(key, value));
+        });
         entries.sort(Comparator.comparing(entry -> entry.getKey().toString()));
         return entries;
     }
