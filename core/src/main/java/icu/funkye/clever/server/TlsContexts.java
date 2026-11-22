@@ -17,7 +17,7 @@ final class TlsContexts {
     private TlsContexts() {}
 
     static SslContext tcp(CleverConfig config) throws Exception {
-        if (!config.tlsEnabled()) return null;
+        if (!config.tcpTlsEnabled()) return null;
         SslProvider provider = OpenSsl.isAvailable() ? SslProvider.OPENSSL : SslProvider.JDK;
         return SslContextBuilder.forServer(
                         config.tlsCert().orElseThrow().toFile(),

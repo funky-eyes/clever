@@ -45,7 +45,19 @@ python -m pip install -r examples/mcp-benchmark-server/benchmark/requirements.tx
 
 Put the test token in `CLEVER_MCP_BENCH_TOKEN`; the driver does not write it into its output. The following runs **only the immediate scenario**, one protocol at a time. The exact approved host must match the URL; omit `--approved-host` for loopback. Run HTTP/1.1 and HTTP/2 as cleartext on the isolated test network; use certificate-verified TLS for HTTP/3. The HTTP/2 driver uses h2c prior knowledge, and the gateway must have `CLEVER_H2C_ENABLED=true`.
 
-The current gateway configuration enables TLS on TCP when its certificate and key are configured, and HTTP/3 requires those credentials. Run the same candidate with the same port and resource limits in separate configurations: no TLS certificate/key and HTTP/3 disabled for HTTP/1.1 and h2c; configure the certificate/key and enable HTTP/3 for its run. Do not interpret the differences as protocol-only comparisons, because HTTP/3 includes TLS costs while the other two do not.
+Configure `CLEVER_TCP_TLS_ENABLED=false`, `CLEVER_H2C_ENABLED=true`, `CLEVER_HTTP3_ENABLED=true`, a certificate/key for HTTP/3, and the same value for `CLEVER_PORT` and `CLEVER_HTTP3_PORT`. One gateway process then serves cleartext HTTP/1.1 and h2c on TCP and HTTP/3 with TLS on UDP at the same port number. TCP TLS remains enabled by default when a certificate/key is configured. Do not interpret the differences as protocol-only comparisons, because HTTP/3 includes TLS costs while the other two do not.
+
+After registering the demo upstream, the following opt-in smoke checks all three protocols on the same port using a small number of requests. It requires the benchmark dependencies, the test token, and a CA file matching the HTTP/3 certificate:
+
+```sh
+export CLEVER_MCP_SAME_PORT_SMOKE=1
+export CLEVER_MCP_SAME_PORT_HOST='gateway.example.test'
+export CLEVER_MCP_SAME_PORT_PORT=8443
+export CLEVER_MCP_SAME_PORT_CA='/path/to/test-ca.pem'
+python -m unittest discover -v -s examples/mcp-benchmark-server/benchmark/tests -p test_same_port_e2e.py
+```
+
+This is a functional smoke, not a performance acceptance run. The `immediate` Tool is used by default; override it with `CLEVER_MCP_SAME_PORT_TOOL` if needed.
 
 ```sh
 export CLEVER_MCP_BENCH_TOKEN='YOUR_TEST_TOKEN'

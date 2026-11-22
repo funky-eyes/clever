@@ -658,7 +658,7 @@ final class ApplicationRoutes {
         RootService roots = gateway.roots();
         UpstreamTargetPolicy grpcTargets = gateway.grpcTargets();
         String sourceGateway =
-                (config.tlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
+                (config.tcpTlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
         ConfigurationExportService configurationExports = new ConfigurationExportService(
                 store,
                 serverStore,

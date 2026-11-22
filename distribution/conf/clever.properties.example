@@ -345,6 +345,8 @@ clever.snapshot.max.staleness.ms=5000
 # clever.subscription.poll.interval.ms=
 
 # === TLS ===
+# TCP TLS defaults to enabled when the certificate and key are configured. Set false to serve HTTP/1.1 and h2c over cleartext TCP while HTTP/3 uses TLS on UDP. Environment: CLEVER_TCP_TLS_ENABLED.
+# clever.tcp.tls.enabled=
 # Path to TLS certificate; configure together with CLEVER_TLS_KEY. Environment: CLEVER_TLS_CERT.
 # clever.tls.cert=
 # Path to TLS private key; protect the file and configure together with CLEVER_TLS_CERT. Environment: CLEVER_TLS_KEY.

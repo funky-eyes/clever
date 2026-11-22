@@ -80,7 +80,8 @@ public record CleverConfig(
         Duration subscriptionHeartbeatInterval,
         Duration subscriptionMaxLifetime,
         Duration notificationJournalRetention,
-        Duration taskPollLease) {
+        Duration taskPollLease,
+        boolean tcpTlsEnabled) {
 
     public CleverConfig {
         allowedOrigins = Set.copyOf(allowedOrigins);
@@ -95,6 +96,9 @@ public record CleverConfig(
         rootAllowedFilePrefixes = Set.copyOf(rootAllowedFilePrefixes);
         defaultRoots = List.copyOf(defaultRoots);
         oidcAllowedJwksHosts = Set.copyOf(oidcAllowedJwksHosts);
+        if (tcpTlsEnabled && (tlsCert.isEmpty() || tlsKey.isEmpty())) {
+            throw new IllegalArgumentException("TCP TLS requires CLEVER_TLS_CERT and CLEVER_TLS_KEY");
+        }
         if (storageBackend == null || storageBackend.isBlank()) {
             throw new IllegalArgumentException("storageBackend must not be blank");
         }
@@ -266,7 +270,8 @@ public record CleverConfig(
                 Duration.ofSeconds(intValue("CLEVER_SUBSCRIPTION_HEARTBEAT_SECONDS", 15)),
                 Duration.ofSeconds(intValue("CLEVER_SUBSCRIPTION_MAX_LIFETIME_SECONDS", 30 * 60)),
                 Duration.ofSeconds(intValue("CLEVER_NOTIFICATION_JOURNAL_RETENTION_SECONDS", 60 * 60)),
-                Duration.ofMillis(intValue("CLEVER_TASK_POLL_LEASE_MS", 2_000)));
+                Duration.ofMillis(intValue("CLEVER_TASK_POLL_LEASE_MS", 2_000)),
+                boolValue("CLEVER_TCP_TLS_ENABLED", tlsConfigured));
     }
 
     public boolean tlsEnabled() {

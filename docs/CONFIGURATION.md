@@ -50,7 +50,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | Group | Key(s) | Guidance |
 | --- | --- | --- |
 | Listener | `CLEVER_HOST`, `CLEVER_PORT` (8080), `CLEVER_HTTP3_PORT` (8443), `CLEVER_HTTP3_ENABLED` | Enable HTTP/3 only with configured TLS; validate ALPN `h3` in smoke |
-| TLS | `CLEVER_TLS_CERT`, `CLEVER_TLS_KEY` | Provide a matching trusted cert/key for exposed TLS endpoints |
+| TLS | `CLEVER_TLS_CERT`, `CLEVER_TLS_KEY`, `CLEVER_TCP_TLS_ENABLED` | TCP TLS defaults to enabled when a cert and key are configured. Explicitly set TCP TLS to false only for a cleartext TCP listener; HTTP/3 still requires the cert and key. |
 | Storage | `CLEVER_STORAGE_BACKEND`, `CLEVER_DB_DIALECT`, `CLEVER_DB_URL`, `CLEVER_DB_USER`, `CLEVER_DB_PASSWORD`, `CLEVER_DB_MAX_POOL_SIZE` | JDBC is built in; use least-privilege DB credentials |
 | Auth | `CLEVER_AUTH_REQUIRED` (true), `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, `CLEVER_BOOTSTRAP_ADMIN_PASSWORD` | Keep auth enabled and bootstrap credentials ephemeral/secret |
 | Encryption | `CLEVER_ENCRYPTION_KEY`, `CLEVER_EXPORT_SECRET` | AES-GCM secret-at-rest / encrypted export; required for sensitive Task journaling |
