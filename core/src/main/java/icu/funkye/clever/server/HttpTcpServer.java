@@ -11,7 +11,6 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.ssl.SslContext;
 
@@ -53,8 +52,9 @@ final class HttpTcpServer {
                                     ch.pipeline(), config, businessExecutor, securityGuard, router, metrics);
                         } else {
                             ch.pipeline().addLast("http1-codec", new HttpServerCodec());
+                            ch.pipeline().addLast("http1-order", new Http1PipelineGate());
                             ch.pipeline()
-                                    .addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+                                    .addLast("http1-aggregate", new Http1RequestAggregator(config.maxRequestBytes()));
                             ch.pipeline()
                                     .addLast(
                                             "dispatch",

@@ -69,6 +69,7 @@ handler_bases = (
     "SimpleChannelInboundHandler",
     "ApplicationProtocolNegotiationHandler",
     "Http3RequestStreamInboundHandler",
+    "HttpObjectAggregator",
     "ChannelInitializer",
 )
 handler_pattern = re.compile(

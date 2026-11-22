@@ -26,6 +26,10 @@
   }, {
     "type" : "icu.funkye.clever.server.HttpRequestDispatcher"
   }, {
+    "type" : "icu.funkye.clever.server.Http1PipelineGate"
+  }, {
+    "type" : "icu.funkye.clever.server.Http1RequestAggregator"
+  }, {
     "type" : "icu.funkye.clever.server.HttpProtocolNegotiationHandler"
   }, {
     "type" : "icu.funkye.clever.server.Http3RequestDispatcher"
