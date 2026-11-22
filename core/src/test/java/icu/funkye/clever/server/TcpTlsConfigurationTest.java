@@ -50,6 +50,24 @@ class TcpTlsConfigurationTest {
                 .hasRootCauseMessage("TCP TLS requires CLEVER_TLS_CERT and CLEVER_TLS_KEY");
     }
 
+    @Test
+    void legacyConstructorKeepsCertificateDrivenTcpTlsDefault() throws Exception {
+        CleverConfig base = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length - 1];
+        Object[] values = new Object[types.length];
+        for (int i = 0; i < types.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = switch (components[i].getName()) {
+                case "tlsCert" -> Optional.of(Path.of("test-cert.pem"));
+                case "tlsKey" -> Optional.of(Path.of("test-key.pem"));
+                default -> components[i].getAccessor().invoke(base);
+            };
+        }
+        CleverConfig legacy = CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
+        assertThat(legacy.tcpTlsEnabled()).isTrue();
+    }
+
     private static CleverConfig copyWith(Map<String, Object> overrides) throws Exception {
         CleverConfig base = CleverConfig.fromSystem();
         var components = CleverConfig.class.getRecordComponents();
