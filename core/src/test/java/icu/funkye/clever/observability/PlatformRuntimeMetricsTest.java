@@ -11,6 +11,39 @@ import static org.assertj.core.api.Assertions.within;
 
 class PlatformRuntimeMetricsTest {
     @Test
+    void taskAndIoMetricsAcceptNullAndUnknownLabelsWithoutUnboundedSeries() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        assertThat(metrics.prometheus())
+                .doesNotContain("clever_task_operations_total{operation=")
+                .doesNotContain("clever_jdbc_statements_total{operation=");
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < 200; i++) {
+                int id = i;
+                tasks.add(executor.submit(() -> {
+                    long started = metrics.startTimer();
+                    metrics.observeTask(null, null, started);
+                    metrics.taskRuntimeObservationRejected(null, "private-" + id);
+                    metrics.observeRestToolOauthTokenAcquisition(null, started);
+                    metrics.observeJdbcConnectionAcquire(null, started);
+                    metrics.observeJdbcStatement(null, null, started);
+                }));
+            }
+            for (var task : tasks) task.get(10, TimeUnit.SECONDS);
+        }
+        String text = metrics.prometheus();
+        assertThat(text)
+                .contains("clever_task_operations_total{operation=\"other\",outcome=\"internal_error\"} 200")
+                .contains("clever_task_runtime_observations_rejected_total{source=\"other\",reason=\"other\"} 200")
+                .contains("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"error\"} 200")
+                .contains("clever_jdbc_connection_acquires_total{outcome=\"error\"} 200")
+                .contains("clever_jdbc_statements_total{operation=\"other\",outcome=\"error\"} 200")
+                .doesNotContain("private-")
+                .doesNotContain("clever_task_operations_total{operation=\"bind\"")
+                .doesNotContain("clever_jdbc_statement_duration_seconds_count{operation=\"select\"");
+    }
+
+    @Test
     void requestMetricsRetainSparseBoundedSeriesUnderConcurrentFirstUse() throws Exception {
         var metrics = new PlatformRuntimeMetrics();
         assertThat(metrics.prometheus())
