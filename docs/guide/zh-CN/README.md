@@ -2,6 +2,8 @@
 
 实验性的 Gateway/Tool 快照影子模式默认关闭，仅用于后台读取，**不会减少 MCP 请求的数据库查询**。配置方法及限制见 [快照影子模式](../../snapshot-shadow.md)。
 
+生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；默认最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。该时限依赖各副本读取无延迟的权威数据库；数据库代理或复制延迟需要单独验证。
+
 ## 配置文件
 
 将 `conf/clever.properties.example` 复制为 `conf/clever.properties`，配置 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接运行 JAR 时可在工作目录使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他文件。`CLEVER_JWT_SECRET` 等环境变量优先于对应文件配置，其次使用内置默认值。包含密钥的文件应设置适当权限。原有 `conf/clever.env` 仍受支持。

@@ -2,6 +2,8 @@
 
 Gateway/Tool スナップショットの実験的なシャドーモードは既定で無効で、MCP リクエストのデータベース照会は減りません。設定と制限は[説明](../../snapshot-shadow.md)を参照してください。
 
+本番 MCP スナップショットはシャドーモードとは別です。全体で無効化したプラグインを再度有効にしても、スナップショットを使うリクエストには更新または期限切れまで無効状態が見える場合があります。最大有効期間は既定 5 秒で、`CLEVER_SNAPSHOT_MAX_STALENESS_MS` で変更できます。この上限は各レプリカが遅延のない正本データベースを読むことを前提とし、データベースプロキシや複製の遅延は別途検証が必要です。
+
 ## 設定ファイル
 
 `conf/clever.properties.example` を `conf/clever.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` などを設定します。JAR を直接実行する場合は作業ディレクトリの `clever.properties` を使用できます。`CLEVER_CONFIG_FILE` で別のファイルを指定できます。`CLEVER_JWT_SECRET` などの環境変数はファイル設定より優先され、最後に組み込み既定値が適用されます。秘密情報を含むファイルの権限を保護してください。従来の `conf/clever.env` も利用できます。

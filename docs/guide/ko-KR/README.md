@@ -2,6 +2,8 @@
 
 실험적인 Gateway/Tool 스냅샷 섀도 모드는 기본적으로 꺼져 있으며 MCP 요청의 데이터베이스 조회를 줄이지 않습니다. 설정과 제한 사항은 [설명](../../snapshot-shadow.md)을 참조하세요.
 
+운영 MCP 스냅샷은 섀도 모드와 별개입니다. 전역 비활성화된 플러그인을 다시 활성화한 후에도 스냅샷 요청은 갱신 또는 만료 전까지 비활성 상태를 볼 수 있습니다. 기본 최대 유효 기간은 5초이며 `CLEVER_SNAPSHOT_MAX_STALENESS_MS`로 조정합니다. 이 시간 제한은 각 복제본이 지연 없는 권위 데이터베이스를 읽는다는 전제하에 적용되며, 데이터베이스 프록시와 복제 지연은 별도로 검증해야 합니다.
+
 ## 설정 파일
 
 `conf/clever.properties.example`을 `conf/clever.properties`로 복사하고 `clever.jwt.secret`, `clever.bootstrap.admin.username`, `clever.bootstrap.admin.password` 등을 설정합니다. JAR를 직접 실행할 때는 작업 디렉터리의 `clever.properties`를 사용할 수 있습니다. `CLEVER_CONFIG_FILE`로 다른 파일을 지정할 수 있습니다. `CLEVER_JWT_SECRET` 등의 환경 변수가 파일 설정보다 우선하며, 마지막으로 기본값이 적용됩니다. 비밀 정보가 포함된 파일의 권한을 보호하세요. 기존 `conf/clever.env`도 지원합니다.

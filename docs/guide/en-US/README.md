@@ -2,6 +2,8 @@
 
 The experimental Gateway/Tool snapshot shadow mode is disabled by default and does not reduce MCP request database queries. See [snapshot shadow mode](../../snapshot-shadow.md) for configuration and limitations.
 
+Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The default maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. This bound assumes each replica reads an authoritative, non-lagging database; verify database-proxy and replication lag separately.
+
 ## Configuration files
 
 Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
