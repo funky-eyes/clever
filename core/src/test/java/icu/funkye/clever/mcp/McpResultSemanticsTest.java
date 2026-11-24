@@ -1,8 +1,9 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -10,7 +11,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpResultSemanticsTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void acceptsInputRequiredOnlyForMrtrMethods() throws Exception {
@@ -32,6 +34,54 @@ class McpResultSemanticsTest {
 
         McpResultSemantics.validateCacheableResult("resources/read", result);
         McpResultSemantics.validateInputRequiredResult("resources/read", result);
+    }
+
+    @Test
+    void embeddedSchemaTypesRejectArraysAndObjectsAsProtocolErrors() {
+        ObjectNode sampling = inputRequiredOnly();
+        ObjectNode params = putValidSampling(sampling.putObject("inputRequests"), "sample");
+        params.putArray("tools")
+                .addObject()
+                .put("name", "tool")
+                .putObject("inputSchema")
+                .putArray("type");
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", sampling))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                .hasMessageContaining("inputSchema");
+
+        ObjectNode elicitation = inputRequiredOnly();
+        ObjectNode form = elicitation
+                .putObject("inputRequests")
+                .putObject("form")
+                .put("method", "elicitation/create")
+                .putObject("params");
+        form.put("message", "enter value");
+        ObjectNode schema = form.putObject("requestedSchema");
+        schema.putObject("type");
+        schema.putObject("properties");
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", elicitation))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                .hasMessageContaining("requestedSchema");
+    }
+
+    @Test
+    void containerResultTypesDoNotEscapeAsJacksonExceptions() throws Exception {
+        for (var invalid : List.of(JSON.createObjectNode(), JSON.createArrayNode())) {
+            ObjectNode result = JSON.createObjectNode();
+            result.set("resultType", invalid);
+            assertThat(McpResultSemantics.isInputRequired(result)).isFalse();
+            McpResultSemantics.validateCacheableResult("tools/list", result);
+            McpResultSemantics.validateCompleteResultShape("tools/list", result);
+            assertThatThrownBy(() -> McpResultSemantics.validateTaskState(result, true))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                    .hasMessageContaining("resultType");
+        }
     }
 
     @Test
@@ -937,7 +987,7 @@ class McpResultSemanticsTest {
         return result;
     }
 
-    private static ObjectNode inputRequest(String method, com.fasterxml.jackson.databind.JsonNode params) {
+    private static ObjectNode inputRequest(String method, tools.jackson.databind.JsonNode params) {
         ObjectNode result = inputRequiredOnly();
         ObjectNode request = result.putObject("inputRequests").putObject("bad");
         request.put("method", method);

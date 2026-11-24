@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -23,6 +20,10 @@ import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -42,7 +43,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DirectProxyMcpDispatcherTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String HEADER = "X-Context-Forge-Gateway-Id";
 
     @Test

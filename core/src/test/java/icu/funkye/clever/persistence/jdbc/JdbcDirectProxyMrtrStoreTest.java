@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
@@ -14,6 +12,9 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.security.SecretCipher;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -38,7 +39,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Encrypted, identity-bound, one-use MRTR continuation lifecycle across independent JDBC instances. */
 class JdbcDirectProxyMrtrStoreTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String ARG_FINGERPRINT = "A:" + "a".repeat(64);
 
     @Test

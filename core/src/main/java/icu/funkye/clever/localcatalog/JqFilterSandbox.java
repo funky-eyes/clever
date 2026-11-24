@@ -1,8 +1,10 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.execution.BucketConcurrencyGate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -19,7 +21,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -27,13 +28,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Hard process isolation for attacker-controlled jq filters. */
 public final class JqFilterSandbox implements AutoCloseable {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int RESPONSE_OVERHEAD_BYTES = 64 * 1024;
     private static final int UNLIMITED_MAX_IDLE_WORKERS = 2;
     private static final Duration WORKER_STARTUP_TIMEOUT = Duration.ofSeconds(5);
     private final JqFilterSettings settings;
     private final int maxInputBytes;
-    private final Semaphore permits;
+    private final BucketConcurrencyGate permits;
     private final ConcurrentLinkedQueue<Worker> idle = new ConcurrentLinkedQueue<>();
     private final AtomicInteger idleCount = new AtomicInteger();
     private final AtomicInteger leasedCount = new AtomicInteger();
@@ -47,7 +49,7 @@ public final class JqFilterSandbox implements AutoCloseable {
             throw new IllegalArgumentException("jq filter max input bytes must be between 1 byte and 64 MiB");
         }
         this.maxInputBytes = maxInputBytes;
-        this.permits = settings.workers() == 0 ? null : new Semaphore(settings.workers(), true);
+        this.permits = settings.workers() == 0 ? null : new BucketConcurrencyGate(settings.workers());
     }
 
     public JsonNode apply(JsonNode input, String rawProgram)
@@ -207,11 +209,16 @@ public final class JqFilterSandbox implements AutoCloseable {
                     throw new JqExecutionException("jq filter worker returned an invalid startup frame");
                 }
                 return worker;
-            } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException failure) {
+            } catch (java.util.concurrent.TimeoutException failure) {
                 ready.cancel(true);
                 live.remove(worker);
                 worker.destroy();
-                throw new JqExecutionException("jq filter worker failed to start");
+                throw new JqExecutionException("jq filter worker failed to start: startup deadline exceeded");
+            } catch (java.util.concurrent.ExecutionException failure) {
+                ready.cancel(true);
+                live.remove(worker);
+                worker.destroy();
+                throw new JqExecutionException("jq filter worker failed to start: startup stream read failed");
             } catch (InterruptedException interrupted) {
                 ready.cancel(true);
                 live.remove(worker);

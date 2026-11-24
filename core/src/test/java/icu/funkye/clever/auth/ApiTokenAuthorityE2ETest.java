@@ -1,7 +1,5 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -14,6 +12,9 @@ import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -29,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ApiTokenAuthorityE2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String JWT_SECRET = "api-token-current-authority-e2e-secret-123456";
 
     @Test

@@ -283,7 +283,8 @@ final class ApplicationComponents {
         TelemetryTracer telemetry = identity.telemetry();
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
         AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
-        DataPlaneAuditService dataPlaneAudit = DataPlaneAuditService.fromSystem(audit);
+        DataPlaneAuditService dataPlaneAudit =
+                lifecycle.own(ApplicationLifecycle.Resource.DATA_PLANE_AUDIT, DataPlaneAuditService.fromSystem(audit));
         AuditRetentionService auditRetention = lifecycle.own(
                 AUDIT_RETENTION, new AuditRetentionService(auditStore, AuditRetentionSettings.fromSystem()));
         SecretMaintenance secretMaintenance =
@@ -296,10 +297,19 @@ final class ApplicationComponents {
                 lifecycle.own(OAUTH_EXCHANGE_CLEANUP, new GatewayOAuthExchangeCleanupService(gatewayOAuthStore));
         GatewayGovernanceStore gatewayGovernanceStore =
                 stores.find(GatewayGovernanceStore.class).orElse(null);
-        GatewayGovernanceService gatewayGovernance =
-                gatewayGovernanceStore == null ? null : new GatewayGovernanceService(gatewayGovernanceStore);
-        McpUpstreamClient upstream =
-                new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance);
+        var governanceTiming = icu.funkye.clever.snapshot.ProductionSnapshotSettings.fromSystem();
+        GatewayGovernanceService gatewayGovernance = gatewayGovernanceStore == null
+                ? null
+                : lifecycle.own(
+                        ApplicationLifecycle.Resource.GOVERNANCE_CACHE,
+                        new GatewayGovernanceService(
+                                gatewayGovernanceStore,
+                                store,
+                                governanceTiming.refreshInterval(),
+                                governanceTiming.maxStaleness()));
+        McpUpstreamClient upstream = lifecycle.own(
+                ApplicationLifecycle.Resource.MCP_UPSTREAM,
+                new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance));
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
         SubscriptionService subscriptions = lifecycle.own(
                 SUBSCRIPTIONS,
@@ -352,7 +362,9 @@ final class ApplicationComponents {
         java.util.ArrayList<CleverPlugin> configuredPlugins =
                 new java.util.ArrayList<>(ExternalMcpPluginSettings.fromSystem(upstream));
         RateLimitSettings rateLimitSettings = RateLimitSettings.fromSystem();
-        RateLimitStore rateLimitStore = stores.find(RateLimitStore.class).orElse(null);
+        RateLimitStore rateLimitStore = lifecycle.own(
+                ApplicationLifecycle.Resource.RATE_LIMIT_CACHE,
+                new icu.funkye.clever.ratelimit.ReplicaRateLimitStore());
         // ContextForge-compatible tool policies are installed but disabled globally; a durable team/tool binding
         // supplies their mode, priority, and config on each invocation.
         configuredPlugins.add(new OutputLengthGuardPlugin());
@@ -362,12 +374,15 @@ final class ApplicationComponents {
         configuredPlugins.add(new RetryWithBackoffPlugin());
         ToolCircuitBreakerStore toolCircuitBreakerStore =
                 stores.find(ToolCircuitBreakerStore.class).orElse(null);
-        if (toolCircuitBreakerStore != null) configuredPlugins.add(new CircuitBreakerPlugin(toolCircuitBreakerStore));
-        if (rateLimitStore != null) {
-            configuredPlugins.add(new RateLimiterPlugin(rateLimitStore));
-            // Existing environment-backed whole-MCP limiter remains independent from per-tool bindings.
-            configuredPlugins.add(new DistributedRateLimitPlugin(rateLimitSettings, rateLimitStore));
+        if (toolCircuitBreakerStore != null) {
+            var replicaToolCircuit = lifecycle.own(
+                    ApplicationLifecycle.Resource.TOOL_CIRCUIT_CACHE,
+                    new icu.funkye.clever.governance.ReplicaToolCircuitBreakerStore());
+            configuredPlugins.add(new CircuitBreakerPlugin(replicaToolCircuit));
         }
+        configuredPlugins.add(new RateLimiterPlugin(rateLimitStore));
+        // The whole-MCP and per-tool limiters share one replica-local counter service.
+        configuredPlugins.add(new DistributedRateLimitPlugin(rateLimitSettings, rateLimitStore));
         PluginRuntimeStore pluginRuntimeStore =
                 stores.find(PluginRuntimeStore.class).orElse(null);
         PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins, pluginRuntimeStore);

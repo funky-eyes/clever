@@ -1,9 +1,10 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -19,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OAuthTokenEndpointClientBodyDeadlineTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void fullBodyMustCompleteWithinRequestDeadlineAfterHeadersArrive() throws Exception {
@@ -89,7 +91,7 @@ class OAuthTokenEndpointClientBodyDeadlineTest {
         }
     }
 
-    private static com.fasterxml.jackson.databind.node.ObjectNode config(HttpServer server) {
+    private static tools.jackson.databind.node.ObjectNode config(HttpServer server) {
         return JSON.createObjectNode()
                 .put("token_url", "http://127.0.0.1:" + server.getAddress().getPort() + "/token")
                 .put("client_id", "client")

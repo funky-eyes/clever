@@ -79,7 +79,7 @@ class Http3SmokeFailClosedContractTest(unittest.TestCase):
         import subprocess
         root = Path(__file__).resolve().parents[2]
         env = os.environ.copy()
-        env.update(CLEVER_HTTP3_ENABLED="true", CLEVER_SMOKE_HTTP3_PORT="8443",
+        env.update(CLEVER_HTTP3_ENABLED="true", CLEVER_HTTP3_PORT="8443", CLEVER_SMOKE_HTTP3_PORT="8443",
                    CLEVER_SMOKE_PYTHON="/not/a/python-interpreter",
                    CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN="test-only")
         result = subprocess.run(
@@ -121,6 +121,19 @@ class Http3SmokeFailClosedContractTest(unittest.TestCase):
         self.assertEqual(2, result.returncode, result.stderr)
         self.assertIn("probe port must match CLEVER_HTTP3_PORT", result.stderr)
         self.assertNotIn("requires aioquic", result.stderr)
+
+    def test_native_smoke_defaults_quic_probe_to_tcp_port(self):
+        result = self.native_probe_preflight(CLEVER_HTTP3_PORT="", CLEVER_SMOKE_HTTP3_PORT="8080")
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn("requires aioquic", result.stderr)
+        self.assertNotIn("probe port must match", result.stderr)
+
+        result = self.native_probe_preflight(CLEVER_PORT="", CLEVER_HTTP3_PORT="",
+                                             CLEVER_SMOKE_BASE_URL="http://127.0.0.1:6011",
+                                             CLEVER_SMOKE_HTTP3_PORT="6011")
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn("requires aioquic", result.stderr)
+        self.assertNotIn("probe port must match", result.stderr)
 
     def test_native_smoke_rejects_invalid_quic_listener_ports(self):
         for port in ("0", "65536", "-1", "not-a-port", "9999999999999999999999"):

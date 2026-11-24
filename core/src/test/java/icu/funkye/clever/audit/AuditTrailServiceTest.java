@@ -1,13 +1,14 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserIdentity;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -15,7 +16,8 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AuditTrailServiceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void recursivelyRedactsCredentialLikeContextKeys() {

@@ -1,9 +1,5 @@
 package icu.funkye.clever.a2a;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.ApiTokenStore;
 import icu.funkye.clever.auth.AuthService;
@@ -24,6 +20,11 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -41,7 +42,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class A2ACacheControlTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String JWT_SECRET = "a2a-cache-control-test-jwt-secret-123456789";
 
     @Test
@@ -66,6 +68,31 @@ class A2ACacheControlTest {
 
         AtomicInteger network = new AtomicInteger();
         AtomicReference<String> forwarded = new AtomicReference<>();
+        var auditRecords = new java.util.concurrent.CopyOnWriteArrayList<icu.funkye.clever.audit.AuditRecord>();
+        var wrongAuditThread = new AtomicInteger();
+        var synchronousManagementAudits = new AtomicInteger();
+        icu.funkye.clever.audit.AuditTrailStore auditStore = new icu.funkye.clever.audit.AuditTrailStore() {
+            public void append(icu.funkye.clever.audit.AuditRecord record) {
+                auditRecords.add(record);
+                if (record.action() == icu.funkye.clever.audit.AuditAction.EXECUTE
+                        && !Thread.currentThread().getName().equals("clever-data-plane-audit"))
+                    wrongAuditThread.incrementAndGet();
+                if (record.action() == icu.funkye.clever.audit.AuditAction.CREATE
+                        && !Thread.currentThread().getName().equals("clever-data-plane-audit"))
+                    synchronousManagementAudits.incrementAndGet();
+            }
+
+            public Optional<icu.funkye.clever.audit.AuditRecord> get(String id) {
+                return Optional.empty();
+            }
+
+            public List<icu.funkye.clever.audit.AuditRecord> search(icu.funkye.clever.audit.AuditQuery query) {
+                return List.of();
+            }
+        };
+        var auditTrail = new icu.funkye.clever.audit.AuditTrailService(auditStore, identities);
+        var dataAudit = new icu.funkye.clever.audit.DataPlaneAuditService(
+                auditTrail, new icu.funkye.clever.audit.DataPlaneAuditSettings(false));
         HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/a2a", exchange -> {
             try {
@@ -144,7 +171,8 @@ class A2ACacheControlTest {
             A2AExecutor executor =
                     new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targetPolicy);
             Router router = new Router();
-            new A2AManagementApi(store, null, auth, identities, executor, targetPolicy).register(router);
+            new A2AManagementApi(store, null, auth, identities, executor, targetPolicy, null, auditTrail, dataAudit)
+                    .register(router);
 
             GatewayResponse unauthenticated = call(router, "GET", "/a2a", null, "");
             assertNoStore(unauthenticated, 401);
@@ -190,7 +218,9 @@ class A2ACacheControlTest {
             String decimal = "0.12345678901234567890123456789";
             String object = "{\"integer\":" + big + ",\"decimal\":" + decimal + ",\"huge\":1e400,\"tiny\":1e-400}";
             String positional = "[" + big + "," + decimal + ",1e400,1e-400]";
-            ObjectMapper exactNumbers = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            ObjectMapper exactNumbers = JsonMapper.builderWithJackson2Defaults()
+                    .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .build();
             for (String parameters : List.of(object, positional)) {
                 GatewayResponse exact = call(
                         router, "POST", "/a2a/planner/invoke", adminSession, "{\"parameters\":" + parameters + "}");
@@ -234,7 +264,21 @@ class A2ACacheControlTest {
                             "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"params\":[]}{}"),
                     400);
             assertThat(network).hasValue(6);
+            try (var listener = new icu.funkye.clever.server.NettyHttp1TestServer(router)) {
+                var realHttp = listener.post(
+                        "/a2a/planner/invoke", adminSession, "{\"parameters\":{\"query\":\"must-not-enter-audit\"}}");
+                assertThat(realHttp.statusCode()).isEqualTo(200);
+            }
+            dataAudit.close();
+            assertThat(wrongAuditThread).hasValue(0);
+            assertThat(synchronousManagementAudits.get()).isPositive();
+            assertThat(auditRecords.stream()
+                            .filter(r -> r.action() == icu.funkye.clever.audit.AuditAction.EXECUTE)
+                            .count())
+                    .isGreaterThanOrEqualTo(3);
+            assertThat(auditRecords.toString()).doesNotContain("must-not-enter-audit", adminSession, viewerSession);
         } finally {
+            dataAudit.close();
             upstream.stop(0);
         }
     }

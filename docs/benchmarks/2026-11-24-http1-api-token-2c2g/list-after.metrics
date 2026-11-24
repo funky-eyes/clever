@@ -1,0 +1,585 @@
+# HELP clever_transport_duration_seconds Transport phase durations; request completion is the final successful local write.
+# TYPE clever_transport_duration_seconds summary
+clever_transport_duration_seconds{protocol="http1",phase="business",quantile="0.95"} 3.87071E-4
+clever_transport_duration_seconds{protocol="http1",phase="business",quantile="0.99"} 8.06911E-4
+clever_transport_duration_seconds{protocol="http1",phase="business",quantile="0.999"} 0.003538943
+clever_transport_duration_seconds_sum{protocol="http1",phase="business"} 109.75283881100086
+clever_transport_duration_seconds_count{protocol="http1",phase="business"} 502011
+clever_transport_duration_seconds{protocol="http1",phase="business_local",quantile="0.95"} 3.87071E-4
+clever_transport_duration_seconds{protocol="http1",phase="business_local",quantile="0.99"} 8.06911E-4
+clever_transport_duration_seconds{protocol="http1",phase="business_local",quantile="0.999"} 0.003538943
+clever_transport_duration_seconds_sum{protocol="http1",phase="business_local"} 109.54067034800144
+clever_transport_duration_seconds_count{protocol="http1",phase="business_local"} 502011
+clever_transport_duration_seconds{protocol="http1",phase="io",quantile="0.95"} 5.4271E-5
+clever_transport_duration_seconds{protocol="http1",phase="io",quantile="0.99"} 1.15711E-4
+clever_transport_duration_seconds{protocol="http1",phase="io",quantile="0.999"} 6.06207E-4
+clever_transport_duration_seconds_sum{protocol="http1",phase="io"} 11.582962699000081
+clever_transport_duration_seconds_count{protocol="http1",phase="io"} 502011
+clever_transport_duration_seconds{protocol="http1",phase="read",quantile="0.95"} 0.002064383
+clever_transport_duration_seconds{protocol="http1",phase="read",quantile="0.99"} 0.004112383
+clever_transport_duration_seconds{protocol="http1",phase="read",quantile="0.999"} 0.012058623
+clever_transport_duration_seconds_sum{protocol="http1",phase="read"} 438.447968592
+clever_transport_duration_seconds_count{protocol="http1",phase="read"} 502011
+clever_transport_duration_seconds{protocol="http1",phase="request",quantile="0.95"} 0.002818047
+clever_transport_duration_seconds{protocol="http1",phase="request",quantile="0.99"} 0.006946815
+clever_transport_duration_seconds{protocol="http1",phase="request",quantile="0.999"} 0.041943039
+clever_transport_duration_seconds_sum{protocol="http1",phase="request"} 737.2971404820021
+clever_transport_duration_seconds_count{protocol="http1",phase="request"} 502011
+clever_transport_duration_seconds_sum{protocol="http1",phase="request_failed"} 0.0
+clever_transport_duration_seconds_count{protocol="http1",phase="request_failed"} 0
+clever_transport_duration_seconds{protocol="http1",phase="request_local",quantile="0.95"} 0.002818047
+clever_transport_duration_seconds{protocol="http1",phase="request_local",quantile="0.99"} 0.006946815
+clever_transport_duration_seconds{protocol="http1",phase="request_local",quantile="0.999"} 0.041943039
+clever_transport_duration_seconds_sum{protocol="http1",phase="request_local"} 737.0849720189993
+clever_transport_duration_seconds_count{protocol="http1",phase="request_local"} 502011
+clever_transport_duration_seconds{protocol="http1",phase="write",quantile="0.95"} 1.31071E-4
+clever_transport_duration_seconds{protocol="http1",phase="write",quantile="0.99"} 2.12991E-4
+clever_transport_duration_seconds{protocol="http1",phase="write",quantile="0.999"} 9.66655E-4
+clever_transport_duration_seconds_sum{protocol="http1",phase="write"} 36.86045322999997
+clever_transport_duration_seconds_count{protocol="http1",phase="write"} 502011
+clever_transport_duration_seconds_sum{protocol="http1",phase="write_failed"} 0.0
+clever_transport_duration_seconds_count{protocol="http1",phase="write_failed"} 0
+clever_transport_duration_seconds{protocol="http2",phase="business",quantile="0.95"} 0.017563647
+clever_transport_duration_seconds{protocol="http2",phase="business",quantile="0.99"} 0.017563647
+clever_transport_duration_seconds{protocol="http2",phase="business",quantile="0.999"} 0.017563647
+clever_transport_duration_seconds_sum{protocol="http2",phase="business"} 0.057512706
+clever_transport_duration_seconds_count{protocol="http2",phase="business"} 2
+clever_transport_duration_seconds{protocol="http2",phase="business_local",quantile="0.95"} 0.017563647
+clever_transport_duration_seconds{protocol="http2",phase="business_local",quantile="0.99"} 0.017563647
+clever_transport_duration_seconds{protocol="http2",phase="business_local",quantile="0.999"} 0.017563647
+clever_transport_duration_seconds_sum{protocol="http2",phase="business_local"} 0.057512706
+clever_transport_duration_seconds_count{protocol="http2",phase="business_local"} 2
+clever_transport_duration_seconds{protocol="http2",phase="io",quantile="0.95"} 7.16799E-4
+clever_transport_duration_seconds{protocol="http2",phase="io",quantile="0.99"} 7.16799E-4
+clever_transport_duration_seconds{protocol="http2",phase="io",quantile="0.999"} 7.16799E-4
+clever_transport_duration_seconds_sum{protocol="http2",phase="io"} 0.0016712279999999999
+clever_transport_duration_seconds_count{protocol="http2",phase="io"} 3
+clever_transport_duration_seconds{protocol="http2",phase="read",quantile="0.95"} 9.66655E-4
+clever_transport_duration_seconds{protocol="http2",phase="read",quantile="0.99"} 9.66655E-4
+clever_transport_duration_seconds{protocol="http2",phase="read",quantile="0.999"} 9.66655E-4
+clever_transport_duration_seconds_sum{protocol="http2",phase="read"} 0.002254875
+clever_transport_duration_seconds_count{protocol="http2",phase="read"} 3
+clever_transport_duration_seconds{protocol="http2",phase="request",quantile="0.95"} 0.019529727
+clever_transport_duration_seconds{protocol="http2",phase="request",quantile="0.99"} 0.019529727
+clever_transport_duration_seconds{protocol="http2",phase="request",quantile="0.999"} 0.019529727
+clever_transport_duration_seconds_sum{protocol="http2",phase="request"} 0.07171745
+clever_transport_duration_seconds_count{protocol="http2",phase="request"} 2
+clever_transport_duration_seconds_sum{protocol="http2",phase="request_failed"} 0.0
+clever_transport_duration_seconds_count{protocol="http2",phase="request_failed"} 0
+clever_transport_duration_seconds{protocol="http2",phase="request_local",quantile="0.95"} 0.019529727
+clever_transport_duration_seconds{protocol="http2",phase="request_local",quantile="0.99"} 0.019529727
+clever_transport_duration_seconds{protocol="http2",phase="request_local",quantile="0.999"} 0.019529727
+clever_transport_duration_seconds_sum{protocol="http2",phase="request_local"} 0.07171745
+clever_transport_duration_seconds_count{protocol="http2",phase="request_local"} 2
+clever_transport_duration_seconds{protocol="http2",phase="write",quantile="0.95"} 0.001548287
+clever_transport_duration_seconds{protocol="http2",phase="write",quantile="0.99"} 0.001548287
+clever_transport_duration_seconds{protocol="http2",phase="write",quantile="0.999"} 0.001548287
+clever_transport_duration_seconds_sum{protocol="http2",phase="write"} 0.011899797
+clever_transport_duration_seconds_count{protocol="http2",phase="write"} 2
+clever_transport_duration_seconds_sum{protocol="http2",phase="write_failed"} 0.0
+clever_transport_duration_seconds_count{protocol="http2",phase="write_failed"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="business"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="business"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="business_local"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="business_local"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="io"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="io"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="read"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="read"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="request"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="request"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="request_failed"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="request_failed"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="request_local"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="request_local"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="write"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="write"} 0
+clever_transport_duration_seconds_sum{protocol="http3",phase="write_failed"} 0.0
+clever_transport_duration_seconds_count{protocol="http3",phase="write_failed"} 0
+# HELP clever_transport_request_body_bytes_total Decoded request body bytes.
+# TYPE clever_transport_request_body_bytes_total counter
+clever_transport_request_body_bytes_total{protocol="http1"} 87401351
+clever_transport_request_body_bytes_total{protocol="http2"} 0
+clever_transport_request_body_bytes_total{protocol="http3"} 0
+# HELP clever_transport_response_body_bytes_total Successfully written response body bytes.
+# TYPE clever_transport_response_body_bytes_total counter
+clever_transport_response_body_bytes_total{protocol="http1"} 756066562
+clever_transport_response_body_bytes_total{protocol="http2"} 87975
+clever_transport_response_body_bytes_total{protocol="http3"} 0
+# HELP clever_transport_response_write_failures_total Failed final response writes.
+# TYPE clever_transport_response_write_failures_total counter
+clever_transport_response_write_failures_total{protocol="http1"} 0
+clever_transport_response_write_failures_total{protocol="http2"} 0
+clever_transport_response_write_failures_total{protocol="http3"} 0
+# HELP clever_transport_timing_dropped_total Requests no longer tracked because the per-connection timing bound was reached.
+# TYPE clever_transport_timing_dropped_total counter
+clever_transport_timing_dropped_total{protocol="http1"} 0
+clever_transport_timing_dropped_total{protocol="http2"} 0
+clever_transport_timing_dropped_total{protocol="http3"} 0
+# HELP clever_transport_requests_in_flight Tracked requests awaiting a final response write.
+# TYPE clever_transport_requests_in_flight gauge
+clever_transport_requests_in_flight{protocol="http1"} 0
+clever_transport_requests_in_flight{protocol="http2"} 1
+clever_transport_requests_in_flight{protocol="http3"} 0
+# HELP clever_transport_responses_total Responses with a successfully completed final write.
+# TYPE clever_transport_responses_total counter
+clever_transport_responses_total{protocol="http1",status_class="1xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="2xx"} 502006
+clever_transport_responses_total{protocol="http1",status_class="3xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="4xx"} 5
+clever_transport_responses_total{protocol="http1",status_class="5xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="6xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="7xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="8xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="9xx"} 0
+clever_transport_responses_total{protocol="http1",status_class="other"} 0
+clever_transport_responses_total{protocol="http2",status_class="1xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="2xx"} 2
+clever_transport_responses_total{protocol="http2",status_class="3xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="4xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="5xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="6xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="7xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="8xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="9xx"} 0
+clever_transport_responses_total{protocol="http2",status_class="other"} 0
+clever_transport_responses_total{protocol="http3",status_class="1xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="2xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="3xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="4xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="5xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="6xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="7xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="8xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="9xx"} 0
+clever_transport_responses_total{protocol="http3",status_class="other"} 0
+# HELP clever_upstream_roundtrip_duration_seconds Outbound transport through complete upstream response body, including errors.
+# TYPE clever_upstream_roundtrip_duration_seconds summary
+clever_upstream_roundtrip_duration_seconds_sum{kind="a2a"} 0.0
+clever_upstream_roundtrip_duration_seconds_count{kind="a2a"} 0
+clever_upstream_roundtrip_duration_seconds{kind="mcp",quantile="0.95"} 0
+clever_upstream_roundtrip_duration_seconds{kind="mcp",quantile="0.99"} 0
+clever_upstream_roundtrip_duration_seconds{kind="mcp",quantile="0.999"} 0
+clever_upstream_roundtrip_duration_seconds_sum{kind="mcp"} 0.21216846299999997
+clever_upstream_roundtrip_duration_seconds_count{kind="mcp"} 5
+clever_upstream_roundtrip_duration_seconds_sum{kind="rest"} 0.0
+clever_upstream_roundtrip_duration_seconds_count{kind="rest"} 0
+# HELP clever_http_requests_total HTTP requests handled by registered Clever routes.
+# TYPE clever_http_requests_total counter
+clever_http_requests_total{method="GET",status_class="2xx"} 3
+clever_http_requests_total{method="POST",status_class="2xx"} 502005
+clever_http_requests_total{method="POST",status_class="4xx"} 5
+# HELP clever_http_request_duration_seconds HTTP route handler latency in seconds.
+# TYPE clever_http_request_duration_seconds summary
+clever_http_request_duration_seconds{method="GET",quantile="0.95"} 0.017039359
+clever_http_request_duration_seconds{method="GET",quantile="0.99"} 0.017039359
+clever_http_request_duration_seconds{method="GET",quantile="0.999"} 0.017039359
+clever_http_request_duration_seconds_sum{method="GET"} 0.056829094999999996
+clever_http_request_duration_seconds_count{method="GET"} 3
+clever_http_request_duration_seconds{method="POST",quantile="0.95"} 3.03103E-4
+clever_http_request_duration_seconds{method="POST",quantile="0.99"} 6.26687E-4
+clever_http_request_duration_seconds{method="POST",quantile="0.999"} 0.002703359
+clever_http_request_duration_seconds_sum{method="POST"} 84.8613082070012
+clever_http_request_duration_seconds_count{method="POST"} 502010
+# HELP clever_mcp_requests_total MCP JSON-RPC requests by bounded protocol method and outcome.
+# TYPE clever_mcp_requests_total counter
+clever_mcp_requests_total{method="other",outcome="client_error"} 5
+clever_mcp_requests_total{method="tools/call",outcome="success"} 1
+clever_mcp_requests_total{method="tools/list",outcome="success"} 502001
+# HELP clever_mcp_request_duration_seconds MCP request latency in seconds.
+# TYPE clever_mcp_request_duration_seconds summary
+clever_mcp_request_duration_seconds{method="other",quantile="0.95"} 0
+clever_mcp_request_duration_seconds{method="other",quantile="0.99"} 0
+clever_mcp_request_duration_seconds{method="other",quantile="0.999"} 0
+clever_mcp_request_duration_seconds_sum{method="other"} 0.003944878
+clever_mcp_request_duration_seconds_count{method="other"} 5
+clever_mcp_request_duration_seconds{method="tools/call",quantile="0.95"} 0
+clever_mcp_request_duration_seconds{method="tools/call",quantile="0.99"} 0
+clever_mcp_request_duration_seconds{method="tools/call",quantile="0.999"} 0
+clever_mcp_request_duration_seconds_sum{method="tools/call"} 0.028772281
+clever_mcp_request_duration_seconds_count{method="tools/call"} 1
+clever_mcp_request_duration_seconds{method="tools/list",quantile="0.95"} 2.92863E-4
+clever_mcp_request_duration_seconds{method="tools/list",quantile="0.99"} 6.06207E-4
+clever_mcp_request_duration_seconds{method="tools/list",quantile="0.999"} 0.002572287
+clever_mcp_request_duration_seconds_sum{method="tools/list"} 80.63380024100002
+clever_mcp_request_duration_seconds_count{method="tools/list"} 502001
+# HELP clever_plugin_invocation_duration_seconds Plugin invocation duration, including permit waiting.
+# TYPE clever_plugin_invocation_duration_seconds summary
+clever_plugin_invocation_duration_seconds_sum 0.0
+clever_plugin_invocation_duration_seconds_count 0
+# HELP clever_plugin_denials_total Plugin deny decisions, including non-enforcing plugins.
+# TYPE clever_plugin_denials_total counter
+clever_plugin_denials_total 0
+# HELP clever_access_log_admission_dropped_total Access logs dropped before asynchronous logging due to timing bounds or logger failure.
+# TYPE clever_access_log_admission_dropped_total counter
+clever_access_log_admission_dropped_total 0
+# HELP clever_plugin_failures_total Plugin timeouts, execution failures and invalid transforms.
+# TYPE clever_plugin_failures_total counter
+clever_plugin_failures_total{kind="timeout"} 0
+clever_plugin_failures_total{kind="failure"} 0
+clever_plugin_failures_total{kind="invalid_transform"} 0
+# HELP clever_upstream_mcp_requests_total Upstream MCP requests by bounded method, status class and outcome.
+# TYPE clever_upstream_mcp_requests_total counter
+clever_upstream_mcp_requests_total{method="prompts/list",status_class="2xx",outcome="success"} 1
+clever_upstream_mcp_requests_total{method="resources/list",status_class="2xx",outcome="success"} 1
+clever_upstream_mcp_requests_total{method="server/discover",status_class="2xx",outcome="success"} 1
+clever_upstream_mcp_requests_total{method="tools/call",status_class="2xx",outcome="success"} 1
+clever_upstream_mcp_requests_total{method="tools/list",status_class="2xx",outcome="success"} 1
+# HELP clever_upstream_mcp_request_duration_seconds Upstream MCP request latency in seconds.
+# TYPE clever_upstream_mcp_request_duration_seconds summary
+clever_upstream_mcp_request_duration_seconds{method="prompts/list",quantile="0.95"} 0
+clever_upstream_mcp_request_duration_seconds{method="prompts/list",quantile="0.99"} 0
+clever_upstream_mcp_request_duration_seconds{method="prompts/list",quantile="0.999"} 0
+clever_upstream_mcp_request_duration_seconds_sum{method="prompts/list"} 0.004258729
+clever_upstream_mcp_request_duration_seconds_count{method="prompts/list"} 1
+clever_upstream_mcp_request_duration_seconds{method="resources/list",quantile="0.95"} 0
+clever_upstream_mcp_request_duration_seconds{method="resources/list",quantile="0.99"} 0
+clever_upstream_mcp_request_duration_seconds{method="resources/list",quantile="0.999"} 0
+clever_upstream_mcp_request_duration_seconds_sum{method="resources/list"} 0.004818673
+clever_upstream_mcp_request_duration_seconds_count{method="resources/list"} 1
+clever_upstream_mcp_request_duration_seconds{method="server/discover",quantile="0.95"} 0
+clever_upstream_mcp_request_duration_seconds{method="server/discover",quantile="0.99"} 0
+clever_upstream_mcp_request_duration_seconds{method="server/discover",quantile="0.999"} 0
+clever_upstream_mcp_request_duration_seconds_sum{method="server/discover"} 0.201571582
+clever_upstream_mcp_request_duration_seconds_count{method="server/discover"} 1
+clever_upstream_mcp_request_duration_seconds{method="tools/call",quantile="0.95"} 0
+clever_upstream_mcp_request_duration_seconds{method="tools/call",quantile="0.99"} 0
+clever_upstream_mcp_request_duration_seconds{method="tools/call",quantile="0.999"} 0
+clever_upstream_mcp_request_duration_seconds_sum{method="tools/call"} 0.005934216
+clever_upstream_mcp_request_duration_seconds_count{method="tools/call"} 1
+clever_upstream_mcp_request_duration_seconds{method="tools/list",quantile="0.95"} 0
+clever_upstream_mcp_request_duration_seconds{method="tools/list",quantile="0.99"} 0
+clever_upstream_mcp_request_duration_seconds{method="tools/list",quantile="0.999"} 0
+clever_upstream_mcp_request_duration_seconds_sum{method="tools/list"} 0.009655715
+clever_upstream_mcp_request_duration_seconds_count{method="tools/list"} 1
+# HELP clever_a2a_requests_total A2A outbound requests by bounded method, status class and outcome.
+# TYPE clever_a2a_requests_total counter
+# HELP clever_a2a_request_duration_seconds A2A outbound request latency in seconds.
+# TYPE clever_a2a_request_duration_seconds summary
+# HELP clever_rest_tool_requests_total REST Tool outbound requests by bounded method, status class and outcome.
+# TYPE clever_rest_tool_requests_total counter
+# HELP clever_rest_tool_request_duration_seconds REST Tool outbound request latency in seconds.
+# TYPE clever_rest_tool_request_duration_seconds summary
+# HELP clever_rest_tool_output_schema_failures_total Successful REST Tool responses rejected by outputSchema validation.
+# TYPE clever_rest_tool_output_schema_failures_total counter
+clever_rest_tool_output_schema_failures_total 0
+# HELP clever_rest_tool_oauth_cache_hits_total REST Tool OAuth client-credentials cache hits.
+# TYPE clever_rest_tool_oauth_cache_hits_total counter
+clever_rest_tool_oauth_cache_hits_total 0
+# HELP clever_rest_tool_oauth_cache_misses_total REST Tool OAuth client-credentials cache misses.
+# TYPE clever_rest_tool_oauth_cache_misses_total counter
+clever_rest_tool_oauth_cache_misses_total 0
+# HELP clever_rest_tool_oauth_invalidations_total Cached REST Tool OAuth credentials invalidated after rejection.
+# TYPE clever_rest_tool_oauth_invalidations_total counter
+clever_rest_tool_oauth_invalidations_total 0
+# HELP clever_rest_tool_oauth_401_retries_total REST Tool requests retried once after an OAuth-authenticated upstream 401.
+# TYPE clever_rest_tool_oauth_401_retries_total counter
+clever_rest_tool_oauth_401_retries_total 0
+# HELP clever_rest_tool_oauth_401_retry_failures_total REST Tool OAuth 401 retries that were rejected with a second 401.
+# TYPE clever_rest_tool_oauth_401_retry_failures_total counter
+clever_rest_tool_oauth_401_retry_failures_total 0
+# HELP clever_rest_tool_oauth_token_acquisitions_total Logical REST Tool OAuth token acquisitions by outcome.
+# TYPE clever_rest_tool_oauth_token_acquisitions_total counter
+# HELP clever_rest_tool_oauth_token_acquisition_duration_seconds REST Tool OAuth logical token acquisition latency in seconds.
+# TYPE clever_rest_tool_oauth_token_acquisition_duration_seconds summary
+clever_rest_tool_oauth_token_acquisition_duration_seconds_sum 0.0
+clever_rest_tool_oauth_token_acquisition_duration_seconds_count 0
+# HELP clever_task_operations_total Task operations by bounded operation and outcome.
+# TYPE clever_task_operations_total counter
+# HELP clever_task_operation_duration_seconds Task operation latency in seconds.
+# TYPE clever_task_operation_duration_seconds summary
+# HELP clever_task_runtime_observations_rejected_total Task runtime snapshots rejected by the upstream-version or poll-lease fence.
+# TYPE clever_task_runtime_observations_rejected_total counter
+# HELP clever_task_cleanup_runs_total Task cleanup runs by outcome.
+# TYPE clever_task_cleanup_runs_total counter
+clever_task_cleanup_runs_total{outcome="success"} 1
+# HELP clever_task_cleanup_deleted_total Expired durable Task bindings deleted by cleanup runs.
+# TYPE clever_task_cleanup_deleted_total counter
+clever_task_cleanup_deleted_total 0
+# HELP clever_task_cleanup_duration_seconds Task cleanup run latency in seconds.
+# TYPE clever_task_cleanup_duration_seconds summary
+clever_task_cleanup_duration_seconds_sum 0.003643831
+clever_task_cleanup_duration_seconds_count 1
+# HELP clever_subscriptions_opened_total Subscription streams accepted.
+# TYPE clever_subscriptions_opened_total counter
+clever_subscriptions_opened_total 0
+# HELP clever_subscriptions_rejected_total Subscription streams rejected at admission.
+# TYPE clever_subscriptions_rejected_total counter
+clever_subscriptions_rejected_total 0
+# HELP clever_subscriptions_completed_total Subscription streams released or completed.
+# TYPE clever_subscriptions_completed_total counter
+clever_subscriptions_completed_total 0
+# HELP clever_subscription_events_delivered_total Subscription notification events delivered.
+# TYPE clever_subscription_events_delivered_total counter
+clever_subscription_events_delivered_total 0
+# HELP clever_subscription_heartbeats_total Subscription keepalive heartbeats emitted.
+# TYPE clever_subscription_heartbeats_total counter
+clever_subscription_heartbeats_total 0
+# HELP clever_subscription_stale_task_events_suppressed_total Durable Task events suppressed because their upstream lastUpdatedAt is older than persisted Task state.
+# TYPE clever_subscription_stale_task_events_suppressed_total counter
+clever_subscription_stale_task_events_suppressed_total 0
+# HELP clever_subscriptions_active Currently active subscription streams.
+# TYPE clever_subscriptions_active gauge
+clever_subscriptions_active 0
+# HELP clever_subscription_cursor_snapshot_duration_seconds Time spent establishing the durable notification cursor boundary, including JDBC connection, publication-fence wait, cursor query, and commit.
+# TYPE clever_subscription_cursor_snapshot_duration_seconds summary
+clever_subscription_cursor_snapshot_duration_seconds_sum 0.0
+clever_subscription_cursor_snapshot_duration_seconds_count 0
+# HELP clever_subscription_cursor_snapshot_failures_total Subscription cursor snapshot attempts that failed before a stream was admitted.
+# TYPE clever_subscription_cursor_snapshot_failures_total counter
+clever_subscription_cursor_snapshot_failures_total 0
+# HELP clever_notification_outbox_dispatched_total Durable notification outbox rows promoted into the ordered journal.
+# TYPE clever_notification_outbox_dispatched_total counter
+clever_notification_outbox_dispatched_total 1
+# HELP clever_notification_outbox_dispatch_failures_total Notification outbox dispatch cycles that failed before successful completion.
+# TYPE clever_notification_outbox_dispatch_failures_total counter
+clever_notification_outbox_dispatch_failures_total 0
+# HELP clever_notification_outbox_dispatch_duration_seconds Notification outbox promotion batch attempt latency in seconds.
+# TYPE clever_notification_outbox_dispatch_duration_seconds summary
+clever_notification_outbox_dispatch_duration_seconds_sum 0.21764232100000017
+clever_notification_outbox_dispatch_duration_seconds_count 396
+# HELP clever_notification_outbox_processed_total Due notification outbox rows processed by dispatch attempts, including durably deferred poison rows.
+# TYPE clever_notification_outbox_processed_total counter
+clever_notification_outbox_processed_total 1
+# HELP clever_notification_outbox_dispatch_attempts_total Notification outbox dispatch attempts by bounded result class.
+# TYPE clever_notification_outbox_dispatch_attempts_total counter
+clever_notification_outbox_dispatch_attempts_total{outcome="empty"} 395
+clever_notification_outbox_dispatch_attempts_total{outcome="promoted"} 1
+# HELP clever_notification_outbox_dispatch_attempt_duration_seconds Notification outbox dispatch attempt latency by bounded result class.
+# TYPE clever_notification_outbox_dispatch_attempt_duration_seconds summary
+clever_notification_outbox_dispatch_attempt_duration_seconds_sum{outcome="empty"} 0.21290589600000018
+clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome="empty"} 395
+clever_notification_outbox_dispatch_attempt_duration_seconds_sum{outcome="promoted"} 0.004736425
+clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome="promoted"} 1
+# HELP clever_notification_outbox_dispatch_outside_fence_duration_seconds Notification outbox fenced dispatch-attempt time spent outside publication-fence wait/hold.
+# TYPE clever_notification_outbox_dispatch_outside_fence_duration_seconds summary
+clever_notification_outbox_dispatch_outside_fence_duration_seconds_sum 0.001734312
+clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 1
+# HELP clever_notification_outbox_dispatch_run_duration_seconds Wall-clock duration of one notification outbox dispatcher run, including best-effort status sampling.
+# TYPE clever_notification_outbox_dispatch_run_duration_seconds summary
+clever_notification_outbox_dispatch_run_duration_seconds_sum 0.2615614340000001
+clever_notification_outbox_dispatch_run_duration_seconds_count 396
+# HELP clever_notification_outbox_dispatch_schedule_lag_seconds Delay beyond the configured fixed-delay interval between one completed dispatcher run and the next start.
+# TYPE clever_notification_outbox_dispatch_schedule_lag_seconds summary
+clever_notification_outbox_dispatch_schedule_lag_seconds_sum 0.09529105100000002
+clever_notification_outbox_dispatch_schedule_lag_seconds_count 395
+# HELP clever_notification_outbox_publish_fence_wait_duration_seconds Time notification outbox promotion waits to acquire the global publication fence.
+# TYPE clever_notification_outbox_publish_fence_wait_duration_seconds summary
+clever_notification_outbox_publish_fence_wait_duration_seconds_sum 2.06681E-4
+clever_notification_outbox_publish_fence_wait_duration_seconds_count 1
+# HELP clever_notification_outbox_publish_fence_hold_duration_seconds Time notification outbox promotion holds the global publication fence through commit.
+# TYPE clever_notification_outbox_publish_fence_hold_duration_seconds summary
+clever_notification_outbox_publish_fence_hold_duration_seconds_sum 0.002795432
+clever_notification_outbox_publish_fence_hold_duration_seconds_count 1
+# HELP clever_notification_outbox_publish_fence_phase_duration_seconds Notification outbox publication-fence hold time by bounded critical-section phase.
+# TYPE clever_notification_outbox_publish_fence_phase_duration_seconds summary
+clever_notification_outbox_publish_fence_phase_duration_seconds_sum{phase="finalize"} 8.51313E-4
+clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase="finalize"} 1
+clever_notification_outbox_publish_fence_phase_duration_seconds_sum{phase="journal_mutation"} 6.75691E-4
+clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase="journal_mutation"} 1
+clever_notification_outbox_publish_fence_phase_duration_seconds_sum{phase="prepare"} 0.001268428
+clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase="prepare"} 1
+# HELP clever_notification_outbox_publish_fence_batches_total Notification outbox dispatch attempts that acquired the global publication fence.
+# TYPE clever_notification_outbox_publish_fence_batches_total counter
+clever_notification_outbox_publish_fence_batches_total 1
+# HELP clever_notification_outbox_publish_fence_processed_rows_total Due notification outbox rows processed while holding the global publication fence.
+# TYPE clever_notification_outbox_publish_fence_processed_rows_total counter
+clever_notification_outbox_publish_fence_processed_rows_total 1
+# HELP clever_notification_outbox_publish_fence_promoted_rows_total Notification outbox rows promoted into the journal while holding the global publication fence.
+# TYPE clever_notification_outbox_publish_fence_promoted_rows_total counter
+clever_notification_outbox_publish_fence_promoted_rows_total 1
+# HELP clever_notification_outbox_publish_fence_batch_occupancy_total Notification outbox fenced dispatch batches by bounded occupancy class.
+# TYPE clever_notification_outbox_publish_fence_batch_occupancy_total counter
+clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy="singleton"} 1
+# HELP clever_notification_outbox_dispatch_batch_size Configured maximum notification outbox rows processed by one bounded dispatch attempt.
+# TYPE clever_notification_outbox_dispatch_batch_size gauge
+clever_notification_outbox_dispatch_batch_size 256
+# HELP clever_notification_outbox_dispatch_max_batches_per_run Configured maximum notification outbox batches processed by one dispatcher run.
+# TYPE clever_notification_outbox_dispatch_max_batches_per_run gauge
+clever_notification_outbox_dispatch_max_batches_per_run 8
+# HELP clever_notification_outbox_dispatch_interval_seconds Configured delay between completed notification outbox dispatcher runs.
+# TYPE clever_notification_outbox_dispatch_interval_seconds gauge
+clever_notification_outbox_dispatch_interval_seconds 1.0
+# HELP clever_notification_outbox_dispatch_runs_total Notification outbox dispatcher runs by bounded completion outcome.
+# TYPE clever_notification_outbox_dispatch_runs_total counter
+clever_notification_outbox_dispatch_runs_total{outcome="drained"} 396
+# HELP clever_notification_outbox_dispatch_budget_exhaustions_total Notification outbox batch-budget exhaustion by rows processed across the whole run.
+# TYPE clever_notification_outbox_dispatch_budget_exhaustions_total counter
+# HELP clever_notification_outbox_pending Durable notification outbox rows pending journal promotion.
+# TYPE clever_notification_outbox_pending gauge
+clever_notification_outbox_pending 0
+# HELP clever_notification_outbox_deferred Pending notification outbox rows currently deferred after a decode failure.
+# TYPE clever_notification_outbox_deferred gauge
+clever_notification_outbox_deferred 0
+# HELP clever_notification_outbox_ready Due notification outbox rows eligible for immediate dispatch.
+# TYPE clever_notification_outbox_ready gauge
+clever_notification_outbox_ready 0
+# HELP clever_notification_outbox_max_dispatch_attempts Highest dispatch attempt count among currently pending notification outbox rows.
+# TYPE clever_notification_outbox_max_dispatch_attempts gauge
+clever_notification_outbox_max_dispatch_attempts 0
+# HELP clever_notification_outbox_oldest_age_seconds Age in seconds of the oldest pending durable notification outbox row, including deferred rows.
+# TYPE clever_notification_outbox_oldest_age_seconds gauge
+clever_notification_outbox_oldest_age_seconds 0.0
+# HELP clever_notification_outbox_oldest_ready_age_seconds Time in seconds that the oldest due notification outbox row has been continuously eligible for immediate dispatch.
+# TYPE clever_notification_outbox_oldest_ready_age_seconds gauge
+clever_notification_outbox_oldest_ready_age_seconds 0.0
+# HELP clever_notification_outbox_oldest_ready_age_available Whether oldest-ready notification outbox age is known exactly for the latest status sample.
+# TYPE clever_notification_outbox_oldest_ready_age_available gauge
+clever_notification_outbox_oldest_ready_age_available 1
+# HELP clever_notification_outbox_status_sample_interval_seconds Configured interval between notification outbox status samples.
+# TYPE clever_notification_outbox_status_sample_interval_seconds gauge
+clever_notification_outbox_status_sample_interval_seconds 10.0
+# HELP clever_notification_outbox_status_sample_failures_total Best-effort notification outbox status samples that failed.
+# TYPE clever_notification_outbox_status_sample_failures_total counter
+clever_notification_outbox_status_sample_failures_total 0
+# HELP clever_notification_outbox_status_sample_duration_seconds Notification outbox status-sample query latency by bounded outcome.
+# TYPE clever_notification_outbox_status_sample_duration_seconds summary
+clever_notification_outbox_status_sample_duration_seconds_sum{outcome="success"} 0.025958811000000005
+clever_notification_outbox_status_sample_duration_seconds_count{outcome="success"} 40
+# HELP clever_notification_outbox_status_last_success_unixtime_seconds Unix time of the latest successful notification outbox status sample, or zero before the first success.
+# TYPE clever_notification_outbox_status_last_success_unixtime_seconds gauge
+clever_notification_outbox_status_last_success_unixtime_seconds 1.795513383589E9
+# HELP clever_business_executor_submitted_total Business executor tasks submitted.
+# TYPE clever_business_executor_submitted_total counter
+clever_business_executor_submitted_total 502014
+# HELP clever_business_executor_completed_total Business executor tasks completed successfully.
+# TYPE clever_business_executor_completed_total counter
+clever_business_executor_completed_total 502013
+# HELP clever_business_executor_failed_total Business executor tasks completed exceptionally.
+# TYPE clever_business_executor_failed_total counter
+clever_business_executor_failed_total 0
+# HELP clever_business_executor_rejected_total Business executor submissions rejected during shutdown.
+# TYPE clever_business_executor_rejected_total counter
+clever_business_executor_rejected_total 0
+# HELP clever_business_executor_active Currently executing business tasks.
+# TYPE clever_business_executor_active gauge
+clever_business_executor_active 1
+# HELP clever_audit_writes_succeeded_total Audit records persisted successfully.
+# TYPE clever_audit_writes_succeeded_total counter
+clever_audit_writes_succeeded_total 2
+# HELP clever_audit_writes_failed_total Best-effort audit persistence failures.
+# TYPE clever_audit_writes_failed_total counter
+clever_audit_writes_failed_total 0
+# HELP clever_audit_data_plane_dropped_total Data-plane audit events dropped before persistence.
+# TYPE clever_audit_data_plane_dropped_total counter
+clever_audit_data_plane_dropped_total 0
+# HELP clever_telemetry_spans_enqueued_total Sampled spans accepted by the asynchronous trace exporter.
+# TYPE clever_telemetry_spans_enqueued_total counter
+clever_telemetry_spans_enqueued_total 0
+# HELP clever_telemetry_spans_dropped_total Sampled spans dropped because the bounded exporter queue was full.
+# TYPE clever_telemetry_spans_dropped_total counter
+clever_telemetry_spans_dropped_total 0
+# HELP clever_telemetry_spans_exported_total Spans accepted by the OTLP collector.
+# TYPE clever_telemetry_spans_exported_total counter
+clever_telemetry_spans_exported_total 0
+# HELP clever_telemetry_export_failures_total OTLP trace batches that permanently failed export.
+# TYPE clever_telemetry_export_failures_total counter
+clever_telemetry_export_failures_total 0
+# HELP clever_jdbc_connection_acquires_total JDBC connection acquisition attempts by outcome.
+# TYPE clever_jdbc_connection_acquires_total counter
+clever_jdbc_connection_acquires_total{outcome="success"} 2000
+# HELP clever_jdbc_connection_acquire_duration_seconds JDBC connection acquisition latency in seconds.
+# TYPE clever_jdbc_connection_acquire_duration_seconds summary
+clever_jdbc_connection_acquire_duration_seconds_sum 0.04279170399999997
+clever_jdbc_connection_acquire_duration_seconds_count 2000
+# HELP clever_jdbc_statements_total JDBC statements executed by bounded SQL operation and outcome.
+# TYPE clever_jdbc_statements_total counter
+clever_jdbc_statements_total{operation="delete",outcome="success"} 4
+clever_jdbc_statements_total{operation="insert",outcome="success"} 150
+clever_jdbc_statements_total{operation="select",outcome="success"} 16594
+# HELP clever_jdbc_statement_duration_seconds JDBC statement latency in seconds.
+# TYPE clever_jdbc_statement_duration_seconds summary
+clever_jdbc_statement_duration_seconds_sum{operation="delete"} 0.0010455290000000001
+clever_jdbc_statement_duration_seconds_count{operation="delete"} 4
+clever_jdbc_statement_duration_seconds_sum{operation="insert"} 0.029716053999999995
+clever_jdbc_statement_duration_seconds_count{operation="insert"} 150
+clever_jdbc_statement_duration_seconds_sum{operation="select"} 0.7656238079999984
+clever_jdbc_statement_duration_seconds_count{operation="select"} 16594
+# HELP clever_jdbc_pool_active_connections Active connections in the JDBC pool.
+# TYPE clever_jdbc_pool_active_connections gauge
+clever_jdbc_pool_active_connections 0
+# HELP clever_jdbc_pool_idle_connections Idle connections in the JDBC pool.
+# TYPE clever_jdbc_pool_idle_connections gauge
+clever_jdbc_pool_idle_connections 3
+# HELP clever_jdbc_pool_total_connections Total connections in the JDBC pool.
+# TYPE clever_jdbc_pool_total_connections gauge
+clever_jdbc_pool_total_connections 3
+# HELP clever_jdbc_pool_pending_threads Threads currently waiting for a JDBC connection.
+# TYPE clever_jdbc_pool_pending_threads gauge
+clever_jdbc_pool_pending_threads 0
+# HELP clever_netty_channels_opened_total Netty channels opened by bounded kind.
+# TYPE clever_netty_channels_opened_total counter
+clever_netty_channels_opened_total{kind="http2_stream"} 3
+clever_netty_channels_opened_total{kind="tcp"} 46
+# HELP clever_netty_channels_closed_total Netty channels closed by bounded kind.
+# TYPE clever_netty_channels_closed_total counter
+clever_netty_channels_closed_total{kind="http2_stream"} 2
+clever_netty_channels_closed_total{kind="tcp"} 45
+# HELP clever_netty_channel_exceptions_total Netty channel exceptions observed by bounded kind.
+# TYPE clever_netty_channel_exceptions_total counter
+# HELP clever_netty_channels_active Currently active Netty channels by bounded kind.
+# TYPE clever_netty_channels_active gauge
+clever_netty_channels_active{kind="http2_stream"} 1
+clever_netty_channels_active{kind="tcp"} 1
+# HELP clever_netty_event_loop_threads Configured Netty event-loop executors by group.
+# TYPE clever_netty_event_loop_threads gauge
+# HELP clever_netty_event_loop_pending_tasks Pending Netty event-loop tasks by group.
+# TYPE clever_netty_event_loop_pending_tasks gauge
+clever_netty_event_loop_threads{group="boss"} 1
+clever_netty_event_loop_pending_tasks{group="boss"} 0
+clever_netty_event_loop_threads{group="worker"} 2
+clever_netty_event_loop_pending_tasks{group="worker"} 0
+# HELP clever_jvm_memory_used_bytes Approximate JVM heap memory currently used.
+# TYPE clever_jvm_memory_used_bytes gauge
+clever_jvm_memory_used_bytes 56687912
+# HELP clever_jvm_memory_committed_bytes JVM heap memory currently committed.
+# TYPE clever_jvm_memory_committed_bytes gauge
+clever_jvm_memory_committed_bytes 75497472
+# HELP clever_jvm_memory_max_bytes Maximum JVM heap memory.
+# TYPE clever_jvm_memory_max_bytes gauge
+clever_jvm_memory_max_bytes 1503657984
+# HELP clever_jvm_threads_live Live JVM platform threads reported by ThreadMXBean.
+# TYPE clever_jvm_threads_live gauge
+clever_jvm_threads_live 33
+# HELP clever_jvm_threads_daemon Live daemon JVM platform threads.
+# TYPE clever_jvm_threads_daemon gauge
+clever_jvm_threads_daemon 29
+# HELP clever_jvm_threads_peak Peak live JVM platform threads.
+# TYPE clever_jvm_threads_peak gauge
+clever_jvm_threads_peak 33
+# HELP clever_jvm_available_processors Processors visible to the JVM.
+# TYPE clever_jvm_available_processors gauge
+clever_jvm_available_processors 2
+# HELP clever_process_uptime_seconds JVM process uptime in seconds.
+# TYPE clever_process_uptime_seconds gauge
+clever_process_uptime_seconds 399.717
+# HELP clever_process_start_time_seconds JVM process start time as Unix seconds.
+# TYPE clever_process_start_time_seconds gauge
+clever_process_start_time_seconds 1.795512989888E9
+# HELP clever_oauth_token_exchange_access_total Token-exchange access-token resolution requests.
+# TYPE clever_oauth_token_exchange_access_total counter
+clever_oauth_token_exchange_access_total 0
+# HELP clever_oauth_token_exchange_l1_cache_hits_total Process-local token-exchange cache hits.
+# TYPE clever_oauth_token_exchange_l1_cache_hits_total counter
+clever_oauth_token_exchange_l1_cache_hits_total 0
+# HELP clever_oauth_token_exchange_l1_cache_misses_total Process-local token-exchange cache misses.
+# TYPE clever_oauth_token_exchange_l1_cache_misses_total counter
+clever_oauth_token_exchange_l1_cache_misses_total 0
+# HELP clever_oauth_token_exchange_l1_singleflight_waits_total Process-local token-exchange requests that joined an in-flight exchange.
+# TYPE clever_oauth_token_exchange_l1_singleflight_waits_total counter
+clever_oauth_token_exchange_l1_singleflight_waits_total 0
+# HELP clever_oauth_token_exchange_exchanges_succeeded_total RFC 8693 exchanges completed successfully at the Authorization Server.
+# TYPE clever_oauth_token_exchange_exchanges_succeeded_total counter
+clever_oauth_token_exchange_exchanges_succeeded_total 0
+# HELP clever_oauth_token_exchange_exchanges_failed_total RFC 8693 exchanges rejected or failed at the Authorization Server.
+# TYPE clever_oauth_token_exchange_exchanges_failed_total counter
+clever_oauth_token_exchange_exchanges_failed_total 0
+# HELP clever_oauth_token_exchange_invalidations_total Token-exchange cache scopes invalidated after upstream rejection.
+# TYPE clever_oauth_token_exchange_invalidations_total counter
+clever_oauth_token_exchange_invalidations_total 0
+# HELP clever_oauth_token_exchange_upstream_401_retries_total Upstream HTTP 401 responses that triggered one fresh token exchange and retry.
+# TYPE clever_oauth_token_exchange_upstream_401_retries_total counter
+clever_oauth_token_exchange_upstream_401_retries_total 0
+# HELP clever_oauth_token_exchange_upstream_401_failures_total Freshly exchanged tokens that were rejected again with HTTP 401.
+# TYPE clever_oauth_token_exchange_upstream_401_failures_total counter
+clever_oauth_token_exchange_upstream_401_failures_total 0

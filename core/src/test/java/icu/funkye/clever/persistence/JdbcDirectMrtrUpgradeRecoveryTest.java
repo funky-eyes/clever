@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
@@ -9,6 +7,9 @@ import icu.funkye.clever.persistence.jdbc.JdbcDirectProxyMrtrStore;
 import icu.funkye.clever.security.SecretCipher;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -30,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * executable or a substitute for PostgreSQL/MySQL release upgrade smoke.</p>
  */
 class JdbcDirectMrtrUpgradeRecoveryTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String ARG_FINGERPRINT = "A:" + "a".repeat(64);
 
     @Test

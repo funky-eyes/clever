@@ -1,13 +1,14 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.auth.WorkloadStore;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -29,7 +30,8 @@ public final class WorkloadConfigurationService {
     public static final String SCHEMA = "clever.workloads.v1";
     private static final int MAX_WORKLOADS = 1_000;
     private static final int MAX_SCOPE_VALUES = 256;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     public enum ConflictStrategy {
         SKIP,

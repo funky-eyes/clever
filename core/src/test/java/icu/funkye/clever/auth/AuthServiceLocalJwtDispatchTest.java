@@ -1,7 +1,8 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -10,7 +11,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Prevent failed Clever HS256 JWTs from crossing into external OIDC verification. */
 class AuthServiceLocalJwtDispatchTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
 
     @Test

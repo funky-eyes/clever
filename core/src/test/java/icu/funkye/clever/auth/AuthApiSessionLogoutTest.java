@@ -1,10 +1,11 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -20,7 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AuthApiSessionLogoutTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String JWT_SECRET = "logout-test-secret-logout-test-secret-123456";
 
     @Test
@@ -118,7 +120,7 @@ class AuthApiSessionLogoutTest {
         JsonNode body = JSON.readTree(response.body());
         assertThat(body.path("count").asInt()).isEqualTo(2);
         assertThat(body.path("sessions")).hasSize(2);
-        assertThat(body.path("sessions").findValuesAsText("session_id"))
+        assertThat(body.path("sessions").findValuesAsString("session_id"))
                 .containsExactlyInAnyOrder(
                         current.record().jti(), second.record().jti())
                 .doesNotContain(other.record().jti());

@@ -1,7 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.registry.Visibility;
+import tools.jackson.databind.JsonNode;
 
 /** Locally authored REST-backed tool configuration. Secrets are plaintext only in memory and encrypted by the store. */
 public record LocalToolRecord(

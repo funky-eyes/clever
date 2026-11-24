@@ -1,14 +1,15 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.auth.WorkloadStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -22,7 +23,8 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class WorkloadConfigurationServiceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void exportIsDeterministicAndNeverContainsCredentials() throws Exception {

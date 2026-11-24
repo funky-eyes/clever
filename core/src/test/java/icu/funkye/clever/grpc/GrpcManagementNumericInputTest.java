@@ -1,6 +1,5 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
@@ -19,6 +18,8 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -32,7 +33,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class GrpcManagementNumericInputTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void createAndUpdateValidateNumericInputsBeforeJdbcWrites() throws Exception {

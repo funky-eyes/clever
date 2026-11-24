@@ -141,6 +141,10 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
     # not make them part of Clever's cumulative project-owned license.
     for name in ("postgresql-42.7.13.txt", "checker-qual-3.55.1.txt",
                  "slf4j-api-2.0.17.txt", "fastdoubleparser-2.0.1-LICENSE.txt",
+                 "jackson-core-3.3.0-FastDoubleParser-LICENSE.txt",
+                 "jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt",
+                 "jackson-core-3.3.0-jsoniter-scala-LICENSE.txt",
+                 "jackson-core-3.3.0-xjb-LICENSE.txt",
                  "reactive-streams-1.0.4-LICENSE.txt",
                  "grpc-java-1.83.1-NOTICE.txt",
                  "netty-4.2.19.Final-NOTICE.txt",

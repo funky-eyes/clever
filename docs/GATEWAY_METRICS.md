@@ -33,6 +33,14 @@ and `phase` labels:
 * `request`: from the first decoded request headers until successful completion of the final response
   body write on Netty's future listener. This includes HTTP/1 pipeline waiting and streaming duration.
   It starts later than NGINX's first-byte `$request_time` and does not prove client receipt or QUIC ACK.
+* `request_local`: the same per-request `request` interval less that request's observed upstream
+  round trips, clamped to zero. It includes decoded-input handling, scheduling, local business work,
+  pipeline queueing and the final local response write. It is wall time rather than exclusive CPU time,
+  and includes client upload or streaming time; upstream work detached from the business thread is not
+  attributed. Use its `_sum`/`_count` delta to evaluate the gateway-only mean. Its quantiles are recorded
+  per request and cannot be reconstructed by subtracting separate request and upstream quantiles. It does
+  not include the HTTP codec and TLS/QUIC work before decoded request headers reach this handler, so this
+  metric alone cannot establish an upper bound for the complete gateway processing time.
 * `request_failed`, `write_failed`: analogous elapsed times when the client disconnects or the final
   write fails; the write phase exists only if response writing had started. Successfully written HTTP
   4xx and 5xx responses are recorded as completed writes and remain distinguishable by status class.
@@ -44,8 +52,10 @@ tracks requests awaiting a final write or disconnect. Request/response byte coun
 decoded HTTP body bytes, not TLS, transport or header bytes. Existing Netty connection gauges/counters
 remain available. `clever_upstream_roundtrip_duration_seconds{kind=...}` measures an outbound MCP,
 A2A or REST attempt through its complete response body, including failed attempts. REST's pre-dispatch
-authorization check is included in this interval, but a rejected check is not counted. DNS, connection,
-network and remote service work can contribute; this is not pure remote execution time. MCP operation
+authorization check is attributed to gateway work, and a rejected check is not counted as an upstream attempt. DNS, connection,
+network and remote service work can contribute; this is not pure remote execution time. The production
+single-attempt MCP transport includes connection setup in this interval and subtracts the time spent in
+its final authorization check. MCP operation
 and outcome labels are restricted to the built-in allowlists; unknown values collapse to `other`.
 An MCP `tools/call` result with `isError: true` is counted as `tool_error`, including when the HTTP
 status is 200; this does not assert that the network transport failed. Plugin invocation time,

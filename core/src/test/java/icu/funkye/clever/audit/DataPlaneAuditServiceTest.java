@@ -1,9 +1,5 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserIdentity;
@@ -12,6 +8,11 @@ import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.mcp.McpGatewayService;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DataPlaneAuditServiceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void recordsAuthoritativeUserAndWorkloadWithoutMcpArguments() throws Exception {
@@ -35,6 +37,8 @@ class DataPlaneAuditServiceTest {
         params.putObject("arguments").put("employee", "alice").put("password", "must-never-enter-audit");
 
         service.callTool("finance.payroll.read", params, delegatedRequest());
+
+        dataPlane.close();
 
         assertThat(store.records).hasSize(1);
         AuditRecord record = store.records.getFirst();
@@ -66,6 +70,8 @@ class DataPlaneAuditServiceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("top-secret-token");
 
+        dataPlane.close();
+
         AuditRecord record = store.records.getFirst();
         assertThat(record.success()).isFalse();
         assertThat(record.errorMessage()).isEqualTo("MCP operation failed: IllegalStateException");
@@ -82,6 +88,8 @@ class DataPlaneAuditServiceTest {
 
         service.readResource(uri, JSON.createObjectNode(), delegatedRequest());
 
+        dataPlane.close();
+
         AuditRecord record = store.records.getFirst();
         assertThat(record.resourceId()).startsWith("sha256:");
         assertThat(record.resourceName()).isNull();
@@ -94,6 +102,7 @@ class DataPlaneAuditServiceTest {
         DataPlaneAuditService dataPlane =
                 new DataPlaneAuditService(new AuditTrailService(store, null), new DataPlaneAuditSettings(false));
         new AuditedMcpGatewayService(successfulDelegate(), dataPlane, null).listTools(delegatedRequest());
+        dataPlane.close();
         assertThat(store.records).isEmpty();
     }
 

@@ -13,7 +13,8 @@ public record GatewayOAuthToken(
         Long expiresAt,
         List<String> scopes,
         long createdAt,
-        long updatedAt) {
+        long updatedAt,
+        String endpointBinding) {
 
     public GatewayOAuthToken {
         if (gatewayId == null || gatewayId.isBlank()) throw new IllegalArgumentException("gatewayId is required");
@@ -22,6 +23,37 @@ public record GatewayOAuthToken(
         if (accessToken == null || accessToken.isBlank()) throw new IllegalArgumentException("accessToken is required");
         tokenType = tokenType == null || tokenType.isBlank() ? "Bearer" : tokenType.trim();
         scopes = List.copyOf(scopes == null ? List.of() : scopes);
+    }
+
+    @Override
+    public String toString() {
+        return "GatewayOAuthToken[redacted]";
+    }
+
+    /** Legacy records lack a verified endpoint binding and require reauthorization before use. */
+    public GatewayOAuthToken(
+            String gatewayId,
+            String userId,
+            String issuer,
+            String accessToken,
+            String refreshToken,
+            String tokenType,
+            Long expiresAt,
+            List<String> scopes,
+            long createdAt,
+            long updatedAt) {
+        this(
+                gatewayId,
+                userId,
+                issuer,
+                accessToken,
+                refreshToken,
+                tokenType,
+                expiresAt,
+                scopes,
+                createdAt,
+                updatedAt,
+                null);
     }
 
     /** Source compatibility for pre-issuer-binding callers. New authorization-code runtime always records issuer when known. */
@@ -35,6 +67,17 @@ public record GatewayOAuthToken(
             List<String> scopes,
             long createdAt,
             long updatedAt) {
-        this(gatewayId, userId, null, accessToken, refreshToken, tokenType, expiresAt, scopes, createdAt, updatedAt);
+        this(
+                gatewayId,
+                userId,
+                null,
+                accessToken,
+                refreshToken,
+                tokenType,
+                expiresAt,
+                scopes,
+                createdAt,
+                updatedAt,
+                null);
     }
 }

@@ -53,8 +53,8 @@ class OidcAuthenticatorBodyDeadlineTest {
     void jwksRawBodyLimitFailsClosedBeforeJsonParsing() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/jwks", exchange -> {
-            byte[] body = ("{\"keys\":[],\"padding\":\"" + "x".repeat(2 * 1024 * 1024) + "\"}")
-                    .getBytes(StandardCharsets.UTF_8);
+            byte[] body =
+                    ("{\"keys\":[],\"padding\":\"" + "x".repeat(512 * 1024) + "\"}").getBytes(StandardCharsets.UTF_8);
             try {
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);

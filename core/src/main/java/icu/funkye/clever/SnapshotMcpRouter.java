@@ -26,8 +26,10 @@ final class SnapshotMcpRouter implements GatewayHandler {
     private final boolean oidcConfigured;
     private final Optional<String> bootstrap;
     private final BooleanSupplier policySafe;
+    private final BooleanSupplier bindingIndependentPolicySafe;
     private final boolean resourceLists;
     private final Predicate<GatewayRequest> directSafe;
+    private final Predicate<GatewayRequest> oidcSafe;
 
     SnapshotMcpRouter(
             GatewayHandler cached,
@@ -68,14 +70,53 @@ final class SnapshotMcpRouter implements GatewayHandler {
             BooleanSupplier policySafe,
             boolean resourceLists,
             Predicate<GatewayRequest> directSafe) {
+        this(cached, legacy, jwt, oidcConfigured, bootstrap, policySafe, policySafe, resourceLists, directSafe);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            BooleanSupplier bindingIndependentPolicySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe) {
+        this(
+                cached,
+                legacy,
+                jwt,
+                oidcConfigured,
+                bootstrap,
+                policySafe,
+                bindingIndependentPolicySafe,
+                resourceLists,
+                directSafe,
+                ignored -> false);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            BooleanSupplier bindingIndependentPolicySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe,
+            Predicate<GatewayRequest> oidcSafe) {
         this.cached = cached;
         this.legacy = legacy;
         this.jwt = jwt;
         this.oidcConfigured = oidcConfigured;
         this.bootstrap = bootstrap;
         this.policySafe = policySafe;
+        this.bindingIndependentPolicySafe = bindingIndependentPolicySafe;
         this.resourceLists = resourceLists;
         this.directSafe = directSafe;
+        this.oidcSafe = oidcSafe;
     }
 
     @Override
@@ -89,7 +130,12 @@ final class SnapshotMcpRouter implements GatewayHandler {
         if (!snapshot) return legacy.handle(request);
         boolean safe;
         try {
-            safe = policySafe.getAsBoolean();
+            String method = request.header("mcp-method");
+            boolean bindingIndependent = method == null
+                    || "tools/list".equals(method)
+                    || "server/discover".equals(method)
+                    || "notifications/cancelled".equals(method);
+            safe = (bindingIndependent ? bindingIndependentPolicySafe : policySafe).getAsBoolean();
         } catch (SnapshotUnavailableException unavailable) {
             // The snapshot-aware handler returns 503; never downgrade stale state to JDBC.
             return cached.handle(request);
@@ -110,7 +156,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
                         || method.equals("server/discover")
                         || (method.equals("notifications/cancelled")
                                 && McpGatewayHandler.isCancelledNotification(request)))) return false;
-        if (oidcConfigured && !usesLocalCredential(request)) return false;
+        if (oidcConfigured && !usesLocalCredential(request) && !oidcSafe.test(request)) return false;
         if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()
                 && (resourceLists
                         || !(method.equals("tools/list") || method.equals("tools/call"))

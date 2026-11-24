@@ -34,7 +34,7 @@ class GatewayRegistrationRollbackE2ETest {
             try {
                 String request =
                         new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                String id = new com.fasterxml.jackson.databind.ObjectMapper()
+                String id = new tools.jackson.databind.ObjectMapper()
                         .readTree(request)
                         .path("id")
                         .asText();

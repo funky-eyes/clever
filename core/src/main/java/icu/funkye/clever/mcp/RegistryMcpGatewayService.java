@@ -1,12 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
@@ -46,6 +39,13 @@ import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -59,10 +59,11 @@ import java.util.Optional;
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(RegistryMcpGatewayService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final ObjectReader STRICT_A2A_JSON = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final BoundedJsonSchemaValidator LOCAL_SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
@@ -388,7 +389,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 directProxyEnabled,
                 directProxyTasksEnabled && tasksAvailable ? tasks : null,
                 mrtrCoordinator,
-                snapshotAccess);
+                snapshotAccess,
+                plugins);
     }
 
     @Override
@@ -842,7 +844,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private McpSnapshotAccess.View checkedInitialView(GatewayRequest request, McpSnapshotAccess.View initialView)
             throws Exception {
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
+        McpSnapshotAccess.View current = snapshotAccess.current(request, initialView);
         if (initialView == null) return current;
         // Reject a generation change rather than mixing authorization used by the handler's
         // plugin hooks with different catalog data. Calling current also rejects expired views.
@@ -1034,7 +1036,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                         federated,
                                         authorizedGateway,
                                         activeServer,
-                                        initialPluginPolicy);
+                                        initialPluginPolicy,
+                                        view);
                             } catch (Exception failure) {
                                 throw previousToolAttemptWithheld(!federated.isEmpty(), false);
                             }
@@ -1052,7 +1055,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                     federated,
                                     authorizedGateway,
                                     activeServer,
-                                    initialPluginPolicy);
+                                    initialPluginPolicy,
+                                    view);
                             previousAttemptCompleted[0] = true;
                             return attempt;
                         } catch (Exception failure) {
@@ -1076,7 +1080,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                         federated,
                                         authorizedGateway,
                                         activeServer,
-                                        initialPluginPolicy);
+                                        initialPluginPolicy,
+                                        view);
                             }
                             return plugins.retryAfterTool(
                                     name,
@@ -1087,7 +1092,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                     audienceName,
                                     activeTeamId,
                                     retriesPerformed,
-                                    currentPluginPolicy(request, initialPluginPolicy));
+                                    currentPluginPolicy(request, initialPluginPolicy, view));
                         } catch (Exception failure) {
                             if (snapshotAccess != null) throw completedToolResultWithheld(!federated.isEmpty());
                             if (failure instanceof PluginExecutionException pluginFailure)
@@ -1125,7 +1130,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     serverScopeId(),
                     audienceName,
                     activeTeamId,
-                    currentPluginPolicy(request, initialPluginPolicy));
+                    currentPluginPolicy(request, initialPluginPolicy, view));
             if (grpc.isPresent()) {
                 validateGeneratedToolOutput(grpc.get().method().outputSchema(), finalResult, "gRPC");
             } else if (local.isPresent()) {
@@ -1150,7 +1155,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         federated,
                         authorizedGateway,
                         activeServer,
-                        initialPluginPolicy);
+                        initialPluginPolicy,
+                        view);
             }
             return finalResult;
         } catch (Exception | Error failure) {
@@ -1182,11 +1188,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             List<ToolRecord> federated,
             GatewayRecord authorizedGateway,
             ServerRecord authorizedServer,
-            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy)
+            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy,
+            McpSnapshotAccess.View initialView)
             throws Exception {
-        requireSnapshotInvocation(name, request, audienceName, grpc, a2a, local, authorizedServer, initialPluginPolicy);
+        // The checks below describe one result boundary and must use one coherent,
+        // freshly authenticated generation. Dispatch still has its own fresh fence.
+        var current = snapshotAccess.current(request, initialView);
+        requireSnapshotInvocation(
+                current, name, request, audienceName, grpc, a2a, local, authorizedServer, initialPluginPolicy);
         if (!federated.isEmpty()) {
-            requireCurrentFederatedToolRegistration(
+            requireCurrentFederatedToolSnapshot(
+                    current,
                     federated.getFirst(),
                     authorizedGateway,
                     request,
@@ -1245,11 +1257,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             List<ToolRecord> federated,
             GatewayRecord authorizedGateway,
             ServerRecord authorizedServer,
-            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy)
+            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy,
+            McpSnapshotAccess.View initialView)
             throws Exception {
         if (snapshotAccess != null) {
             requireSnapshotInvocation(
-                    name, request, audienceName, grpc, a2a, local, authorizedServer, initialPluginPolicy);
+                    name, request, audienceName, grpc, a2a, local, authorizedServer, initialPluginPolicy, initialView);
         }
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
@@ -1270,7 +1283,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                                 a2a,
                                                 local,
                                                 authorizedServer,
-                                                initialPluginPolicy)));
+                                                initialPluginPolicy,
+                                                initialView)));
             } catch (GrpcInvocationException failure) {
                 return grpcToolFailure(failure.statusCode());
             } catch (IllegalArgumentException failure) {
@@ -1295,7 +1309,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode pluginHeaders =
                     pluginHeaderJson(icu.funkye.clever.a2a.A2AExecutor.safePluginHeaders(agent, request));
             AgentInvocationInput agentInput;
-            var agentPolicy = currentPluginPolicy(request, initialPluginPolicy);
+            var agentPolicy = currentPluginPolicy(request, initialPluginPolicy, initialView);
             try {
                 agentInput = plugins.beforeAgent(
                         agent.id(),
@@ -1350,7 +1364,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                     a2a,
                                     local,
                                     authorizedServer,
-                                    initialPluginPolicy));
+                                    initialPluginPolicy,
+                                    initialView));
         }
         ToolRecord tool = federated.getFirst();
         ObjectNode definition = toolJson(tool);
@@ -1359,27 +1374,31 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // Header/body consistency alone cannot reject missing required fields, wrong JSON types, or
         // unsafe external $ref. Fail closed before any federated MCP network call or retry.
         validateGeneratedToolArguments(definition, arguments, "Federated");
-        ObjectNode forwarded = params.deepCopy();
+        ObjectNode forwarded = (ObjectNode) params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
         // The pre-invoke policy, identity preparation and retry delays can
         // outlive a Tool/Gateway/Server mutation. Revalidate once before
         // reading credential-bearing Gateway fields, then at the HTTP send
         // boundary (and before any OAuth 401 retry).
         requireCurrentFederatedToolRegistration(
-                tool, authorizedGateway, toolRequest, audienceName, authorizedServer, initialPluginPolicy);
+                tool, authorizedGateway, toolRequest, audienceName, authorizedServer, initialPluginPolicy, initialView);
         GatewayRecord dispatchGateway = snapshotAccess == null ? gateway(tool.gatewayId()) : authorizedGateway;
         icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Snapshot initialGovernance =
-                snapshotAccess == null ? null : currentGovernancePolicy(toolRequest);
-        if (snapshotAccess != null && (initialGovernance == null || !initialGovernance.globallyEmpty())) {
+                snapshotAccess == null ? null : currentGovernancePolicy(toolRequest, initialView);
+        boolean replicaGovernance = upstream.governanceService() != null
+                && upstream.governanceService().localEnabled();
+        if (snapshotAccess != null
+                && (initialGovernance == null
+                        || !initialGovernance.available()
+                        || (!initialGovernance.globallyEmpty() && !replicaGovernance))) {
             // A newly added rule after router classification must not bypass policy
             // or silently fall back to synchronous JDBC on the snapshot path.
             throw new McpServiceException(-32003, "Gateway governance policy changed during invocation");
         }
-        McpUpstreamClient.GovernanceFastPath governanceFastPath =
-                initialGovernance != null && initialGovernance.globallyEmpty()
-                        ? new McpUpstreamClient.GovernanceFastPath(
-                                initialGovernance, () -> currentGovernancePolicy(toolRequest))
-                        : null;
+        McpUpstreamClient.GovernanceFastPath governanceFastPath = initialGovernance != null
+                ? new McpUpstreamClient.GovernanceFastPath(
+                        initialGovernance, () -> currentGovernancePolicy(toolRequest, initialView), replicaGovernance)
+                : null;
         return upstream.invoke(
                 dispatchGateway,
                 "tools/call",
@@ -1388,7 +1407,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 toolRequest,
                 null,
                 () -> requireCurrentFederatedToolRegistration(
-                        tool, authorizedGateway, toolRequest, audienceName, authorizedServer, initialPluginPolicy),
+                        tool,
+                        authorizedGateway,
+                        toolRequest,
+                        audienceName,
+                        authorizedServer,
+                        initialPluginPolicy,
+                        initialView),
                 governanceFastPath);
     }
 
@@ -1400,9 +1425,32 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             Optional<A2AAgentRecord> a2a,
             Optional<LocalToolRecord> local,
             ServerRecord authorizedServer,
+            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy,
+            McpSnapshotAccess.View initialView)
+            throws Exception {
+        requireSnapshotInvocation(
+                snapshotAccess.current(request, initialView),
+                name,
+                request,
+                audienceName,
+                grpc,
+                a2a,
+                local,
+                authorizedServer,
+                initialPluginPolicy);
+    }
+
+    private void requireSnapshotInvocation(
+            McpSnapshotAccess.View view,
+            String name,
+            GatewayRequest request,
+            String audienceName,
+            Optional<GrpcMcpToolProvider.Binding> grpc,
+            Optional<A2AAgentRecord> a2a,
+            Optional<LocalToolRecord> local,
+            ServerRecord authorizedServer,
             icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy)
             throws Exception {
-        var view = snapshotAccess.current(request);
         requireSamePluginPolicy(view, initialPluginPolicy);
         var principal = view.principal();
         if (!principal.equals(request.principal()))
@@ -1451,53 +1499,81 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             GatewayRequest request,
             String audienceName,
             ServerRecord authorizedServer,
-            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy)
+            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy,
+            McpSnapshotAccess.View initialView)
             throws Exception {
         if (snapshotAccess != null) {
-            var view = snapshotAccess.current(request);
-            requireSamePluginPolicy(view, initialPluginPolicy);
-            Principal principal = view.principal();
-            if (!principal.equals(request.principal()))
-                throw new McpServiceException(-32003, "Caller authorization changed during invocation");
-            requirePermission(principal, "tools.execute");
-            if ("app".equals(audienceName)) requirePermission(principal, "tools.read");
-            var catalog = view.snapshot().catalog();
-            var tool = catalog.getTool(resolved.id()).orElse(null);
-            var gateway = catalog.getGateway(resolved.gatewayId()).orElse(null);
-            ServerRecord server = snapshotServer(view, principal);
-            requireSameSnapshotServer(server, authorizedServer);
-            if (snapshotMatchingToolCount(view, resolved.name(), principal, server, audienceName) != 1
-                    || tool == null
-                    || !tool.equals(resolved)
-                    || !tool.enabled()
-                    || gateway == null
-                    || !gateway.equals(initiallyAuthorizedGateway)
-                    || !gateway.enabled()
-                    || gateway.mode() != GatewayMode.CATALOG
-                    || (server != null && !server.toolIds().contains(tool.id()))
-                    || !PermissionPolicy.can(
-                            principal, "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())
-                    || !PermissionPolicy.can(
-                            principal, "tools.execute", gateway.visibility(), gateway.teamId(), gateway.ownerId())
-                    || ("app".equals(audienceName)
-                            && (!PermissionPolicy.can(
-                                            principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())
-                                    || !PermissionPolicy.can(
-                                            principal,
-                                            "tools.read",
-                                            gateway.visibility(),
-                                            gateway.teamId(),
-                                            gateway.ownerId())))
-                    || !audienceVisible(
-                            "app".equals(audienceName) ? ToolAudience.APP : ToolAudience.MODEL,
-                            federatedExtensionMetadata(tool))) {
-                throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
-            }
+            requireCurrentFederatedToolSnapshot(
+                    snapshotAccess.current(request, initialView),
+                    resolved,
+                    initiallyAuthorizedGateway,
+                    request,
+                    audienceName,
+                    authorizedServer,
+                    initialPluginPolicy);
             return;
         }
         // Compare immutable registration identities and versions, not a
         // caller-supplied Tool name or cache snapshot. A revoked/retargeted
         // Tool must never be executed through stale permissions.
+        requireCurrentFederatedToolJdbc(resolved, initiallyAuthorizedGateway, request, audienceName, authorizedServer);
+    }
+
+    private void requireCurrentFederatedToolSnapshot(
+            McpSnapshotAccess.View view,
+            ToolRecord resolved,
+            GatewayRecord initiallyAuthorizedGateway,
+            GatewayRequest request,
+            String audienceName,
+            ServerRecord authorizedServer,
+            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy)
+            throws Exception {
+        requireSamePluginPolicy(view, initialPluginPolicy);
+        Principal principal = view.principal();
+        if (!principal.equals(request.principal()))
+            throw new McpServiceException(-32003, "Caller authorization changed during invocation");
+        requirePermission(principal, "tools.execute");
+        if ("app".equals(audienceName)) requirePermission(principal, "tools.read");
+        var catalog = view.snapshot().catalog();
+        var tool = catalog.getTool(resolved.id()).orElse(null);
+        var gateway = catalog.getGateway(resolved.gatewayId()).orElse(null);
+        ServerRecord server = snapshotServer(view, principal);
+        requireSameSnapshotServer(server, authorizedServer);
+        if (snapshotMatchingToolCount(view, resolved.name(), principal, server, audienceName) != 1
+                || tool == null
+                || !tool.equals(resolved)
+                || !tool.enabled()
+                || gateway == null
+                || !gateway.equals(initiallyAuthorizedGateway)
+                || !gateway.enabled()
+                || gateway.mode() != GatewayMode.CATALOG
+                || (server != null && !server.toolIds().contains(tool.id()))
+                || !PermissionPolicy.can(principal, "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())
+                || !PermissionPolicy.can(
+                        principal, "tools.execute", gateway.visibility(), gateway.teamId(), gateway.ownerId())
+                || ("app".equals(audienceName)
+                        && (!PermissionPolicy.can(
+                                        principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())
+                                || !PermissionPolicy.can(
+                                        principal,
+                                        "tools.read",
+                                        gateway.visibility(),
+                                        gateway.teamId(),
+                                        gateway.ownerId())))
+                || !audienceVisible(
+                        "app".equals(audienceName) ? ToolAudience.APP : ToolAudience.MODEL,
+                        federatedExtensionMetadata(tool))) {
+            throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
+        }
+    }
+
+    private void requireCurrentFederatedToolJdbc(
+            ToolRecord resolved,
+            GatewayRecord initiallyAuthorizedGateway,
+            GatewayRequest request,
+            String audienceName,
+            ServerRecord authorizedServer)
+            throws Exception {
         ToolRecord currentTool = store.getTool(resolved.id()).orElse(null);
         GatewayPreviewMetadata currentGateway =
                 store.getGatewayPreviewMetadata(resolved.gatewayId()).orElse(null);
@@ -1677,8 +1753,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot currentPluginPolicy(
             GatewayRequest request, icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initial)
             throws Exception {
+        return currentPluginPolicy(request, initial, null);
+    }
+
+    private icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot currentPluginPolicy(
+            GatewayRequest request,
+            icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initial,
+            McpSnapshotAccess.View initialView)
+            throws Exception {
         if (snapshotAccess == null) return null;
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
+        McpSnapshotAccess.View current = snapshotAccess.current(request, initialView);
         if (!request.principal().equals(current.principal())) {
             throw new McpServiceException(-32003, "Caller snapshot changed during request");
         }
@@ -1704,8 +1788,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Snapshot currentGovernancePolicy(
-            GatewayRequest request) throws Exception {
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
+            GatewayRequest request, McpSnapshotAccess.View initialView) throws Exception {
+        McpSnapshotAccess.View current = snapshotAccess.current(request, initialView);
         if (!request.principal().equals(current.principal())) {
             throw new McpServiceException(-32003, "Caller snapshot changed during request");
         }
@@ -1727,8 +1811,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             throw new McpServiceException(-32602, "Resource plugin produced invalid MCP _meta");
         }
         java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
-        original.fieldNames().forEachRemaining(keys::add);
-        transformed.fieldNames().forEachRemaining(keys::add);
+        original.propertyNames().iterator().forEachRemaining(keys::add);
+        transformed.propertyNames().iterator().forEachRemaining(keys::add);
         for (String key : keys) {
             if (McpMetadataSemantics.protocolReservedKey(key)
                     && !java.util.Objects.equals(original.get(key), transformed.get(key))) {
@@ -2030,7 +2114,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (arguments == null || !arguments.isObject()) {
             throw new McpServiceException(errorCode, prefix + ": arguments must be an object");
         }
-        Iterator<Map.Entry<String, JsonNode>> values = arguments.fields();
+        Iterator<Map.Entry<String, JsonNode>> values = arguments.properties().iterator();
         while (values.hasNext()) {
             Map.Entry<String, JsonNode> entry = values.next();
             if (!entry.getValue().isTextual()) {
@@ -2206,7 +2290,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
         }
         String rendered = prompt.template();
-        var fields = arguments.fields();
+        var fields = arguments.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             String value = entry.getValue().isValueNode()
@@ -2621,7 +2705,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (headers == null || !headers.isObject())
             throw new McpServiceException(-32603, "Agent plugin headers are invalid");
         java.util.LinkedHashMap<String, List<String>> out = new java.util.LinkedHashMap<>();
-        var fields = headers.fields();
+        var fields = headers.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode value = entry.getValue();
@@ -2733,7 +2817,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return node;
     }
 
-    private static McpServiceException pluginFailure(PluginExecutionException failure) {
+    static McpServiceException pluginFailure(PluginExecutionException failure) {
         return switch (failure.kind()) {
             case DENIED -> new McpServiceException(-32003, failure.getMessage());
             case TIMEOUT -> new McpServiceException(-32004, "Plugin policy timed out");

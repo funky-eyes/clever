@@ -1,12 +1,5 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AMcpToolDescriptor;
@@ -33,6 +26,13 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -55,11 +55,12 @@ import java.util.Optional;
  * Never invokes live tools/call, A2A transport, gRPC unary RPCs or discovery endpoints.
  */
 public final class LocalToolPreviewApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final ObjectReader STRICT_REQUEST = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final BoundedJsonSchemaValidator VALIDATOR = new BoundedJsonSchemaValidator();
     private static final int MAX_PREVIEW_BODY_BYTES = 8 * 1024 * 1024;
     private static final List<String> ANNOTATION_HINTS =
@@ -447,6 +448,8 @@ public final class LocalToolPreviewApi {
             // Enforce structural bounds before making another potentially large copy.
             ToolPreviewOutputBudget.check(args);
             return args.deepCopy();
+        } catch (tools.jackson.core.JacksonException invalid) {
+            throw new IOException("Invalid Tool preview JSON", invalid);
         }
     }
 

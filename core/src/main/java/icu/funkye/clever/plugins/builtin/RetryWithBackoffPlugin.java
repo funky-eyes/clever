@@ -1,12 +1,12 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
 import icu.funkye.clever.plugins.ToolRetryDirective;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;

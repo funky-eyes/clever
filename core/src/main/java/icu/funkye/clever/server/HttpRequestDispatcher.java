@@ -107,6 +107,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         // reference until the virtual-thread conversion and dispatch have finished.
         nettyRequest.retain();
         if (pending != null) pending.request = nettyRequest;
+        var upstreamRecorder = HttpTransportMetricsHandler.currentUpstreamRecorder(ctx);
         Runnable start = () -> HttpRequestDispatch.submit(
                         businessExecutor,
                         metrics,
@@ -115,7 +116,8 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                         securityGuard,
                         () -> NettyRequestAdapter.copy(
                                 nettyRequest, ctx.channel().remoteAddress()),
-                        effectiveScheme)
+                        effectiveScheme,
+                        upstreamRecorder)
                 .whenComplete((response, error) -> {
                     GatewayResponse ready =
                             error == null ? response : GatewayResponse.text(500, "internal server error");

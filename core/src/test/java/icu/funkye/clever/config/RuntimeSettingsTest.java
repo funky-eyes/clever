@@ -16,6 +16,24 @@ class RuntimeSettingsTest {
     Path directory;
 
     @Test
+    void http3PortDefaultsToEffectiveTcpPortAndPreservesOverrides() throws Exception {
+        assertThat(RuntimeSettings.load(Map.of(), directory))
+                .containsEntry("CLEVER_PORT", "6011")
+                .containsEntry("CLEVER_HTTP3_PORT", "6011");
+        Files.writeString(directory.resolve("clever.properties"), "clever.port=9001\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_HTTP3_PORT", "9001");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_PORT", "9002"), directory))
+                .containsEntry("CLEVER_HTTP3_PORT", "9002");
+        Files.writeString(directory.resolve("clever.properties"), "clever.port=9001\nclever.http3.port=9443\n");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_PORT", "9002"), directory))
+                .containsEntry("CLEVER_HTTP3_PORT", "9443");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_HTTP3_PORT", "9444"), directory))
+                .containsEntry("CLEVER_HTTP3_PORT", "9444");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_PORT", "9002", "CLEVER_HTTP3_PORT", ""), directory))
+                .containsEntry("CLEVER_HTTP3_PORT", "9002");
+    }
+
+    @Test
     void snapshotSettingsRespectPropertiesAndEnvironmentPrecedence() throws Exception {
         Files.writeString(
                 directory.resolve("clever.properties"),
@@ -57,7 +75,7 @@ class RuntimeSettingsTest {
     void codeDefaultsAreOverriddenByOneExternalFileAndEnvironment() throws Exception {
         assertThat(RuntimeSettings.load(Map.of(), directory))
                 .containsEntry("CLEVER_HOST", "127.0.0.1")
-                .containsEntry("CLEVER_PORT", "8080")
+                .containsEntry("CLEVER_PORT", "6011")
                 .containsEntry("CLEVER_AUTH_REQUIRED", "true")
                 .doesNotContainKeys("CLEVER_JWT_SECRET", "CLEVER_BOOTSTRAP_ADMIN_PASSWORD");
         // This value is present in the bundled example but must not be read automatically.
@@ -79,7 +97,7 @@ class RuntimeSettingsTest {
         Path source = directory.resolve("core/src/main/resources");
         Files.createDirectories(source);
         Files.writeString(source.resolve("clever-defaults.properties"), "clever.port=8123\n");
-        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "8080");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "6011");
 
         Files.writeString(source.resolve("clever.properties"), "clever.port=8200\n");
         assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry("CLEVER_PORT", "8200");

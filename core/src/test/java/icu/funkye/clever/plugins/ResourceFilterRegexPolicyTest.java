@@ -1,8 +1,8 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import icu.funkye.clever.plugins.builtin.ResourceFilterPlugin;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
 import java.util.Set;

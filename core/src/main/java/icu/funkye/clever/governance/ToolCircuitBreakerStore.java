@@ -1,6 +1,6 @@
 package icu.funkye.clever.governance;
 
-/** Distributed per-tool circuit breaker state shared by all Clever replicas. */
+/** Per-tool circuit breaker state; sharing depends on the selected implementation. */
 public interface ToolCircuitBreakerStore {
     record Policy(
             double errorRateThreshold,

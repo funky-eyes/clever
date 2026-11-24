@@ -1,9 +1,5 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -23,6 +19,11 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -35,7 +36,8 @@ import java.util.UUID;
 
 /** ContextForge-shaped gRPC service registration API. Discovery and invocation are added in later slices. */
 public final class GrpcManagementApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final long DEFAULT_TIMEOUT_MS = 30_000L;
     private static final long DEFAULT_MAX_MESSAGE_BYTES = 4L * 1024 * 1024;
     private static final long MAX_TIMEOUT_MS = 5L * 60 * 1000;
@@ -488,7 +490,7 @@ public final class GrpcManagementApi {
         if (!value.isObject()) throw new IllegalArgumentException("grpc_metadata must be an object");
         if (value.size() > 64) throw new IllegalArgumentException("grpc_metadata may contain at most 64 entries");
         ObjectNode out = JSON.createObjectNode();
-        var fields = value.fields();
+        var fields = value.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();

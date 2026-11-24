@@ -1,10 +1,10 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.security.SecretCipher;
+import tools.jackson.databind.JsonNode;
 
 import javax.sql.DataSource;
 import java.sql.Connection;

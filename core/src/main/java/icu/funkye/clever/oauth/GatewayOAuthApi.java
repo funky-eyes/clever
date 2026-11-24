@@ -1,9 +1,5 @@
 package icu.funkye.clever.oauth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -21,6 +17,11 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -28,7 +29,8 @@ import java.util.Map;
 
 /** Browser-facing OAuth Authorization Code endpoints for per-user upstream Gateway consent. */
 public final class GatewayOAuthApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final AuthService auth;
     private final RegistryStore registry;
     private final GatewayOAuthTokenProvider oauth;
@@ -423,9 +425,14 @@ public final class GatewayOAuthApi {
                                 "OAuth client_id is ambiguous across issuers; remove the stale registration by Gateway/issuer in storage");
                     } else {
                         RegisteredOAuthClientMetadata target = matches.getFirst();
-                        response = oauthStore.deleteRegisteredClient(target.gatewayId(), target.issuer())
-                                ? GatewayResponse.empty(204)
-                                : error(404, "Registered OAuth client not found");
+                        if (oauth != null) oauth.invalidateRegisteredClient(target.gatewayId(), target.issuer());
+                        try {
+                            response = oauthStore.deleteRegisteredClient(target.gatewayId(), target.issuer())
+                                    ? GatewayResponse.empty(204)
+                                    : error(404, "Registered OAuth client not found");
+                        } finally {
+                            if (oauth != null) oauth.invalidateRegisteredClient(target.gatewayId(), target.issuer());
+                        }
                     }
                 } catch (Exception e) {
                     response = error(500, "Unable to delete registered OAuth client");

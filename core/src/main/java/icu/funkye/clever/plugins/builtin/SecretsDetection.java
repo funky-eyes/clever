@@ -1,14 +1,14 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -98,7 +98,7 @@ public final class SecretsDetection implements CleverPlugin {
         if (node.isObject()) {
             ObjectNode object = (ObjectNode) node;
             List<Map.Entry<String, JsonNode>> fields = new ArrayList<>();
-            object.fields().forEachRemaining(fields::add);
+            object.properties().iterator().forEachRemaining(fields::add);
             for (Map.Entry<String, JsonNode> field : fields)
                 object.set(field.getKey(), scanNode(field.getValue(), config, state));
         }
@@ -106,7 +106,7 @@ public final class SecretsDetection implements CleverPlugin {
     }
 
     private static JsonNode scanText(String source, Config config, ScanState state) {
-        if (source == null || source.length() > MAX_TEXT_SCAN) return TextNode.valueOf(source);
+        if (source == null || source.length() > MAX_TEXT_SCAN) return StringNode.valueOf(source);
         String value = source;
         for (Map.Entry<String, Pattern> detector : DETECTORS.entrySet()) {
             if (!config.enabled().getOrDefault(detector.getKey(), false)) continue;
@@ -124,7 +124,7 @@ public final class SecretsDetection implements CleverPlugin {
                 value = redacted.toString();
             }
         }
-        return TextNode.valueOf(value);
+        return StringNode.valueOf(value);
     }
 
     private static Map<String, Pattern> detectors() {
@@ -171,7 +171,7 @@ public final class SecretsDetection implements CleverPlugin {
             JsonNode enabledNode = node.get("enabled");
             if (enabledNode != null && !enabledNode.isNull()) {
                 if (!enabledNode.isObject()) throw new IllegalArgumentException("enabled must be a JSON object");
-                var fields = enabledNode.fields();
+                var fields = enabledNode.properties().iterator();
                 while (fields.hasNext()) {
                     var field = fields.next();
                     if (!DETECTORS.containsKey(field.getKey()))

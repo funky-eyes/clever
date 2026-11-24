@@ -1,10 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
@@ -20,6 +15,12 @@ import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCapability;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -32,8 +33,9 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static final Logger LOG = LoggerFactory.getLogger(McpGatewayHandler.class);
     private static final long FAILURE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
     static final AtomicLong LAST_FAILURE_LOG_NANOS = new AtomicLong();
-    private static final ObjectMapper JSON =
-            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     private final McpRequestValidator validator = new McpRequestValidator(JSON, PROTOCOL_VERSION);
     private final McpGatewayService service;
@@ -130,6 +132,9 @@ public final class McpGatewayHandler implements GatewayHandler {
                     principal = initialView.principal();
                 }
             } catch (AuthenticationException e) {
+                if (snapshotAccess != null && e.isOidcSnapshotTransition()) {
+                    return observed("other", "internal_error", started, snapshotUnavailable());
+                }
                 return observed("other", "client_error", started, unauthorized(e.getMessage()));
             } catch (SnapshotUnavailableException e) {
                 return observed("other", "internal_error", started, snapshotUnavailable());
@@ -168,7 +173,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         if (initialView != null && initialView.snapshot().pluginPolicy() != null) {
             var policy = initialView.snapshot().pluginPolicy();
             try {
-                policy.requireProductionSafeExecution();
+                policy.requireProductionSafeMcpMethod(method);
             } catch (IllegalStateException unavailable) {
                 // The router may have inspected an older generation. Never resolve
                 // active bindings against a later collation-unproven snapshot.
@@ -380,6 +385,20 @@ public final class McpGatewayHandler implements GatewayHandler {
         } catch (SnapshotUnavailableException e) {
             return observed(method, "internal_error", started, snapshotUnavailable());
         } catch (AuthenticationException e) {
+            if (snapshotAccess != null && e.isOidcSnapshotTransition()) {
+                if ("tools/call".equals(method)) {
+                    ObjectNode error = rpcError(
+                            envelope.id(),
+                            -32003,
+                            "Authorization changed during Tool execution; do not retry automatically");
+                    ((ObjectNode) error.get("error"))
+                            .putObject("data")
+                            .put("outcome", "unknown")
+                            .put("retryable", false);
+                    return observed(method, "rejected", started, GatewayResponse.json(200, error.toString()));
+                }
+                return observed(method, "internal_error", started, snapshotUnavailable());
+            }
             return observed(method, "client_error", started, unauthorized(e.getMessage()));
         } catch (McpServiceException e) {
             ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());

@@ -1,9 +1,10 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.configuration.ImportStatusRecord;
 import icu.funkye.clever.configuration.ImportStatusStore;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -15,7 +16,8 @@ import java.util.Optional;
 
 /** JDBC import status catalog; no process-local state is required for status queries. */
 public final class JdbcImportStatusStore implements ImportStatusStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private final DataSource dataSource;
 

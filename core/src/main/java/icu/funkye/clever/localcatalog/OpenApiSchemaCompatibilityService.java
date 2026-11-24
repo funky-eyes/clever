@@ -1,10 +1,10 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -223,7 +223,7 @@ public final class OpenApiSchemaCompatibilityService {
             if (dynamicRef != null
                     && dynamicRef.isTextual()
                     && !dynamicRef.asText().startsWith("#/")) object.remove("$dynamicRef");
-            var fields = object.fields();
+            var fields = object.properties().iterator();
             while (fields.hasNext()) sanitizeNode(fields.next().getValue());
         } else if (node.isArray()) {
             for (JsonNode child : node) sanitizeNode(child);

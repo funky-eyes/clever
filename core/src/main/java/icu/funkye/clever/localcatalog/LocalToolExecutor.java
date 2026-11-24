@@ -1,9 +1,5 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -11,6 +7,11 @@ import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -46,7 +47,8 @@ public final class LocalToolExecutor implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(LocalToolExecutor.class);
     private static final long FAILURE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
     static final AtomicLong LAST_TRANSPORT_FAILURE_LOG_NANOS = new AtomicLong();
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host",
             "content-length",
@@ -348,15 +350,19 @@ public final class LocalToolExecutor implements AutoCloseable {
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         var authorizationFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var authorizationNanos = new java.util.concurrent.atomic.AtomicLong();
         long started = metrics.startTimer();
         try {
             // Enforce a cancellable, bounded deadline through the entire response body.
             SingleAttemptHttpClient.Response response = client.send(request, timeout, maxResponseBytes, () -> {
+                long checkStarted = metrics.startTimer();
                 try {
                     if (beforeDispatch != null) beforeDispatch.check();
                 } catch (Exception | Error failure) {
                     authorizationFailure.set(failure);
                     throw failure;
+                } finally {
+                    if (checkStarted != 0) authorizationNanos.addAndGet(System.nanoTime() - checkStarted);
                 }
             });
             metrics.observeRestTool(
@@ -379,7 +385,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             throw failure;
         } finally {
             if (authorizationFailure.get() == null) {
-                metrics.observeUpstreamRoundTrip(PlatformRuntimeMetrics.UpstreamKind.REST, started);
+                metrics.observeUpstreamRoundTrip(
+                        PlatformRuntimeMetrics.UpstreamKind.REST, started, authorizationNanos.get());
             }
         }
     }
@@ -475,7 +482,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (headers == null || headers.isNull()) return;
         if (!headers.isObject()) throw new McpServiceException(-32602, "Tool headers must be an object");
         Set<String> seen = new HashSet<>();
-        headers.fields().forEachRemaining(entry -> {
+        headers.properties().iterator().forEachRemaining(entry -> {
             String name = entry.getKey();
             String lower = name.toLowerCase(Locale.ROOT);
             if (PROTECTED_HEADERS.contains(lower) || !seen.add(lower)) return;
@@ -489,7 +496,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             throws McpServiceException {
         if (mapping == null || mapping.isNull() || mapping.isEmpty()) return;
         if (!mapping.isObject()) throw new McpServiceException(-32602, "header_mapping must be an object");
-        var fields = mapping.fields();
+        var fields = mapping.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             MappingSpec spec = mappingSpec(entry.getValue(), "simple", false, "header_mapping");
@@ -514,7 +521,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (mapping == null || mapping.isNull() || mapping.isEmpty()) return;
         if (!mapping.isObject()) throw new McpServiceException(-32602, "cookie_mapping must be an object");
         StringBuilder cookies = new StringBuilder();
-        var fields = mapping.fields();
+        var fields = mapping.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             MappingSpec spec = mappingSpec(entry.getValue(), "form", true, "cookie_mapping");
@@ -662,7 +669,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (mapping == null || mapping.isNull() || mapping.isEmpty()) return base;
         if (!mapping.isObject()) throw new McpServiceException(-32602, "query_mapping must be an object");
         StringBuilder query = new StringBuilder();
-        var fields = mapping.fields();
+        var fields = mapping.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode value = arguments.get(entry.getKey());
@@ -687,7 +694,10 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static URI withQuery(URI base, ObjectNode arguments) throws McpServiceException {
         StringBuilder query = new StringBuilder();
-        arguments.fields().forEachRemaining(entry -> appendQuery(query, entry.getKey(), entry.getValue()));
+        arguments
+                .properties()
+                .iterator()
+                .forEachRemaining(entry -> appendQuery(query, entry.getKey(), entry.getValue()));
         return appendRawQuery(base, query);
     }
 
@@ -728,7 +738,8 @@ public final class LocalToolExecutor implements AutoCloseable {
                     }
                 } else if (value.isObject()) {
                     if (spec.explode()) {
-                        value.fields()
+                        value.properties()
+                                .iterator()
                                 .forEachRemaining(entry -> appendQueryPair(
                                         query, entry.getKey(), wireScalar(entry.getValue()), spec.allowReserved()));
                     } else {
@@ -752,7 +763,8 @@ public final class LocalToolExecutor implements AutoCloseable {
                         spec.allowReserved());
             case "deepObject" -> {
                 if (value.isObject()) {
-                    value.fields()
+                    value.properties()
+                            .iterator()
                             .forEachRemaining(entry -> appendQueryPair(
                                     query,
                                     spec.name() + "[" + entry.getKey() + "]",
@@ -805,7 +817,7 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static String joinObject(JsonNode value, String delimiter, boolean equals) {
         StringBuilder result = new StringBuilder();
-        var fields = value.fields();
+        var fields = value.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (!result.isEmpty()) result.append(delimiter);
@@ -857,7 +869,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
         } else if (value.isObject()) {
             if (spec.explode()) {
-                var fields = value.fields();
+                var fields = value.properties().iterator();
                 while (fields.hasNext()) {
                     var entry = fields.next();
                     appendCookiePair(cookies, cookieName(entry.getKey()), wireScalar(entry.getValue()));
@@ -991,7 +1003,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
         if (value.isObject()) {
             java.util.List<String> items = new java.util.ArrayList<>();
-            var fields = value.fields();
+            var fields = value.properties().iterator();
             while (fields.hasNext()) {
                 var entry = fields.next();
                 String key = pathSegment(entry.getKey());
@@ -1069,7 +1081,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (!body.isObject()) throw new McpServiceException(-32602, "form body must be an object");
         StringBuilder encoded = new StringBuilder();
         JsonNode encoding = schema == null ? null : schema.get("x-clever-openapi-encoding");
-        var fields = body.fields();
+        var fields = body.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode metadata = encoding != null && encoding.isObject() ? encoding.get(entry.getKey()) : null;
@@ -1093,7 +1105,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         JsonNode encoding = schema == null ? null : schema.get("x-clever-openapi-encoding");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
-            Iterator<java.util.Map.Entry<String, JsonNode>> fields = body.fields();
+            Iterator<java.util.Map.Entry<String, JsonNode>> fields =
+                    body.properties().iterator();
             while (fields.hasNext()) {
                 var entry = fields.next();
                 JsonNode metadata = encoding != null && encoding.isObject() ? encoding.get(entry.getKey()) : null;
@@ -1105,7 +1118,7 @@ public final class LocalToolExecutor implements AutoCloseable {
                 if (value != null && value.isArray() && spec.explode()) {
                     for (JsonNode child : value) writeMultipartPart(out, boundary, spec.name(), child, partContentType);
                 } else if (value != null && value.isObject() && spec.explode()) {
-                    var objectFields = value.fields();
+                    var objectFields = value.properties().iterator();
                     while (objectFields.hasNext()) {
                         var objectField = objectFields.next();
                         writeMultipartPart(

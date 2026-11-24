@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.ManagementSessionFence;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.registry.OptimisticLockException;
@@ -12,6 +10,9 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -28,7 +29,8 @@ import java.util.Optional;
 import java.util.Set;
 
 public final class JdbcServerStore implements ServerStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private final DataSource dataSource;
 

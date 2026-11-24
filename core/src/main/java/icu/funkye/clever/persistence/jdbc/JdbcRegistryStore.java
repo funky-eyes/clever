@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.GatewayMode;
@@ -17,6 +14,10 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -34,8 +35,9 @@ import java.util.Optional;
 import java.util.Set;
 
 public final class JdbcRegistryStore implements RegistryStore {
-    private static final ObjectMapper JSON =
-            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
     private static final String GATEWAY_SELECT =
             """
             SELECT g.*,

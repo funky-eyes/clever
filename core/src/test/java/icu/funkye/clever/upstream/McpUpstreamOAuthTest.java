@@ -1,12 +1,10 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -15,6 +13,10 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -33,12 +35,205 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamOAuthTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private HttpServer server;
 
     @AfterEach
     void stopServer() {
         if (server != null) server.stop(0);
+    }
+
+    @Test
+    void clientCredentials401InvalidatesForNextCallWithoutReplayingTool() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var upstreamRequests = new AtomicInteger();
+        var headers = java.util.Collections.synchronizedList(new ArrayList<String>());
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            int count = tokenRequests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            json(exchange, 200, "{\"access_token\":\"token-" + count + "\",\"expires_in\":3600}");
+        });
+        server.createContext("/mcp", exchange -> {
+            headers.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            if (upstreamRequests.incrementAndGet() == 1) {
+                text(exchange, 401, "rejected");
+                return;
+            }
+            String id = JSON.readTree(exchange.getRequestBody()).path("id").asText();
+            json(
+                    exchange,
+                    200,
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                            + "\",\"result\":{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}");
+        });
+        server.start();
+        String root = "http://localhost:" + server.getAddress().getPort();
+        var oauth = JSON.createObjectNode()
+                .put("grant_type", "client_credentials")
+                .put("token_url", root + "/token")
+                .put("client_id", "client")
+                .put("client_secret", "secret");
+        var gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                root + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
+        var http = HttpClient.newHttpClient();
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(3), 64 * 1024, 0, policy);
+        try (var client = new McpUpstreamClient(http, Duration.ofSeconds(3), 64 * 1024, policy, provider)) {
+            var params = JSON.createObjectNode().put("name", "echo");
+            params.putObject("arguments");
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", params, null))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            assertThat(upstreamRequests).hasValue(1);
+            assertThat(tokenRequests).hasValue(1);
+            assertThat(client.invoke(gateway, "tools/call", "echo", params, null)
+                            .path("content")
+                            .get(0)
+                            .path("text")
+                            .asText())
+                    .isEqualTo("ok");
+            assertThat(client.invoke(gateway, "tools/call", "echo", params, null)
+                            .path("content")
+                            .get(0)
+                            .path("text")
+                            .asText())
+                    .isEqualTo("ok");
+            assertThat(upstreamRequests).hasValue(3);
+            assertThat(tokenRequests).hasValue(2);
+            assertThat(headers).containsExactly("Bearer token-1", "Bearer token-2", "Bearer token-2");
+        }
+    }
+
+    @Test
+    void userOAuthRefreshesAfter401AndRetriesExactlyOnce() throws Exception {
+        exerciseUser401(false, false);
+    }
+
+    @Test
+    void userOAuthDiscardsTheRefreshedTokenAfterASecond401() throws Exception {
+        exerciseUser401(true, false);
+    }
+
+    @Test
+    void userOAuthDoesNotRetryWhenAuthorizationIsRevoked() throws Exception {
+        exerciseUser401(false, true);
+    }
+
+    private void exerciseUser401(boolean rejectAgain, boolean denyRetry) throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var upstreamRequests = new AtomicInteger();
+        var authorizations = java.util.Collections.synchronizedList(new ArrayList<String>());
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            assertThat(parseForm(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)))
+                    .containsEntry("grant_type", "refresh_token")
+                    .containsEntry("refresh_token", "refresh-secret");
+            json(exchange, 200, "{\"access_token\":\"new-access\",\"expires_in\":300}");
+        });
+        server.createContext("/mcp", exchange -> {
+            authorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            int count = upstreamRequests.incrementAndGet();
+            if (count == 1 || rejectAgain) {
+                text(exchange, 401, "rejected");
+                return;
+            }
+            String id = JSON.readTree(exchange.getRequestBody()).path("id").asText();
+            json(
+                    exchange,
+                    200,
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                            + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
+        });
+        server.start();
+        String root = "http://localhost:" + server.getAddress().getPort();
+        var oauth = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("token_url", root + "/token")
+                .put("authorization_url", root + "/authorize")
+                .put("client_id", "client")
+                .put("client_secret", "secret")
+                .put("omit_resource", true);
+        var gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                root + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
+        var store = new GatewayOAuthTokenProviderTest.InMemoryOAuthStore();
+        long now = java.time.Instant.now().getEpochSecond();
+        store.saveToken(GatewayOAuthTokenProviderTest.bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "old-access", "refresh-secret", "Bearer", now + 300, List.of(), now, now)));
+        var http = HttpClient.newHttpClient();
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                http,
+                Duration.ofSeconds(2),
+                1024 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofMinutes(10),
+                Duration.ofSeconds(60));
+        var client = new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, provider);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
+        if (denyRetry) {
+            assertThatThrownBy(() ->
+                            client.invoke(gateway, "tools/list", null, JSON.createObjectNode(), inbound, null, () -> {
+                                if (upstreamRequests.get() != 0) throw new IllegalStateException("access revoked");
+                            }))
+                    .hasMessageContaining("access revoked");
+            assertThat(tokenRequests).hasValue(0);
+            assertThat(upstreamRequests).hasValue(1);
+            assertThat(authorizations).containsExactly("Bearer old-access");
+            return;
+        } else if (rejectAgain) {
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/list", inbound))
+                    .hasMessageContaining("rejected a refreshed user OAuth token");
+            assertThat(store.findToken("g1", "user-1")).isEmpty();
+        } else {
+            assertThat(client.invoke(gateway, "tools/list", inbound)
+                            .path("tools")
+                            .isArray())
+                    .isTrue();
+        }
+        assertThat(tokenRequests).hasValue(1);
+        assertThat(upstreamRequests).hasValue(2);
+        assertThat(authorizations).containsExactly("Bearer old-access", "Bearer new-access");
     }
 
     @Test
@@ -102,6 +297,7 @@ class McpUpstreamOAuthTest {
     void tokenExchangeNeverForwardsInboundJwtAndRetriesExactlyOnceAfterUpstream401() throws Exception {
         AtomicInteger tokenRequests = new AtomicInteger();
         AtomicInteger upstreamRequests = new AtomicInteger();
+        var rejectAll = new java.util.concurrent.atomic.AtomicBoolean();
         AtomicReference<String> exchangedSubject = new AtomicReference<>();
         List<String> upstreamAuthorizations = java.util.Collections.synchronizedList(new ArrayList<>());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -117,7 +313,7 @@ class McpUpstreamOAuthTest {
         server.createContext("/mcp", exchange -> {
             upstreamAuthorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
             int request = upstreamRequests.incrementAndGet();
-            if (request == 1) {
+            if (request == 1 || rejectAll.get()) {
                 text(exchange, 401, "rejected");
                 return;
             }
@@ -194,6 +390,84 @@ class McpUpstreamOAuthTest {
         assertThat(spans.get(1).events().getFirst().attributes())
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.of("retry.reason", "oauth_token_exchange_401", "retry.attempt", 2L));
+
+        rejectAll.set(true);
+        assertThatThrownBy(() -> client.invoke(
+                        gateway, "tools/call", "echo", JSON.createObjectNode().putObject("arguments"), inbound))
+                .hasMessageContaining("rejected a freshly exchanged OAuth token");
+        assertThat(upstreamRequests).hasValue(4);
+        assertThat(tokenRequests).hasValue(3);
+        rejectAll.set(false);
+        assertThat(client.invoke(gateway, "tools/list", inbound)
+                        .path("resultType")
+                        .asText())
+                .isEqualTo("complete");
+        assertThat(upstreamRequests).hasValue(5);
+        assertThat(tokenRequests).hasValue(4);
+    }
+
+    @Test
+    void expiredExchangedTokenIsRejectedBeforeAnyMcpDispatch() throws Exception {
+        AtomicInteger tokenRequests = new AtomicInteger();
+        AtomicInteger upstreamRequests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"short-lived\",\"token_type\":\"Bearer\",\"expires_in\":1}");
+        });
+        server.createContext("/mcp", exchange -> {
+            upstreamRequests.incrementAndGet();
+            json(exchange, 500, "{}");
+        });
+        server.start();
+        String root = "http://localhost:" + server.getAddress().getPort();
+        ObjectNode oauth = JSON.createObjectNode()
+                .put("grant_type", "token-exchange")
+                .put("token_url", root + "/token")
+                .put("client_id", "client")
+                .put("client_secret", "secret")
+                .put("target_audience", "https://downstream.example/mcp");
+        GatewayRecord gateway = new GatewayRecord(
+                "g1",
+                "gateway",
+                root + "/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
+        HttpClient http = HttpClient.newHttpClient();
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 1024 * 1024, 0, policy);
+        var client = new McpUpstreamClient(http, Duration.ofSeconds(5), 1024 * 1024, policy, provider);
+        Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        GatewayRequest inbound = new GatewayRequest(
+                        "POST",
+                        "/mcp",
+                        null,
+                        Map.of("Authorization", List.of("Bearer " + jwt("user-1"))),
+                        new byte[0],
+                        null)
+                .withPrincipal(principal);
+        var delayed = new java.util.concurrent.atomic.AtomicBoolean();
+        assertThatThrownBy(() ->
+                        client.invoke(gateway, "tools/call", "echo", JSON.createObjectNode(), inbound, null, () -> {
+                            if (tokenRequests.get() > 0 && delayed.compareAndSet(false, true)) Thread.sleep(2_100);
+                        }))
+                .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                .hasMessageContaining("expired before dispatch");
+        assertThat(tokenRequests).hasValue(1);
+        assertThat(upstreamRequests).hasValue(0);
     }
 
     @Test
@@ -278,9 +552,9 @@ class McpUpstreamOAuthTest {
                 .isInstanceOf(Exception.class);
         assertThat(upstreamAttempts).hasValue(1);
         assertThat(tokenRequests).hasValue(1);
-        // Validate before OAuth preparation, immediately before the token exchange, and before the
-        // one permitted MCP dispatch. None of these checks retries the one-use continuation.
-        assertThat(authorizationChecks).hasValue(3);
+        // Validate OAuth preparation, token exchange, MCP preparation and the final JDK send boundary.
+        // None of these checks retries the one-use continuation.
+        assertThat(authorizationChecks).hasValue(4);
         assertThat(upstreamAuth.get()).isEqualTo("Bearer one-time-exchanged").doesNotContain(jwt);
     }
 

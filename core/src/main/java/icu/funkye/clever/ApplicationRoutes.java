@@ -274,7 +274,24 @@ final class ApplicationRoutes {
                 var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
                 try {
                     policy.requireProductionSafeExecution();
-                    return governance.globallyEmpty();
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
+                } catch (IllegalStateException unsupported) {
+                    return false;
+                }
+            };
+            java.util.function.BooleanSupplier bindingIndependentPolicySafe = () -> {
+                var generation = productionSnapshot.snapshot().get();
+                var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
+                var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
+                try {
+                    policy.requireProductionSafeMcpMethod("tools/list");
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
                 } catch (IllegalStateException unsupported) {
                     return false;
                 }
@@ -292,8 +309,36 @@ final class ApplicationRoutes {
                     return false;
                 }
                 if (id == null) return false;
-                var target = productionSnapshot.snapshot().get().catalog().getGateway(id);
-                return target.isEmpty() || "open".equals(target.orElseThrow().authType());
+                var generation = productionSnapshot.snapshot().get();
+                var target = generation.catalog().getGateway(id);
+                // Remote Tool names are dynamic. Use the snapshot only when this team's
+                // complete lack of bindings was proved using the database's equality rules.
+                var policy = generation.pluginPolicy();
+                if ("tools/call".equals(request.header("mcp-method"))
+                        && policy != null
+                        && target.isPresent()
+                        && !policy.noToolBindingsForTeam(target.orElseThrow().teamId())
+                        && (policy.runtime() == null
+                                || !Boolean.FALSE.equals(policy.runtime().globallyEnabled()))) {
+                    return false;
+                }
+                return target.isEmpty()
+                        || gateway.upstream().supportsDirectSnapshotAuthentication(target.orElseThrow());
+            };
+            java.util.function.Predicate<GatewayRequest> oidcSafe = request -> {
+                if (request.headerValues("authorization").size() != 1) return false;
+                try {
+                    return snapshotAccess.current(request).principal().credentialType()
+                            == icu.funkye.clever.auth.CredentialType.OIDC;
+                } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
+                    // The established path verifies the token again and handles first-time provisioning
+                    // and pending invitations in its existing transaction.
+                    return false;
+                } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                    throw unavailable;
+                } catch (Exception unavailable) {
+                    throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                }
             };
             GatewayHandler rootToolRouter = new SnapshotMcpRouter(
                     rootSnapshot,
@@ -302,15 +347,21 @@ final class ApplicationRoutes {
                     config.oidcIssuer().isPresent(),
                     config.managementBootstrapToken(),
                     bindingSafe,
+                    bindingIndependentPolicySafe,
                     false,
-                    directSafe);
+                    directSafe,
+                    oidcSafe);
             GatewayHandler virtualToolRouter = new SnapshotMcpRouter(
                     virtualSnapshot,
                     virtualLegacy,
                     identity.jwt(),
                     config.oidcIssuer().isPresent(),
                     config.managementBootstrapToken(),
-                    bindingSafe);
+                    bindingSafe,
+                    bindingIndependentPolicySafe,
+                    false,
+                    ignored -> false,
+                    oidcSafe);
             ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle);
             McpSnapshotAccess listAccess = listSnapshot.access();
             GatewayHandler rootList = new McpGatewayHandler(
@@ -365,8 +416,11 @@ final class ApplicationRoutes {
                 var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
                 var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
                 try {
-                    policy.requireProductionSafeExecution();
-                    return governance.globallyEmpty();
+                    policy.requireProductionSafeMcpMethod("resources/list");
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
                 } catch (IllegalStateException unsupported) {
                     return false;
                 }
@@ -458,13 +512,21 @@ final class ApplicationRoutes {
             LOG.warn("Production MCP snapshot is unavailable for this storage backend; using established routes");
             return null;
         }
-        var loader = new JdbcCompositeSnapshotLoader(
-                domain.primary(),
-                core.secretCipher(),
-                domain.capabilities(),
-                domain.workload(),
-                pluginCapabilities,
-                governanceCapabilities);
+        var loader = auth.oidcConfigured()
+                ? JdbcCompositeSnapshotLoader.withOidcCandidates(
+                        domain.primary(),
+                        core.secretCipher(),
+                        domain.capabilities(),
+                        domain.workload(),
+                        pluginCapabilities,
+                        governanceCapabilities)
+                : new JdbcCompositeSnapshotLoader(
+                        domain.primary(),
+                        core.secretCipher(),
+                        domain.capabilities(),
+                        domain.workload(),
+                        pluginCapabilities,
+                        governanceCapabilities);
         BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
                 ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT,
                 new BoundedSnapshot<>(
@@ -473,9 +535,19 @@ final class ApplicationRoutes {
                         settings.maxStaleness(),
                         JdbcCompositeSnapshotLoader.Snapshot::sameData));
         snapshot.start();
-        McpSnapshotAccess access = request -> {
-            var current = snapshot.get();
-            return new McpSnapshotAccess.View(current, auth.authenticateMcpSnapshot(request, current.authentication()));
+        McpSnapshotAccess access = new McpSnapshotAccess() {
+            @Override
+            public View current(icu.funkye.clever.routing.GatewayRequest request) throws Exception {
+                return current(request, null);
+            }
+
+            @Override
+            public View current(icu.funkye.clever.routing.GatewayRequest request, View previous) throws Exception {
+                var current = snapshot.get();
+                var authentication = auth.authenticateMcpSnapshot(
+                        request, current.authentication(), previous == null ? null : previous.verified());
+                return new View(current, authentication.principal(), authentication.verified());
+            }
         };
         return new ProductionSnapshot(access, snapshot);
     }
@@ -540,7 +612,15 @@ final class ApplicationRoutes {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             new A2AManagementApi(
-                            a2aAgents, serverStore, auth, identities, a2aExecutor, a2aTargets, registryChanges, audit)
+                            a2aAgents,
+                            serverStore,
+                            auth,
+                            identities,
+                            a2aExecutor,
+                            a2aTargets,
+                            registryChanges,
+                            audit,
+                            gateway.dataPlaneAudit())
                     .register(router);
         }
         GrpcReflectionService grpcReflection = grpcServices == null
@@ -641,7 +721,13 @@ final class ApplicationRoutes {
             new A2AAgentPluginBindingApi(auth, identities, plugins, a2aPluginBindings, audit).register(router);
         }
         if (gatewayGovernanceStore != null) {
-            new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
+            new GatewayGovernanceApi(
+                            auth,
+                            store,
+                            gatewayGovernanceStore,
+                            audit,
+                            gateway.upstream().governanceService())
+                    .register(router);
         }
         new AppBridgeApi(
                         auth,

@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
@@ -11,6 +8,10 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -23,7 +24,8 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeUpstreamErrorMappingTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void upstreamOperationalErrorIsBadGatewayAndDoesNotLeakDetail() throws Exception {

@@ -1,11 +1,11 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpGatewayService;
 import icu.funkye.clever.mcp.McpSnapshotAccess;
 import icu.funkye.clever.routing.GatewayRequest;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Objects;
 import java.util.function.Supplier;

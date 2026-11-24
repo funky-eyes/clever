@@ -28,6 +28,7 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
         final AtomicBoolean completed = new AtomicBoolean();
         long ioNanos;
         long writeStarted;
+        volatile long upstreamNanos;
         int status;
         boolean finalResponse;
 
@@ -40,6 +41,13 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
     HttpTransportMetricsHandler(PlatformRuntimeMetrics metrics, Protocol protocol) {
         this.metrics = metrics;
         this.protocol = protocol;
+    }
+
+    /** Capture the request being delivered through this pipeline, including HTTP/1 pipelining. */
+    static java.util.function.LongConsumer currentUpstreamRecorder(ChannelHandlerContext ctx) {
+        var handler = ctx.pipeline().get(HttpTransportMetricsHandler.class);
+        Timing current = handler == null ? null : handler.reading;
+        return current == null ? null : value -> current.upstreamNanos = value;
     }
 
     @Override
@@ -107,7 +115,12 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
                     if (last && current.completed.compareAndSet(false, true)) {
                         metrics.transportResponseCompleted(protocol, current.status);
                         long now = System.nanoTime();
-                        metrics.observeTransport(protocol, TransportPhase.REQUEST, now - current.started);
+                        long elapsed = Math.max(0, now - current.started);
+                        metrics.observeTransport(protocol, TransportPhase.REQUEST, elapsed);
+                        metrics.observeTransport(
+                                protocol,
+                                TransportPhase.REQUEST_LOCAL,
+                                elapsed - Math.min(elapsed, current.upstreamNanos));
                         metrics.observeTransport(protocol, TransportPhase.WRITE, now - current.writeStarted);
                         AccessLog.record(
                                 metrics, protocol, current.method, current.status, true, now - current.started);

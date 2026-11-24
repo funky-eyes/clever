@@ -4,6 +4,24 @@
 
 生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；默认最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。该时限依赖各副本读取无延迟的权威数据库；数据库代理或复制延迟需要单独验证。
 
+存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
+
+目录 Tool 的团队绑定在后台一致性事务中按数据库规则预解析；最多预计算 256 个团队与 Tool 组合和 20,000 条匹配绑定，且没有不受支持的 Agent 绑定时，调用可使用快照。有 Tool 绑定的 Direct Proxy 动态调用、超限及其他不支持的情形仍使用数据库路径；快照未涵盖的目标会被拒绝。
+
+Agent 插件的 `on_error: fail` 和 `ignore` 绑定也可在同一事务中预解析，分别最多覆盖 256 个团队与 Agent 组合及 20,000 条匹配绑定。`on_error: disable` 要求失败后持久禁用，仍使用数据库路径。
+
+Gateway 熔断策略持久化并由后台刷新；熔断状态和半开探测由各副本独立维护，状态查询和重置只作用于处理该管理请求的副本。未配置熔断策略时不限制请求。策略变更在快照刷新后生效；策略快照不可用或过期时拒绝请求。
+
+可选的 Tool 熔断插件也由各副本分别维护滚动窗口和半开探测；副本重启后本地状态重置。
+
+MCP 和 Tool 限流默认关闭，只有配置后才生效。每个副本使用 Bucket4j 令牌桶独立计数，重启后重置；副本增多时总放行量可能随之增加。Tool 绑定只支持 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 配置必须改为令牌桶配置，不会自动转换。
+
+MCP 的 `requests` 指每个 `window` 补充的令牌数，桶容量也是 `requests`；空闲后可一次放行至多该数量。它不是精确滑动窗口，也不是副本间共享的配额。
+
+可选的 MCP 数据面审计使用容量为 4,096 条的内存队列并在后台写入。队列满时会丢弃记录，进程崩溃也可能丢失尚未落库的记录；请监控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此机制不提供零丢失保证。
+
+直接 A2A 调用审计不受 MCP 审计开关影响，始终使用同一队列异步写入。
+
 ## 配置文件
 
 将 `conf/clever.properties.example` 复制为 `conf/clever.properties`，配置 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接运行 JAR 时可在工作目录使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他文件。`CLEVER_JWT_SECRET` 等环境变量优先于对应文件配置，其次使用内置默认值。包含密钥的文件应设置适当权限。原有 `conf/clever.env` 仍受支持。
@@ -48,9 +66,25 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### 上游 OAuth 凭据缓存
+
+用户 OAuth access token 与动态注册客户端分别使用进程内缓存，重新读取存储的间隔默认均为 300 秒，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 调整；各自保留的条目默认上限为 10,000，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 调整。这是缓存容量，不是请求并发限制；活跃请求持有的条目可能暂时超过保留目标，请求结束后会后台回收。缓存未命中时请求在虚拟线程等待后台读取；刷新凭据、刷新租约和交互式授权仍依赖持久化存储。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，用户 token 缓存到期后若存储不可用，可以继续使用本地尚未过期的 access token；因此故障期间其他副本的撤销可能超过缓存间隔才生效，未知 token 过期时间时无法给出撤销上限。后台会清理明确已过期且空闲的访问令牌快照，进行中的请求可能暂时持有快照至结束。存储恢复后会再次检查，用户 OAuth 的 MCP 请求收到 HTTP 401 后，会刷新凭据并最多重发一次；不可重放的交互式续接仍只发送一次。已发送的请求无法撤回。应分别验证实际副本和数据库代理拓扑的时效。
+
+`client_credentials` 使用每个副本独立的内存缓存，提前 60 秒停止使用令牌；未返回 `expires_in` 时默认一小时，返回的有效期最长按 30 天处理，60 秒以内的令牌不缓存。缓存不限制配置项数量；过期后立即停止复用，后台每 60 秒清理过期项。上游返回 401 时，该令牌失效供后续请求重新获取，当前 MCP 调用不自动重发；用户授权码流程的重发规则见上文；token-exchange 流程也可能在 401 后重新换取令牌并重发一次。token-exchange 令牌按副本缓存，提前 60 秒停止复用；有效期未指定时默认一小时，最长按 30 天处理。不再通过数据库租约在副本间共享；某副本的 401 不会使其他副本的缓存立即失效。后台每 60 秒清理过期的交换令牌。若使用用户 OAuth token 作为交换输入，该用户 token 的读取仍可能依赖持久化存储。
+
+用户授权令牌绑定 Gateway 的上游地址和配置的 `oauth_config.token_url`。旧版未绑定的令牌以及地址变更后的不匹配令牌需要重新授权；存储中不保存这些地址的明文副本。未显式配置 token URL 时，此绑定无法单独发现同一 issuer 的动态发现结果变化。
+
+OIDC 待处理邀请和首次建号仍走现有数据库路径。快照切换期间可能短暂返回 HTTP 503；若 Tool 处理已开始且结果无法确认，返回带 `retryable: false` 的 MCP 错误，客户端不要自动重发。
+
+OIDC 签名密钥及发现地址默认缓存 600 秒，可用 `CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS` 调整。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-proxy/src/jwt.rs) 一致，身份提供方不可用时会继续使用之前成功获取的密钥；因此故障期间已撤销的签名密钥可能仍被接受，直到成功刷新。没有已缓存密钥时认证失败；签名、issuer、audience 和 token 有效期仍会校验。
+
+满足 MCP 快照条件时，已映射、已启用且没有匹配待处理邀请的 OIDC 用户可通过根路径或虚拟服务器使用 Tool 快照；身份和权限由同一份快照提供。首次创建用户、兑现邀请以及不支持的请求仍走数据库路径。快照时效依赖权威数据库读取，已发送的请求无法撤回；签名密钥过期或缺失时仍可能访问 IdP。
+
 ### 可选的 Direct Proxy 多轮交互
 
-在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；撤权或配置变更最多可能在快照有效期内尚未生效（默认 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整）。快照过期后拒绝请求，但已发送的请求无法撤回。启用 Tasks、MRTR、OAuth 上游或需要数据库协调的治理策略时仍使用原有路径；Vault 凭据查询仍可能产生网络请求。
+Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验插件处理后的参数；完成结果和 Task 结果应用 Tool 后置插件。多轮交互令牌仍绑定客户端原始参数。
+
+在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权或配置变更最多可能在快照有效期内尚未生效（默认 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整）。快照过期后拒绝请求，但已发送的请求无法撤回。启用 Tasks、MRTR 或 OAuth 上游时仍使用原有路径；Vault 凭据查询仍可能产生网络请求。
 
 根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
 
@@ -174,7 +208,7 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 ## 安全与生产检查
 
 - 生产环境启用 TLS 与身份验证，禁止将 Token 提交进代码仓库。
-- 配置证书和密钥后，TCP 默认启用 TLS。隔离测试需要明文 h1/h2c 与 TLS HTTP/3 共用端口时，可设置 `CLEVER_TCP_TLS_ENABLED=false`，启用 h2c 和 HTTP/3，并使用相同的 TCP/UDP 端口号。
+- TCP 默认端口为 6011，HTTP/3 的 UDP 端口默认跟随 TCP 端口。配置证书和密钥后，TCP 默认启用 TLS；隔离测试需要明文 h1/h2c 与 TLS HTTP/3 共用端口时，可设置 `CLEVER_TCP_TLS_ENABLED=false` 并启用 h2c 和 HTTP/3。
 - 保护数据库密码、JWT 签名密钥与加密密钥；只有无法通过外部环境安全注入时才使用管理员维护的私有 `conf/clever.env`。
 - 仅在确有必要时允许内网后端主机，避免降低 SSRF 防护能力。
 - JVM 与 Native 发行分别验收，上线前核对精确 SHA、压缩包摘要及真实运行证据。

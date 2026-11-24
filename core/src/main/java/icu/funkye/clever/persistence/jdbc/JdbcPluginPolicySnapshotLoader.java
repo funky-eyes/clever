@@ -15,10 +15,15 @@ import java.util.Objects;
 import java.util.Set;
 
 /** Loads plugin runtime overrides and bindings on a caller-owned consistent transaction.
- * Not wired into request handling: SQL collation parity and durable on-error disable must be established first.
+ * Request handling may use nonempty bindings only when database-resolved target keys are present.
+ * Agent policies requiring durable failure-triggered disable remain on the JDBC path.
  */
 public final class JdbcPluginPolicySnapshotLoader {
     public record Capabilities(boolean runtime, boolean toolBindings, boolean agentBindings) {}
+
+    public record ToolKey(String team, String tool) {}
+
+    public record AgentKey(String team, String agent) {}
 
     private JdbcPluginPolicySnapshotLoader() {}
 
@@ -57,11 +62,68 @@ public final class JdbcPluginPolicySnapshotLoader {
             Capabilities capabilities,
             PluginRuntimeStore.Snapshot runtime,
             List<ToolPluginBindingStore.Binding> toolBindings,
-            List<A2AAgentPluginBindingStore.Binding> agentBindings) {
+            List<A2AAgentPluginBindingStore.Binding> agentBindings,
+            Map<ToolKey, List<ToolPluginBindingStore.Binding>> resolvedToolBindings,
+            Map<AgentKey, List<A2AAgentPluginBindingStore.Binding>> resolvedAgentBindings,
+            Set<String> teamsWithoutToolBindings) {
+        public Snapshot(
+                Capabilities capabilities,
+                PluginRuntimeStore.Snapshot runtime,
+                List<ToolPluginBindingStore.Binding> toolBindings,
+                List<A2AAgentPluginBindingStore.Binding> agentBindings) {
+            this(capabilities, runtime, toolBindings, agentBindings, null, null, Set.of());
+        }
+
+        public Snapshot(
+                Capabilities capabilities,
+                PluginRuntimeStore.Snapshot runtime,
+                List<ToolPluginBindingStore.Binding> toolBindings,
+                List<A2AAgentPluginBindingStore.Binding> agentBindings,
+                Map<ToolKey, List<ToolPluginBindingStore.Binding>> resolvedToolBindings) {
+            this(capabilities, runtime, toolBindings, agentBindings, resolvedToolBindings, null, Set.of());
+        }
+
+        public Snapshot(
+                Capabilities capabilities,
+                PluginRuntimeStore.Snapshot runtime,
+                List<ToolPluginBindingStore.Binding> toolBindings,
+                List<A2AAgentPluginBindingStore.Binding> agentBindings,
+                Map<ToolKey, List<ToolPluginBindingStore.Binding>> resolvedToolBindings,
+                Map<AgentKey, List<A2AAgentPluginBindingStore.Binding>> resolvedAgentBindings) {
+            this(
+                    capabilities,
+                    runtime,
+                    toolBindings,
+                    agentBindings,
+                    resolvedToolBindings,
+                    resolvedAgentBindings,
+                    Set.of());
+        }
+
         public Snapshot {
             Objects.requireNonNull(capabilities);
             toolBindings = List.copyOf(toolBindings);
             agentBindings = List.copyOf(agentBindings);
+            if (resolvedToolBindings != null) {
+                var immutable = new LinkedHashMap<ToolKey, List<ToolPluginBindingStore.Binding>>();
+                resolvedToolBindings.forEach((key, value) -> immutable.put(key, List.copyOf(value)));
+                resolvedToolBindings = Map.copyOf(immutable);
+            }
+            if (resolvedAgentBindings != null) {
+                var immutable = new LinkedHashMap<AgentKey, List<A2AAgentPluginBindingStore.Binding>>();
+                resolvedAgentBindings.forEach((key, value) -> immutable.put(key, List.copyOf(value)));
+                resolvedAgentBindings = Map.copyOf(immutable);
+            }
+            teamsWithoutToolBindings = Set.copyOf(teamsWithoutToolBindings);
+        }
+
+        /** Proves absence using database equality in the same transaction as this generation. */
+        public boolean noToolBindingsForTeam(String team) {
+            if (!capabilities.toolBindings()) return false;
+            if (team == null || team.isBlank()) return true;
+            String normalized = team.trim();
+            if (normalized.length() > 128) return false;
+            return toolBindings.isEmpty() || teamsWithoutToolBindings.contains(normalized);
         }
 
         public PluginRuntimeStore.Snapshot runtimeSnapshot() {
@@ -75,17 +137,35 @@ public final class JdbcPluginPolicySnapshotLoader {
             requireProductionSafeResolution(capabilities.toolBindings(), capabilities.agentBindings());
         }
 
+        /** These methods run global MCP hooks only; they do not resolve Tool or Agent bindings. */
+        public void requireProductionSafeMcpMethod(String method) {
+            if ("tools/list".equals(method)
+                    || "resources/list".equals(method)
+                    || "resources/templates/list".equals(method)
+                    || "prompts/list".equals(method)
+                    || "server/discover".equals(method)
+                    || "notifications/cancelled".equals(method)) {
+                if (capabilities.runtime() && runtime == null)
+                    throw new IllegalStateException("Plugin runtime snapshot is unavailable");
+                return;
+            }
+            requireProductionSafeExecution();
+        }
+
         /**
          * Fails closed before using this prototype for production binding decisions.
-         * Database-specific equality and ordering are not reproduced by the Java resolvers.
-         * An empty, present binding set is safe for the corresponding kind at this snapshot
-         * generation; freshness and later writes remain the caller's responsibility.
+         * An empty, present binding set is safe; nonempty Tool bindings require target-specific results
+         * resolved by the database in the same transaction. Agent bindings with failure-triggered
+         * durable disable are not eligible for this path.
+         * Freshness and later writes remain the caller's responsibility.
          */
         public void requireProductionSafeResolution(boolean toolsRequired, boolean agentsRequired) {
-            if (toolsRequired && (!capabilities.toolBindings() || !toolBindings.isEmpty())) {
+            if (toolsRequired
+                    && (!capabilities.toolBindings() || (!toolBindings.isEmpty() && resolvedToolBindings == null))) {
                 throw new IllegalStateException("Tool plugin binding snapshot compatibility is not established");
             }
-            if (agentsRequired && (!capabilities.agentBindings() || !agentBindings.isEmpty())) {
+            if (agentsRequired
+                    && (!capabilities.agentBindings() || (!agentBindings.isEmpty() && resolvedAgentBindings == null))) {
                 throw new IllegalStateException("A2A plugin binding snapshot compatibility is not established");
             }
         }
@@ -97,6 +177,15 @@ public final class JdbcPluginPolicySnapshotLoader {
             if (rawTeams != null) for (String team : rawTeams) teams.add(required(team, "team id", 128));
             if (teams.size() > 256)
                 throw new IllegalArgumentException("at most 256 teams may participate in plugin binding resolution");
+            if (resolvedToolBindings != null) {
+                if (teams.isEmpty()) return List.of();
+                if (teams.size() != 1) throw new IllegalStateException("Multi-team snapshot resolution is unavailable");
+                var bindings =
+                        resolvedToolBindings.get(new ToolKey(teams.iterator().next(), name));
+                if (bindings == null && noToolBindingsForTeam(teams.iterator().next())) return List.of();
+                if (bindings == null) throw new IllegalStateException("Tool binding snapshot target is unavailable");
+                return bindings;
+            }
             return toolBindings.stream()
                     .filter(b -> teams.contains(b.teamId())
                             && (b.toolName().equals(name) || b.toolName().equals("*")))
@@ -111,6 +200,11 @@ public final class JdbcPluginPolicySnapshotLoader {
             if (!capabilities.agentBindings()) throw new IllegalStateException("A2A binding snapshot is unavailable");
             String team = required(rawTeam, "team id", 128);
             String name = required(rawName, "agent name", 512);
+            if (resolvedAgentBindings != null) {
+                var bindings = resolvedAgentBindings.get(new AgentKey(team, name));
+                if (bindings == null) throw new IllegalStateException("A2A binding snapshot target is unavailable");
+                return bindings;
+            }
             Map<String, A2AAgentPluginBindingStore.Binding> wildcard = new LinkedHashMap<>();
             Map<String, A2AAgentPluginBindingStore.Binding> exact = new LinkedHashMap<>();
             agentBindings.stream()

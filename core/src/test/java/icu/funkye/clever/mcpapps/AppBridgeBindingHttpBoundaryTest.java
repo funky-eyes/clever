@@ -1,6 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -8,6 +7,7 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -116,7 +116,7 @@ class AppBridgeBindingHttpBoundaryTest {
     }
 
     private static JsonNode body(GatewayResponse response) throws Exception {
-        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body());
+        return new tools.jackson.databind.ObjectMapper().readTree(response.body());
     }
 
     private static ServerStore serverStore(AtomicInteger gets) {

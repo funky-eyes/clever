@@ -1,6 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.IdentityPropagationSettings;
 import icu.funkye.clever.auth.IdentityPropagationSigner;
@@ -15,6 +14,8 @@ import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -34,7 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.*;
 
 class McpToolTransportOutcomeTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void bodyDeadlineAndTruncatedBodyAreUnknownAndNeverAutomaticallyRetried() throws Exception {

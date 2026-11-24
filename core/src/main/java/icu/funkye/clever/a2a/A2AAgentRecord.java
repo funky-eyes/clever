@@ -1,7 +1,7 @@
 package icu.funkye.clever.a2a;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.registry.Visibility;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 

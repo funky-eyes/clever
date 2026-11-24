@@ -1,8 +1,9 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.plugins.ToolRetryDirective;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,7 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ToolRetryExecutorTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void genuinelyReinvokesAttemptAndSleepsBetweenFailures() throws Exception {

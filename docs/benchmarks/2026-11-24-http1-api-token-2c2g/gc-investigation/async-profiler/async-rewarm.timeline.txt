@@ -1,0 +1,4 @@
+ 0-15s total=2001 jvmci=67 (3.3%) c1=2
+15-30s total=2301 jvmci=70 (3.0%) c1=2
+30-45s total=2311 jvmci=109 (4.7%) c1=14
+45-51s total=945 jvmci=28 (3.0%) c1=4

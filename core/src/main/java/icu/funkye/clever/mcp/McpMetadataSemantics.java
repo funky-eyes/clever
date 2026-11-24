@@ -1,6 +1,6 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Iterator;
 import java.util.Set;
@@ -14,7 +14,7 @@ public final class McpMetadataSemantics {
 
     public static boolean validMetaObject(JsonNode meta) {
         if (meta == null || !meta.isObject()) return false;
-        Iterator<String> names = meta.fieldNames();
+        Iterator<String> names = meta.propertyNames().iterator();
         while (names.hasNext()) {
             if (!validKey(names.next())) return false;
         }

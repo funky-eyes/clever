@@ -1,9 +1,5 @@
 package icu.funkye.clever.governance;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -13,6 +9,11 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ConcurrentModificationException;
 import java.util.LinkedHashSet;
@@ -21,18 +22,30 @@ import java.util.Set;
 
 /** Versioned control plane for distributed Gateway resilience and header policy. */
 public final class GatewayGovernanceApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final AuthService auth;
     private final RegistryStore gateways;
     private final GatewayGovernanceStore store;
     private final AuditTrailService audit;
+    private final GatewayGovernanceService governance;
 
     public GatewayGovernanceApi(
             AuthService auth, RegistryStore gateways, GatewayGovernanceStore store, AuditTrailService audit) {
+        this(auth, gateways, store, audit, null);
+    }
+
+    public GatewayGovernanceApi(
+            AuthService auth,
+            RegistryStore gateways,
+            GatewayGovernanceStore store,
+            AuditTrailService audit,
+            GatewayGovernanceService governance) {
         this.auth = java.util.Objects.requireNonNull(auth, "auth");
         this.gateways = java.util.Objects.requireNonNull(gateways, "gateways");
         this.store = java.util.Objects.requireNonNull(store, "store");
         this.audit = audit;
+        this.governance = governance;
     }
 
     public void register(Router router) {
@@ -107,7 +120,7 @@ public final class GatewayGovernanceApi {
         Optional<GatewayGovernanceStore.HeaderPolicy> headers = store.headerPolicy(gatewayId);
         if (headers.isPresent()) body.set("headers", headerJson(headers.get()));
         else body.putNull("headers");
-        body.set("circuit_state", circuitStateJson(store.circuitSnapshot(gatewayId)));
+        body.set("circuit_state", stateJson(gatewayId));
         return GatewayResponse.json(200, body.toString());
     }
 
@@ -150,15 +163,22 @@ public final class GatewayGovernanceApi {
 
     private GatewayResponse circuitStatus(GatewayRequest request) throws Exception {
         String gatewayId = requireGateway(request);
-        return GatewayResponse.json(
-                200, circuitStateJson(store.circuitSnapshot(gatewayId)).toString());
+        return GatewayResponse.json(200, stateJson(gatewayId).toString());
     }
 
     private GatewayResponse resetCircuit(GatewayRequest request) throws Exception {
         String gatewayId = requireGateway(request);
-        store.resetCircuit(gatewayId, System.currentTimeMillis());
-        return GatewayResponse.json(
-                200, circuitStateJson(store.circuitSnapshot(gatewayId)).toString());
+        if (governance != null && governance.localEnabled()) governance.resetLocalCircuit(gatewayId);
+        else store.resetCircuit(gatewayId, System.currentTimeMillis());
+        return GatewayResponse.json(200, stateJson(gatewayId).toString());
+    }
+
+    private ObjectNode stateJson(String gatewayId) throws Exception {
+        boolean local = governance != null && governance.localEnabled();
+        ObjectNode result =
+                circuitStateJson(local ? governance.localCircuitSnapshot(gatewayId) : store.circuitSnapshot(gatewayId));
+        if (local) result.put("scope", "replica");
+        return result;
     }
 
     private GatewayResponse saveHeaders(GatewayRequest request) throws Exception {

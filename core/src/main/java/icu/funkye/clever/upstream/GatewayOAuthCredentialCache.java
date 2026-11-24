@@ -1,0 +1,361 @@
+package icu.funkye.clever.upstream;
+
+import icu.funkye.clever.mcp.McpServiceException;
+
+import java.time.Duration;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Local credential snapshots; durable writes and refresh leases remain authoritative. */
+final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cache {
+    @FunctionalInterface
+    interface Loader<T> {
+        Optional<T> load(String gatewayId, String scope) throws Exception;
+    }
+
+    interface Lease extends AutoCloseable {
+        void check() throws McpServiceException;
+
+        @Override
+        void close();
+    }
+
+    record Pinned<T>(T value, Lease lease) {}
+
+    private record Key(String gatewayId, String userId) {}
+
+    private record Snapshot<T>(T value, long startedNanos) {}
+
+    /** Published together so eviction never pairs an old snapshot with a completed new load. */
+    private record State<T>(
+            Snapshot<T> snapshot, CompletableFuture<Optional<Snapshot<T>>> loading, boolean storeUnavailable) {}
+
+    private static final class Cell<T> {
+        final AtomicBoolean invalidated = new AtomicBoolean();
+        // A negative value reserves an idle cell for eviction; active readers never take a lock.
+        final AtomicInteger readers = new AtomicInteger();
+        final AtomicReference<State<T>> state = new AtomicReference<>(new State<>(null, null, false));
+    }
+
+    private final Loader<T> loader;
+    private final long maxAgeNanos;
+    private final int maxEntries;
+    private final java.util.function.Predicate<T> usableDuringStoreFailure;
+    private final java.util.function.Predicate<T> expired;
+    private final ConcurrentHashMap<Key, Cell<T>> cells = new ConcurrentHashMap<>();
+    private final AtomicBoolean trimming = new AtomicBoolean();
+
+    GatewayOAuthCredentialCache(Loader<T> loader, Duration maxAge, int maxEntries) {
+        this(loader, maxAge, maxEntries, null);
+    }
+
+    GatewayOAuthCredentialCache(
+            Loader<T> loader,
+            Duration maxAge,
+            int maxEntries,
+            java.util.function.Predicate<T> usableDuringStoreFailure) {
+        this(loader, maxAge, maxEntries, usableDuringStoreFailure, null);
+    }
+
+    GatewayOAuthCredentialCache(
+            Loader<T> loader,
+            Duration maxAge,
+            int maxEntries,
+            java.util.function.Predicate<T> usableDuringStoreFailure,
+            java.util.function.Predicate<T> expired) {
+        if (maxAge == null || maxAge.isZero() || maxAge.isNegative() || maxEntries <= 0) {
+            throw new IllegalArgumentException("OAuth credential cache bounds must be positive");
+        }
+        this.loader = java.util.Objects.requireNonNull(loader, "loader");
+        this.maxAgeNanos = maxAge.toNanos();
+        this.maxEntries = maxEntries;
+        this.usableDuringStoreFailure = usableDuringStoreFailure;
+        this.expired = expired;
+        if (expired != null) OAuthCacheMaintenance.register(this);
+    }
+
+    Optional<T> find(String gatewayId, String userId) throws Exception {
+        Key key = new Key(gatewayId, userId);
+        Cell<T> cell = acquire(key);
+        try {
+            return findInCell(key, cell);
+        } finally {
+            cell.readers.decrementAndGet();
+            requestTrim();
+        }
+    }
+
+    Optional<Pinned<T>> findAndPin(String gatewayId, String scope, java.util.function.Predicate<T> valid)
+            throws Exception {
+        Key key = new Key(gatewayId, scope);
+        Cell<T> cell = acquire(key);
+        boolean transferred = false;
+        try {
+            Optional<T> value = findInCell(key, cell);
+            if (value.isEmpty()) return Optional.empty();
+            T expected = value.orElseThrow();
+            // The caller validates its own admission/error semantics; the lease rechecks validity at dispatch.
+            verify(key, cell, expected, ignored -> true);
+            Lease lease = heldLease(key, cell, expected, valid);
+            transferred = true;
+            return Optional.of(new Pinned<>(expected, lease));
+        } finally {
+            if (!transferred) {
+                cell.readers.decrementAndGet();
+                requestTrim();
+            }
+        }
+    }
+
+    private Cell<T> acquire(Key key) throws Exception {
+        Cell<T> cell;
+        for (; ; ) {
+            cell = cells.get(key);
+            if (cell == null) {
+                cell = installInBackground(key);
+            }
+            int readers = cell.readers.get();
+            if (readers < 0 || !cell.readers.compareAndSet(readers, readers + 1)) continue;
+            if (cells.get(key) == cell) break;
+            cell.readers.decrementAndGet();
+        }
+        return cell;
+    }
+
+    private Cell<T> installInBackground(Key key) throws Exception {
+        return OAuthBackgroundWork.call(() -> {
+            try {
+                Cell<T> candidate = new Cell<>();
+                Cell<T> existing = cells.putIfAbsent(key, candidate);
+                return existing == null ? candidate : existing;
+            } finally {
+                requestTrim();
+            }
+        });
+    }
+
+    private Optional<T> findInCell(Key key, Cell<T> cell) throws Exception {
+        long now = System.nanoTime();
+        Snapshot<T> current = cell.state.get().snapshot();
+        if (current != null && now - current.startedNanos() < maxAgeNanos && !cell.invalidated.get()) {
+            if (cell.invalidated.get()) throw changed();
+            return Optional.of(current.value());
+        }
+        Optional<Snapshot<T>> loaded;
+        try {
+            loaded = load(key, cell).get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception
+                    && usableDuringStoreFailure != null
+                    && current != null
+                    && !cell.invalidated.get()
+                    && usableDuringStoreFailure.test(current.value())) {
+                return Optional.of(current.value());
+            }
+            if (cause instanceof Exception exception) throw exception;
+            if (cause instanceof Error error) throw error;
+            throw new IllegalStateException("OAuth credential load failed");
+        }
+        if (cell.invalidated.get()) throw changed();
+        if (loaded.isPresent() && System.nanoTime() - loaded.orElseThrow().startedNanos() >= maxAgeNanos) {
+            throw new IllegalStateException("OAuth credential snapshot expired while loading");
+        }
+        return loaded.map(Snapshot::value);
+    }
+
+    void invalidate(String gatewayId, String userId) {
+        Key key = new Key(gatewayId, userId);
+        Cell<T> cell = cells.get(key);
+        if (cell != null) {
+            cell.invalidated.set(true);
+            cells.remove(key, cell);
+        }
+    }
+
+    private Lease heldLease(Key key, Cell<T> pinned, T expected, java.util.function.Predicate<T> valid) {
+        return new Lease() {
+            private final AtomicBoolean closed = new AtomicBoolean();
+
+            @Override
+            public void check() throws McpServiceException {
+                if (closed.get()) throw unavailable();
+                verify(key, pinned, expected, valid);
+            }
+
+            @Override
+            public void close() {
+                if (closed.compareAndSet(false, true)) {
+                    pinned.readers.decrementAndGet();
+                    requestTrim();
+                }
+            }
+        };
+    }
+
+    private void verify(Key key, Cell<T> cell, T expected, java.util.function.Predicate<T> valid)
+            throws McpServiceException {
+        Snapshot<T> snapshot = cell == null ? null : cell.state.get().snapshot();
+        if (cell == null
+                || cell.invalidated.get()
+                || snapshot == null
+                || (usableDuringStoreFailure == null && System.nanoTime() - snapshot.startedNanos() >= maxAgeNanos)
+                || !java.util.Objects.equals(snapshot.value(), expected)
+                || !valid.test(snapshot.value())
+                || cell.readers.get() < 0
+                || cells.get(key) != cell
+                || cell.invalidated.get()) {
+            throw unavailable();
+        }
+    }
+
+    private static McpServiceException unavailable() {
+        return new McpServiceException(-32001, "OAuth credential snapshot is unavailable, expired or changed");
+    }
+
+    int retainedEntryCount() {
+        return cells.size();
+    }
+
+    @Override
+    public void evictExpired() {
+        if (expired == null) return;
+        cells.forEach((key, cell) -> {
+            if (!cell.readers.compareAndSet(0, -1)) return;
+            boolean removed = false;
+            try {
+                State<T> state = cell.state.get();
+                Snapshot<T> current = state.snapshot();
+                if (state.loading() == null && current != null && expired.test(current.value()))
+                    removed = cells.remove(key, cell);
+            } finally {
+                if (!removed) cell.readers.compareAndSet(-1, 0);
+            }
+        });
+    }
+
+    boolean servedDuringStoreFailure(String gatewayId, String userId, T expected) {
+        Cell<T> cell = cells.get(new Key(gatewayId, userId));
+        State<T> state = cell == null ? null : cell.state.get();
+        Snapshot<T> snapshot = state == null ? null : state.snapshot();
+        return cell != null
+                && !cell.invalidated.get()
+                && state.storeUnavailable()
+                && snapshot != null
+                && java.util.Objects.equals(snapshot.value(), expected);
+    }
+
+    private CompletableFuture<Optional<Snapshot<T>>> load(Key key, Cell<T> cell) {
+        for (; ; ) {
+            State<T> observed = cell.state.get();
+            CompletableFuture<Optional<Snapshot<T>>> existing = observed.loading();
+            if (existing != null) return existing;
+            var created = new CompletableFuture<Optional<Snapshot<T>>>();
+            if (!cell.state.compareAndSet(
+                    observed, new State<>(observed.snapshot(), created, observed.storeUnavailable()))) continue;
+            try {
+                Thread.ofVirtual().name("clever-oauth-credential-load").start(() -> {
+                    long started = System.nanoTime();
+                    try {
+                        Optional<T> token = loader.load(key.gatewayId(), key.userId());
+                        if (cell.invalidated.get()) throw changed();
+                        long cachedAt = usableDuringStoreFailure == null ? started : System.nanoTime();
+                        Optional<Snapshot<T>> loaded = token.map(value -> new Snapshot<>(value, cachedAt));
+                        if (usableDuringStoreFailure == null && System.nanoTime() - started >= maxAgeNanos) {
+                            throw new IllegalStateException("OAuth credential load exceeded cache freshness");
+                        }
+                        publishLoad(cell, created, loaded.orElse(null), false);
+                        created.complete(loaded);
+                    } catch (Throwable failure) {
+                        if (failure instanceof Exception) markLoadUnavailable(cell, created);
+                        created.completeExceptionally(failure);
+                    } finally {
+                        finishLoad(key, cell, created);
+                        requestTrim();
+                    }
+                });
+            } catch (RuntimeException | Error failure) {
+                created.completeExceptionally(failure);
+                finishLoad(key, cell, created);
+            }
+            return created;
+        }
+    }
+
+    private void publishLoad(
+            Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading, Snapshot<T> snapshot, boolean unavailable) {
+        while (true) {
+            State<T> current = cell.state.get();
+            if (current.loading() != loading) return;
+            if (cell.state.compareAndSet(current, new State<>(snapshot, loading, unavailable))) return;
+        }
+    }
+
+    private void markLoadUnavailable(Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading) {
+        while (true) {
+            State<T> current = cell.state.get();
+            if (current.loading() != loading) return;
+            if (cell.state.compareAndSet(current, new State<>(current.snapshot(), loading, true))) return;
+        }
+    }
+
+    private void finishLoad(Key key, Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading) {
+        while (true) {
+            State<T> current = cell.state.get();
+            if (current.loading() != loading) return;
+            // Keep the completed flight installed while removing an empty cell so a new flight
+            // cannot be detached from the map by the previous flight's cleanup.
+            if (current.snapshot() == null) cells.remove(key, cell);
+            if (cell.state.compareAndSet(current, new State<>(current.snapshot(), null, current.storeUnavailable())))
+                return;
+        }
+    }
+
+    private void requestTrim() {
+        if (cells.size() <= maxEntries || !trimming.compareAndSet(false, true)) return;
+        try {
+            Thread.ofVirtual().name("clever-oauth-credential-eviction").start(() -> {
+                try {
+                    while (cells.size() > maxEntries) {
+                        trim();
+                        if (cells.size() > maxEntries) Thread.sleep(100);
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    trimming.set(false);
+                    if (cells.size() > maxEntries) requestTrim();
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            trimming.set(false);
+        }
+    }
+
+    private void trim() {
+        for (var entry : cells.entrySet()) {
+            if (cells.size() <= maxEntries) break;
+            Cell<T> candidate = entry.getValue();
+            if (candidate.readers.compareAndSet(0, -1)) {
+                boolean removed = false;
+                try {
+                    if (candidate.state.get().loading() == null) removed = cells.remove(entry.getKey(), candidate);
+                } finally {
+                    if (!removed) candidate.readers.compareAndSet(-1, 0);
+                }
+            }
+        }
+    }
+
+    private static IllegalStateException changed() {
+        return new IllegalStateException("OAuth credential changed while being loaded; retry the request");
+    }
+}

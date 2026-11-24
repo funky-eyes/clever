@@ -40,6 +40,22 @@ class BenchmarkApplicationTest {
             for (String name : List.of("immediate", "sleep_1ms", "sleep_5ms", "sleep_10ms")) {
                 assertThat(counts.body()).contains("\"" + name + "\":1");
             }
+            var durations = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/benchmark/tool-duration-nanos"))
+                            .GET()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(durations.statusCode()).isEqualTo(200);
+            for (String name : List.of("immediate", "sleep_1ms", "sleep_5ms", "sleep_10ms")) {
+                assertThat(durations.body()).contains("\"" + name + "\":");
+            }
+            var dispatch = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/benchmark/http-dispatch"))
+                            .GET()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(dispatch.statusCode()).isEqualTo(200);
+            assertThat(dispatch.body()).contains("\"count\":5", "\"duration_nanos\":", "\"async_started\":");
         }
     }
 
@@ -61,6 +77,8 @@ class BenchmarkApplicationTest {
                         }).get())
                         .isGreaterThanOrEqualTo(Duration.ofMillis(expectedMillis).toNanos());
             }
+            assertThat(tools.toolDurationNanos().get("sleep_10ms"))
+                    .isGreaterThanOrEqualTo(Duration.ofMillis(10).toNanos());
         }
     }
 

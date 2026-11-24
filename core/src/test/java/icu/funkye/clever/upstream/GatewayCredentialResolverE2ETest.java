@@ -21,6 +21,54 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayCredentialResolverE2ETest {
     @Test
+    void openGatewaySkipsPerUserLookupButVaultGatewayStillUsesIt() throws Exception {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = server(authorization, new AtomicReference<>());
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            PerUserCredentialProvider perUser = (gateway, principal) -> {
+                calls.incrementAndGet();
+                return Map.of("Authorization", "Bearer vault-user");
+            };
+            var client = new McpUpstreamClient(
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    icu.funkye.clever.observability.TelemetryTracer.disabled(),
+                    perUser);
+            var principal = new Principal("user", CredentialType.API_TOKEN, Set.of(), Set.of(), false);
+            var inbound = new icu.funkye.clever.routing.GatewayRequest(
+                            "POST", "/mcp", null, Map.of(), new byte[0], null)
+                    .withPrincipal(principal);
+
+            client.invoke(
+                    gateway(server, "open", Map.of()),
+                    "tools/list",
+                    null,
+                    new tools.jackson.databind.ObjectMapper().createObjectNode(),
+                    inbound);
+            assertThat(calls).hasValue(0);
+            assertThat(authorization.get()).isNull();
+            client.invoke(
+                    gateway(server, GatewayCredentialResolver.VAULT_BEARER, Map.of()),
+                    "tools/list",
+                    null,
+                    new tools.jackson.databind.ObjectMapper().createObjectNode(),
+                    inbound);
+            assertThat(calls).hasValue(1);
+            assertThat(authorization.get()).isEqualTo("Bearer vault-user");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void typedBearerCredentialReachesUpstreamWhileGenericAuthorizationRemainsBlocked() throws Exception {
         AtomicReference<String> authorization = new AtomicReference<>();
         HttpServer server = server(authorization, new AtomicReference<>());
@@ -95,11 +143,7 @@ class GatewayCredentialResolverE2ETest {
                             new InetSocketAddress("127.0.0.1", 1000))
                     .withPrincipal(principal);
             client.invoke(
-                    gateway,
-                    "tools/list",
-                    null,
-                    new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode(),
-                    inbound);
+                    gateway, "tools/list", null, new tools.jackson.databind.ObjectMapper().createObjectNode(), inbound);
             assertThat(authorization.get()).isEqualTo("Bearer per-user");
 
             PerUserCredentialProvider broken = (g, p) -> {
@@ -115,11 +159,7 @@ class GatewayCredentialResolverE2ETest {
                     icu.funkye.clever.observability.TelemetryTracer.disabled(),
                     broken);
             fallback.invoke(
-                    gateway,
-                    "tools/list",
-                    null,
-                    new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode(),
-                    inbound);
+                    gateway, "tools/list", null, new tools.jackson.databind.ObjectMapper().createObjectNode(), inbound);
             assertThat(authorization.get()).isEqualTo("Bearer static");
         } finally {
             server.stop(0);
@@ -194,7 +234,7 @@ class GatewayCredentialResolverE2ETest {
                 apiKey.set(exchange.getRequestHeaders().getFirst("X-API-Key"));
                 String request =
                         new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                String id = new com.fasterxml.jackson.databind.ObjectMapper()
+                String id = new tools.jackson.databind.ObjectMapper()
                         .readTree(request)
                         .path("id")
                         .asText();

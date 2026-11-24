@@ -1,8 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
@@ -20,6 +17,10 @@ import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.subscriptions.NotificationJournal;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -40,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayRegistryRefreshE2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void refreshReportsExactDeltasAndFailureNeverDestroysCommittedSnapshot() throws Exception {

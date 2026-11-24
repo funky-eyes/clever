@@ -1,9 +1,9 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.tasks.TaskStatusFingerprint;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Iterator;
 import java.util.Map;
@@ -46,7 +46,8 @@ public final class DirectProxyMrtrResponsePolicy {
             throw invalidRetry();
         }
         McpResultSemantics.validateTaskInputRequests(issuedRequests);
-        Iterator<Map.Entry<String, JsonNode>> fields = suppliedResponses.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields =
+                suppliedResponses.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             if (entry.getKey().isBlank() || !issuedRequests.has(entry.getKey())) {

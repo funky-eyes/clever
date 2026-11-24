@@ -1,10 +1,9 @@
 package icu.funkye.clever.catalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,7 +15,7 @@ import java.util.List;
 /** Local YAML catalog loader with process-local mtime/size caching; deliberately no Redis. */
 public final class CatalogService {
     private static final long MAX_CATALOG_BYTES = 4L * 1024 * 1024;
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML = new tools.jackson.dataformat.yaml.YAMLMapper();
     private final Path path;
     private volatile Cache cache;
 

@@ -1,14 +1,14 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -81,7 +81,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
     }
 
     private static Processed processResult(JsonNode source, Config config) {
-        if (source.isTextual()) return processTextNode(source.textValue(), config);
+        if (source.isTextual()) return processStringNode(source.textValue(), config);
         if (source.isArray()) return processArray((ArrayNode) source, config);
         if (!source.isObject()) return Processed.same(source);
 
@@ -118,7 +118,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
 
         JsonNode text = object.get("text");
         if (text != null && text.isTextual()) {
-            Processed processed = processTextNode(text.textValue(), config);
+            Processed processed = processStringNode(text.textValue(), config);
             if (processed.violation() != null) return processed;
             if (processed.changed()) {
                 object.set("text", processed.value());
@@ -138,7 +138,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
         for (int i = 0; i < array.size(); i++) {
             JsonNode value = array.get(i);
             if (!value.isTextual()) continue;
-            Processed processed = processTextNode(value.textValue(), config);
+            Processed processed = processStringNode(value.textValue(), config);
             if (processed.violation() != null) return processed;
             if (processed.changed()) {
                 array.set(i, processed.value());
@@ -157,7 +157,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
             ObjectNode item = (ObjectNode) itemNode;
             String type = item.path("type").asText("");
             if ("text".equals(type) && item.path("text").isTextual()) {
-                Processed processed = processTextNode(item.get("text").textValue(), config);
+                Processed processed = processStringNode(item.get("text").textValue(), config);
                 if (processed.violation() != null) return processed;
                 if (processed.changed()) {
                     item.set("text", processed.value());
@@ -167,7 +167,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
                     && item.path("resource").isObject()
                     && item.path("resource").path("text").isTextual()) {
                 ObjectNode resource = (ObjectNode) item.get("resource");
-                Processed processed = processTextNode(resource.get("text").textValue(), config);
+                Processed processed = processStringNode(resource.get("text").textValue(), config);
                 if (processed.violation() != null) return processed;
                 if (processed.changed()) {
                     resource.set("text", processed.value());
@@ -180,7 +180,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
 
     private static Processed processStructured(JsonNode node, Config config, NodeBudget budget, int depth) {
         if (depth > config.maxRecursionDepth() || !budget.take()) return Processed.same(node);
-        if (node.isTextual()) return processTextNode(node.textValue(), config);
+        if (node.isTextual()) return processStringNode(node.textValue(), config);
         if (node.isArray()) {
             ArrayNode array = (ArrayNode) node;
             if (array.size() > config.maxStructureSize()) return Processed.same(array);
@@ -200,7 +200,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
             if (object.size() > config.maxStructureSize()) return Processed.same(object);
             boolean changed = false;
             List<Map.Entry<String, JsonNode>> fields = new ArrayList<>();
-            object.fields().forEachRemaining(fields::add);
+            object.properties().iterator().forEachRemaining(fields::add);
             for (Map.Entry<String, JsonNode> entry : fields) {
                 Processed processed = processStructured(entry.getValue().deepCopy(), config, budget, depth + 1);
                 if (processed.violation() != null) return processed;
@@ -214,9 +214,9 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
         return Processed.same(node);
     }
 
-    private static Processed processTextNode(String text, Config config) {
+    private static Processed processStringNode(String text, Config config) {
         if (text == null || text.length() > config.maxTextLength() || numericString(text)) {
-            return Processed.same(TextNode.valueOf(text));
+            return Processed.same(StringNode.valueOf(text));
         }
         int length = text.length();
         int tokens = length / config.charsPerToken();
@@ -226,7 +226,7 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
         boolean aboveMax = "token".equals(config.limitMode())
                 ? config.maxTokens() != null && config.maxTokens() > 0 && tokens > config.maxTokens()
                 : config.maxChars() != null && config.maxChars() > 0 && length > config.maxChars();
-        if (!belowMin && !aboveMax) return Processed.same(TextNode.valueOf(text));
+        if (!belowMin && !aboveMax) return Processed.same(StringNode.valueOf(text));
 
         if ("block".equals(config.strategy())) {
             return Processed.violation(
@@ -236,15 +236,15 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
                                     : "Output length out of bounds")
                             : "Output length below minimum");
         }
-        if (!aboveMax) return Processed.same(TextNode.valueOf(text));
+        if (!aboveMax) return Processed.same(StringNode.valueOf(text));
 
         int maxChars = "token".equals(config.limitMode())
                 ? Math.min(config.maxTextLength(), config.maxTokens() * config.charsPerToken())
                 : config.maxChars();
         String truncated = truncate(text, maxChars, config.ellipsis(), config.wordBoundary());
         return truncated.equals(text)
-                ? Processed.same(TextNode.valueOf(text))
-                : Processed.changed(TextNode.valueOf(truncated));
+                ? Processed.same(StringNode.valueOf(text))
+                : Processed.changed(StringNode.valueOf(truncated));
     }
 
     private static String truncate(String text, int maxChars, String ellipsis, boolean wordBoundary) {

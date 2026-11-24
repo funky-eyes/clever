@@ -1,7 +1,7 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -147,6 +147,10 @@ public final class McpHeaderCodec {
         }
         if (request == null) throw new McpServiceException(-32603, "Tool request context is unavailable");
 
+        // The bounded scan has already validated the schema. With no declared
+        // bindings, model calls preserve all existing headers and require no rewrite.
+        if (bindings.isEmpty()) return request;
+
         LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>(request.headers());
         for (Binding binding : bindings) {
             String headerName = "mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT);
@@ -258,7 +262,10 @@ public final class McpHeaderCodec {
             if (!annotation.isTextual()) throw new IllegalArgumentException("x-mcp-header must be a string");
             String header = annotation.asText();
             validateHeaderName(header);
-            String type = node.path("type").asText();
+            JsonNode typeNode = node.get("type");
+            if (typeNode == null || !typeNode.isTextual())
+                throw new IllegalArgumentException("x-mcp-header only supports string, integer, or boolean properties");
+            String type = typeNode.asText();
             if (!("string".equals(type) || "integer".equals(type) || "boolean".equals(type))) {
                 throw new IllegalArgumentException("x-mcp-header only supports string, integer, or boolean properties");
             }
@@ -273,11 +280,11 @@ public final class McpHeaderCodec {
             result.add(new Binding(List.copyOf(path), header, type));
         }
 
-        node.fields().forEachRemaining(entry -> {
+        node.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode child = entry.getValue();
             if (reachable && "properties".equals(key) && child.isObject()) {
-                child.fields().forEachRemaining(property -> {
+                child.properties().iterator().forEachRemaining(property -> {
                     List<String> childPath = new ArrayList<>(path);
                     childPath.add(property.getKey());
                     walkSchema(

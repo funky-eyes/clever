@@ -1,6 +1,5 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.governance.ToolCircuitBreakerStore;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.plugins.CleverPlugin;
@@ -9,11 +8,12 @@ import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
 import icu.funkye.clever.plugins.ToolPreInvokeContext;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Set;
 
-/** ContextForge-compatible per-tool circuit breaker backed by shared JDBC state. */
+/** ContextForge-compatible per-tool circuit breaker with a supplied state store. */
 public final class CircuitBreakerPlugin implements CleverPlugin {
     private final ToolCircuitBreakerStore store;
 
@@ -28,7 +28,7 @@ public final class CircuitBreakerPlugin implements CleverPlugin {
 
     @Override
     public String description() {
-        return "Distributed per-tool rolling-window circuit breaker";
+        return "Per-tool rolling-window circuit breaker";
     }
 
     @Override
@@ -130,8 +130,9 @@ public final class CircuitBreakerPlugin implements CleverPlugin {
             if (tool != null && overrides != null && overrides.isObject() && overrides.has(tool)) {
                 JsonNode override = overrides.get(tool);
                 if (!override.isObject()) throw new IllegalArgumentException("tool_overrides values must be objects");
-                var merged = ((com.fasterxml.jackson.databind.node.ObjectNode) node.deepCopy());
-                override.fields()
+                var merged = ((tools.jackson.databind.node.ObjectNode) node.deepCopy());
+                override.properties()
+                        .iterator()
                         .forEachRemaining(
                                 e -> merged.set(e.getKey(), e.getValue().deepCopy()));
                 effective = merged;

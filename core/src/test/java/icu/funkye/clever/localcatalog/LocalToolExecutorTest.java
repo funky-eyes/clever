@@ -4,13 +4,15 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -31,7 +33,55 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LocalToolExecutorTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void dispatchAuthorizationTimeRemainsGatewayWorkInMetrics() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/tool", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool(
+                    "http://127.0.0.1:" + port + "/tool",
+                    null,
+                    null,
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode());
+            var metrics = new PlatformRuntimeMetrics();
+            try (HttpClient client = HttpClient.newHttpClient();
+                    LocalToolExecutor executor = new LocalToolExecutor(
+                            client,
+                            Duration.ofSeconds(5),
+                            1024 * 1024,
+                            1024 * 1024,
+                            new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                            null,
+                            metrics);
+                    var scope = metrics.beginBusiness(PlatformRuntimeMetrics.Protocol.HTTP1)) {
+                long start = System.nanoTime();
+                var result = executor.execute(tool, JSON.createObjectNode(), () -> Thread.sleep(200));
+                long elapsed = System.nanoTime() - start;
+                assertThat(result.path("isError").asBoolean()).isFalse();
+                assertThat(scope.upstreamNanos()).isPositive();
+                assertThat(elapsed - scope.upstreamNanos())
+                        .isGreaterThanOrEqualTo(Duration.ofMillis(180).toNanos());
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
 
     @Test
     void executesContextForgeStylePathQueryHeaderAndBodyMappings() throws Exception {
@@ -1034,8 +1084,7 @@ class LocalToolExecutorTest {
                 tool.version());
     }
 
-    private static LocalToolRecord withInputSchema(
-            LocalToolRecord tool, com.fasterxml.jackson.databind.JsonNode inputSchema) {
+    private static LocalToolRecord withInputSchema(LocalToolRecord tool, tools.jackson.databind.JsonNode inputSchema) {
         return new LocalToolRecord(
                 tool.id(),
                 tool.name(),
@@ -1075,7 +1124,7 @@ class LocalToolExecutorTest {
     }
 
     private static LocalToolRecord withOutputSchema(
-            LocalToolRecord tool, com.fasterxml.jackson.databind.JsonNode outputSchema) {
+            LocalToolRecord tool, tools.jackson.databind.JsonNode outputSchema) {
         return new LocalToolRecord(
                 tool.id(),
                 tool.name(),
@@ -1118,11 +1167,11 @@ class LocalToolExecutorTest {
             String url,
             String baseUrl,
             String pathTemplate,
-            com.fasterxml.jackson.databind.JsonNode queryMapping,
-            com.fasterxml.jackson.databind.JsonNode headerMapping,
-            com.fasterxml.jackson.databind.JsonNode allowlist,
-            com.fasterxml.jackson.databind.JsonNode pluginPre,
-            com.fasterxml.jackson.databind.JsonNode pluginPost) {
+            tools.jackson.databind.JsonNode queryMapping,
+            tools.jackson.databind.JsonNode headerMapping,
+            tools.jackson.databind.JsonNode allowlist,
+            tools.jackson.databind.JsonNode pluginPre,
+            tools.jackson.databind.JsonNode pluginPost) {
         return new LocalToolRecord(
                 "tool-1",
                 "tool",

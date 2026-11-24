@@ -1,6 +1,5 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
@@ -8,6 +7,7 @@ import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
 import icu.funkye.clever.plugins.ToolPreInvokeContext;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -100,7 +100,7 @@ public final class SchemaGuardPlugin implements CleverPlugin {
 
     private void validateSchemas(String field, JsonNode schemas, List<String> errors) {
         if (schemas == null) return;
-        Iterator<Map.Entry<String, JsonNode>> entries = schemas.fields();
+        Iterator<Map.Entry<String, JsonNode>> entries = schemas.properties().iterator();
         while (entries.hasNext() && errors.size() < 16) {
             Map.Entry<String, JsonNode> entry = entries.next();
             BoundedJsonSchemaValidator.Validation validation = validator.validateSchema(entry.getValue());
@@ -131,7 +131,7 @@ public final class SchemaGuardPlugin implements CleverPlugin {
             if (!value.isObject()) throw new IllegalArgumentException(field + " must be an object");
             if (value.size() > MAX_SCHEMAS)
                 throw new IllegalArgumentException(field + " exceeds " + MAX_SCHEMAS + " schemas");
-            value.fields().forEachRemaining(entry -> {
+            value.properties().iterator().forEachRemaining(entry -> {
                 if (entry.getKey().isBlank() || entry.getKey().length() > MAX_TOOL_NAME) {
                     throw new IllegalArgumentException(field + " contains an invalid tool name");
                 }

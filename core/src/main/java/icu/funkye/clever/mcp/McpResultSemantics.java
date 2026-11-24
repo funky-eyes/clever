@@ -1,7 +1,7 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Instant;
@@ -42,7 +42,7 @@ public final class McpResultSemantics {
     public static void validateCacheableResult(String method, JsonNode result) throws McpServiceException {
         if (!isCacheableMethod(method)
                 || result == null
-                || !"complete".equals(result.path("resultType").asText())) return;
+                || !"complete".equals(result.path("resultType").asString(""))) return;
         if (!result.isObject()) {
             throw new McpServiceException(-32603, "Upstream cacheable MCP result must be an object");
         }
@@ -64,7 +64,7 @@ public final class McpResultSemantics {
     public static void validateCompleteResultShape(String method, JsonNode result) throws McpServiceException {
         if (result == null
                 || !result.isObject()
-                || !"complete".equals(result.path("resultType").asText())) return;
+                || !"complete".equals(result.path("resultType").asString(""))) return;
         switch (method) {
             case "tools/list" -> {
                 requireArray(result, "tools", method);
@@ -152,7 +152,7 @@ public final class McpResultSemantics {
             throw new McpServiceException(-32603, "Task result must be an object");
         }
         String expectedResultType = createResult ? "task" : "complete";
-        if (!expectedResultType.equals(task.path("resultType").asText())) {
+        if (!expectedResultType.equals(task.path("resultType").asString(""))) {
             throw new McpServiceException(-32603, "Task result must use resultType=" + expectedResultType);
         }
 
@@ -280,7 +280,7 @@ public final class McpResultSemantics {
         if (!value.isObject()) {
             throw invalidCompleteResult("server/discover", "capabilities." + field + " must be an object");
         }
-        Iterator<Map.Entry<String, JsonNode>> entries = value.fields();
+        Iterator<Map.Entry<String, JsonNode>> entries = value.properties().iterator();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             if (requirePrefix && !McpMetadataSemantics.validExtensionIdentifier(entry.getKey())) {
@@ -641,7 +641,7 @@ public final class McpResultSemantics {
     }
 
     private static void validateEmptyTaskAcknowledgement(String method, JsonNode result) throws McpServiceException {
-        Iterator<String> fields = result.fieldNames();
+        Iterator<String> fields = result.propertyNames().iterator();
         while (fields.hasNext()) {
             String field = fields.next();
             if (!"resultType".equals(field) && !"_meta".equals(field)) {
@@ -692,7 +692,7 @@ public final class McpResultSemantics {
     public static boolean isInputRequired(JsonNode result) {
         return result != null
                 && result.isObject()
-                && "input_required".equals(result.path("resultType").asText());
+                && "input_required".equals(result.path("resultType").asString(""));
     }
 
     /**
@@ -733,7 +733,8 @@ public final class McpResultSemantics {
         if (inputRequests == null || !inputRequests.isObject()) {
             throw inputRequestError(taskContext, "inputRequests must be an object");
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields =
+                inputRequests.properties().iterator();
         while (fields.hasNext()) {
             JsonNode request = fields.next().getValue();
             if (request == null || !request.isObject()) {
@@ -960,6 +961,7 @@ public final class McpResultSemantics {
         JsonNode inputSchema = tool.get("inputSchema");
         if (inputSchema == null
                 || !inputSchema.isObject()
+                || !inputSchema.path("type").isTextual()
                 || !"object".equals(inputSchema.path("type").asText())) {
             throw inputRequestError(taskContext, "sampling/createMessage tool inputSchema must have root type=object");
         }
@@ -1020,6 +1022,7 @@ public final class McpResultSemantics {
         JsonNode requestedSchema = params.get("requestedSchema");
         if (requestedSchema == null
                 || !requestedSchema.isObject()
+                || !requestedSchema.path("type").isTextual()
                 || !"object".equals(requestedSchema.path("type").asText())
                 || !requestedSchema.path("properties").isObject()) {
             throw inputRequestError(taskContext, "elicitation/create form mode requires an object requestedSchema");
@@ -1030,7 +1033,7 @@ public final class McpResultSemantics {
         }
 
         Iterator<Map.Entry<String, JsonNode>> properties =
-                requestedSchema.path("properties").fields();
+                requestedSchema.path("properties").properties().iterator();
         while (properties.hasNext()) {
             Map.Entry<String, JsonNode> property = properties.next();
             validatePrimitiveElicitationSchema(property.getValue(), taskContext, property.getKey());
@@ -1112,7 +1115,7 @@ public final class McpResultSemantics {
         }
         JsonNode values = items.get("enum");
         JsonNode titled = items.get("anyOf");
-        boolean untitledBranch = "string".equals(items.path("type").asText()) && isStringArray(values);
+        boolean untitledBranch = "string".equals(items.path("type").asString("")) && isStringArray(values);
         boolean titledBranch = isTitledEnumEntries(titled);
         if (!untitledBranch && !titledBranch) {
             throw inputRequestError(taskContext, prefix + " items must match enum/type=string or titled anyOf");
@@ -1214,9 +1217,9 @@ public final class McpResultSemantics {
         if ("tools/call".equals(method)
                 && result != null
                 && result.isObject()
-                && "task".equals(result.path("resultType").asText())
+                && "task".equals(result.path("resultType").asString(""))
                 && !tasksCapabilityDeclared(capabilities)) {
-            ObjectNode data = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            ObjectNode data = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
             data.putObject("requiredCapabilities").putObject("extensions").putObject(TASKS_EXTENSION_ID);
             throw new McpServiceException(
                     MISSING_REQUIRED_CLIENT_CAPABILITY, "Client did not declare capabilities required by result", data);
@@ -1229,15 +1232,16 @@ public final class McpResultSemantics {
         } else if ("tasks/get".equals(method)
                 && result != null
                 && result.isObject()
-                && "input_required".equals(result.path("status").asText())) {
+                && "input_required".equals(result.path("status").asString(""))) {
             inputRequests = result.get("inputRequests");
             validateTaskInputRequests(inputRequests);
         }
         if (inputRequests == null) return;
 
-        ObjectNode required = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        ObjectNode required = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
 
-        Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields =
+                inputRequests.properties().iterator();
         while (fields.hasNext()) {
             JsonNode request = fields.next().getValue();
             String embeddedMethod = request.path("method").asText();
@@ -1257,7 +1261,7 @@ public final class McpResultSemantics {
         }
 
         if (!required.isEmpty()) {
-            ObjectNode data = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            ObjectNode data = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
             data.set("requiredCapabilities", required);
             throw new McpServiceException(
                     MISSING_REQUIRED_CLIENT_CAPABILITY,
@@ -1361,10 +1365,11 @@ public final class McpResultSemantics {
         if (inputResponses == null || !inputResponses.isObject()) {
             throw invalidTaskUpdate("inputResponses must be an object");
         }
-        ObjectNode filtered = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        ObjectNode filtered = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         if (inputRequests == null || !inputRequests.isObject()) return filtered;
 
-        Iterator<Map.Entry<String, JsonNode>> fields = inputResponses.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields =
+                inputResponses.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             JsonNode request = inputRequests.get(entry.getKey());
@@ -1397,7 +1402,8 @@ public final class McpResultSemantics {
                     ? invalidTaskUpdate("inputResponses must be an object")
                     : invalidRetry("inputResponses must be an object");
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = inputResponses.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields =
+                inputResponses.properties().iterator();
         while (fields.hasNext()) {
             JsonNode response = fields.next().getValue();
             if (response == null || !response.isObject()) {
@@ -1427,7 +1433,7 @@ public final class McpResultSemantics {
         JsonNode content = response.get("content");
         if (content == null) return true;
         if (!content.isObject()) return false;
-        Iterator<JsonNode> values = content.elements();
+        Iterator<JsonNode> values = content.values().iterator();
         while (values.hasNext()) {
             JsonNode value = values.next();
             if (value == null) return false;

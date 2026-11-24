@@ -17,6 +17,9 @@ Third-party dependencies are not relicensed by this declaration.
 Preserve their separate copyright notices, license terms and
 redistribution requirements in source and binary releases.
 
+Bucket4j 8.23.0 is licensed under Apache-2.0, Copyright 2015-2026
+Vladimir Bukhtoyarov; the license text is in LICENSES/Apache-2.0.txt.
+
 The bundled management console retains its JavaScript dependencies' license
 texts in static/assets/third-party-licenses.json inside the Clever JVM JAR.
 Those independent terms do not form part of Clever's project-owned license.
@@ -31,11 +34,17 @@ the Checker Framework developers and terms preserved at
 LICENSES/third-party/checker-qual-3.55.1.txt.
 SLF4J API 2.0.17 is independently MIT-licensed, with QOS.ch copyright
 and terms preserved at LICENSES/third-party/slf4j-api-2.0.17.txt.
-Jackson Core 2.20.0 includes FastDoubleParser 2.0.1 (MIT License),
+Jackson Core 3.3.0 includes FastDoubleParser 2.0.1 (MIT License),
 Copyright (c) 2024 Werner Randelshofer, Switzerland. Its complete upstream
 MIT text is retained separately at
 LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt.
 Source: https://github.com/wrandelshofer/FastDoubleParser/blob/2e1235766719b2db4f24c5c28920012850333833/LICENSE
+Jackson Core 3.3.0 includes additional third-party license texts for
+FastDoubleParser, jsoniter-scala and xjb, retained without modification in
+LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-LICENSE.txt,
+LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt,
+LICENSES/third-party/jackson-core-3.3.0-jsoniter-scala-LICENSE.txt, and
+LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt.
 gRPC Java 1.83.1 and Netty 4.2.19.Final retain independent Apache-2.0
 attribution notices (including Netty native/third-party component credits)
 at LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt and

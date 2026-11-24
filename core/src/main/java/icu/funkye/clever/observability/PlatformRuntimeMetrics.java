@@ -37,6 +37,7 @@ public final class PlatformRuntimeMetrics {
         BUSINESS_LOCAL,
         WRITE,
         REQUEST,
+        REQUEST_LOCAL,
         WRITE_FAILED,
         REQUEST_FAILED
     }
@@ -180,6 +181,7 @@ public final class PlatformRuntimeMetrics {
     private final AtomicInteger executorActive = new AtomicInteger();
     private final LongAdder auditWritesSucceeded = new LongAdder();
     private final LongAdder auditWritesFailed = new LongAdder();
+    private final LongAdder auditDataPlaneDropped = new LongAdder();
     private final LongAdder telemetrySpansEnqueued = new LongAdder();
     private final LongAdder telemetrySpansDropped = new LongAdder();
     private final LongAdder telemetrySpansExported = new LongAdder();
@@ -322,6 +324,11 @@ public final class PlatformRuntimeMetrics {
             this.started = started;
         }
 
+        /** Upstream round-trip time observed on this request's business thread. */
+        public long upstreamNanos() {
+            return upstreamNanos;
+        }
+
         @Override
         public void close() {
             if (closed) return;
@@ -368,8 +375,14 @@ public final class PlatformRuntimeMetrics {
     }
 
     public void observeUpstreamRoundTrip(UpstreamKind kind, long startedNanos) {
+        observeUpstreamRoundTrip(kind, startedNanos, 0L);
+    }
+
+    /** Records an outbound interval, excluding any gateway work performed within that interval. */
+    public void observeUpstreamRoundTrip(UpstreamKind kind, long startedNanos, long gatewayWorkNanos) {
         if (!enabled) return;
         long elapsed = elapsedNanos(startedNanos);
+        elapsed -= Math.min(elapsed, Math.max(0L, gatewayWorkNanos));
         upstreamRoundTrip.get(kind).observe(nanosToSeconds(elapsed));
         for (BusinessScope scope = businessScope.get(); scope != null; scope = scope.previous) {
             scope.upstreamNanos =
@@ -763,6 +776,10 @@ public final class PlatformRuntimeMetrics {
 
     public void auditWriteFailed() {
         if (enabled) auditWritesFailed.increment();
+    }
+
+    public void auditDataPlaneDropped() {
+        if (enabled) auditDataPlaneDropped.increment();
     }
 
     public void telemetrySpanEnqueued() {
@@ -1397,6 +1414,11 @@ public final class PlatformRuntimeMetrics {
                 "clever_audit_writes_failed_total",
                 "Best-effort audit persistence failures.",
                 auditWritesFailed.sum());
+        scalarCounter(
+                out,
+                "clever_audit_data_plane_dropped_total",
+                "Data-plane audit events dropped before persistence.",
+                auditDataPlaneDropped.sum());
     }
 
     private void appendTelemetry(StringBuilder out) {

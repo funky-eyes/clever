@@ -52,7 +52,7 @@ public final class JdbcCompositeSnapshotLoader {
                     && pluginPolicy != null
                     && pluginPolicy.equals(other.pluginPolicy)
                     && governancePolicy != null
-                    && governancePolicy.globallyEmpty()
+                    && governancePolicy.available()
                     && governancePolicy.equals(other.governancePolicy);
         }
     }
@@ -66,6 +66,26 @@ public final class JdbcCompositeSnapshotLoader {
     private final boolean includeResourcePromptSnapshot;
     private final boolean resourcePromptListsOnly;
     private final boolean localCatalogEnabled;
+
+    /** Caller must verify every store belongs to the same authoritative JDBC transaction domain. */
+    public static JdbcCompositeSnapshotLoader withOidcCandidates(
+            DataSource primary,
+            SecretCipher cipher,
+            JdbcToolDiscoverySnapshotData.Capabilities capabilities,
+            boolean workloadEnabled,
+            JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities,
+            JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities) {
+        return new JdbcCompositeSnapshotLoader(
+                primary,
+                cipher,
+                capabilities,
+                workloadEnabled,
+                pluginCapabilities,
+                governanceCapabilities,
+                false,
+                false,
+                true);
+    }
 
     /** Opt in only after verifying that all participating stores share the same transaction domain. */
     public static JdbcCompositeSnapshotLoader forVerifiedResourcePrompts(StoreRegistry stores, SecretCipher cipher) {
@@ -135,6 +155,7 @@ public final class JdbcCompositeSnapshotLoader {
                 pluginCapabilities,
                 governanceCapabilities,
                 includeResourcePromptSnapshot,
+                false,
                 false);
     }
 
@@ -147,8 +168,31 @@ public final class JdbcCompositeSnapshotLoader {
             JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities,
             boolean includeResourcePromptSnapshot,
             boolean resourcePromptListsOnly) {
+        this(
+                primary,
+                cipher,
+                capabilities,
+                workloadEnabled,
+                pluginCapabilities,
+                governanceCapabilities,
+                includeResourcePromptSnapshot,
+                resourcePromptListsOnly,
+                false);
+    }
+
+    private JdbcCompositeSnapshotLoader(
+            DataSource primary,
+            SecretCipher cipher,
+            JdbcToolDiscoverySnapshotData.Capabilities capabilities,
+            boolean workloadEnabled,
+            JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities,
+            JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities,
+            boolean includeResourcePromptSnapshot,
+            boolean resourcePromptListsOnly,
+            boolean includeOidcCandidates) {
         this.primary = Objects.requireNonNull(primary);
-        this.authentication = new JdbcAuthenticationSnapshotLoader(primary);
+        this.authentication = new JdbcAuthenticationSnapshotLoader(
+                primary, () -> java.time.Instant.now().getEpochSecond(), includeOidcCandidates);
         this.catalog = new JdbcGatewayToolSnapshotLoader(primary, cipher, capabilities);
         this.workloadEnabled = workloadEnabled;
         this.pluginCapabilities = pluginCapabilities;
@@ -182,6 +226,8 @@ public final class JdbcCompositeSnapshotLoader {
                 var pluginPolicy = pluginCapabilities == null
                         ? null
                         : JdbcPluginPolicySnapshotLoader.load(connection, pluginCapabilities);
+                pluginPolicy = JdbcResolvedToolPolicyLoader.resolve(connection, catalogSnapshot, pluginPolicy);
+                pluginPolicy = JdbcResolvedAgentPolicyLoader.resolve(connection, catalogSnapshot, pluginPolicy);
                 var governancePolicy = governanceCapabilities == null
                         ? null
                         : JdbcGovernanceSnapshotLoader.load(connection, governanceCapabilities);

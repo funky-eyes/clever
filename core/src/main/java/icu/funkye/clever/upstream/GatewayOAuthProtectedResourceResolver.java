@@ -1,11 +1,12 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.GatewayRecord;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -25,7 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** RFC 9728 Protected Resource Metadata discovery for an upstream MCP resource. */
 final class GatewayOAuthProtectedResourceResolver {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String WELL_KNOWN = "/.well-known/oauth-protected-resource";
 
     private final HttpClient client;
@@ -132,7 +134,7 @@ final class GatewayOAuthProtectedResourceResolver {
         if (!forceRefresh) {
             CachedMetadata cached = cache.get(key);
             if (cached != null && cached.expiresAt() > now) return cached.metadata();
-            if (cached != null) cache.remove(key, cached);
+            if (cached != null) OAuthBackgroundWork.call(() -> cache.remove(key, cached));
         }
 
         Exception firstFailure = null;
@@ -150,9 +152,11 @@ final class GatewayOAuthProtectedResourceResolver {
         for (URI metadataUri : wellKnownUris(resource)) {
             try {
                 ProtectedResourceMetadata metadata = fetch(resource, metadataUri, false, checked);
-                cache.put(key, new CachedMetadata(metadata, safeAdd(now, cacheTtl.toSeconds())));
+                OAuthBackgroundWork.call(
+                        () -> cache.put(key, new CachedMetadata(metadata, safeAdd(now, cacheTtl.toSeconds()))));
                 return metadata;
             } catch (Exception e) {
+                if (e instanceof InterruptedException interrupted) throw interrupted;
                 if (e == rejected[0]) throw e;
                 if (firstFailure == null) firstFailure = e;
             }
@@ -222,9 +226,9 @@ final class GatewayOAuthProtectedResourceResolver {
         List<String> scopes = stringArray(node.get("scopes_supported"), "scopes_supported");
         ProtectedResourceMetadata metadata = new ProtectedResourceMetadata(
                 returnedResource, List.copyOf(canonicalIssuers), scopes, metadataUri.toString(), challengeSelected);
-        cache.put(
-                resource.toString(),
-                new CachedMetadata(metadata, safeAdd(Instant.now().getEpochSecond(), cacheTtl.toSeconds())));
+        CachedMetadata cacheEntry =
+                new CachedMetadata(metadata, safeAdd(Instant.now().getEpochSecond(), cacheTtl.toSeconds()));
+        OAuthBackgroundWork.call(() -> cache.put(resource.toString(), cacheEntry));
         return metadata;
     }
 

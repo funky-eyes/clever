@@ -1,6 +1,6 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Testable transport boundary for one bounded server-streaming RPC. */
 public interface GrpcServerStreamingInvoker {

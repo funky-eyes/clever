@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
@@ -9,6 +7,9 @@ import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.oauth.RegisteredOAuthClientMetadata;
 import icu.funkye.clever.security.SecretCipher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
@@ -18,20 +19,29 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /** JDBC-backed encrypted OAuth vault with multi-replica Authorization Code, DCR and RFC 8693 coordination. */
 public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
+    private final Clock clock;
 
     public JdbcGatewayOAuthStore(DataSource dataSource, SecretCipher secretCipher) {
+        this(dataSource, secretCipher, Clock.systemUTC());
+    }
+
+    public JdbcGatewayOAuthStore(DataSource dataSource, SecretCipher secretCipher, Clock clock) {
         this.dataSource = dataSource;
         this.secretCipher = secretCipher;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
     }
 
     @Override
@@ -200,23 +210,59 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
+    public boolean refreshLeaseActive(String gatewayId, String userId, long nowEpochSeconds) throws Exception {
+        requireAvailable();
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT refresh_lease_id,refresh_lease_until "
+                        + "FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+            ps.setString(1, gatewayId);
+            ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getString(1) != null && rs.getLong(2) > observedNow(nowEpochSeconds);
+            }
+        }
+    }
+
+    @Override
     public boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) throws Exception {
         requireAvailable();
         String sql =
                 """
                 UPDATE clever_oauth_token
                 SET issuer=?,access_token_enc=?,refresh_token_enc=?,token_type=?,expires_at=?,scopes_json=?,
-                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?
+                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?,endpoint_binding=?
                 WHERE gateway_id=? AND user_id=? AND refresh_lease_id=? AND refresh_lease_until>?
                 """;
-        try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement(sql)) {
-            bindMutableToken(ps, token);
-            ps.setString(8, token.gatewayId());
-            ps.setString(9, token.userId());
-            ps.setString(10, leaseId);
-            ps.setLong(11, token.updatedAt());
-            return ps.executeUpdate() == 1;
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                long until = lockedRefreshLeaseUntil(c, token.gatewayId(), token.userId(), leaseId);
+                if (until <= observedNow(token.updatedAt())) {
+                    c.rollback();
+                    return false;
+                }
+                int changed;
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    bindMutableToken(ps, token);
+                    ps.setString(9, token.gatewayId());
+                    ps.setString(10, token.userId());
+                    ps.setString(11, leaseId);
+                    ps.setLong(12, token.updatedAt());
+                    changed = ps.executeUpdate();
+                }
+                if (changed != 1 || until <= observedNow(token.updatedAt())) {
+                    c.rollback();
+                    return false;
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
         }
     }
 
@@ -224,15 +270,53 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     public boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId, long nowEpochSeconds)
             throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection();
-                PreparedStatement ps =
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                long until = lockedRefreshLeaseUntil(c, gatewayId, userId, leaseId);
+                if (until <= observedNow(nowEpochSeconds)) {
+                    c.rollback();
+                    return false;
+                }
+                int changed;
+                try (PreparedStatement ps =
                         c.prepareStatement("DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=? "
                                 + "AND refresh_lease_id=? AND refresh_lease_until>?")) {
+                    ps.setString(1, gatewayId);
+                    ps.setString(2, userId);
+                    ps.setString(3, leaseId);
+                    ps.setLong(4, nowEpochSeconds);
+                    changed = ps.executeUpdate();
+                }
+                if (changed != 1 || until <= observedNow(nowEpochSeconds)) {
+                    c.rollback();
+                    return false;
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
+        }
+    }
+
+    private long observedNow(long supplied) {
+        return Math.max(supplied, clock.instant().getEpochSecond());
+    }
+
+    private long lockedRefreshLeaseUntil(Connection c, String gatewayId, String userId, String leaseId)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT refresh_lease_id,refresh_lease_until "
+                + "FROM clever_oauth_token WHERE gateway_id=? AND user_id=? FOR UPDATE")) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
-            ps.setString(3, leaseId);
-            ps.setLong(4, nowEpochSeconds);
-            return ps.executeUpdate() == 1;
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && Objects.equals(leaseId, rs.getString(1)) ? rs.getLong(2) : 0;
+            }
         }
     }
 
@@ -415,7 +499,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             boolean oldAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                if (!ownsUnexpiredRegistrationLease(c, client, hash, leaseId)) {
+                long until = ownsUnexpiredRegistrationLease(c, client, hash, leaseId);
+                if (until <= observedNow(client.updatedAt())) {
                     c.commit();
                     return false;
                 }
@@ -427,6 +512,10 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     ps.setString(3, leaseId);
                     if (ps.executeUpdate() != 1)
                         throw new SQLException("OAuth registration lease changed during fenced save");
+                }
+                if (until <= observedNow(client.updatedAt())) {
+                    c.rollback();
+                    return false;
                 }
                 c.commit();
                 return true;
@@ -604,7 +693,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             boolean oldAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                if (!ownsUnexpiredExchangeLease(c, token, leaseId)) {
+                long until = ownsUnexpiredExchangeLease(c, token, leaseId);
+                if (until <= observedNow(token.updatedAt())) {
                     c.commit();
                     return false;
                 }
@@ -617,6 +707,10 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     ps.setString(5, leaseId);
                     if (ps.executeUpdate() != 1)
                         throw new SQLException("OAuth exchange lease changed during fenced save");
+                }
+                if (until <= observedNow(token.updatedAt())) {
+                    c.rollback();
+                    return false;
                 }
                 c.commit();
                 return true;
@@ -756,14 +850,14 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         }
     }
 
-    private boolean ownsUnexpiredExchangeLease(Connection c, GatewayOAuthExchangeToken token, String leaseId)
+    private long ownsUnexpiredExchangeLease(Connection c, GatewayOAuthExchangeToken token, String leaseId)
             throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT lease_id,lease_until FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
                         + "AND audience_hash=? AND exchange_key_hash=? FOR UPDATE")) {
             bindExchangeKey(ps, token.gatewayId(), token.userId(), token.audienceHash(), token.exchangeKeyHash());
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() && leaseId.equals(rs.getString(1)) && rs.getLong(2) > token.updatedAt();
+                return rs.next() && leaseId.equals(rs.getString(1)) ? rs.getLong(2) : 0;
             }
         }
     }
@@ -822,7 +916,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         ps.setString(4, exchangeKeyHash);
     }
 
-    private boolean ownsUnexpiredRegistrationLease(
+    private long ownsUnexpiredRegistrationLease(
             Connection c, RegisteredOAuthClient client, String issuerHash, String leaseId) throws Exception {
         try (PreparedStatement ps =
                 c.prepareStatement("SELECT lease_id,lease_until FROM clever_oauth_registration_lease "
@@ -830,9 +924,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.setString(1, client.gatewayId());
             ps.setString(2, issuerHash);
             try (ResultSet rs = ps.executeQuery()) {
-                // registered.updatedAt is captured after the DCR response is fully validated. A response that
-                // completed at/after lease expiry is not owned even when no peer has taken the row over yet.
-                return rs.next() && leaseId.equals(rs.getString(1)) && rs.getLong(2) > client.updatedAt();
+                return rs.next() && leaseId.equals(rs.getString(1)) ? rs.getLong(2) : 0;
             }
         }
     }
@@ -962,13 +1054,13 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 """
                 UPDATE clever_oauth_token
                 SET issuer=?,access_token_enc=?,refresh_token_enc=?,token_type=?,expires_at=?,scopes_json=?,
-                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?
+                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?,endpoint_binding=?
                 WHERE gateway_id=? AND user_id=?
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindMutableToken(ps, token);
-            ps.setString(8, token.gatewayId());
-            ps.setString(9, token.userId());
+            ps.setString(9, token.gatewayId());
+            ps.setString(10, token.userId());
             return ps.executeUpdate();
         }
     }
@@ -977,8 +1069,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         String sql =
                 """
                 INSERT INTO clever_oauth_token
-                (gateway_id,user_id,issuer,access_token_enc,refresh_token_enc,token_type,expires_at,scopes_json,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                (gateway_id,user_id,issuer,access_token_enc,refresh_token_enc,token_type,expires_at,scopes_json,created_at,updated_at,endpoint_binding)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, token.gatewayId());
@@ -991,6 +1083,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.setString(8, JSON.writeValueAsString(token.scopes()));
             ps.setLong(9, token.createdAt());
             ps.setLong(10, token.updatedAt());
+            nullable(ps, 11, token.endpointBinding());
             ps.executeUpdate();
         }
     }
@@ -1003,6 +1096,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         nullableLong(ps, 5, token.expiresAt());
         ps.setString(6, JSON.writeValueAsString(token.scopes()));
         ps.setLong(7, token.updatedAt());
+        nullable(ps, 8, token.endpointBinding());
     }
 
     private GatewayOAuthToken readToken(ResultSet rs) throws Exception {
@@ -1016,7 +1110,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 nullableLong(rs, "expires_at"),
                 scopes(rs.getString("scopes_json")),
                 rs.getLong("created_at"),
-                rs.getLong("updated_at"));
+                rs.getLong("updated_at"),
+                rs.getString("endpoint_binding"));
     }
 
     private GatewayOAuthState readState(ResultSet rs) throws Exception {

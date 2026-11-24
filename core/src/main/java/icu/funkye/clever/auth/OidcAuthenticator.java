@@ -1,9 +1,10 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.BoundedHttpClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -26,16 +27,22 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Strict RS256 OIDC JWT verifier. IdP claims prove identity only; local JDBC remains the authorization authority. */
 public final class OidcAuthenticator {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(OidcAuthenticator.class);
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Base64.Decoder B64 = Base64.getUrlDecoder();
     private static final long CLOCK_SKEW_SECONDS = 30;
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
-    private static final int MAX_METADATA_BYTES = 2 * 1024 * 1024;
-    private static final Duration DEFAULT_METADATA_DEADLINE = Duration.ofSeconds(10);
-    private static final long UNKNOWN_KID_REFRESH_FLOOR_MILLIS = 10_000;
+    private static final int MAX_METADATA_BYTES = 512 * 1024;
+    private static final Duration DEFAULT_METADATA_DEADLINE = Duration.ofSeconds(5);
+    private static final long JWKS_REFRESH_FLOOR_MILLIS = 1_000;
 
     private final Optional<String> issuer;
     private final Optional<String> audience;
@@ -47,7 +54,10 @@ public final class OidcAuthenticator {
     private final HttpClient http;
     private final Duration metadataDeadline;
     private volatile URI discoveredJwksUri;
+    private volatile long discoveredAtMillis;
     private volatile KeyCache keyCache = new KeyCache(Map.of(), 0, 0);
+    private final AtomicReference<CompletableFuture<KeyCache>> keysRefresh = new AtomicReference<>();
+    private final AtomicLong lastRefreshAttemptNanos = new AtomicLong();
 
     public OidcAuthenticator(CleverConfig config) {
         this.issuer = config.oidcIssuer();
@@ -74,13 +84,11 @@ public final class OidcAuthenticator {
         this.issuer = Optional.of(Objects.requireNonNull(issuer, "issuer"));
         this.audience = Optional.of(Objects.requireNonNull(audience, "audience"));
         this.allowHttp = "http".equalsIgnoreCase(URI.create(issuer).getScheme())
-                || "http"
-                        .equalsIgnoreCase(
-                                Objects.requireNonNull(jwksUri, "jwksUri").getScheme());
+                || (jwksUri != null && "http".equalsIgnoreCase(jwksUri.getScheme()));
         this.cacheTtlMillis = 1_000;
         this.allowedDiscoveredJwksHosts = Set.of();
         this.issuerUri = Optional.of(validatedEndpoint(issuer));
-        this.configuredJwksUri = Optional.of(validatedEndpoint(jwksUri.toString()));
+        this.configuredJwksUri = Optional.ofNullable(jwksUri).map(uri -> validatedEndpoint(uri.toString()));
         this.metadataDeadline = Objects.requireNonNull(metadataDeadline, "metadataDeadline");
         if (metadataDeadline.isZero() || metadataDeadline.isNegative()) {
             throw new IllegalArgumentException("metadataDeadline must be positive");
@@ -153,40 +161,67 @@ public final class OidcAuthenticator {
     }
 
     private RSAPublicKey key(String kid) throws AuthenticationException {
-        // Keep valid cached keys on the lock-free request path.
-        long now = System.currentTimeMillis();
-        KeyCache current = keyCache;
-        RSAPublicKey found = current.keys.get(kid);
-        if (found != null && now < current.expiresAt) return found;
-
-        // Every cache-miss/expiry cohort must recheck the cache *inside* the
-        // refresh monitor. Otherwise queued callers repeatedly fetch the same
-        // JWKS after the first caller has already populated a valid cache.
-        synchronized (this) {
-            now = System.currentTimeMillis();
-            current = keyCache;
-            found = current.keys.get(kid);
+        while (true) {
+            long now = System.currentTimeMillis();
+            KeyCache current = keyCache;
+            RSAPublicKey found = current.keys.get(kid);
             if (found != null && now < current.expiresAt) return found;
-            boolean unknownKid = found == null && !current.keys.isEmpty();
-            if (unknownKid && now - current.refreshedAt < UNKNOWN_KID_REFRESH_FLOOR_MILLIS) {
-                throw new AuthenticationException("Unknown OIDC signing key");
+            CompletableFuture<KeyCache> ongoing = keysRefresh.get();
+            if (ongoing != null && found != null) return found;
+            if (ongoing == null) {
+                long attemptedAt = lastRefreshAttemptNanos.get();
+                if (attemptedAt != 0
+                        && System.nanoTime() - attemptedAt
+                                < java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_FLOOR_MILLIS)) {
+                    if (found != null) return found;
+                    throw new AuthenticationException("Unknown OIDC signing key");
+                }
+                var mine = new CompletableFuture<KeyCache>();
+                if (!keysRefresh.compareAndSet(null, mine)) continue;
+                try {
+                    KeyCache latest = keyCache;
+                    if (latest != current) mine.complete(latest);
+                    else mine.complete(refreshKeys());
+                } catch (Throwable failure) {
+                    mine.completeExceptionally(failure);
+                } finally {
+                    lastRefreshAttemptNanos.set(System.nanoTime());
+                    keysRefresh.compareAndSet(mine, null);
+                }
+                ongoing = mine;
             }
-            KeyCache refreshed = refreshKeys();
-            found = refreshed.keys.get(kid);
-            if (found == null) throw new AuthenticationException("Unknown OIDC signing key");
-            return found;
+            try {
+                ongoing.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AuthenticationException("OIDC signing key refresh interrupted");
+            } catch (ExecutionException failed) {
+                Throwable cause = failed.getCause();
+                if (cause instanceof Error error) throw error;
+                if (found != null) {
+                    LOG.warn("OIDC signing key refresh failed; continuing with previously fetched keys");
+                    return found;
+                }
+                if (cause instanceof AuthenticationException authentication) throw authentication;
+                throw new AuthenticationException("Unable to refresh OIDC signing keys");
+            }
         }
     }
 
-    private synchronized KeyCache refreshKeys() throws AuthenticationException {
+    private KeyCache refreshKeys() throws AuthenticationException {
         URI jwks = configuredJwksUri.orElseGet(() -> {
             URI value = discoveredJwksUri;
-            if (value != null) return value;
+            if (value != null && System.currentTimeMillis() - discoveredAtMillis < cacheTtlMillis) return value;
             try {
                 value = discoverJwksUri();
                 discoveredJwksUri = value;
+                discoveredAtMillis = System.currentTimeMillis();
                 return value;
             } catch (AuthenticationException e) {
+                if (value != null) {
+                    LOG.warn("OIDC discovery refresh failed; continuing with the previously discovered JWKS endpoint");
+                    return value;
+                }
                 throw new DiscoveryRuntimeException(e);
             }
         });

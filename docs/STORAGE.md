@@ -55,13 +55,12 @@ The test database must be disposable because schema migrations are applied to it
 
 ## OAuth token-exchange cache
 
-The OAuth JDBC module optionally acts as a multi-replica RFC 8693 cache backend. `clever_oauth_exchange_token`
-stores only SHA-256 lookup keys plus AES-GCM-encrypted exchanged access tokens; raw subject JWTs and OAuth client
-secrets are not persisted as cache keys. `clever_oauth_exchange_lease` provides distributed single-flight ownership.
-Fenced writes require the same unexpired lease owner, and scope invalidation deletes leases before tokens so a slow
-replica cannot republish a credential after an upstream 401. Expired rows are cleaned opportunistically by the OAuth
-runtime. If an OAuth backend does not implement this optional capability, token exchange remains functional with the
-bounded process-local cache and does not require Redis.
+RFC 8693 exchange results are cached independently in each process, and concurrent misses for the same key share a
+local exchange. The runtime does not use the JDBC exchange-token cache or cross-replica leases. The existing
+`clever_oauth_exchange_token` and `clever_oauth_exchange_lease` tables and store APIs remain for compatibility;
+scheduled cleanup removes expired legacy rows. User OAuth credentials and leases have separate persistence and cache
+semantics. A 401 invalidates the rejected exchanged credential on the receiving replica; it does not immediately
+invalidate another replica's cache. Token exchange does not require Redis.
 
 ## Concurrent startup and schema migrations
 
@@ -93,7 +92,7 @@ separate integration tests.
 
 ## Observability and audit note
 
-Runtime metrics are process-local and exported through the RBAC-protected `/metrics` Prometheus endpoint. They intentionally do not persist tenant/token dimensions into JDBC; durable token-exchange cache state remains separate from observability aggregation. Platform metrics include bounded HTTP/MCP/upstream/A2A/task/subscription/executor/JVM families in addition to OAuth token-exchange counters. Runtime JDBC stores receive a provider-neutral instrumented `DataSource` that measures connection acquisition and statement execution while classifying SQL only into fixed operation families; SQL text, table names and bind values are never retained. The built-in Hikari backend additionally exposes active/idle/total/pending pool gauges. Bootstrap dialect detection and schema migration use the raw pool so startup DDL does not pollute runtime query metrics.
+Runtime metrics are process-local and exported through the RBAC-protected `/metrics` Prometheus endpoint. They intentionally do not persist tenant/token dimensions into JDBC. Platform metrics include bounded HTTP/MCP/upstream/A2A/task/subscription/executor/JVM families in addition to OAuth token-exchange counters. Runtime JDBC stores receive a provider-neutral instrumented `DataSource` that measures connection acquisition and statement execution while classifying SQL only into fixed operation families; SQL text, table names and bind values are never retained. The built-in Hikari backend additionally exposes active/idle/total/pending pool gauges. Bootstrap dialect detection and schema migration use the raw pool so startup DDL does not pollute runtime query metrics.
 
 Distributed traces are also process-local until exported and do not add a JDBC tracing table. The optional OTLP/HTTP JSON exporter uses a bounded in-memory queue; collector headers are configuration-only secrets and are never written to the audit store or metric labels. Trace/span IDs and low-cardinality protocol/route/status attributes are exported, while user/gateway/task identifiers, request bodies, response bodies, credentials and target URLs are excluded by the core span sanitizer. Export failure never changes database or business-request semantics.
 

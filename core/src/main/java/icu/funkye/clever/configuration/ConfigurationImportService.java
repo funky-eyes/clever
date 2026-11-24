@@ -1,9 +1,5 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.IdentityStore;
@@ -31,6 +27,11 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -131,7 +132,8 @@ public final class ConfigurationImportService {
         }
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Set<String> KNOWN_TYPES = ConfigurationExportService.ENTITY_TYPES;
     private static final Set<String> SELECTABLE_TYPES;
 
@@ -2563,7 +2565,7 @@ public final class ConfigurationImportService {
     private static void validateParameterMapping(String field, JsonNode mapping, Set<String> allowedStyles) {
         if (mapping == null || mapping.isNull()) return;
         if (!mapping.isObject()) throw new IllegalArgumentException(field + " must be an object");
-        mapping.fields().forEachRemaining(entry -> {
+        mapping.properties().iterator().forEachRemaining(entry -> {
             JsonNode value = entry.getValue();
             if (value.isTextual() && !value.textValue().isBlank()) return;
             if (!value.isObject())
@@ -2679,7 +2681,7 @@ public final class ConfigurationImportService {
         if (node == null || !node.isObject())
             throw new IllegalArgumentException("Expected JSON object of string values");
         LinkedHashMap<String, String> result = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> {
+        node.properties().iterator().forEachRemaining(entry -> {
             if (!entry.getValue().isTextual())
                 throw new IllegalArgumentException("Secret header values must be strings");
             result.put(entry.getKey(), entry.getValue().asText());
@@ -2934,7 +2936,7 @@ public final class ConfigurationImportService {
             addError(errors, "Missing or invalid required field: entities");
             return;
         }
-        entities.fieldNames().forEachRemaining(type -> {
+        entities.propertyNames().iterator().forEachRemaining(type -> {
             if (!KNOWN_TYPES.contains(type)) addError(errors, "Unknown entity type: " + type);
         });
     }
@@ -3013,7 +3015,7 @@ public final class ConfigurationImportService {
             addError(errors, "clever_extensions must be an object");
             return;
         }
-        extensions.fieldNames().forEachRemaining(field -> {
+        extensions.propertyNames().iterator().forEachRemaining(field -> {
             if (!Set.of("format_version", "a2a_agents", "grpc_services").contains(field)) {
                 addError(errors, "Unknown Clever extension field: " + field);
             }
@@ -3204,7 +3206,7 @@ public final class ConfigurationImportService {
         if (!value.isObject()) throw new IllegalArgumentException("grpc_metadata must be an object");
         if (value.size() > 64) throw new IllegalArgumentException("grpc_metadata may contain at most 64 entries");
         ObjectNode out = JSON.createObjectNode();
-        var fields = value.fields();
+        var fields = value.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();

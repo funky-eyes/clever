@@ -1,10 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
@@ -17,8 +12,13 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -30,10 +30,11 @@ import java.util.function.LongSupplier;
  * virtual server and re-authorizes the current principal before reusing the normal scoped MCP execution path.
  */
 public final class AppBridgeApi {
-    private static final ObjectMapper JSON = new ObjectMapper()
-            .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
     private static final String HOST_SESSION_HEADER = "Mcp-Session-Id";
     private static final String HOST_NAME = "clever";
     private static final String HOST_VERSION = CleverVersion.VERSION;
@@ -430,7 +431,7 @@ public final class AppBridgeApi {
             if (!experimental.isObject()) {
                 throw new McpServiceException(-32602, "MCP Apps appCapabilities.experimental must be an object");
             }
-            var fields = experimental.fields();
+            var fields = experimental.properties().iterator();
             while (fields.hasNext()) {
                 var entry = fields.next();
                 if (!entry.getValue().isObject()) {
@@ -668,7 +669,7 @@ public final class AppBridgeApi {
             JsonNode parsed = JSON.readTree(request.body());
             if (parsed == null || !parsed.isObject()) throw new IllegalArgumentException("JSON object body required");
             return (ObjectNode) parsed;
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalArgumentException("Invalid JSON body", e);
         }
     }

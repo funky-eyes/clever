@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.PasswordHasher;
 import icu.funkye.clever.auth.SessionTokenRecord;
@@ -11,6 +9,9 @@ import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -106,7 +107,7 @@ class JdbcCredentialFenceCrossDatabaseTest {
         SecretCipher cipher =
                 SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         JdbcA2AAgentStore agents = new JdbcA2AAgentStore(ds, cipher);
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
         String id = UUID.randomUUID().toString();
         String initialSecret = "bearer-" + id;
         JsonNode initialConfig = json.createObjectNode().put("token", initialSecret);

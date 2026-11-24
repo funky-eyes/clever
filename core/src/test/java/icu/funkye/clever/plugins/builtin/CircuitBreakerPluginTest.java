@@ -1,16 +1,18 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.governance.ToolCircuitBreakerStore;
 import icu.funkye.clever.plugins.*;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CircuitBreakerPluginTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void boundConfigBlocksWhenStoreOpens() throws Exception {

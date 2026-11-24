@@ -1,12 +1,5 @@
 package icu.funkye.clever.a2a;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -28,6 +21,13 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -46,13 +46,14 @@ import java.util.UUID;
 
 /** ContextForge v1.0.7-compatible A2A registration and invocation surface. */
 public final class A2AManagementApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     // Parse every A2A JSON request strictly so duplicate fields or trailing documents cannot
     // change endpoint, auth_config, visibility or other security-sensitive management settings.
     private static final ObjectReader STRICT_A2A_REQUEST = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private final A2AAgentStore store;
     private final AuthService auth;
     private final IdentityStore identities;
@@ -60,6 +61,7 @@ public final class A2AManagementApi {
     private final UpstreamTargetPolicy targetPolicy;
     private final RegistryChangePublisher changes;
     private final AuditTrailService audit;
+    private final icu.funkye.clever.audit.DataPlaneAuditService dataPlaneAudit;
 
     public A2AManagementApi(
             A2AAgentStore store,
@@ -91,6 +93,19 @@ public final class A2AManagementApi {
             UpstreamTargetPolicy targetPolicy,
             RegistryChangePublisher changes,
             AuditTrailService audit) {
+        this(store, servers, auth, identities, executor, targetPolicy, changes, audit, null);
+    }
+
+    public A2AManagementApi(
+            A2AAgentStore store,
+            ServerStore servers,
+            AuthService auth,
+            IdentityStore identities,
+            A2AExecutor executor,
+            UpstreamTargetPolicy targetPolicy,
+            RegistryChangePublisher changes,
+            AuditTrailService audit,
+            icu.funkye.clever.audit.DataPlaneAuditService dataPlaneAudit) {
         this.store = store;
         this.auth = auth;
         this.identities = identities;
@@ -98,6 +113,7 @@ public final class A2AManagementApi {
         this.targetPolicy = targetPolicy;
         this.changes = changes;
         this.audit = audit;
+        this.dataPlaneAudit = dataPlaneAudit;
     }
 
     public void register(Router router) {
@@ -106,8 +122,8 @@ public final class A2AManagementApi {
         router.get("/a2a/{id}", secure("a2a.read", this::get));
         router.put("/a2a/{id}", secure("a2a.update", AuditAction.UPDATE, "a2a_agent", this::update));
         router.delete("/a2a/{id}", secure("a2a.delete", AuditAction.DELETE, "a2a_agent", this::delete));
-        router.post("/a2a/{name}/invoke", secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", this::invoke));
-        router.post("/a2a/{name}/jsonrpc", secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", this::jsonrpc));
+        router.post("/a2a/{name}/invoke", secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::invoke));
+        router.post("/a2a/{name}/jsonrpc", secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::jsonrpc));
     }
 
     private GatewayHandler secure(String permission, GatewayHandler delegate) {
@@ -116,6 +132,15 @@ public final class A2AManagementApi {
 
     private GatewayHandler secure(
             String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
+        return secure(permission, auditAction, resourceType, false, delegate);
+    }
+
+    private GatewayHandler secure(
+            String permission,
+            AuditAction auditAction,
+            String resourceType,
+            boolean dataPlane,
+            GatewayHandler delegate) {
         return request -> {
             Principal principal;
             try {
@@ -128,7 +153,7 @@ public final class A2AManagementApi {
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
-                ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
+                recordAudit(authenticated, auditAction, resourceType, permission, denied, dataPlane);
                 return denied.withNoStore();
             }
             GatewayResponse response;
@@ -143,12 +168,24 @@ public final class A2AManagementApi {
             } catch (Exception e) {
                 response = error(502, "A2A operation failed");
             }
-            ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
+            recordAudit(authenticated, auditAction, resourceType, permission, response, dataPlane);
             // A2A management listings are scoped by identity, and direct Agent
             // replies may include private task data. Neither belongs in a
             // browser or intermediary HTTP cache, including errors and denials.
             return response.withNoStore();
         };
+    }
+
+    private void recordAudit(
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response,
+            boolean dataPlane) {
+        if (dataPlane && dataPlaneAudit != null)
+            ManagementAuditSupport.recordDataPlane(dataPlaneAudit, request, action, resourceType, permission, response);
+        else ManagementAuditSupport.record(audit, request, action, resourceType, permission, response);
     }
 
     private GatewayResponse list(GatewayRequest request) throws Exception {
@@ -605,6 +642,8 @@ public final class A2AManagementApi {
             JsonNode parsed = STRICT_A2A_REQUEST.readValue(utf8);
             if (parsed == null) throw new IOException("A2A JSON request body is empty");
             return parsed;
+        } catch (tools.jackson.core.JacksonException invalid) {
+            throw new IOException("Invalid A2A JSON", invalid);
         }
     }
 

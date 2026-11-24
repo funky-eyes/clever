@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.ApiTokenValidation;
 import icu.funkye.clever.auth.AuthenticationException;
@@ -14,6 +11,10 @@ import icu.funkye.clever.auth.PrincipalResolution;
 import icu.funkye.clever.auth.SessionTokenRecord;
 import icu.funkye.clever.auth.SessionTokenValidation;
 import icu.funkye.clever.auth.UserIdentity;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -31,17 +32,31 @@ import java.util.function.LongSupplier;
  * and request modes retain their existing authentication paths.
  */
 public final class JdbcAuthenticationSnapshotLoader {
-    private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private final DataSource primary;
     private final LongSupplier epochSeconds;
+    private final boolean includeOidcCandidates;
 
     public JdbcAuthenticationSnapshotLoader(DataSource primary) {
         this(primary, () -> Instant.now().getEpochSecond());
     }
 
+    /** Builds a candidate for isolated authentication tests; production routing remains unchanged. */
+    public static JdbcAuthenticationSnapshotLoader forOidcCandidateTesting(DataSource primary) {
+        return new JdbcAuthenticationSnapshotLoader(primary, () -> Instant.now().getEpochSecond(), true);
+    }
+
     JdbcAuthenticationSnapshotLoader(DataSource primary, LongSupplier epochSeconds) {
+        this(primary, epochSeconds, false);
+    }
+
+    /** Test-only until OIDC snapshot routing and invitation handling are verified. */
+    JdbcAuthenticationSnapshotLoader(DataSource primary, LongSupplier epochSeconds, boolean includeOidcCandidates) {
         this.primary = Objects.requireNonNull(primary);
         this.epochSeconds = Objects.requireNonNull(epochSeconds);
+        this.includeOidcCandidates = includeOidcCandidates;
     }
 
     /** The caller must ensure this datasource points to the primary and impose a bounded snapshot lifetime. */
@@ -149,7 +164,8 @@ public final class JdbcAuthenticationSnapshotLoader {
                 }
             }
         }
-        return new Snapshot(users, sessions, tokens);
+        JdbcOidcIdentitySnapshot oidc = includeOidcCandidates ? JdbcOidcIdentitySnapshot.load(c) : null;
+        return new Snapshot(users, sessions, tokens, null, oidc);
     }
 
     private static Set<String> stringSet(String json) throws Exception {
@@ -183,27 +199,58 @@ public final class JdbcAuthenticationSnapshotLoader {
         private final Map<String, SessionTokenRecord> sessions;
         private final Map<String, ApiTokenRecord> tokens;
         private final JdbcWorkloadAuthenticationSnapshot workloads;
-
-        private Snapshot(
-                Map<String, User> users, Map<String, SessionTokenRecord> sessions, Map<String, ApiTokenRecord> tokens) {
-            this(users, sessions, tokens, null);
-        }
+        private final JdbcOidcIdentitySnapshot oidc;
 
         private Snapshot(
                 Map<String, User> users,
                 Map<String, SessionTokenRecord> sessions,
                 Map<String, ApiTokenRecord> tokens,
-                JdbcWorkloadAuthenticationSnapshot workloads) {
+                JdbcWorkloadAuthenticationSnapshot workloads,
+                JdbcOidcIdentitySnapshot oidc) {
             Map<String, User> frozen = new LinkedHashMap<>();
             users.forEach((id, user) -> frozen.put(id, user.freeze()));
             this.users = Map.copyOf(frozen);
             this.sessions = Map.copyOf(sessions);
             this.tokens = Map.copyOf(tokens);
             this.workloads = workloads;
+            this.oidc = oidc;
         }
 
         Snapshot withWorkloads(JdbcWorkloadAuthenticationSnapshot value) {
-            return new Snapshot(users, sessions, tokens, Objects.requireNonNull(value));
+            return new Snapshot(users, sessions, tokens, Objects.requireNonNull(value), oidc);
+        }
+
+        JdbcOidcIdentitySnapshot oidcCandidates() {
+            return oidc;
+        }
+
+        /** Candidate only: callers must verify the external JWT and handle pending invitations separately. */
+        Principal authenticateOidcCandidate(String issuer, String subject, String email, boolean emailVerified)
+                throws AuthenticationException {
+            if (oidc == null) throw new AuthenticationException("OIDC identity snapshot is unavailable");
+            var resolution = oidc.resolve(issuer, subject, email, emailVerified);
+            if (resolution.state() != JdbcOidcIdentitySnapshot.State.MAPPED) {
+                throw AuthenticationException.oidcSnapshotTransition();
+            }
+            User user = users.get(resolution.userId());
+            if (user == null || !user.enabled()) throw new AuthenticationException("User unavailable");
+            Set<String> teams = PrincipalResolution.effectiveTeams(user.admin(), user.memberships(), null, false);
+            return PrincipalResolution.assemble(
+                            user.identity().id(),
+                            CredentialType.OIDC,
+                            user.admin(),
+                            teams,
+                            user.global(),
+                            user.scoped())
+                    .withUserIdentity(user.identity());
+        }
+
+        @Override
+        public Principal authenticateOidc(icu.funkye.clever.auth.OidcAuthenticator.OidcIdentity identity)
+                throws AuthenticationException {
+            if (identity == null) throw new AuthenticationException("OIDC identity is unavailable");
+            return authenticateOidcCandidate(
+                    identity.issuer(), identity.subject(), identity.email(), identity.emailVerified());
         }
 
         boolean sameData(Snapshot other) {
@@ -211,6 +258,7 @@ public final class JdbcAuthenticationSnapshotLoader {
                     && users.equals(other.users)
                     && sessions.equals(other.sessions)
                     && tokens.equals(other.tokens)
+                    && (oidc == null ? other.oidc == null : oidc.sameData(other.oidc))
                     && (workloads == null ? other.workloads == null : workloads.sameData(other.workloads));
         }
 

@@ -123,7 +123,7 @@ if [ "${CLEVER_AUTH_REQUIRED:-true}" != "true" ]; then
   exit 2
 fi
 
-PORT=${CLEVER_PORT:-8080}
+PORT=${CLEVER_PORT:-6011}
 BASE_URL=${CLEVER_SMOKE_BASE_URL:-http://127.0.0.1:$PORT}
 # A release smoke must verify the real TCP TLS peer, never curl -k.
 if [ "${CLEVER_SMOKE_INSECURE_TLS:-false}" = "true" ]; then
@@ -181,7 +181,7 @@ if [ "${CLEVER_HTTP3_ENABLED:-false}" = "true" ] && [ -z "${CLEVER_SMOKE_HTTP3_P
 fi
 if [ -n "${CLEVER_SMOKE_HTTP3_PORT:-}" ]; then
   # Probe the exact configured Native QUIC listener, never a different host.
-  expected_http3_port=${CLEVER_HTTP3_PORT:-8443}
+  expected_http3_port=${CLEVER_HTTP3_PORT:-$PORT}
   case "$expected_http3_port" in
     *[!0-9]*|'')
       echo "Invalid CLEVER_HTTP3_PORT for Native release smoke" >&2
@@ -198,6 +198,9 @@ if [ -n "${CLEVER_SMOKE_HTTP3_PORT:-}" ]; then
     echo "Native HTTP/3 probe port must match CLEVER_HTTP3_PORT=$expected_http3_port" >&2
     exit 2
   fi
+  # Pin the tested listener even if an installation properties file specifies a different port.
+  CLEVER_HTTP3_PORT=$expected_http3_port
+  export CLEVER_HTTP3_PORT
   if [ "${CLEVER_SMOKE_HTTP3_HOST:-127.0.0.1}" != "127.0.0.1" ]; then
     echo "Native HTTP/3 probe must target the loopback host 127.0.0.1" >&2
     exit 2

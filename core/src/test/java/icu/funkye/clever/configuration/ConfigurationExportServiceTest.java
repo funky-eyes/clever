@@ -1,7 +1,5 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.CredentialType;
@@ -24,6 +22,9 @@ import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.testsupport.InMemoryA2AAgentStore;
 import icu.funkye.clever.testsupport.InMemoryLocalCatalogStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +36,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ConfigurationExportServiceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void gatewaySecretsAreEncryptedAndNeverSerializedInPlaintext() throws Exception {

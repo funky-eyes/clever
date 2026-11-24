@@ -4,10 +4,6 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
@@ -25,6 +21,11 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.tasks.TaskCapability;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -37,7 +38,110 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class McpGatewayHandlerTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void oidcSnapshotTransitionReturnsUnavailableWithoutMisclassifyingInvalidCredentials() throws Exception {
+        McpSnapshotAccess pending = ignored -> {
+            throw icu.funkye.clever.auth.AuthenticationException.oidcSnapshotTransition();
+        };
+        var handler = new McpGatewayHandler(
+                McpGatewayService.empty(JSON),
+                null,
+                true,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                PluginPipeline.disabled(),
+                pending);
+        var request = request("tools/list", Map.of(), Map.of(), "2026-07-28");
+        var unavailable = handler.handle(request);
+        assertThat(unavailable.status()).isEqualTo(503);
+        assertThat(JSON.readTree(unavailable.body()).path("detail").asText())
+                .isEqualTo("Data-plane snapshot unavailable");
+        assertThat(unavailable.headers()).doesNotContainKey("www-authenticate");
+
+        McpSnapshotAccess invalid = ignored -> {
+            throw new icu.funkye.clever.auth.AuthenticationException("Invalid credentials");
+        };
+        var invalidHandler = new McpGatewayHandler(
+                McpGatewayService.empty(JSON),
+                null,
+                true,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                PluginPipeline.disabled(),
+                invalid);
+        assertThat(invalidHandler.handle(request).status()).isEqualTo(401);
+
+        var dataSource = new org.h2.jdbcx.JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:oidc_transition_" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        new icu.funkye.clever.persistence.JdbcSchemaMigrator(
+                        dataSource, icu.funkye.clever.persistence.StandardDatabaseDialect.H2)
+                .migrate();
+        var snapshot = new icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader(
+                        dataSource,
+                        icu.funkye.clever.security.SecretCipher.fromBase64(java.util.Optional.empty()),
+                        new icu.funkye.clever.persistence.jdbc.JdbcToolDiscoverySnapshotData.Capabilities(
+                                false, false, false),
+                        false)
+                .load();
+        var view = new McpSnapshotAccess.View(snapshot, Principal.bootstrap());
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        McpSnapshotAccess changing = ignored -> {
+            if (checks.incrementAndGet() > 1)
+                throw icu.funkye.clever.auth.AuthenticationException.oidcSnapshotTransition();
+            return view;
+        };
+        var changingHandler = new McpGatewayHandler(
+                McpGatewayService.empty(JSON),
+                null,
+                true,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                PluginPipeline.disabled(),
+                changing);
+        var changed = changingHandler.handle(request("server/discover", Map.of(), Map.of(), "2026-07-28"));
+        assertThat(changed.status()).isEqualTo(503);
+        assertThat(checks).hasValue(2);
+
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var empty = McpGatewayService.empty(JSON);
+        var transitionDuringCall = (McpGatewayService) java.lang.reflect.Proxy.newProxyInstance(
+                McpGatewayService.class.getClassLoader(),
+                new Class<?>[] {McpGatewayService.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("capabilities")) return empty.capabilities();
+                    if (method.getName().equals("callTool")) {
+                        calls.incrementAndGet();
+                        throw icu.funkye.clever.auth.AuthenticationException.oidcSnapshotTransition();
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        var toolHandler = new McpGatewayHandler(
+                transitionDuringCall,
+                null,
+                true,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                PluginPipeline.disabled(),
+                ignored -> view);
+        var withheld = toolHandler.handle(request(
+                "tools/call",
+                Map.of("name", "echo", "arguments", Map.of()),
+                Map.of("mcp-name", List.of("echo")),
+                "2026-07-28"));
+        var error = JSON.readTree(withheld.body()).path("error");
+        assertThat(withheld.status()).isEqualTo(200);
+        assertThat(error.path("code").asInt()).isEqualTo(-32003);
+        assertThat(error.path("data").path("outcome").asText()).isEqualTo("unknown");
+        assertThat(error.path("data").path("retryable").asBoolean(true)).isFalse();
+        assertThat(calls).hasValue(1);
+    }
 
     @Test
     void discoverUsesModernStatelessProtocol() throws Exception {

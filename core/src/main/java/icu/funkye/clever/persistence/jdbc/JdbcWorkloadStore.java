@@ -1,11 +1,12 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.persistence.StableKeyHash;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -21,7 +22,8 @@ import java.util.Set;
 
 /** Portable JDBC implementation of the authoritative workload/agent catalog. */
 public final class JdbcWorkloadStore implements WorkloadStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final TypeReference<Set<String>> STRING_SET = new TypeReference<>() {};
     private final DataSource dataSource;
 

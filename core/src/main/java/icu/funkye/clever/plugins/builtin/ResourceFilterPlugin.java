@@ -1,8 +1,5 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
@@ -11,6 +8,10 @@ import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
 import icu.funkye.clever.security.SafeRegexPolicy;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -27,7 +28,8 @@ import java.util.regex.PatternSyntaxException;
  * URI authorization remains owned by RegistryMcpGatewayService before and after any plugin rewrite.
  */
 public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_REGEX_INPUT_CODEPOINTS = 16_384;
     private final Config config;
     private final List<CompiledFilter> filters;

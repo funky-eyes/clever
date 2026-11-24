@@ -1,8 +1,5 @@
 package icu.funkye.clever.subscriptions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
@@ -32,6 +29,10 @@ import icu.funkye.clever.tasks.TaskBinding;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -55,7 +56,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * or bypass of JWT authentication and MCP method-header validation.
  */
 class DirectProxyTaskSubscriptionNettyE2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String VERSION = "2026-07-28";
     private static final String JWT_SECRET = "direct-proxy-subscription-e2e-jwt-secret-minimum-32-characters";
 

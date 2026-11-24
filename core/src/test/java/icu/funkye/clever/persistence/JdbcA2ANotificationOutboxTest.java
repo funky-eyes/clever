@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
@@ -12,6 +10,9 @@ import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -105,7 +106,7 @@ class JdbcA2ANotificationOutboxTest {
 
     @Test
     void credentialRotationAndDisableEraseEncryptedA2AAuthOnH2() throws Exception {
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
         String bearerSecret = "h2-bearer-secret";
         JsonNode bearer = json.createObjectNode().put("token", bearerSecret);
         A2AAgentRecord initial = agent("agent-auth-h2", "auth-h2", Visibility.PUBLIC, null, null, 0L, 1L);
@@ -141,7 +142,7 @@ class JdbcA2ANotificationOutboxTest {
         JdbcA2AAgentStore replicaTwo = new JdbcA2AAgentStore(dataSource, cipher);
         JdbcNotificationJournal journalOne = new JdbcNotificationJournal(dataSource, cipher);
         JdbcNotificationJournal journalTwo = new JdbcNotificationJournal(dataSource, cipher);
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
         JsonNode originalAuth = json.createObjectNode().put("token", "replica-one-token");
         A2AAgentRecord created = store.createAndEnqueueNotification(withAuth(
                 agent("agent-two-replicas", "replicated-agent", Visibility.PUBLIC, null, null, 0L, 1L),

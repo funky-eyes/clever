@@ -1,9 +1,9 @@
 package icu.funkye.clever.tasks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpServiceException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Helpers for the io.modelcontextprotocol/tasks extension capability. */
 public final class TaskCapability {

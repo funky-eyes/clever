@@ -38,7 +38,15 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                 new JdbcMigration(
                         6,
                         "enforce OAuth state binding invariants",
-                        connection -> enforceStateBindingInvariants(connection, dialect)));
+                        connection -> enforceStateBindingInvariants(connection, dialect)),
+                new JdbcMigration(7, "bind OAuth tokens to upstream endpoints", OAuthJdbcModule::addEndpointBinding));
+    }
+
+    private static void addEndpointBinding(Connection connection) throws java.sql.SQLException {
+        if (columnExists(connection, "clever_oauth_token", "endpoint_binding")) return;
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE clever_oauth_token ADD COLUMN endpoint_binding VARCHAR(64)");
+        }
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {

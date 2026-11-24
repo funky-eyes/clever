@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -36,6 +33,10 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -58,7 +59,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * last-mile authorization fence must prevent even one upstream HTTP request.
  */
 class FederatedToolPreDispatchFenceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void disabledToolIsNeverDispatchedAfterPreInvokePlugin() throws Exception {
@@ -210,10 +212,9 @@ class FederatedToolPreDispatchFenceTest {
                     "echo",
                     null,
                     precise
-                            ? new ObjectMapper()
-                                    .enable(
-                                            com.fasterxml.jackson.databind.DeserializationFeature
-                                                    .USE_BIG_DECIMAL_FOR_FLOATS)
+                            ? JsonMapper.builderWithJackson2Defaults()
+                                    .enable(tools.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                                    .build()
                                     .readTree(
                                             "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"number\",\"minimum\":1.00000000000000000001}}}")
                             : JSON.createObjectNode().put("type", "object"),

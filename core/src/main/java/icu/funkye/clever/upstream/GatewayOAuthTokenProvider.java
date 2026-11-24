@@ -1,18 +1,18 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
-import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.observability.OAuthRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -31,7 +31,8 @@ import java.util.Set;
 
 /** Runtime OAuth acquisition, Authorization Code lifecycle, and RFC 8693 token exchange for Gateway upstream authentication. */
 public final class GatewayOAuthTokenProvider {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -47,7 +48,14 @@ public final class GatewayOAuthTokenProvider {
     private final GatewayOAuthClientResolver clientResolver;
     private final GatewayOAuthProtectedResourceResolver protectedResourceResolver;
     private final GatewayOAuthTokenExchangeCache tokenExchangeCache;
+    private final GatewayOAuthClientCredentialsCache clientCredentialsCache = new GatewayOAuthClientCredentialsCache();
+    private final GatewayOAuthCredentialCache<GatewayOAuthToken> userTokenCache;
+    private final java.util.concurrent.ConcurrentHashMap<UserRefreshKey, java.util.concurrent.CompletableFuture<String>>
+            userRefreshes = new java.util.concurrent.ConcurrentHashMap<>();
     private final OAuthRuntimeMetrics metrics;
+
+    private record UserRefreshKey(
+            String gatewayId, String userId, String endpointBinding, String rejectedFingerprint) {}
 
     public GatewayOAuthTokenProvider(CleverConfig config) {
         this(config, null);
@@ -80,8 +88,18 @@ public final class GatewayOAuthTokenProvider {
         this.protectedResourceResolver = new GatewayOAuthProtectedResourceResolver(
                 httpClient, requestTimeout, maxResponseBytes, maxRetries, policy, config);
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
-        this.tokenExchangeCache = new GatewayOAuthTokenExchangeCache(
-                config.oauthTokenExchangeNegativeTtl(), config.oauthTokenExchangeMaxCacheEntries(), this.metrics);
+        this.tokenExchangeCache =
+                new GatewayOAuthTokenExchangeCache(config.oauthTokenExchangeMaxCacheEntries(), this.metrics);
+        GatewayOAuthCredentialCacheSettings cacheSettings = GatewayOAuthCredentialCacheSettings.userFromSystem();
+        this.userTokenCache = store == null
+                ? null
+                : new GatewayOAuthCredentialCache<>(
+                        (gatewayId, userId) ->
+                                store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::accessTokenSnapshot),
+                        cacheSettings.maxAge(),
+                        cacheSettings.maxEntries(),
+                        token -> notExpired(token, Instant.now().getEpochSecond()),
+                        token -> hasExpired(token, Instant.now().getEpochSecond()));
     }
 
     GatewayOAuthTokenProvider(
@@ -139,7 +157,42 @@ public final class GatewayOAuthTokenProvider {
         this.protectedResourceResolver = new GatewayOAuthProtectedResourceResolver(
                 client, requestTimeout, maxResponseBytes, maxRetries, targetPolicy, true, Duration.ofSeconds(300));
         this.metrics = new OAuthRuntimeMetrics();
-        this.tokenExchangeCache = new GatewayOAuthTokenExchangeCache(Duration.ofSeconds(5), 10_000, this.metrics);
+        this.tokenExchangeCache = new GatewayOAuthTokenExchangeCache(10_000, this.metrics);
+        this.userTokenCache = store == null
+                ? null
+                : new GatewayOAuthCredentialCache<>(
+                        (gatewayId, userId) ->
+                                store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::accessTokenSnapshot),
+                        Duration.ofSeconds(300),
+                        10_000,
+                        token -> notExpired(token, Instant.now().getEpochSecond()),
+                        token -> hasExpired(token, Instant.now().getEpochSecond()));
+    }
+
+    // As in AISIX, retain the access token locally; read refresh credentials from the store when needed.
+    static GatewayOAuthToken accessTokenSnapshot(GatewayOAuthToken token) {
+        return new GatewayOAuthToken(
+                token.gatewayId(),
+                token.userId(),
+                token.issuer(),
+                token.accessToken(),
+                null,
+                token.tokenType(),
+                token.expiresAt(),
+                token.scopes(),
+                token.createdAt(),
+                token.updatedAt(),
+                token.endpointBinding());
+    }
+
+    /** AISIX-style binding to the configured upstream and token endpoint, without retaining either in the key. */
+    static String endpointBinding(GatewayRecord gateway) throws McpServiceException {
+        String url = gateway.url();
+        if (url == null || url.isBlank()) throw new McpServiceException(-32001, "OAuth Gateway URL is invalid");
+        String tokenUrl = optionalText(oauthConfig(gateway), "token_url");
+        if (tokenUrl == null) tokenUrl = "";
+        String material = "clever-oauth-endpoint-v1:" + url.length() + ":" + url + tokenUrl.length() + ":" + tokenUrl;
+        return icu.funkye.clever.persistence.StableKeyHash.sha256(material);
     }
 
     /** Compatibility entry point for service credentials. Caller-scoped OAuth requires request context. */
@@ -154,7 +207,9 @@ public final class GatewayOAuthTokenProvider {
     /** Resolves an upstream OAuth credential. inboundAuthorization is consumed only by RFC 8693 token exchange. */
     public String accessToken(GatewayRecord gateway, Principal principal, String inboundAuthorization)
             throws Exception {
-        return resolveAccessToken(gateway, principal, inboundAuthorization).accessToken();
+        try (ResolvedAccessToken token = resolveAccessToken(gateway, principal, inboundAuthorization)) {
+            return token.accessToken();
+        }
     }
 
     /**
@@ -173,20 +228,77 @@ public final class GatewayOAuthTokenProvider {
             String inboundAuthorization,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
-        DispatchGuard guard = new DispatchGuard(beforeDispatch);
-        guard.check();
+        return resolveAccessToken(gateway, principal, inboundAuthorization, beforeDispatch, null);
+    }
+
+    ResolvedAccessToken resolveUserAfterUnauthorized(
+            GatewayRecord gateway,
+            Principal principal,
+            String rejected,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        return resolveAccessToken(gateway, principal, null, beforeDispatch, rejected);
+    }
+
+    boolean isUserAuthorizationCode(GatewayRecord gateway) throws McpServiceException {
         JsonNode config = oauthConfig(gateway);
-        String grantType = text(config, "grant_type", "client_credentials").toLowerCase(Locale.ROOT);
-        return switch (grantType) {
-            case "client_credentials" ->
-                new ResolvedAccessToken(
-                        clientCredentials(gateway, clientResolver.resolve(gateway, config, false, guard::check), guard),
-                        null);
-            case "authorization_code" ->
-                new ResolvedAccessToken(authorizationCodeToken(gateway, config, principal, guard), null);
-            case "token-exchange" -> tokenExchange(gateway, config, principal, inboundAuthorization, guard);
-            default -> throw new McpServiceException(-32001, "Unsupported Gateway OAuth grant_type");
-        };
+        return "authorization_code".equalsIgnoreCase(text(config, "grant_type", "client_credentials"));
+    }
+
+    void discardRejectedUserToken(GatewayRecord gateway, Principal principal, String rejected) throws Exception {
+        if (principal == null || principal.subject() == null || rejected == null) return;
+        invalidateUserToken(gateway.id(), principal.subject());
+        try {
+            OAuthBackgroundWork.call(() -> store.deleteTokenIfAccessToken(gateway.id(), principal.subject(), rejected));
+        } finally {
+            invalidateUserToken(gateway.id(), principal.subject());
+        }
+    }
+
+    private ResolvedAccessToken resolveAccessToken(
+            GatewayRecord gateway,
+            Principal principal,
+            String inboundAuthorization,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch,
+            String rejected)
+            throws Exception {
+        DispatchGuard guard = new DispatchGuard(beforeDispatch);
+        try {
+            guard.check();
+            JsonNode config = oauthConfig(gateway);
+            String grantType = text(config, "grant_type", "client_credentials").toLowerCase(Locale.ROOT);
+            return switch (grantType) {
+                case "client_credentials" -> {
+                    var credential = clientCredentials(
+                            gateway, clientResolver.resolve(gateway, config, false, guard::check, guard::add), guard);
+                    yield new ResolvedAccessToken(credential.accessToken(), null, guard, credential.cacheKey());
+                }
+                case "authorization_code" -> {
+                    String accessToken = authorizationCodeToken(gateway, config, principal, guard, rejected);
+                    String expectedEndpoint = endpointBinding(gateway);
+                    var pinned = userTokenCache
+                            .findAndPin(
+                                    gateway.id(),
+                                    principal.subject(),
+                                    token -> expectedEndpoint.equals(token.endpointBinding())
+                                            && notExpired(token, Instant.now().getEpochSecond()))
+                            .orElseThrow(() -> authorizationRequired(gateway));
+                    if (!MessageDigest.isEqual(
+                            accessToken.getBytes(StandardCharsets.UTF_8),
+                            pinned.value().accessToken().getBytes(StandardCharsets.UTF_8))) {
+                        pinned.lease().close();
+                        throw new McpServiceException(-32001, "OAuth credential changed before dispatch");
+                    }
+                    guard.add(pinned.lease());
+                    yield new ResolvedAccessToken(accessToken, null, guard);
+                }
+                case "token-exchange" -> tokenExchange(gateway, config, principal, inboundAuthorization, guard);
+                default -> throw new McpServiceException(-32001, "Unsupported Gateway OAuth grant_type");
+            };
+        } catch (Exception | Error failure) {
+            guard.close();
+            throw failure;
+        }
     }
 
     /** Configuration-only validation used before a caller-scoped token exchange can occur. */
@@ -364,8 +476,15 @@ public final class GatewayOAuthTokenProvider {
                 GatewayOAuthProtectedResourceResolver.selectedIssuer(config),
                 response.body(),
                 null,
-                now);
-        if (!store.saveAuthorizedToken(token, state.stateHash())) {
+                now,
+                endpointBinding(gateway));
+        boolean saved;
+        try {
+            saved = store.saveAuthorizedToken(token, state.stateHash());
+        } finally {
+            invalidateUserToken(gateway.id(), state.userId());
+        }
+        if (!saved) {
             throw new McpServiceException(
                     -32001, "OAuth authorization was superseded before credential publication; restart authorization");
         }
@@ -420,17 +539,21 @@ public final class GatewayOAuthTokenProvider {
             }
             throw authorizationRequired(gateway);
         }
-        GatewayOAuthToken current = store == null
-                ? null
-                : store.findToken(gateway.id(), principal.subject()).orElse(null);
+        GatewayOAuthToken current = store == null ? null : findAuthoritativeToken(gateway.id(), principal.subject());
+        invalidateUserToken(gateway.id(), principal.subject());
         if (current != null) {
             // Product callers provide the exact bearer used by the rejected request. Compatibility callers that do
             // not have that context retain the historical invalidation behavior, while the normal upstream path is
             // protected from stale-response deletion of a successor credential.
-            if (rejectedAccessToken == null || rejectedAccessToken.isBlank()) {
-                store.deleteToken(gateway.id(), principal.subject());
-            } else {
-                store.deleteTokenIfAccessToken(gateway.id(), principal.subject(), rejectedAccessToken);
+            try {
+                if (rejectedAccessToken == null || rejectedAccessToken.isBlank()) {
+                    OAuthBackgroundWork.call(() -> store.deleteToken(gateway.id(), principal.subject()));
+                } else {
+                    OAuthBackgroundWork.call(() ->
+                            store.deleteTokenIfAccessToken(gateway.id(), principal.subject(), rejectedAccessToken));
+                }
+            } finally {
+                invalidateUserToken(gateway.id(), principal.subject());
             }
         }
         if (configuredIssuer != null
@@ -450,7 +573,17 @@ public final class GatewayOAuthTokenProvider {
 
     public boolean revokeLocalAuthorization(String gatewayId, String userId) throws Exception {
         requireStore();
-        return store.deleteToken(gatewayId, userId);
+        invalidateUserToken(gatewayId, userId);
+        try {
+            return store.deleteToken(gatewayId, userId);
+        } finally {
+            invalidateUserToken(gatewayId, userId);
+        }
+    }
+
+    /** Invalidates this process's DCR snapshot around an administrative deletion. */
+    public void invalidateRegisteredClient(String gatewayId, String issuer) {
+        clientResolver.invalidateRegisteredClient(gatewayId, issuer);
     }
 
     /** Returns the current user-specific Authorization Code status without exposing credential material. */
@@ -462,7 +595,8 @@ public final class GatewayOAuthTokenProvider {
         JsonNode config = oauthConfig(gateway);
         requireAuthorizationCode(config);
         GatewayOAuthToken token = store.findToken(gateway.id(), userId).orElse(null);
-        if (token == null) return new AuthorizationStatus(false, false, false, null, List.of());
+        if (token == null || !endpointBinding(gateway).equals(token.endpointBinding()))
+            return new AuthorizationStatus(false, false, false, null, List.of());
         long now = Instant.now().getEpochSecond();
         boolean expired = token.expiresAt() != null && token.expiresAt() <= now;
         boolean refreshable =
@@ -470,7 +604,16 @@ public final class GatewayOAuthTokenProvider {
         return new AuthorizationStatus(true, expired, refreshable, token.expiresAt(), token.scopes());
     }
 
-    private String clientCredentials(GatewayRecord gateway, JsonNode config, DispatchGuard guard) throws Exception {
+    private ClientCredentialsToken clientCredentials(GatewayRecord gateway, JsonNode config, DispatchGuard guard)
+            throws Exception {
+        // Include the whole effective configuration and destination because Clever can derive a resource
+        // from the Gateway URL. Only the digest, never the secret or URL, is retained as the cache key.
+        String key =
+                icu.funkye.clever.persistence.StableKeyHash.composite(gateway.url(), JSON.writeValueAsString(config));
+        long now = System.nanoTime();
+        var reservation = clientCredentialsCache.reserve(key, now);
+        String cached = reservation.cached(now);
+        if (cached != null) return new ClientCredentialsToken(cached, key);
         List<FormField> fields = new ArrayList<>();
         fields.add(new FormField("grant_type", "client_credentials"));
         String scope = scope(config.get("scopes"));
@@ -479,7 +622,35 @@ public final class GatewayOAuthTokenProvider {
 
         TokenEndpointResponse response = tokenRequest(gateway, config, fields, guard);
         if (!response.success()) throw tokenFailure(response, false);
-        return requireAccessToken(response.body());
+        String token = requireAccessToken(response.body());
+        clientCredentialsCache.publish(
+                reservation, token, System.nanoTime(), clientCredentialsLifetime(response.body()));
+        return new ClientCredentialsToken(token, key);
+    }
+
+    private static long clientCredentialsLifetime(JsonNode body) throws McpServiceException {
+        JsonNode value = body.get("expires_in");
+        if (value == null || value.isNull()) return 3600;
+        java.math.BigInteger seconds;
+        if (!value.isIntegralNumber()) {
+            throw new McpServiceException(-32001, "OAuth expires_in must be a non-negative integer");
+        }
+        seconds = value.bigIntegerValue();
+        if (seconds.signum() < 0 || seconds.bitLength() > 64)
+            throw new McpServiceException(-32001, "OAuth expires_in must be a non-negative integer");
+        return seconds.min(java.math.BigInteger.valueOf(30L * 24 * 3600)).longValue();
+    }
+
+    void invalidateClientCredentials(ResolvedAccessToken rejected) {
+        if (rejected != null)
+            clientCredentialsCache.invalidate(rejected.clientCredentialsKey(), rejected.accessToken());
+    }
+
+    private record ClientCredentialsToken(String accessToken, String cacheKey) {
+        @Override
+        public String toString() {
+            return "ClientCredentialsToken[redacted]";
+        }
     }
 
     private ResolvedAccessToken tokenExchange(
@@ -491,15 +662,20 @@ public final class GatewayOAuthTokenProvider {
             throws Exception {
         metrics.tokenExchangeAccess();
         validateTokenExchangeConfig(config);
-        SubjectToken subject = resolveSubjectToken(gateway, config, principal, inboundAuthorization);
+        SubjectToken subject = resolveSubjectToken(gateway, config, principal, inboundAuthorization, guard);
         String audience = requiredText(config, "target_audience", "OAuth token-exchange target_audience is required");
         GatewayOAuthTokenExchangeCache.Key key = GatewayOAuthTokenExchangeCache.key(
                 gateway.id(), subject.userId(), audience, subject.token(), tokenExchangeConfiguration(config));
         GatewayOAuthTokenExchangeCache.Value value = tokenExchangeCache.getOrExchange(
-                key,
-                () -> exchangeSubjectTokenDistributed(gateway, config, subject, audience, key, guard),
-                guard::rejected);
-        return new ResolvedAccessToken(value.accessToken(), key);
+                key, () -> exchangeSubjectToken(gateway, config, subject.token(), audience, guard), guard::retain);
+        if (value.expiresAtEpochSeconds() != null) {
+            guard.addCheck(() -> {
+                if (value.expiresAtEpochSeconds() <= Instant.now().getEpochSecond()) {
+                    throw new McpServiceException(-32001, "Exchanged OAuth credential expired before dispatch");
+                }
+            });
+        }
+        return new ResolvedAccessToken(value.accessToken(), key, guard);
     }
 
     /**
@@ -509,20 +685,12 @@ public final class GatewayOAuthTokenProvider {
     boolean invalidateTokenExchange(ResolvedAccessToken rejected) throws Exception {
         if (rejected == null || rejected.exchangeKey() == null) return false;
         GatewayOAuthTokenExchangeCache.Key key = rejected.exchangeKey();
-        tokenExchangeCache.invalidateIfAccessToken(key, rejected.accessToken());
+        OAuthBackgroundWork.call(() -> tokenExchangeCache.invalidateIfAccessToken(key, rejected.accessToken()));
         metrics.invalidation();
-        if (distributedExchangeCacheAvailable()) {
-            store.deleteExchangeTokenIfAccessToken(
-                    key.gatewayId(),
-                    key.userId(),
-                    key.audienceFingerprint(),
-                    key.exchangeKeyFingerprint(),
-                    rejected.accessToken());
-        }
         return true;
     }
 
-    /** Broad compatibility/administrative invalidation for this user/Gateway/audience. */
+    /** Invalidate this replica's cached exchanges for the user/Gateway/audience. */
     public boolean invalidateTokenExchange(GatewayRecord gateway, Principal principal) throws Exception {
         JsonNode config = oauthConfig(gateway);
         if (!"token-exchange".equalsIgnoreCase(text(config, "grant_type", "client_credentials"))) return false;
@@ -534,146 +702,12 @@ public final class GatewayOAuthTokenProvider {
             return true;
         }
         String audience = requiredText(config, "target_audience", "OAuth token-exchange target_audience is required");
-        tokenExchangeCache.invalidateScope(gateway.id(), principal.subject(), audience);
+        OAuthBackgroundWork.call(() -> {
+            tokenExchangeCache.invalidateScope(gateway.id(), principal.subject(), audience);
+            return null;
+        });
         metrics.invalidation();
-        if (distributedExchangeCacheAvailable()) {
-            store.deleteExchangeTokens(
-                    gateway.id(), principal.subject(), GatewayOAuthTokenExchangeCache.audienceFingerprint(audience));
-        }
         return true;
-    }
-
-    private GatewayOAuthTokenExchangeCache.Value exchangeSubjectTokenDistributed(
-            GatewayRecord gateway,
-            JsonNode config,
-            SubjectToken subject,
-            String audience,
-            GatewayOAuthTokenExchangeCache.Key key,
-            DispatchGuard guard)
-            throws Exception {
-        if (!distributedExchangeCacheAvailable()) {
-            return exchangeSubjectToken(gateway, config, subject.token(), audience, guard);
-        }
-
-        long now = Instant.now().getEpochSecond();
-        GatewayOAuthTokenExchangeCache.Value existing =
-                findDistributedExchangeToken(gateway.id(), subject.userId(), key, now);
-        if (existing != null) return existing;
-
-        String leaseId = randomUrlSafe(24);
-        long leaseUntil = exchangeLeaseUntil(now);
-        boolean leaseOwned = store.tryAcquireExchangeLease(
-                gateway.id(),
-                subject.userId(),
-                key.audienceFingerprint(),
-                key.exchangeKeyFingerprint(),
-                leaseId,
-                now,
-                leaseUntil);
-        if (leaseOwned) metrics.durableLeaseAcquired();
-        if (!leaseOwned) {
-            metrics.durableLeaseContended();
-            GatewayOAuthTokenExchangeCache.Value peer = awaitPeerExchange(gateway.id(), subject.userId(), key);
-            if (peer != null) return peer;
-            throw new McpServiceException(
-                    -32001, "OAuth token exchange is in progress on another Clever replica; retry the request");
-        }
-
-        try {
-            existing = findDistributedExchangeToken(
-                    gateway.id(), subject.userId(), key, Instant.now().getEpochSecond());
-            if (existing != null) return existing;
-
-            GatewayOAuthTokenExchangeCache.Value exchanged =
-                    exchangeSubjectToken(gateway, config, subject.token(), audience, guard);
-            long savedAt = Instant.now().getEpochSecond();
-            if (!GatewayOAuthTokenExchangeCache.cacheable(exchanged, savedAt)) return exchanged;
-            GatewayOAuthExchangeToken durable = new GatewayOAuthExchangeToken(
-                    gateway.id(),
-                    subject.userId(),
-                    key.audienceFingerprint(),
-                    key.exchangeKeyFingerprint(),
-                    exchanged.accessToken(),
-                    exchanged.expiresAtEpochSeconds(),
-                    savedAt,
-                    savedAt);
-            if (store.saveExchangeTokenIfLease(durable, leaseId)) {
-                leaseOwned = false;
-                return exchanged;
-            }
-            GatewayOAuthTokenExchangeCache.Value successor = awaitPeerExchange(gateway.id(), subject.userId(), key);
-            if (successor != null) return successor;
-            throw new McpServiceException(
-                    -32001,
-                    "OAuth token-exchange lease changed before the credential could be stored; retry the request");
-        } finally {
-            if (leaseOwned) releaseExchangeLeaseBestEffort(gateway.id(), subject.userId(), key, leaseId);
-        }
-    }
-
-    private boolean distributedExchangeCacheAvailable() {
-        return store != null && store.available() && store.supportsTokenExchangeCache();
-    }
-
-    private GatewayOAuthTokenExchangeCache.Value findDistributedExchangeToken(
-            String gatewayId, String userId, GatewayOAuthTokenExchangeCache.Key key, long now) throws Exception {
-        GatewayOAuthExchangeToken token = store.findExchangeToken(
-                        gatewayId, userId, key.audienceFingerprint(), key.exchangeKeyFingerprint())
-                .orElse(null);
-        if (token == null) return null;
-        GatewayOAuthTokenExchangeCache.Value value =
-                new GatewayOAuthTokenExchangeCache.Value(token.accessToken(), token.expiresAt());
-        if (!GatewayOAuthTokenExchangeCache.cacheable(value, now)) return null;
-        metrics.durableCacheHit();
-        return value;
-    }
-
-    private GatewayOAuthTokenExchangeCache.Value awaitPeerExchange(
-            String gatewayId, String userId, GatewayOAuthTokenExchangeCache.Key key) throws Exception {
-        for (int attempt = 0; attempt < 50; attempt++) {
-            Thread.sleep(100L);
-            GatewayOAuthTokenExchangeCache.Value value = findDistributedExchangeToken(
-                    gatewayId, userId, key, Instant.now().getEpochSecond());
-            if (value != null) return value;
-        }
-        return null;
-    }
-
-    private long exchangeLeaseUntil(long now) {
-        long attempts = (long) maxRetries + 1L;
-        long requestBudgetMillis;
-        try {
-            requestBudgetMillis = Math.multiplyExact(requestTimeout.toMillis(), attempts);
-        } catch (ArithmeticException e) {
-            requestBudgetMillis = Long.MAX_VALUE;
-        }
-        long backoffBudgetMillis = 1_000L * Math.max(0L, maxRetries);
-        long totalMillis;
-        try {
-            totalMillis = Math.addExact(requestBudgetMillis, backoffBudgetMillis);
-        } catch (ArithmeticException e) {
-            totalMillis = Long.MAX_VALUE;
-        }
-        long leaseSeconds = Math.max(
-                30L,
-                totalMillis == Long.MAX_VALUE
-                        ? Long.MAX_VALUE
-                        : (totalMillis + Math.min(9_999L, Long.MAX_VALUE - totalMillis)) / 1_000L);
-        try {
-            return Math.addExact(now, leaseSeconds);
-        } catch (ArithmeticException e) {
-            return Long.MAX_VALUE;
-        }
-    }
-
-    private void releaseExchangeLeaseBestEffort(
-            String gatewayId, String userId, GatewayOAuthTokenExchangeCache.Key key, String leaseId) {
-        try {
-            store.releaseExchangeLease(
-                    gatewayId, userId, key.audienceFingerprint(), key.exchangeKeyFingerprint(), leaseId);
-        } catch (Exception ignored) {
-            // Lease expiry/takeover is the crash-recovery path. Do not mask the primary token-exchange result.
-        }
     }
 
     private String tokenExchangeConfiguration(JsonNode config) throws McpServiceException {
@@ -723,8 +757,8 @@ public final class GatewayOAuthTokenProvider {
             if (issuedType != null && !requestedType.equals(issuedType)) {
                 throw new McpServiceException(-32001, "OAuth token exchange returned an unexpected issued_token_type");
             }
-            Long expiresAt =
-                    expiresAt(response.body().get("expires_in"), Instant.now().getEpochSecond());
+            long expiresAt = exchangeTokenExpiresAt(
+                    response.body().get("expires_in"), Instant.now().getEpochSecond());
             GatewayOAuthTokenExchangeCache.Value value =
                     new GatewayOAuthTokenExchangeCache.Value(accessToken, expiresAt);
             metrics.exchangeSucceeded();
@@ -735,12 +769,45 @@ public final class GatewayOAuthTokenProvider {
         }
     }
 
+    /** AISIX accepts an unsigned integer or numeric string; absent/invalid values default to one hour. */
+    static long exchangeTokenExpiresAt(JsonNode value, long now) {
+        java.math.BigInteger seconds = null;
+        try {
+            if (value != null && value.isIntegralNumber()) seconds = value.bigIntegerValue();
+            else if (value != null && value.isTextual()) {
+                String text = value.asText().strip();
+                int digits = text.startsWith("+") ? 1 : 0;
+                int firstNonzero = -1;
+                boolean valid = digits < text.length();
+                for (int i = digits; i < text.length() && valid; i++) {
+                    char c = text.charAt(i);
+                    if (c < '0' || c > '9') valid = false;
+                    else if (c != '0' && firstNonzero < 0) firstNonzero = i;
+                }
+                if (valid && firstNonzero < 0) seconds = java.math.BigInteger.ZERO;
+                else if (valid && text.length() - firstNonzero <= 20)
+                    seconds = new java.math.BigInteger(text.substring(firstNonzero));
+            }
+        } catch (NumberFormatException ignored) {
+            // AISIX treats a malformed expires_in as an unspecified lifetime.
+        }
+        if (seconds == null || seconds.signum() < 0 || seconds.bitLength() > 64) {
+            seconds = java.math.BigInteger.valueOf(3600);
+        }
+        return now + seconds.min(java.math.BigInteger.valueOf(30L * 24 * 3600)).longValue();
+    }
+
     OAuthRuntimeMetrics metrics() {
         return metrics;
     }
 
     private SubjectToken resolveSubjectToken(
-            GatewayRecord gateway, JsonNode config, Principal principal, String inboundAuthorization) throws Exception {
+            GatewayRecord gateway,
+            JsonNode config,
+            Principal principal,
+            String inboundAuthorization,
+            DispatchGuard guard)
+            throws Exception {
         if (principal == null
                 || !principal.authenticated()
                 || principal.subject() == null
@@ -754,16 +821,26 @@ public final class GatewayOAuthTokenProvider {
                 new SubjectToken(principal.subject(), requireInboundJwt(gateway, inboundAuthorization));
             case "user_oauth_token" -> {
                 requireStoreForTokenExchangeUserToken();
-                GatewayOAuthToken token =
-                        store.findToken(gateway.id(), principal.subject()).orElse(null);
+                String expectedEndpoint = endpointBinding(gateway);
+                var pinned = userTokenCache
+                        .findAndPin(
+                                gateway.id(),
+                                principal.subject(),
+                                token -> expectedEndpoint.equals(token.endpointBinding())
+                                        && notExpired(token, Instant.now().getEpochSecond()))
+                        .orElse(null);
+                GatewayOAuthToken token = pinned == null ? null : pinned.value();
                 long now = Instant.now().getEpochSecond();
                 if (token == null
+                        || !expectedEndpoint.equals(token.endpointBinding())
                         || token.accessToken() == null
                         || token.accessToken().isBlank()
                         || (token.expiresAt() != null && token.expiresAt() <= now)) {
+                    if (pinned != null) pinned.lease().close();
                     throw new McpServiceException(
                             -32004, "A current user OAuth access token is required as the token-exchange subject");
                 }
+                guard.add(pinned.lease());
                 yield new SubjectToken(principal.subject(), token.accessToken());
             }
             default ->
@@ -840,7 +917,8 @@ public final class GatewayOAuthTokenProvider {
     }
 
     private String authorizationCodeToken(
-            GatewayRecord gateway, JsonNode config, Principal principal, DispatchGuard guard) throws Exception {
+            GatewayRecord gateway, JsonNode config, Principal principal, DispatchGuard guard, String rejected)
+            throws Exception {
         requireStore();
         if (principal == null
                 || !principal.authenticated()
@@ -849,57 +927,163 @@ public final class GatewayOAuthTokenProvider {
             throw authorizationRequired(gateway);
         }
         String userId = principal.subject();
+        if (rejected != null) invalidateUserToken(gateway.id(), userId);
         config = protectedResourceResolver.resolveForAuthorization(gateway, config, guard::check);
         String expectedIssuer = GatewayOAuthProtectedResourceResolver.selectedIssuer(config);
-        GatewayOAuthToken current = store.findToken(gateway.id(), userId).orElse(null);
+        GatewayOAuthToken current = userTokenCache.find(gateway.id(), userId).orElse(null);
         if (current == null) throw authorizationRequired(gateway);
+        if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
         if (!sameIssuer(expectedIssuer, current.issuer())) {
+            invalidateUserToken(gateway.id(), userId);
             // Fence the invalidation to the exact stale credential we inspected. A concurrent authorization
             // callback may publish a correctly issuer-bound successor between this read and deletion.
-            if (store.deleteTokenIfAccessToken(gateway.id(), userId, current.accessToken())) {
+            String staleAccessToken = current.accessToken();
+            if (OAuthBackgroundWork.call(
+                    () -> store.deleteTokenIfAccessToken(gateway.id(), userId, staleAccessToken))) {
                 throw authorizationRequired(gateway);
             }
-            GatewayOAuthToken replacement = usableCurrentToken(gateway.id(), userId, expectedIssuer);
+            GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
             if (replacement != null) return replacement.accessToken();
             throw new McpServiceException(
                     -32001, "OAuth credential changed while issuer validation was in progress; retry the request");
         }
-        config = clientResolver.resolve(gateway, config, false, guard::check);
-
         long now = Instant.now().getEpochSecond();
-        if (freshBeyondSkew(current, now)) return current.accessToken();
+        boolean rejectedCurrent = rejected != null && rejected.equals(current.accessToken());
+        if (!rejectedCurrent && freshBeyondSkew(current, now)) return current.accessToken();
+        if (rejected == null
+                && notExpired(current, now)
+                && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, current)) {
+            return current.accessToken();
+        }
 
-        String leaseId = randomUrlSafe(24);
-        boolean leaseOwned = tryAcquireRefreshLease(gateway.id(), userId, leaseId, now);
+        JsonNode resolvedConfig = clientResolver.resolve(gateway, config, false, guard::check, guard::add);
+        GatewayOAuthToken initial = current;
+        AutoCloseable workerGuard = guard.retain();
+        var key = new UserRefreshKey(
+                gateway.id(),
+                userId,
+                endpointBinding(gateway),
+                rejected == null ? "" : icu.funkye.clever.persistence.StableKeyHash.sha256(rejected));
+        var candidate = new java.util.concurrent.CompletableFuture<String>();
+        var workerOwnsGuard = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.CompletableFuture<String> result;
+        try {
+            result = OAuthBackgroundWork.call(() -> {
+                var existing = userRefreshes.putIfAbsent(key, candidate);
+                if (existing != null) {
+                    workerGuard.close();
+                    return existing;
+                }
+                workerOwnsGuard.set(true);
+                try {
+                    Thread.ofVirtual().name("clever-oauth-refresh").start(() -> {
+                        try {
+                            String refreshed = performAuthorizationCodeRefresh(
+                                    gateway, resolvedConfig, userId, expectedIssuer, initial, rejected, guard);
+                            userRefreshes.remove(key, candidate);
+                            candidate.complete(refreshed);
+                        } catch (Throwable failure) {
+                            userRefreshes.remove(key, candidate);
+                            candidate.completeExceptionally(failure);
+                        } finally {
+                            try {
+                                workerGuard.close();
+                            } catch (Exception ignored) {
+                                // This guard release does not throw.
+                            }
+                        }
+                    });
+                } catch (RuntimeException | Error failure) {
+                    userRefreshes.remove(key, candidate);
+                    workerOwnsGuard.set(false);
+                    workerGuard.close();
+                    candidate.completeExceptionally(failure);
+                    throw failure;
+                }
+                return candidate;
+            });
+        } catch (Exception | Error failure) {
+            if (!workerOwnsGuard.get()) workerGuard.close();
+            throw failure;
+        }
+        try {
+            return result.get(requestTimeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } catch (java.util.concurrent.TimeoutException timedOut) {
+            if (rejected == null && notExpired(initial, Instant.now().getEpochSecond())) return initial.accessToken();
+            throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
+        } catch (java.util.concurrent.ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception exception) throw exception;
+            if (cause instanceof Error error) throw error;
+            throw new IllegalStateException("OAuth token refresh failed");
+        }
+    }
+
+    private String performAuthorizationCodeRefresh(
+            GatewayRecord gateway,
+            JsonNode config,
+            String userId,
+            String expectedIssuer,
+            GatewayOAuthToken current,
+            String rejected,
+            DispatchGuard guard)
+            throws Exception {
+        long now;
+        String leaseId = OAuthBackgroundWork.call(() -> randomUrlSafe(24));
+        long refreshStarted = System.nanoTime();
+        boolean leaseOwned;
+        try {
+            leaseOwned = tryAcquireRefreshLease(
+                    gateway.id(), userId, leaseId, Instant.now().getEpochSecond());
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception storeFailure) {
+            if (rejected == null && notExpired(current, Instant.now().getEpochSecond())) return current.accessToken();
+            throw storeFailure;
+        }
         if (!leaseOwned) {
-            // A still-valid token is preferable to making every request wait during proactive refresh.
-            if (notExpired(current, now)) return current.accessToken();
-            GatewayOAuthToken peerResult = awaitPeerRefresh(gateway, userId, expectedIssuer);
-            if (peerResult != null) return peerResult.accessToken();
+            GatewayOAuthToken peerResult;
+            try {
+                peerResult = awaitPeerRefresh(gateway, userId, expectedIssuer, current, rejected);
+            } catch (McpServiceException | InterruptedException rejectedOrInterrupted) {
+                throw rejectedOrInterrupted;
+            } catch (Exception storageFailure) {
+                if (rejected == null && notExpired(current, Instant.now().getEpochSecond()))
+                    return current.accessToken();
+                throw storageFailure;
+            }
+            if (peerResult != null) {
+                invalidateUserToken(gateway.id(), userId);
+                return peerResult.accessToken();
+            }
+            if (rejected == null && notExpired(current, Instant.now().getEpochSecond())) return current.accessToken();
             throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
         }
 
         try {
             // Re-read after claiming. A peer may have completed a refresh between our first read and lease claim.
-            current = store.findToken(gateway.id(), userId).orElse(null);
+            current = findAuthoritativeToken(gateway.id(), userId);
             if (current == null) throw authorizationRequired(gateway);
+            if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
             if (!sameIssuer(expectedIssuer, current.issuer())) {
-                if (store.deleteTokenIfRefreshLease(
-                        gateway.id(), userId, leaseId, Instant.now().getEpochSecond())) leaseOwned = false;
+                if (deleteTokenWithRefreshLease(gateway.id(), userId, leaseId)) leaseOwned = false;
                 throw authorizationRequired(gateway);
             }
             now = Instant.now().getEpochSecond();
-            if (freshBeyondSkew(current, now)) return current.accessToken();
+            if (freshBeyondSkew(current, now) && (rejected == null || !rejected.equals(current.accessToken())))
+                return current.accessToken();
 
             if (current.refreshToken() == null || current.refreshToken().isBlank()) {
                 // Do not force early re-authorization merely because the token entered refresh skew.
-                if (notExpired(current, now)) return current.accessToken();
-                if (store.deleteTokenIfRefreshLease(
-                        gateway.id(), userId, leaseId, Instant.now().getEpochSecond())) {
+                if (rejected == null && notExpired(current, now)) return current.accessToken();
+                if (deleteTokenWithRefreshLease(gateway.id(), userId, leaseId)) {
                     leaseOwned = false;
                     throw authorizationRequired(gateway);
                 }
-                GatewayOAuthToken replacement = usableCurrentToken(gateway.id(), userId, expectedIssuer);
+                GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
                 if (replacement != null) return replacement.accessToken();
                 throw new McpServiceException(-32001, "OAuth token refresh ownership changed; retry the request");
             }
@@ -908,17 +1092,35 @@ public final class GatewayOAuthTokenProvider {
             fields.add(new FormField("grant_type", "refresh_token"));
             fields.add(new FormField("refresh_token", current.refreshToken()));
             addAudienceAndResources(fields, gateway, config);
-            TokenEndpointResponse response = tokenRequest(gateway, config, fields, guard);
+            long refreshRemaining = Duration.ofSeconds(55).toNanos() - (System.nanoTime() - refreshStarted);
+            if (refreshRemaining <= 0) {
+                if (rejected == null && notExpired(current, Instant.now().getEpochSecond()))
+                    return current.accessToken();
+                throw new McpServiceException(-32001, "OAuth refresh lease deadline exceeded");
+            }
+            Duration refreshTimeout = Duration.ofNanos(Math.min(requestTimeout.toNanos(), refreshRemaining));
+            TokenEndpointResponse response;
+            try {
+                response = tokenRequest(gateway, config, fields, guard, refreshTimeout);
+            } catch (OAuthFenceDenied denied) {
+                throw denied.failure;
+            } catch (java.io.IOException transportFailure) {
+                if (rejected == null && notExpired(current, Instant.now().getEpochSecond()))
+                    return current.accessToken();
+                throw transportFailure;
+            }
             if (!response.success()) {
                 if (isInvalidGrant(response.body())) {
-                    if (store.deleteTokenIfRefreshLease(
-                            gateway.id(), userId, leaseId, Instant.now().getEpochSecond())) {
+                    if (deleteTokenWithRefreshLease(gateway.id(), userId, leaseId)) {
                         leaseOwned = false;
                         throw authorizationRequired(gateway);
                     }
-                    GatewayOAuthToken replacement = usableCurrentToken(gateway.id(), userId, expectedIssuer);
+                    GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
                     if (replacement != null) return replacement.accessToken();
                     throw new McpServiceException(-32001, "OAuth token refresh ownership changed; retry the request");
+                }
+                if (rejected == null && notExpired(current, Instant.now().getEpochSecond())) {
+                    return current.accessToken();
                 }
                 throw tokenFailure(response, true);
             }
@@ -929,58 +1131,95 @@ public final class GatewayOAuthTokenProvider {
                     current.issuer(),
                     response.body(),
                     current,
-                    Instant.now().getEpochSecond());
-            if (store.saveRefreshedToken(refreshed, leaseId)) {
+                    Instant.now().getEpochSecond(),
+                    current.endpointBinding());
+            if (OAuthBackgroundWork.call(() -> store.saveRefreshedToken(refreshed, leaseId))) {
                 leaseOwned = false;
                 return refreshed.accessToken();
             }
-            GatewayOAuthToken replacement = usableCurrentToken(gateway.id(), userId, expectedIssuer);
+            GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
             if (replacement != null) return replacement.accessToken();
             throw new McpServiceException(-32001, "OAuth token refresh ownership changed; retry the request");
         } finally {
             if (leaseOwned) releaseRefreshLeaseBestEffort(gateway.id(), userId, leaseId);
+            invalidateUserToken(gateway.id(), userId);
         }
     }
 
     private boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId, long now) throws Exception {
-        long attempts = (long) maxRetries + 1L;
-        long requestBudgetMillis = requestTimeout.toMillis() * attempts;
-        long backoffBudgetMillis = 1_000L * Math.max(0L, maxRetries);
-        long leaseSeconds = Math.max(30L, (requestBudgetMillis + backoffBudgetMillis + 9_999L) / 1_000L);
         long leaseUntil;
         try {
-            leaseUntil = Math.addExact(now, leaseSeconds);
+            leaseUntil = Math.addExact(now, 60L);
         } catch (ArithmeticException e) {
             leaseUntil = Long.MAX_VALUE;
         }
-        return store.tryAcquireRefreshLease(gatewayId, userId, leaseId, now, leaseUntil);
+        long deadline = leaseUntil;
+        return OAuthBackgroundWork.call(() -> store.tryAcquireRefreshLease(gatewayId, userId, leaseId, now, deadline));
     }
 
-    private GatewayOAuthToken awaitPeerRefresh(GatewayRecord gateway, String userId, String expectedIssuer)
+    private GatewayOAuthToken awaitPeerRefresh(
+            GatewayRecord gateway, String userId, String expectedIssuer, GatewayOAuthToken initial, String rejected)
             throws Exception {
-        for (int attempt = 0; attempt < 20; attempt++) {
-            Thread.sleep(100L);
-            GatewayOAuthToken latest = store.findToken(gateway.id(), userId).orElse(null);
+        long started = System.nanoTime();
+        long timeout = requestTimeout.toNanos();
+        while (System.nanoTime() - started < timeout) {
+            boolean leaseActive = rejected != null
+                    || OAuthBackgroundWork.call(() -> store.refreshLeaseActive(
+                            gateway.id(), userId, Instant.now().getEpochSecond()));
+            GatewayOAuthToken latest = findAuthoritativeToken(gateway.id(), userId);
             if (latest == null) throw authorizationRequired(gateway);
+            if (!endpointBinding(gateway).equals(latest.endpointBinding())) throw authorizationRequired(gateway);
             if (!sameIssuer(expectedIssuer, latest.issuer())) throw authorizationRequired(gateway);
-            if (notExpired(latest, Instant.now().getEpochSecond())) return latest;
+            boolean changed = !java.util.Objects.equals(initial.accessToken(), latest.accessToken())
+                    || initial.updatedAt() != latest.updatedAt();
+            if (notExpired(latest, Instant.now().getEpochSecond())
+                    && (rejected != null
+                            ? !rejected.equals(latest.accessToken())
+                            : changed
+                                    || !leaseActive
+                                    || System.nanoTime() - started
+                                            >= Duration.ofSeconds(5).toNanos())) return latest;
+            Thread.sleep(200L);
         }
         return null;
     }
 
-    private GatewayOAuthToken usableCurrentToken(String gatewayId, String userId, String expectedIssuer)
+    private GatewayOAuthToken usableCurrentToken(GatewayRecord gateway, String userId, String expectedIssuer)
             throws Exception {
-        GatewayOAuthToken latest = store.findToken(gatewayId, userId).orElse(null);
-        if (latest == null || !sameIssuer(expectedIssuer, latest.issuer())) return null;
+        GatewayOAuthToken latest = findAuthoritativeToken(gateway.id(), userId);
+        if (latest == null
+                || !endpointBinding(gateway).equals(latest.endpointBinding())
+                || !sameIssuer(expectedIssuer, latest.issuer())) return null;
         return notExpired(latest, Instant.now().getEpochSecond()) ? latest : null;
     }
 
     private void releaseRefreshLeaseBestEffort(String gatewayId, String userId, String leaseId) {
         try {
-            store.releaseRefreshLease(gatewayId, userId, leaseId);
+            OAuthBackgroundWork.call(() -> {
+                store.releaseRefreshLease(gatewayId, userId, leaseId);
+                return null;
+            });
         } catch (Exception ignored) {
             // Lease expiry is the crash/recovery path. Do not mask the primary OAuth result with cleanup failure.
         }
+    }
+
+    private GatewayOAuthToken findAuthoritativeToken(String gatewayId, String userId) throws Exception {
+        return OAuthBackgroundWork.call(() -> store.findToken(gatewayId, userId))
+                .orElse(null);
+    }
+
+    private void invalidateUserToken(String gatewayId, String userId) throws Exception {
+        if (userTokenCache == null) return;
+        OAuthBackgroundWork.call(() -> {
+            userTokenCache.invalidate(gatewayId, userId);
+            return null;
+        });
+    }
+
+    private boolean deleteTokenWithRefreshLease(String gatewayId, String userId, String leaseId) throws Exception {
+        return OAuthBackgroundWork.call(() -> store.deleteTokenIfRefreshLease(
+                gatewayId, userId, leaseId, Instant.now().getEpochSecond()));
     }
 
     private boolean freshBeyondSkew(GatewayOAuthToken token, long now) {
@@ -991,6 +1230,10 @@ public final class GatewayOAuthTokenProvider {
         return token.expiresAt() == null || token.expiresAt() > now;
     }
 
+    static boolean hasExpired(GatewayOAuthToken token, long now) {
+        return token.expiresAt() != null && token.expiresAt() <= now;
+    }
+
     private TokenEndpointResponse tokenRequest(GatewayRecord gateway, JsonNode config, List<FormField> baseFields)
             throws Exception {
         return tokenRequest(gateway, config, baseFields, null);
@@ -998,30 +1241,113 @@ public final class GatewayOAuthTokenProvider {
 
     private TokenEndpointResponse tokenRequest(
             GatewayRecord gateway, JsonNode config, List<FormField> baseFields, DispatchGuard guard) throws Exception {
+        return tokenRequest(gateway, config, baseFields, guard, null);
+    }
+
+    private TokenEndpointResponse tokenRequest(
+            GatewayRecord gateway, JsonNode config, List<FormField> baseFields, DispatchGuard guard, Duration timeout)
+            throws Exception {
         List<OAuthTokenEndpointClient.FormField> fields = new ArrayList<>(baseFields.size());
         for (FormField field : baseFields)
             fields.add(new OAuthTokenEndpointClient.FormField(field.name(), field.value()));
-        OAuthTokenEndpointClient.Response response =
-                tokenEndpointClient.request(config, fields, guard == null ? null : guard::check);
+        OAuthTokenEndpointClient endpoint = timeout == null
+                ? tokenEndpointClient
+                : new OAuthTokenEndpointClient(client, timeout, maxResponseBytes, 0, targetPolicy);
+        McpUpstreamClient.PreDispatchAuthorizationCheck fence = guard == null
+                ? null
+                : timeout == null
+                        ? guard::check
+                        : () -> {
+                            try {
+                                guard.check();
+                            } catch (Exception denied) {
+                                throw new OAuthFenceDenied(denied);
+                            }
+                        };
+        OAuthTokenEndpointClient.Response response = endpoint.request(config, fields, fence);
         return new TokenEndpointResponse(response.status(), response.body());
     }
 
-    private static final class DispatchGuard {
+    private static final class OAuthFenceDenied extends Exception {
+        private final Exception failure;
+
+        private OAuthFenceDenied(Exception failure) {
+            super(null, null, false, false);
+            this.failure = failure;
+        }
+    }
+
+    private static final class DispatchGuard implements AutoCloseable {
         private final McpUpstreamClient.PreDispatchAuthorizationCheck check;
-        private Exception rejection;
+        private final java.util.concurrent.atomic.AtomicReference<List<GatewayOAuthCredentialCache.Lease>> leases =
+                new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        private final java.util.concurrent.atomic.AtomicReference<List<McpUpstreamClient.PreDispatchAuthorizationCheck>>
+                checks = new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        private final java.util.concurrent.atomic.AtomicInteger owners =
+                new java.util.concurrent.atomic.AtomicInteger(1);
+        private final java.util.concurrent.atomic.AtomicBoolean ownerClosed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private volatile Exception rejection;
 
         private DispatchGuard(McpUpstreamClient.PreDispatchAuthorizationCheck check) {
             this.check = check;
         }
 
         private void check() throws Exception {
-            if (check == null) return;
+            verify(true);
+        }
+
+        private void checkLeases() throws Exception {
+            verify(false);
+        }
+
+        private void verify(boolean includeAuthorization) throws Exception {
             try {
-                check.check();
+                if (includeAuthorization && check != null) check.check();
+                for (GatewayOAuthCredentialCache.Lease lease : leases.get()) lease.check();
+                for (McpUpstreamClient.PreDispatchAuthorizationCheck added : checks.get()) added.check();
             } catch (Exception failure) {
                 rejection = failure;
                 throw failure;
             }
+        }
+
+        private void add(GatewayOAuthCredentialCache.Lease lease) {
+            try {
+                leases.updateAndGet(current -> appended(current, lease));
+            } catch (RuntimeException | Error failure) {
+                lease.close();
+                throw failure;
+            }
+        }
+
+        private void addCheck(McpUpstreamClient.PreDispatchAuthorizationCheck added) {
+            checks.updateAndGet(current -> appended(current, added));
+        }
+
+        private static <T> List<T> appended(List<T> current, T value) {
+            var next = new ArrayList<>(current);
+            next.add(value);
+            return List.copyOf(next);
+        }
+
+        private AutoCloseable retain() {
+            owners.incrementAndGet();
+            var closed = new java.util.concurrent.atomic.AtomicBoolean();
+            return () -> {
+                if (closed.compareAndSet(false, true)) release();
+            };
+        }
+
+        private void release() {
+            if (owners.decrementAndGet() != 0) return;
+            for (GatewayOAuthCredentialCache.Lease lease : leases.getAndSet(List.of())) lease.close();
+            checks.set(List.of());
+        }
+
+        @Override
+        public void close() {
+            if (ownerClosed.compareAndSet(false, true)) release();
         }
 
         private boolean rejected(Throwable failure) {
@@ -1030,7 +1356,13 @@ public final class GatewayOAuthTokenProvider {
     }
 
     private GatewayOAuthToken tokenFromResponse(
-            String gatewayId, String userId, String issuer, JsonNode envelope, GatewayOAuthToken previous, long now)
+            String gatewayId,
+            String userId,
+            String issuer,
+            JsonNode envelope,
+            GatewayOAuthToken previous,
+            long now,
+            String endpointBinding)
             throws McpServiceException {
         String accessToken = requireAccessToken(envelope);
         String refreshToken = optionalText(envelope, "refresh_token");
@@ -1054,7 +1386,17 @@ public final class GatewayOAuthTokenProvider {
         if (scopes.isEmpty() && previous != null) scopes = previous.scopes();
         long createdAt = previous == null ? now : previous.createdAt();
         return new GatewayOAuthToken(
-                gatewayId, userId, issuer, accessToken, refreshToken, "Bearer", expiresAt, scopes, createdAt, now);
+                gatewayId,
+                userId,
+                issuer,
+                accessToken,
+                refreshToken,
+                "Bearer",
+                expiresAt,
+                scopes,
+                createdAt,
+                now,
+                endpointBinding);
     }
 
     private static Long expiresAt(JsonNode value, long now) throws McpServiceException {
@@ -1146,7 +1488,9 @@ public final class GatewayOAuthTokenProvider {
     }
 
     private static boolean isInvalidGrant(JsonNode body) {
-        return body != null && "invalid_grant".equals(optionalTextUnchecked(body, "error"));
+        if (body == null) return false;
+        String error = optionalTextUnchecked(body, "error");
+        return "invalid_grant".equals(error) || "invalid_token".equals(error) || "unauthorized_client".equals(error);
     }
 
     private static String sanitizeError(String value) {
@@ -1341,11 +1685,34 @@ public final class GatewayOAuthTokenProvider {
 
     public record AuthorizationStart(URI authorizationUri, long expiresAt) {}
 
-    record ResolvedAccessToken(String accessToken, GatewayOAuthTokenExchangeCache.Key exchangeKey) {
+    record ResolvedAccessToken(
+            String accessToken,
+            GatewayOAuthTokenExchangeCache.Key exchangeKey,
+            DispatchGuard guard,
+            String clientCredentialsKey)
+            implements AutoCloseable {
+        ResolvedAccessToken(String accessToken, GatewayOAuthTokenExchangeCache.Key exchangeKey, DispatchGuard guard) {
+            this(accessToken, exchangeKey, guard, null);
+        }
+
         ResolvedAccessToken {
             if (accessToken == null || accessToken.isBlank()) {
                 throw new IllegalArgumentException("OAuth access token must not be blank");
             }
+        }
+
+        void check() throws Exception {
+            guard.checkLeases();
+        }
+
+        @Override
+        public String toString() {
+            return "ResolvedAccessToken[redacted]";
+        }
+
+        @Override
+        public void close() {
+            guard.close();
         }
     }
 

@@ -10,7 +10,7 @@ candidate JVM package using the operator runbook, then run (from the repository)
 
 ```bash
 python3 scripts/measure_jvm_health_load.py \
-  --url http://127.0.0.1:8080/health \
+  --url http://127.0.0.1:6011/health \
   --requests 1000 --concurrency 8 --timeout 3 \
   > jvm-health-load.json
 ```
@@ -20,7 +20,7 @@ To use TLS, verify the certificate for the local server with a trusted CA;
 
 ```bash
 python3 scripts/measure_jvm_health_load.py \
-  --url https://localhost:8080/health \
+  --url https://localhost:6011/health \
   --ca-file /path/to/approved-test-ca.pem \
   --requests 1000 --concurrency 8 \
   > jvm-health-tls-load.json

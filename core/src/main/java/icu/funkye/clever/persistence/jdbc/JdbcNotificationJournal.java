@@ -1,9 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.subscriptions.NotificationEvent;
@@ -14,6 +10,11 @@ import icu.funkye.clever.tasks.TaskStatusFingerprint;
 import icu.funkye.clever.tasks.TaskStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -32,7 +33,8 @@ import java.util.Set;
 /** JDBC-backed ordered event journal suitable for multi-replica notification fan-out. */
 public final class JdbcNotificationJournal implements NotificationJournal {
     private static final Logger LOG = LoggerFactory.getLogger(JdbcNotificationJournal.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final long POISON_RETRY_BASE_MILLIS = 5_000L;
     private static final long POISON_RETRY_MAX_MILLIS = 60_000L;
     private static final String EVENT_INSERT_SQL =
@@ -688,7 +690,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         String trimmed = json.trim();
         if ("[]".equals(trimmed)) return;
 
-        try (JsonParser parser = JSON.getFactory().createParser(trimmed)) {
+        try (JsonParser parser = JSON.tokenStreamFactory().createParser(trimmed)) {
             if (parser.nextToken() != JsonToken.START_ARRAY) {
                 throw new IllegalStateException("invalid server_ids_json in notification journal");
             }
@@ -709,7 +711,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         if ("[]".equals(trimmed)) return Set.of();
 
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        try (JsonParser parser = JSON.getFactory().createParser(trimmed)) {
+        try (JsonParser parser = JSON.tokenStreamFactory().createParser(trimmed)) {
             if (parser.nextToken() != JsonToken.START_ARRAY) {
                 throw new IllegalStateException("invalid server_ids_json in notification journal");
             }

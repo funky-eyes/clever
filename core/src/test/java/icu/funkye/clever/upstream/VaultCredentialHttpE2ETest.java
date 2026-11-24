@@ -45,7 +45,7 @@ class VaultCredentialHttpE2ETest {
             try {
                 auth.set(x.getRequestHeaders().getFirst("Authorization"));
                 String req = new String(x.getRequestBody().readAllBytes());
-                String id = new com.fasterxml.jackson.databind.ObjectMapper()
+                String id = new tools.jackson.databind.ObjectMapper()
                         .readTree(req)
                         .path("id")
                         .asText();
@@ -103,6 +103,7 @@ class VaultCredentialHttpE2ETest {
                     0,
                     0,
                     0);
+            assertThat(client.supportsDirectSnapshotAuthentication(g)).isFalse();
             Principal p = new Principal(
                     "alice@example.com", CredentialType.API_TOKEN, Set.of("tools.invoke"), Set.of(), false);
             var inbound = new icu.funkye.clever.routing.GatewayRequest(
@@ -113,12 +114,7 @@ class VaultCredentialHttpE2ETest {
                             new byte[0],
                             new InetSocketAddress("127.0.0.1", 1111))
                     .withPrincipal(p);
-            client.invoke(
-                    g,
-                    "tools/list",
-                    null,
-                    new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode(),
-                    inbound);
+            client.invoke(g, "tools/list", null, new tools.jackson.databind.ObjectMapper().createObjectNode(), inbound);
             assertThat(auth.get()).isEqualTo("Bearer vault-user");
             assertThat(token.get()).isEqualTo("operator-vault-token");
             assertThat(namespace.get()).isEqualTo("tenant-a");

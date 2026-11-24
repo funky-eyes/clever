@@ -1,9 +1,9 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class LocalToolSingleDispatchTest {
     @Test
     void getIsNotReplayedWhenUpstreamClosesAfterReceivingIt() throws Exception {
-        var json = new ObjectMapper();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
         try (var server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(1200);
             var requests = new AtomicInteger();

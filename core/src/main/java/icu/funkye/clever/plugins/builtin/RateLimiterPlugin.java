@@ -1,6 +1,5 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
@@ -10,37 +9,30 @@ import icu.funkye.clever.plugins.ToolPreInvokeContext;
 import icu.funkye.clever.ratelimit.RateLimitAlgorithm;
 import icu.funkye.clever.ratelimit.RateLimitResult;
 import icu.funkye.clever.ratelimit.RateLimitStore;
+import tools.jackson.databind.JsonNode;
 
-import java.math.BigInteger;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** ContextForge-compatible per-binding Tool rate limiter with local-memory or distributed JDBC state. */
+/** Per-binding Tool rate limiter backed by replica-local counters. */
 public final class RateLimiterPlugin implements CleverPlugin {
     private static final Pattern RATE = Pattern.compile("^([1-9][0-9]{0,6})/(s|m)$");
     private static final int MAX_RATE = 1_000_000;
-    private static final long TOKEN_MICROS = 1_000_000L;
-    private static final long CLEANUP_INTERVAL_MILLIS = 60_000L;
-
-    private final RateLimitStore distributed;
+    private final RateLimitStore store;
     private final LongSupplier epochMillis;
-    private final ConcurrentHashMap<String, MemoryState> memory = new ConcurrentHashMap<>();
-    private volatile long nextCleanupAt;
 
-    public RateLimiterPlugin(RateLimitStore distributed) {
-        this(distributed, () -> Instant.now().toEpochMilli());
+    public RateLimiterPlugin(RateLimitStore store) {
+        this(store, () -> Instant.now().toEpochMilli());
     }
 
-    RateLimiterPlugin(RateLimitStore distributed, LongSupplier epochMillis) {
-        this.distributed = java.util.Objects.requireNonNull(distributed, "distributed rate-limit store");
+    RateLimiterPlugin(RateLimitStore store, LongSupplier epochMillis) {
+        this.store = java.util.Objects.requireNonNull(store, "rate-limit store");
         this.epochMillis = java.util.Objects.requireNonNull(epochMillis, "rate-limit clock");
     }
 
@@ -81,7 +73,7 @@ public final class RateLimiterPlugin implements CleverPlugin {
 
     @Override
     public Set<String> tags() {
-        return Set.of("rate-limit", "policy", "distributed", "contextforge-compatible");
+        return Set.of("rate-limit", "policy", "replica-local", "contextforge-compatible");
     }
 
     @Override
@@ -94,7 +86,7 @@ public final class RateLimiterPlugin implements CleverPlugin {
         if (byTool != null && !byTool.isNull()) {
             if (!byTool.isObject()) errors.add("by_tool must be an object");
             else
-                byTool.fields().forEachRemaining(entry -> {
+                byTool.properties().iterator().forEachRemaining(entry -> {
                     if (entry.getKey().isBlank() || entry.getKey().length() > 512) errors.add("by_tool key is invalid");
                     parseOptionalRate(entry.getValue(), "by_tool." + entry.getKey(), errors);
                 });
@@ -106,12 +98,12 @@ public final class RateLimiterPlugin implements CleverPlugin {
             errors.add("burst must be an integer between 1 and " + MAX_RATE);
         }
         try {
-            RateLimitAlgorithm.parse(text(config, "algorithm", "fixed_window"));
+            RateLimitAlgorithm.parse(text(config, "algorithm", "token_bucket"));
         } catch (IllegalArgumentException e) {
             errors.add(e.getMessage());
         }
         String backend = text(config, "backend", "memory").toLowerCase(Locale.ROOT);
-        if (!backend.equals("memory") && !backend.equals("redis")) errors.add("backend must be memory or redis");
+        if (!backend.equals("memory")) errors.add("backend must be memory");
         String failMode = text(config, "fail_mode", "open").toLowerCase(Locale.ROOT);
         if (!failMode.equals("open") && !failMode.equals("closed")) errors.add("fail_mode must be open or closed");
         return List.copyOf(errors);
@@ -124,7 +116,7 @@ public final class RateLimiterPlugin implements CleverPlugin {
         long now = epochMillis.getAsLong();
         if (now <= 0) throw new IllegalStateException("rate-limit clock is invalid");
 
-        RateLimitAlgorithm algorithm = RateLimitAlgorithm.parse(text(config, "algorithm", "fixed_window"));
+        RateLimitAlgorithm algorithm = RateLimitAlgorithm.parse(text(config, "algorithm", "token_bucket"));
         String backend = text(config, "backend", "memory").toLowerCase(Locale.ROOT);
         boolean failClosed = text(config, "fail_mode", "open").equalsIgnoreCase("closed");
         int configuredBurst = integer(config.get("burst"), -1);
@@ -144,49 +136,22 @@ public final class RateLimiterPlugin implements CleverPlugin {
             String scopeHash = StableKeyHash.sha256(quota.dimension() + ':' + quota.scope());
             RateLimitResult result;
             try {
-                result = backend.equals("redis")
-                        ? distributed.acquire(
-                                policyId,
-                                scopeHash,
-                                now,
-                                quota.rule().limit(),
-                                quota.rule().periodMillis(),
-                                burst,
-                                algorithm)
-                        : acquireMemory(policyId, scopeHash, now, quota.rule(), burst, algorithm);
+                result = store.acquire(
+                        policyId,
+                        scopeHash,
+                        now,
+                        quota.rule().limit(),
+                        quota.rule().periodMillis(),
+                        burst,
+                        algorithm);
             } catch (Exception failure) {
-                // Never surface backend exception text: JDBC/Redis compatibility settings may contain credentials.
+                // Do not surface backend exception details to callers.
                 if (failClosed) return PluginDecision.deny("Rate limiter backend unavailable");
                 continue;
             }
             if (!result.allowed()) return PluginDecision.deny("Rate limit exceeded");
         }
-        cleanupMemory(now);
         return PluginDecision.allow(context.arguments());
-    }
-
-    private RateLimitResult acquireMemory(
-            String policyId, String scopeHash, long now, Rule rule, int burst, RateLimitAlgorithm algorithm) {
-        String key = policyId + ':' + scopeHash;
-        MemoryState state = memory.computeIfAbsent(key, ignored -> new MemoryState(algorithm, now, burst));
-        synchronized (state) {
-            if (state.algorithm != algorithm) throw new IllegalStateException("rate-limit algorithm mismatch");
-            state.lastSeen = now;
-            return switch (algorithm) {
-                case FIXED_WINDOW -> state.fixed(now, rule);
-                case SLIDING_WINDOW -> state.sliding(now, rule);
-                case TOKEN_BUCKET -> state.token(now, rule, burst);
-            };
-        }
-    }
-
-    private void cleanupMemory(long now) {
-        if (now < nextCleanupAt) return;
-        synchronized (this) {
-            if (now < nextCleanupAt) return;
-            nextCleanupAt = now + CLEANUP_INTERVAL_MILLIS;
-        }
-        memory.entrySet().removeIf(entry -> now - entry.getValue().lastSeen > 120_000L);
     }
 
     private static String policyId(
@@ -257,83 +222,7 @@ public final class RateLimiterPlugin implements CleverPlugin {
         return value == null ? "" : value;
     }
 
-    private static long secondCeil(long millis) {
-        return Math.floorDiv(Math.addExact(millis, 999L), 1000L);
-    }
-
-    private static long scaledFloor(long left, long right, long divisor) {
-        return BigInteger.valueOf(left)
-                .multiply(BigInteger.valueOf(right))
-                .divide(BigInteger.valueOf(divisor))
-                .longValueExact();
-    }
-
-    private static long scaledCeil(long left, long right, long divisor) {
-        if (left == 0 || right == 0) return 0L;
-        BigInteger n = BigInteger.valueOf(left).multiply(BigInteger.valueOf(right));
-        BigInteger d = BigInteger.valueOf(divisor);
-        return n.add(d).subtract(BigInteger.ONE).divide(d).longValueExact();
-    }
-
     private record Rule(int limit, long periodMillis) {}
 
     private record Quota(String dimension, String scope, Rule rule) {}
-
-    private static final class MemoryState {
-        private final RateLimitAlgorithm algorithm;
-        private final ArrayDeque<Long> events = new ArrayDeque<>();
-        private long windowStart = -1;
-        private long count;
-        private long balanceMicros;
-        private long lastRefill;
-        private volatile long lastSeen;
-
-        private MemoryState(RateLimitAlgorithm algorithm, long now, int burst) {
-            this.algorithm = algorithm;
-            this.lastSeen = now;
-            this.lastRefill = now;
-            this.balanceMicros = Math.multiplyExact((long) burst, TOKEN_MICROS);
-        }
-
-        private RateLimitResult fixed(long now, Rule rule) {
-            long start = Math.floorDiv(now, rule.periodMillis()) * rule.periodMillis();
-            if (windowStart != start) {
-                windowStart = start;
-                count = 0;
-            }
-            long reset = secondCeil(start + rule.periodMillis());
-            if (count >= rule.limit()) return new RateLimitResult(false, 0, reset);
-            count++;
-            return new RateLimitResult(true, rule.limit() - count, reset);
-        }
-
-        private RateLimitResult sliding(long now, Rule rule) {
-            long cutoff = now - rule.periodMillis();
-            while (!events.isEmpty() && events.peekFirst() <= cutoff) events.removeFirst();
-            if (events.size() >= rule.limit()) {
-                return new RateLimitResult(false, 0, secondCeil(events.peekFirst() + rule.periodMillis()));
-            }
-            events.addLast(now);
-            return new RateLimitResult(
-                    true, rule.limit() - events.size(), secondCeil(events.peekFirst() + rule.periodMillis()));
-        }
-
-        private RateLimitResult token(long now, Rule rule, int burst) {
-            long capacity = Math.multiplyExact((long) burst, TOKEN_MICROS);
-            long rateMicros = Math.multiplyExact((long) rule.limit(), TOKEN_MICROS);
-            long elapsed = Math.max(0, now - lastRefill);
-            balanceMicros = Math.min(
-                    capacity,
-                    Math.addExact(
-                            balanceMicros, Math.min(capacity, scaledFloor(elapsed, rateMicros, rule.periodMillis()))));
-            lastRefill = now;
-            if (balanceMicros < TOKEN_MICROS) {
-                long wait = scaledCeil(TOKEN_MICROS - balanceMicros, rule.periodMillis(), rateMicros);
-                return new RateLimitResult(false, 0, secondCeil(now + wait));
-            }
-            balanceMicros -= TOKEN_MICROS;
-            long toFull = scaledCeil(capacity - balanceMicros, rule.periodMillis(), rateMicros);
-            return new RateLimitResult(true, balanceMicros / TOKEN_MICROS, secondCeil(now + toFull));
-        }
-    }
 }

@@ -1,8 +1,5 @@
 package icu.funkye.clever.tasks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
@@ -19,6 +16,10 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +35,23 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TaskProxyServiceBindingCleanupTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void nonStringResultTypesNeverBindOrDeleteTasks() throws Exception {
+        RecordingTaskStore store = new RecordingTaskStore();
+        TaskProxyService service = new TaskProxyService(null, store, null);
+        for (JsonNode invalid : List.of(JSON.createObjectNode(), JSON.createArrayNode())) {
+            ObjectNode result = JSON.createObjectNode();
+            result.set("resultType", invalid);
+            assertThat(service.bindToolResultIfTask(null, result, null)).isSameAs(result);
+            assertThat(service.bindDirectGatewayToolTask(null, null, result, null, null))
+                    .isSameAs(result);
+            assertThat(service.discardBoundTaskIfPresent(result)).isFalse();
+        }
+        assertThat(store.deleteCalls).hasValue(0);
+    }
 
     @Test
     void discardOnlyDeletesRewrittenCleverTaskEnvelope() throws Exception {

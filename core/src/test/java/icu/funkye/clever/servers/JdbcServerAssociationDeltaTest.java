@@ -1,6 +1,5 @@
 package icu.funkye.clever.servers;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
@@ -14,6 +13,7 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -48,7 +48,11 @@ class JdbcServerAssociationDeltaTest {
                 .isEqualTo(503);
         GatewayResponse added = call(router, f.path, f.token, body);
         assertThat(added.status()).isEqualTo(200);
-        assertThat(new ObjectMapper().readTree(added.body()).path("version").asInt())
+        assertThat(JsonMapper.builderWithJackson2Defaults()
+                        .build()
+                        .readTree(added.body())
+                        .path("version")
+                        .asInt())
                 .isEqualTo(1);
         assertThat(f.servers.get("server").orElseThrow().a2aAgentIds()).containsExactlyInAnyOrder("hidden", "visible");
         assertThat(call(router, f.path, f.token, body).status()).isEqualTo(409);

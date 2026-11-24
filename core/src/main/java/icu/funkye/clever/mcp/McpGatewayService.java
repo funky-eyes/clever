@@ -1,10 +1,10 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 public interface McpGatewayService {
     ObjectNode capabilities();
@@ -81,7 +81,7 @@ public interface McpGatewayService {
 
     JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception;
 
-    static McpGatewayService empty(com.fasterxml.jackson.databind.ObjectMapper json) {
+    static McpGatewayService empty(tools.jackson.databind.ObjectMapper json) {
         return new McpGatewayService() {
             @Override
             public ObjectNode capabilities() {

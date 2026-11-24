@@ -1,11 +1,12 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerStore;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -17,7 +18,8 @@ import java.util.Optional;
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
     public static final String WORKLOAD_AUTHORIZATION_HEADER = "Clever-Workload-Authorization";
-    private static final ObjectMapper JWT_JSON = new ObjectMapper();
+    private static final ObjectMapper JWT_JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     private final Optional<String> bootstrapToken;
     private final LocalJwtService jwt;
@@ -27,6 +29,10 @@ public final class AuthService {
     private final OidcAuthenticator oidc;
     private final boolean oidcJitProvisioning;
     private final WorkloadCredentialService workloadCredentials;
+
+    public boolean oidcConfigured() {
+        return oidc.configured();
+    }
 
     public AuthService(
             CleverConfig config,
@@ -93,9 +99,16 @@ public final class AuthService {
     /**
      * Authenticate against a caller-provided, fresh data-plane snapshot. The caller must obtain
      * the snapshot from the bounded snapshot provider for this request and each dispatch attempt.
-     * External OIDC credentials are unsupported here and never fall back to JDBC.
+     * External OIDC requires an explicitly capable snapshot and never falls back to JDBC here.
      */
     public Principal authenticateMcpSnapshot(GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot)
+            throws AuthenticationException {
+        return authenticateMcpSnapshot(request, snapshot, null).principal();
+    }
+
+    /** Only the cryptographic verification is reusable; authorization is resolved from each fresh snapshot. */
+    public McpAuthentication authenticateMcpSnapshot(
+            GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
             throws AuthenticationException {
         java.util.Objects.requireNonNull(snapshot, "snapshot");
         String authorization = request.header("authorization");
@@ -105,11 +118,12 @@ public final class AuthService {
                 throw new AuthenticationException(
                         "Primary Authorization is required with delegated workload credentials");
             }
-            return Principal.anonymous();
+            return new McpAuthentication(Principal.anonymous(), null);
         }
         String raw = requireBearer(authorization);
-        Principal primary = authenticateSnapshotPrimary(raw, snapshot);
-        if (workloadAuthorization == null || workloadAuthorization.isBlank()) return primary;
+        McpAuthentication authentication = authenticateSnapshotPrimary(raw, snapshot, verified);
+        Principal primary = authentication.principal();
+        if (workloadAuthorization == null || workloadAuthorization.isBlank()) return authentication;
         if (primary.workloadIdentity() != null) {
             throw new AuthenticationException("Multiple workload credentials are not supported");
         }
@@ -119,30 +133,60 @@ public final class AuthService {
         }
         WorkloadRecord workload = snapshot.authenticateWorkload(
                 requireBearer(workloadAuthorization), Instant.now().getEpochSecond());
-        return workload.authorization().restrictUser(primary, workload.identity());
+        return new McpAuthentication(
+                workload.authorization().restrictUser(primary, workload.identity()), authentication.verified());
     }
 
-    private Principal authenticateSnapshotPrimary(String raw, DataPlaneAuthenticationSnapshot snapshot)
+    private McpAuthentication authenticateSnapshotPrimary(
+            String raw, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
             throws AuthenticationException {
-        if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
+        if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) {
+            return new McpAuthentication(Principal.bootstrap(), null);
+        }
         if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
             WorkloadRecord workload =
                     snapshot.authenticateWorkload(raw, Instant.now().getEpochSecond());
-            return new Principal(
-                    workload.id(),
-                    CredentialType.WORKLOAD_TOKEN,
-                    workload.permissions(),
-                    Map.of(),
-                    workload.teams(),
-                    false,
-                    null,
-                    workload.identity());
+            return new McpAuthentication(
+                    new Principal(
+                            workload.id(),
+                            CredentialType.WORKLOAD_TOKEN,
+                            workload.permissions(),
+                            Map.of(),
+                            workload.teams(),
+                            false,
+                            null,
+                            workload.identity()),
+                    null);
         }
-        // Local JWT verification checks the signature, algorithm and expiry before the snapshot
-        // is allowed to consult a JTI. OIDC tokens cannot fall back to provisioning or JDBC.
-        LocalJwtService.TokenClaims claims = jwt.verify(raw);
-        return snapshot.authenticate(claims, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
+        // Verify credentials before reading authorization from the current snapshot.
+        // Snapshot OIDC deliberately cannot provision users or redeem invitations.
+        if (verified == null || verified.owner != this || !verified.raw.equals(raw)) {
+            try {
+                verified = new VerifiedLocalToken(this, raw, jwt.verify(raw));
+            } catch (AuthenticationException invalidLocal) {
+                if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw invalidLocal;
+                return new McpAuthentication(snapshot.authenticateOidc(oidc.verify(raw)), null);
+            }
+        }
+        long now = Instant.now().getEpochSecond();
+        jwt.requireCurrentLifetime(verified.claims, now);
+        return new McpAuthentication(snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent()), verified);
     }
+
+    /** Opaque capability: only this service can create a verified token for a particular credential. */
+    public static final class VerifiedLocalToken {
+        private final AuthService owner;
+        private final String raw;
+        private final LocalJwtService.TokenClaims claims;
+
+        private VerifiedLocalToken(AuthService owner, String raw, LocalJwtService.TokenClaims claims) {
+            this.owner = owner;
+            this.raw = raw;
+            this.claims = claims;
+        }
+    }
+
+    public record McpAuthentication(Principal principal, VerifiedLocalToken verified) {}
 
     /** Require the concrete identity and session stores to share the Server transaction domain. */
     public boolean supportsAssociationSessionFence(ServerStore store) {

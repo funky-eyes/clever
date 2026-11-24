@@ -1,10 +1,10 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import net.thisptr.jackson.jq.JsonQuery;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -19,7 +19,8 @@ import java.util.Map;
 /** Internal process entry point used by {@link JqFilterSandbox}; not a public application mode. */
 public final class JqWorkerMain {
     public static final String INTERNAL_ARGUMENT = "--internal-jq-worker";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_FRAME_BYTES = 80 * 1024 * 1024;
     static final int READY_MAGIC = 0x4A515731;
     private static final int CACHE_SIZE = 256;

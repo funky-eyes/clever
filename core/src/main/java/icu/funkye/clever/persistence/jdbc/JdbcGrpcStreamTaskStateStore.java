@@ -1,10 +1,11 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.grpc.GrpcStreamTaskState;
 import icu.funkye.clever.grpc.GrpcStreamTaskStateStore;
 import icu.funkye.clever.security.SecretCipher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -15,7 +16,8 @@ import java.util.Optional;
 
 /** JDBC gRPC task state. Final stream payloads are encrypted because Tool results may contain sensitive data. */
 public final class JdbcGrpcStreamTaskStateStore implements GrpcStreamTaskStateStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 

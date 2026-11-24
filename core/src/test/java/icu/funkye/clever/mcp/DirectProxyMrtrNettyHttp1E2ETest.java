@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
@@ -35,6 +32,10 @@ import icu.funkye.clever.upstream.UpstreamTestAccess;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -56,10 +57,80 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Production Netty HTTP/1 -> JWT -> Direct Proxy -> upstream with a shared encrypted MRTR CAS. */
 class DirectProxyMrtrNettyHttp1E2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String PROTOCOL = "2026-07-28";
     private static final String UPSTREAM_STATE = "private-interactive-request-state";
     private static final String JWT_SECRET = "mrtr-netty-jwt-secret-must-be-at-least-32-characters";
+
+    @Test
+    void continuationUsesOriginalArgumentsForOwnershipAndTransformedArgumentsOnWire() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        var plugin = new icu.funkye.clever.plugins.CleverPlugin() {
+            @Override
+            public String name() {
+                return "mrtr-transform";
+            }
+
+            @Override
+            public Set<icu.funkye.clever.plugins.PluginHook> hooks() {
+                return Set.of(icu.funkye.clever.plugins.PluginHook.TOOL_PRE_INVOKE);
+            }
+
+            @Override
+            public icu.funkye.clever.plugins.PluginDecision onToolPreInvoke(
+                    icu.funkye.clever.plugins.ToolPreInvokeContext context) {
+                ObjectNode transformed = (ObjectNode) context.arguments().deepCopy();
+                transformed.put("value", 99);
+                return icu.funkye.clever.plugins.PluginDecision.allow(transformed);
+            }
+        };
+        try (HttpClient http = HttpClient.newHttpClient();
+                Upstream backend = new Upstream(calls);
+                PluginPipeline pipeline = new PluginPipeline(
+                        new icu.funkye.clever.plugins.PluginRegistry(true, List.of(plugin)),
+                        new icu.funkye.clever.plugins.PluginExecutionSettings(Duration.ofSeconds(5)))) {
+            var gateway = new AtomicReference<>(gateway(backend.url()));
+            Auth auth = auth();
+            String key = Base64.getEncoder()
+                    .encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+            var coordinator = new DirectProxyMrtrCoordinator(
+                    new JdbcDirectProxyMrtrStore(database("mrtr_policy"), SecretCipher.fromBase64(Optional.of(key))),
+                    Duration.ofSeconds(60));
+            try (var netty = new NettyHttp1TestServer(router(gateway, http, auth.service(), coordinator, pipeline))) {
+                ObjectNode original = JSON.createObjectNode().put("name", "interactive");
+                original.putObject("arguments").put("value", 1);
+                var opening = netty.post("/mcp", auth.bearer(), rpc(original), headers());
+                String handle = JSON.readTree(opening.body())
+                        .path("result")
+                        .path("requestState")
+                        .asText();
+                assertThat(UUID.fromString(handle).version()).isEqualTo(4);
+                assertThat(backend.lastArguments.get().path("value").asInt()).isEqualTo(99);
+                ObjectNode continuation = original.deepCopy().put("requestState", handle);
+                continuation
+                        .putObject("inputResponses")
+                        .putObject("roots-1")
+                        .putArray("roots")
+                        .addObject()
+                        .put("uri", "file:///tmp/allowed-root");
+                ObjectNode altered = continuation.deepCopy();
+                altered.withObject("arguments").put("value", 2);
+                assertRpcCode(netty.post("/mcp", auth.bearer(), rpc(altered), headers()), -32602);
+                assertThat(calls).hasValue(1);
+                var completed = netty.post("/mcp", auth.bearer(), rpc(continuation), headers());
+                assertThat(JSON.readTree(completed.body())
+                                .path("result")
+                                .path("resultType")
+                                .asText())
+                        .isEqualTo("complete");
+                assertThat(backend.lastArguments.get().path("value").asInt()).isEqualTo(99);
+                assertThat(calls).hasValue(2);
+                assertRpcCode(netty.post("/mcp", auth.bearer(), rpc(continuation), headers()), -32602);
+                assertThat(calls).hasValue(2);
+            }
+        }
+    }
 
     @Test
     @Timeout(30)
@@ -282,6 +353,15 @@ class DirectProxyMrtrNettyHttp1E2ETest {
             HttpClient http,
             AuthService auth,
             DirectProxyMrtrCoordinator coordinator) {
+        return router(current, http, auth, coordinator, PluginPipeline.disabled());
+    }
+
+    private static Router router(
+            AtomicReference<GatewayRecord> current,
+            HttpClient http,
+            AuthService auth,
+            DirectProxyMrtrCoordinator coordinator,
+            PluginPipeline pipeline) {
         RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
                 RegistryStore.class.getClassLoader(),
                 new Class<?>[] {RegistryStore.class},
@@ -321,7 +401,7 @@ class DirectProxyMrtrNettyHttp1E2ETest {
                 PlatformRuntimeMetrics.disabled(),
                 null,
                 new McpAppsPolicy(false),
-                PluginPipeline.disabled(),
+                pipeline,
                 true,
                 false,
                 coordinator);
@@ -404,6 +484,7 @@ class DirectProxyMrtrNettyHttp1E2ETest {
     private record Auth(AuthService service, String bearer) {}
 
     private static final class Upstream implements AutoCloseable {
+        private final AtomicReference<JsonNode> lastArguments = new AtomicReference<>();
         private final HttpServer server;
 
         private Upstream(AtomicInteger calls) throws Exception {
@@ -427,6 +508,7 @@ class DirectProxyMrtrNettyHttp1E2ETest {
                         case "tools/call" -> {
                             calls.incrementAndGet();
                             JsonNode params = rpc.path("params");
+                            lastArguments.set(params.path("arguments").deepCopy());
                             if (params.has("requestState")) {
                                 String state = params.path("requestState").asText();
                                 boolean roundOne = UPSTREAM_STATE.equals(state);

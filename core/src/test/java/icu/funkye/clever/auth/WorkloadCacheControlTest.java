@@ -1,6 +1,5 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
@@ -11,6 +10,7 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.lang.reflect.Proxy;
@@ -68,7 +68,11 @@ class WorkloadCacheControlTest {
                     adminToken,
                     "{\"name\":\"agent\",\"kind\":\"agent\",\"permissions\":[\"tools.read\"]}");
             assertNoStore(created, 201);
-            String id = new ObjectMapper().readTree(created.body()).path("id").asText();
+            String id = JsonMapper.builderWithJackson2Defaults()
+                    .build()
+                    .readTree(created.body())
+                    .path("id")
+                    .asText();
             String versioned = "/workloads/" + id + "/credentials/issue-versioned";
             assertNoStore(call(router, "POST", versioned, adminToken, "{\"name\":\"primary\"}"), 400);
             assertNoStore(
@@ -81,7 +85,8 @@ class WorkloadCacheControlTest {
             assertNoStore(
                     call(router, "POST", versioned, adminToken, "{\"name\":\"primary\",\"expected_version\":0.5}"),
                     400);
-            assertThat(new ObjectMapper()
+            assertThat(JsonMapper.builderWithJackson2Defaults()
+                            .build()
                             .readTree(call(router, "GET", "/workloads/" + id + "/credentials", adminToken, "")
                                     .body())
                             .size())
@@ -93,7 +98,11 @@ class WorkloadCacheControlTest {
                     adminToken,
                     "{\"name\":\"primary\",\"ttl_seconds\":3600,\"expected_version\":0}");
             assertNoStore(issued, 201);
-            assertThat(new ObjectMapper().readTree(issued.body()).path("token").asText())
+            assertThat(JsonMapper.builderWithJackson2Defaults()
+                            .build()
+                            .readTree(issued.body())
+                            .path("token")
+                            .asText())
                     .startsWith("cwk_");
             assertNoStore(
                     call(router, "POST", "/workloads/" + id + "/credentials", adminToken, "{\"name\":\"legacy\"}"),

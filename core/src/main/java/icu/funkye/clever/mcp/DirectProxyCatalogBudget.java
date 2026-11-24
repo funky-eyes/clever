@@ -1,7 +1,8 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -22,7 +23,8 @@ final class DirectProxyCatalogBudget {
     static final int MAX_JSON_NODES = 100_000;
     static final int MAX_JSON_DEPTH = 96;
     static final int MAX_CURSOR_BYTES = 2_048;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     private final int maxBytes;
     private final int maxNodes;
@@ -54,7 +56,7 @@ final class DirectProxyCatalogBudget {
             if (++nodes > maxNodes || frame.depth() > maxDepth) {
                 throw limit("complexity");
             }
-            if (frame.node() != null && frame.node().isContainerNode()) {
+            if (frame.node() != null && frame.node().isContainer()) {
                 for (JsonNode child : frame.node()) {
                     queue.push(new Frame(child, frame.depth() + 1));
                 }
@@ -66,7 +68,7 @@ final class DirectProxyCatalogBudget {
         Counter sink = new Counter(remaining);
         try {
             JSON.writeValue(sink, tool);
-        } catch (IOException | RuntimeException failed) {
+        } catch (RuntimeException failed) {
             if (sink.exceeded()) throw limit("size");
             throw new McpServiceException(-32603, "Invalid direct-proxy Tool descriptor");
         }

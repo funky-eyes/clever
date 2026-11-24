@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import icu.funkye.clever.persistence.jdbc.JdbcRateLimitStore;
-import icu.funkye.clever.ratelimit.RateLimitStore;
-
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -10,7 +7,7 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Locale;
 
-/** Durable multi-replica MCP policy counters. */
+/** Retains historical schema migrations; active rate limits are replica-local. */
 public final class RateLimitJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
     private static final String WINDOW_TABLE = "clever_rate_limit_window";
     private static final String WINDOW_EXPIRY_INDEX = "clever_rate_limit_expiry_idx";
@@ -27,7 +24,7 @@ public final class RateLimitJdbcModule implements JdbcStoreModule, JdbcMigration
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
-        stores.add(RateLimitStore.class, new JdbcRateLimitStore(context.dataSource()));
+        // Migration history must remain discoverable, but no JDBC rate limiter is registered.
     }
 
     @Override

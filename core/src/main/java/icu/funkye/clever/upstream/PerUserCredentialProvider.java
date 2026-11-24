@@ -10,7 +10,16 @@ import java.util.Map;
 public interface PerUserCredentialProvider {
     Map<String, String> resolve(GatewayRecord gateway, Principal principal) throws Exception;
 
+    enum Disabled implements PerUserCredentialProvider {
+        INSTANCE;
+
+        @Override
+        public Map<String, String> resolve(GatewayRecord gateway, Principal principal) {
+            return Map.of();
+        }
+    }
+
     static PerUserCredentialProvider disabled() {
-        return (gateway, principal) -> Map.of();
+        return Disabled.INSTANCE;
     }
 }

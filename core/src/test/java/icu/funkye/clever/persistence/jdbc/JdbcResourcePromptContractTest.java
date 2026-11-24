@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
@@ -15,6 +14,8 @@ import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Connection;
 import java.util.List;
@@ -28,7 +29,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Documents existing JDBC read behavior before introducing in-memory catalog indexes. */
 class JdbcResourcePromptContractTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void h2Contract() throws Exception {
@@ -308,7 +310,7 @@ class JdbcResourcePromptContractTest {
                         .findLocalResourceByUri(base + "local-a")
                         .orElseThrow()
                         .tags();
-                ((com.fasterxml.jackson.databind.node.ArrayNode) exposedTags).add("mutated by caller");
+                ((tools.jackson.databind.node.ArrayNode) exposedTags).add("mutated by caller");
                 assertThat(firstSnapshot
                                 .findLocalResourceByUri(base + "local-a")
                                 .orElseThrow()
@@ -318,12 +320,12 @@ class JdbcResourcePromptContractTest {
                 assertThatThrownBy(() -> firstSnapshot.listResources(true).clear())
                         .isInstanceOf(UnsupportedOperationException.class);
                 var exposedArguments = firstSnapshot.getPrompt(p1).orElseThrow().arguments();
-                ((com.fasterxml.jackson.databind.node.ArrayNode) exposedArguments).add("changed");
+                ((tools.jackson.databind.node.ArrayNode) exposedArguments).add("changed");
                 assertThat(firstSnapshot.getPrompt(p1).orElseThrow().arguments().size())
                         .isZero();
                 var exposedPromptTags =
                         firstSnapshot.getLocalPrompt(lp1).orElseThrow().tags();
-                ((com.fasterxml.jackson.databind.node.ArrayNode) exposedPromptTags).add("changed");
+                ((tools.jackson.databind.node.ArrayNode) exposedPromptTags).add("changed");
                 assertThat(firstSnapshot
                                 .getLocalPrompt(lp1)
                                 .orElseThrow()

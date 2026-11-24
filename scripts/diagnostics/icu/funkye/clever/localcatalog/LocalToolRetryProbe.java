@@ -1,6 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
@@ -19,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Loopback-only diagnostic. Exit 2 indicates a dispatch that bypassed the callback. */
 public class LocalToolRetryProbe {
     public static void main(String[] args) throws Exception {
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
         int exitCode = 0;
         try (ServerSocket server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(3000);

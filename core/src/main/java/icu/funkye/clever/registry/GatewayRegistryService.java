@@ -1,13 +1,13 @@
 package icu.funkye.clever.registry;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -50,6 +50,9 @@ public final class GatewayRegistryService {
             return created;
         }
         try {
+            // The background governance snapshot cannot contain this ID until after the insert.
+            // Wait only on this management cold path; invocation still checks the live snapshot.
+            if (created.enabled() && upstream != null) upstream.awaitNewGatewayGovernance(created.id());
             refresh(created.id(), null);
             return store.getGateway(created.id()).orElseThrow();
         } catch (Exception e) {
@@ -90,13 +93,13 @@ public final class GatewayRegistryService {
         if (!capabilities.isObject()) throw new IllegalArgumentException("server/discover has no capabilities object");
         ArrayNode toolsItems = capability(capabilities, "tools")
                 ? fetchAllListItems(gateway, "tools/list", "tools", inbound)
-                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+                : tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         ArrayNode resourceItems = capability(capabilities, "resources")
                 ? fetchAllListItems(gateway, "resources/list", "resources", inbound)
-                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+                : tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         ArrayNode promptItems = capability(capabilities, "prompts")
                 ? fetchAllListItems(gateway, "prompts/list", "prompts", inbound)
-                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+                : tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
 
         List<ToolRecord> oldTools = store.listTools(true).stream()
                 .filter(value -> gateway.id().equals(value.gatewayId()))
@@ -198,7 +201,7 @@ public final class GatewayRegistryService {
     private ArrayNode fetchAllListItems(
             GatewayRecord gateway, String method, String field, icu.funkye.clever.routing.GatewayRequest inbound)
             throws Exception {
-        ArrayNode merged = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        ArrayNode merged = tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         Set<String> seenCursors = new HashSet<>();
         String cursor = null;
         CatalogBudget budget = new CatalogBudget(0, 0, 0);
@@ -206,7 +209,7 @@ public final class GatewayRegistryService {
                 upstream.maxResponseBytes(),
                 (long) upstream.maxResponseBytes() * CATALOG_AGGREGATE_RESPONSE_MULTIPLIER);
         while (true) {
-            ObjectNode params = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            ObjectNode params = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
             if (cursor != null) params.put("cursor", cursor);
             JsonNode result = upstream.invoke(gateway, method, null, params, inbound, gateway.teamId());
             requireShareableCatalogResult(gateway, method, result);
@@ -481,7 +484,7 @@ public final class GatewayRegistryService {
             if (!names.add(name)) throw new IllegalArgumentException("Duplicate upstream prompt name: " + name);
             JsonNode arguments = item.get("arguments");
             if (arguments == null || !arguments.isArray())
-                arguments = new ArrayNode(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance);
+                arguments = new ArrayNode(tools.jackson.databind.node.JsonNodeFactory.instance);
             result.add(new PromptRecord(
                     stableId(gateway.id(), "prompt", name),
                     gateway.id(),

@@ -1,8 +1,26 @@
 # Clever 部署與使用指南
 
+存在 Tool 或 A2A 外掛綁定時，受支援的 MCP 清單、服務探索及取消通知仍可使用快照並執行全域 MCP 鉤子；`tools/call` 仍可能回退至資料庫路徑。
+
+目錄 Tool 的團隊綁定由背景一致性交易依資料庫規則預先解析；最多預先計算 256 個團隊與 Tool 組合及 20,000 筆符合的綁定，且沒有不支援的 Agent 綁定時可使用快照。有 Tool 綁定的 Direct Proxy 動態呼叫、超限及其他不支援情形仍使用資料庫路徑；快照未涵蓋的目標會被拒絕。
+
+Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預先解析，最多涵蓋 256 個團隊與 Agent 組合及 20,000 筆符合的綁定。`on_error: disable` 要求失敗後持久停用，仍使用資料庫路徑。
+
 實驗性的 Gateway/Tool 快照影子模式預設關閉，只用於背景讀取，**不會減少 MCP 請求的資料庫查詢**。設定及限制見[快照影子模式](../../snapshot-shadow.md)。
 
 正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；預設最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。此時限依賴各副本讀取無延遲的權威資料庫；資料庫代理或複寫延遲需另行驗證。
+
+Gateway 熔斷策略會持久化並在背景重新整理；熔斷狀態和半開探測由各副本獨立維護，狀態查詢和重設只作用於處理該管理請求的副本。未設定熔斷策略時不限制請求。策略變更在快照更新後生效；策略快照不可用或過期時拒絕請求。
+
+選用的 Tool 熔斷外掛也由各副本分別維護滾動視窗和半開探測；副本重新啟動後本機狀態重設。
+
+MCP 和 Tool 限流預設關閉，僅設定後生效。各副本使用 Bucket4j 權杖桶獨立計數，重新啟動後重設；副本增加時總放行量可能隨之增加。Tool 綁定僅支援 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 設定須改為權杖桶，不會自動轉換。
+
+MCP 的 `requests` 同時表示每個 `window` 補充的權杖數及桶容量；閒置後最多可一次放行該數量。這不是精確滑動視窗，也不是副本間共用的配額。
+
+選用的 MCP 資料平面稽核使用容量 4,096 筆的記憶體佇列並在背景寫入。佇列滿時會丟棄紀錄，程序崩潰也可能遺失尚未寫入的紀錄；請監控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此機制不保證零遺失。
+
+直接 A2A 呼叫稽核不受 MCP 稽核開關影響，一律使用相同佇列非同步寫入。
 
 ## 設定檔
 
@@ -48,9 +66,25 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### 上游 OAuth 憑證快取
+
+使用者 OAuth access token 與動態註冊用戶端分別使用程序內快取，重新讀取儲存的間隔預設皆為 300 秒，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 調整；各自保留的項目預設上限為 10,000，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 調整。這是快取容量，並非請求並行限制；執行中請求持有的項目可能暫時超過保留目標，請求結束後會在背景回收。快取未命中時請求在虛擬執行緒等待背景讀取；更新憑證、更新租約和互動式授權仍依賴持久化儲存。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，重新檢查時若儲存不可用，可以繼續使用本機尚未過期的 access token；因此故障期間其他副本的撤銷可能超過快取間隔才生效，若 token 過期時間未知則沒有撤銷上限。背景會清理明確已到期且閒置的 access token 快照，進行中的請求可能暫時持有快照至結束。儲存恢復後會再次檢查，使用者 OAuth 的 MCP 請求收到 HTTP 401 後會更新憑證並最多重送一次；不可重放的互動式續接仍只傳送一次。已送出的請求無法撤回。應分別驗證實際副本和資料庫代理拓撲的時效。
+
+`client_credentials` 使用各副本獨立的記憶體快取，於到期前 60 秒停止使用 token；未提供 `expires_in` 時預設一小時，提供的有效期最長按 30 天處理，60 秒以內的 token 不快取。快取不限制設定項目數量；到期後立即停止重用，背景每 60 秒清理到期項目。上游回傳 401 時會使該 token 失效，供後續請求重新取得，但不會自動重送目前的 MCP 呼叫；使用者授權碼流程的重送規則見上文；token-exchange 流程也可能在 401 後重新交換 token 並重送一次。交換後的 token 按副本快取，於到期前 60 秒停止重用；未指定有效期時預設一小時，最長按 30 天處理。不再透過資料庫租約跨副本共用；某副本的 401 不會立即使其他副本的快取失效。背景每 60 秒清理到期的交換 token。若使用使用者 OAuth token 作為交換輸入，該 token 的讀取仍可能依賴持久化儲存。
+
+使用者授權 token 綁定 Gateway 上游位址與設定的 `oauth_config.token_url`。舊版未綁定的 token 以及設定變更後不再相符的 token 需要重新授權；綁定不會儲存這些位址的明文副本。未明確設定 token URL 時，僅憑此綁定無法偵測相同 issuer 的動態探索結果變化。
+
+OIDC 待處理邀請與首次建立使用者仍使用既有資料庫路徑。快照切換期間可能短暫回傳 HTTP 503；若 Tool 處理已開始且結果無法確認，MCP 錯誤會包含 `retryable: false`，用戶端不應自動重送。
+
+OIDC 簽章金鑰及探索位址預設快取 600 秒，可用 `CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS` 調整。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-proxy/src/jwt.rs) 一致，身分提供者不可用時會繼續使用之前成功取得的金鑰；因此故障期間已撤銷的簽章金鑰可能仍被接受，直到成功更新。沒有已快取金鑰時驗證失敗；簽章、issuer、audience 和 token 有效期仍會檢查。
+
+符合 MCP 快照條件時，已對應、已啟用且沒有相符待處理邀請的 OIDC 使用者，可在根路徑或 Virtual Server 的 Tool 路徑使用快照；身分與權限來自同一份快照。首次建立使用者、處理邀請及不支援的請求仍走資料庫路徑。快照時效依賴權威資料庫讀取，已送出的請求無法撤回；簽章金鑰缺失或過期時仍可能需要連線 IdP。
+
 ### 可選的 Direct Proxy 多輪互動
 
-符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；撤權或設定變更可能要到快照有效期屆滿才生效（預設 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整）。快照過期後拒絕請求，但已送出的請求無法撤回。啟用 Tasks、MRTR、OAuth 上游或需要資料庫協調的治理策略時仍使用既有路徑；Vault 憑證查詢仍可能產生網路請求。
+Direct Proxy 的 `tools/call` 會套用 Tool 前置外掛，並在轉送前驗證外掛處理後的參數；完成結果與 Task 結果會套用 Tool 後置外掛。多輪互動權杖仍綁定用戶端原始參數。
+
+符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；停用依使用者覆寫憑證時，靜態 Bearer 和 API Key 上游也可使用快照。撤權或設定變更可能要到快照有效期屆滿才生效（預設 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整）。快照過期後拒絕請求，但已送出的請求無法撤回。啟用 Tasks、MRTR 或 OAuth 上游時仍使用既有路徑；Vault 憑證查詢仍可能產生網路請求。
 
 根路徑 `/mcp` 的 Direct Proxy `input_required` **預設停用**。僅在使用持久化 JDBC、已設定 `CLEVER_ENCRYPTION_KEY`，且明確開啟 `CLEVER_DIRECT_PROXY_ENABLED=true` 與 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 時啟用。非同步 Tasks 使用獨立開關。上游續傳狀態在資料庫中加密保存，客戶端只取得有效期限兩分鐘的一次性本機不透明權杖；每輪互動核發新權杖，並綁定原始 Tool 參數、身分、Gateway 版本與請求方法。領取權杖後若遇上游失敗或 OAuth 401，**不會自動重試**，請重新啟動 Tool 互動。上游未同時提供非空的 `requestState` 與 `inputRequests` 時將拒絕續傳。本功能不適用於 Virtual Server 或 AppBridge 路由。
 
@@ -174,7 +208,7 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 ## 安全與上線檢查
 
 - 正式環境啟用 TLS 與身分驗證，不可將 Token 提交到程式庫。
-- 設定憑證與金鑰後，TCP 預設啟用 TLS。隔離測試若需明文 h1/h2c 與 TLS HTTP/3 共用連接埠，可設定 `CLEVER_TCP_TLS_ENABLED=false`，啟用 h2c 與 HTTP/3，並使用相同的 TCP/UDP 連接埠號。
+- 預設 TCP 連接埠為 6011，HTTP/3 的 UDP 連接埠預設跟隨 TCP 連接埠。設定憑證與金鑰後，TCP 預設啟用 TLS；隔離測試若需明文 h1/h2c 與 TLS HTTP/3 共用連接埠，可設定 `CLEVER_TCP_TLS_ENABLED=false` 並啟用 h2c 與 HTTP/3。
 - 保護資料庫密碼、JWT 簽章密鑰及加密金鑰；只有在無法安全注入環境變數時才使用管理員控制的私有 `conf/clever.env`。
 - 僅在必要時開放特定內網後端主機，以維持 SSRF 防護。
 - JVM 與 Native 必須分別驗收，上線前確認精確 SHA、套件摘要與實際執行證據。

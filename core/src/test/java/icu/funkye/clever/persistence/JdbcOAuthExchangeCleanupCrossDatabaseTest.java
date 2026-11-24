@@ -70,8 +70,9 @@ class JdbcOAuthExchangeCleanupCrossDatabaseTest {
             // Match production migration discovery, including every loaded module.
             new JdbcSchemaMigrator(first, dialect).migrate();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
-            var writer = new JdbcGatewayOAuthStore(first, cipher);
-            var cleaner = new JdbcGatewayOAuthStore(second, cipher);
+            var clock = java.time.Clock.fixed(java.time.Instant.EPOCH, java.time.ZoneOffset.UTC);
+            var writer = new JdbcGatewayOAuthStore(first, cipher, clock);
+            var cleaner = new JdbcGatewayOAuthStore(second, cipher, clock);
             String userId = UUID.randomUUID().toString();
             String gatewayId = UUID.randomUUID().toString();
             try {

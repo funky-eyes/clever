@@ -1,16 +1,18 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.plugins.builtin.SecretsDetection;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SecretsDetectionTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final SecretsDetection plugin = new SecretsDetection();
 
     @Test

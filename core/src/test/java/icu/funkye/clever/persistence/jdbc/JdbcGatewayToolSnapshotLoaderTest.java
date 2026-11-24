@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
@@ -11,6 +9,9 @@ import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Base64;
 import java.util.List;
@@ -31,7 +32,7 @@ class JdbcGatewayToolSnapshotLoaderTest {
             SecretCipher cipher =
                     SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
             JdbcRegistryStore store = new JdbcRegistryStore(dataSource, cipher);
-            ObjectMapper json = new ObjectMapper();
+            ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
             long now = System.currentTimeMillis();
             GatewayRecord gateway = new GatewayRecord(
                     "g",

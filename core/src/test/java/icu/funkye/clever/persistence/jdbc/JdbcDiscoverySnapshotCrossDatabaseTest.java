@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.persistence.DatabaseDialect;
@@ -11,6 +10,7 @@ import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -105,7 +105,10 @@ class JdbcDiscoverySnapshotCrossDatabaseTest {
                     gatewayId,
                     "tool-" + toolId,
                     "before",
-                    new ObjectMapper().createObjectNode().put("type", "object"),
+                    JsonMapper.builderWithJackson2Defaults()
+                            .build()
+                            .createObjectNode()
+                            .put("type", "object"),
                     null,
                     null,
                     null,

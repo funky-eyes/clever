@@ -364,7 +364,8 @@ class JdbcCrossDatabaseIntegrationTest {
             }
 
             // SELECT ... FOR UPDATE + decrypt/compare/delete must be portable on both acceptance databases.
-            JdbcGatewayOAuthStore oauthStore = new JdbcGatewayOAuthStore(dataSource, secretCipher);
+            JdbcGatewayOAuthStore oauthStore = new JdbcGatewayOAuthStore(
+                    dataSource, secretCipher, java.time.Clock.fixed(java.time.Instant.EPOCH, java.time.ZoneOffset.UTC));
             assertThat(oauthStore.deleteTokenIfAccessToken(gatewayId, userId, "stale-portable-access"))
                     .isFalse();
             assertThat(oauthStore.findToken(gatewayId, userId))
@@ -385,8 +386,13 @@ class JdbcCrossDatabaseIntegrationTest {
                     20_000L,
                     java.util.List.of("mcp:read"),
                     900,
-                    900);
+                    900,
+                    "a".repeat(64));
             oauthStore.saveToken(baseline);
+            assertThat(oauthStore.findToken(gatewayId, userId))
+                    .get()
+                    .extracting(GatewayOAuthToken::endpointBinding)
+                    .isEqualTo("a".repeat(64));
             String staleHash = StableKeyHash.sha256("stale-callback-" + suffix);
             GatewayOAuthState staleState = new GatewayOAuthState(
                     staleHash,
@@ -441,7 +447,8 @@ class JdbcCrossDatabaseIntegrationTest {
                     22_000L,
                     java.util.List.of("mcp:read"),
                     900,
-                    1_003);
+                    1_003,
+                    "b".repeat(64));
             assertThat(oauthStore.saveAuthorizedToken(winner, winnerHash)).isTrue();
             assertThat(oauthStore.saveRefreshedToken(baseline, "portable-stale-refresh"))
                     .isFalse();
@@ -449,6 +456,10 @@ class JdbcCrossDatabaseIntegrationTest {
                     .get()
                     .extracting(GatewayOAuthToken::accessToken)
                     .isEqualTo("portable-winner");
+            assertThat(oauthStore.findToken(gatewayId, userId))
+                    .get()
+                    .extracting(GatewayOAuthToken::endpointBinding)
+                    .isEqualTo("b".repeat(64));
             assertThat(oauthStore.deleteToken(gatewayId, userId)).isTrue();
 
             GatewayOAuthToken refreshBaseline = new GatewayOAuthToken(
@@ -496,13 +507,18 @@ class JdbcCrossDatabaseIntegrationTest {
                     25_000L,
                     java.util.List.of("mcp:read"),
                     1_100,
-                    1_261);
+                    1_261,
+                    "c".repeat(64));
             assertThat(oauthStore.saveRefreshedToken(refreshWinner, "portable-refresh-winner"))
                     .isTrue();
             assertThat(oauthStore.findToken(gatewayId, userId))
                     .get()
                     .extracting(GatewayOAuthToken::accessToken)
                     .isEqualTo("portable-refresh-winner");
+            assertThat(oauthStore.findToken(gatewayId, userId))
+                    .get()
+                    .extracting(GatewayOAuthToken::endpointBinding)
+                    .isEqualTo("c".repeat(64));
             assertThat(oauthStore.deleteToken(gatewayId, userId)).isTrue();
 
             String portableIssuer = "https://issuer.example/" + suffix;

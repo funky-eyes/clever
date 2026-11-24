@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
 import icu.funkye.clever.grpc.GrpcMcpToolProvider;
@@ -10,6 +9,7 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerRecord;
+import tools.jackson.databind.JsonNode;
 
 import javax.sql.DataSource;
 import java.sql.Connection;

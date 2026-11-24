@@ -1,6 +1,5 @@
 package icu.funkye.clever.localcatalog;
 
-import icu.funkye.clever.upstream.McpUpstreamClient;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.HttpMethod;
 import reactor.adapter.JdkFlowAdapter;
@@ -26,9 +25,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Sends each prepared local-tool HTTP request at most once. */
-final class SingleAttemptHttpClient implements AutoCloseable {
-    record Response(int statusCode, HttpHeaders headers, byte[] body) {}
+/** Sends each prepared outbound HTTP request at most once. */
+public final class SingleAttemptHttpClient implements AutoCloseable {
+    public record Response(int statusCode, HttpHeaders headers, byte[] body) {}
+
+    @FunctionalInterface
+    public interface BeforeDispatch {
+        void check() throws Exception;
+    }
 
     private static final class FenceDenied extends RuntimeException {
         FenceDenied() {
@@ -92,7 +96,7 @@ final class SingleAttemptHttpClient implements AutoCloseable {
         }
     }
 
-    static boolean isResponseLimitFailure(Throwable failure) {
+    public static boolean isResponseLimitFailure(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof LimitExceeded) return true;
         }
@@ -111,11 +115,11 @@ final class SingleAttemptHttpClient implements AutoCloseable {
     private final HttpClient forwardProxy;
     private final java.net.ProxySelector proxySelector;
 
-    SingleAttemptHttpClient(int threads, Duration connectTimeout, javax.net.ssl.SSLContext sslContext) {
+    public SingleAttemptHttpClient(int threads, Duration connectTimeout, javax.net.ssl.SSLContext sslContext) {
         this(threads, connectTimeout, sslContext, java.net.ProxySelector.getDefault());
     }
 
-    SingleAttemptHttpClient(
+    public SingleAttemptHttpClient(
             int threads,
             Duration connectTimeout,
             javax.net.ssl.SSLContext sslContext,
@@ -156,9 +160,7 @@ final class SingleAttemptHttpClient implements AutoCloseable {
         https = base.protocol(HttpProtocol.HTTP11, HttpProtocol.H2).secure(spec -> spec.sslContext(nettySsl));
     }
 
-    Response send(
-            HttpRequest request, Duration deadline, int maxBytes, McpUpstreamClient.PreDispatchAuthorizationCheck check)
-            throws Exception {
+    public Response send(HttpRequest request, Duration deadline, int maxBytes, BeforeDispatch check) throws Exception {
         if (maxBytes <= 0 || deadline.isNegative() || deadline.isZero()) throw new IllegalArgumentException();
         var failure = new AtomicReference<Throwable>();
         boolean secure = "https".equalsIgnoreCase(request.uri().getScheme());

@@ -1,6 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayDeque;
 import java.util.Iterator;
@@ -24,7 +24,8 @@ final class ExactSnapshotJson {
             if (a.isObject()) {
                 if (a.size() != b.size()) return false;
                 if (a.size() > 20_000 - visited - pending.size()) return false;
-                Iterator<Map.Entry<String, JsonNode>> ai = a.fields(), bi = b.fields();
+                Iterator<Map.Entry<String, JsonNode>> ai = a.properties().iterator(),
+                        bi = b.properties().iterator();
                 while (ai.hasNext()) {
                     var ae = ai.next();
                     var be = bi.next();

@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -12,6 +9,10 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
@@ -21,7 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpAppsAudienceIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void appOnlyFederatedToolIsHiddenFromModelButDiscoverableByApp() throws Exception {
@@ -112,7 +114,7 @@ class McpAppsAudienceIntegrationTest {
         GatewayRequest request = request(Principal.bootstrap());
         assertThat(service.listAppTools(request)).hasSize(1);
         ObjectNode params = JSON.createObjectNode().put("name", "helper");
-        for (com.fasterxml.jackson.databind.JsonNode invalid : List.of(
+        for (tools.jackson.databind.JsonNode invalid : List.of(
                 JSON.createArrayNode(), JSON.getNodeFactory().textNode("invalid"),
                 JSON.getNodeFactory().numberNode(42), JSON.nullNode())) {
             params.set("arguments", invalid);
@@ -387,7 +389,7 @@ class McpAppsAudienceIntegrationTest {
 
             @Override
             public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
-                ObjectNode rewritten = context.arguments().deepCopy();
+                ObjectNode rewritten = (ObjectNode) context.arguments().deepCopy();
                 rewritten.put("tenant", "policy-tenant");
                 return PluginDecision.allow(rewritten);
             }

@@ -1,13 +1,14 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.registry.GatewayRecord;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -29,7 +30,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** RFC 8414/OIDC discovery and RFC 7591 Dynamic Client Registration for Gateway OAuth. */
 final class GatewayOAuthClientResolver {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int MAX_CLIENT_ID_CHARS = 4096;
     private static final int MAX_SECRET_CHARS = 64 * 1024;
@@ -40,6 +42,7 @@ final class GatewayOAuthClientResolver {
     private final int maxRetries;
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthStore store;
+    private final GatewayOAuthCredentialCache<RegisteredOAuthClient> clientCache;
     private final boolean discoveryEnabled;
     private final Optional<String> clientMetadataBaseUrl;
     private final boolean dcrEnabled;
@@ -137,6 +140,11 @@ final class GatewayOAuthClientResolver {
         this.maxRetries = maxRetries;
         this.targetPolicy = targetPolicy;
         this.store = store;
+        GatewayOAuthCredentialCacheSettings cacheSettings = GatewayOAuthCredentialCacheSettings.dcrFromSystem();
+        this.clientCache = store == null
+                ? null
+                : new GatewayOAuthCredentialCache<>(
+                        store::findRegisteredClient, cacheSettings.maxAge(), cacheSettings.maxEntries());
         this.discoveryEnabled = discoveryEnabled;
         this.clientMetadataBaseUrl = clientMetadataBaseUrl == null ? Optional.empty() : clientMetadataBaseUrl;
         this.dcrEnabled = dcrEnabled;
@@ -151,7 +159,8 @@ final class GatewayOAuthClientResolver {
 
     /** Returns an in-memory effective config; discovered/DCR secrets are never written back to Gateway JSON. */
     JsonNode resolve(GatewayRecord gateway, JsonNode rawConfig, boolean allowRegistration) throws Exception {
-        return resolve(gateway, rawConfig, allowRegistration, null);
+        // Interactive authorization and callback must observe the current durable client registration.
+        return resolve(gateway, rawConfig, allowRegistration, null, false, null);
     }
 
     JsonNode resolve(
@@ -159,6 +168,27 @@ final class GatewayOAuthClientResolver {
             JsonNode rawConfig,
             boolean allowRegistration,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        return resolve(gateway, rawConfig, allowRegistration, beforeDispatch, true, null);
+    }
+
+    JsonNode resolve(
+            GatewayRecord gateway,
+            JsonNode rawConfig,
+            boolean allowRegistration,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch,
+            java.util.function.Consumer<GatewayOAuthCredentialCache.Lease> registerLease)
+            throws Exception {
+        return resolve(gateway, rawConfig, allowRegistration, beforeDispatch, true, registerLease);
+    }
+
+    private JsonNode resolve(
+            GatewayRecord gateway,
+            JsonNode rawConfig,
+            boolean allowRegistration,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch,
+            boolean useClientCache,
+            java.util.function.Consumer<GatewayOAuthCredentialCache.Lease> registerLease)
             throws Exception {
         if (rawConfig == null || !rawConfig.isObject())
             throw new McpServiceException(-32001, "OAuth Gateway has no oauth_config");
@@ -186,11 +216,45 @@ final class GatewayOAuthClientResolver {
 
         if (!missingClient) return effective;
         if (store != null && store.available()) {
-            RegisteredOAuthClient existing =
-                    store.findRegisteredClient(gateway.id(), issuer).orElse(null);
-            if (usable(existing, effective, Instant.now().getEpochSecond())) {
-                applyRegisteredClient(effective, existing);
-                return effective;
+            GatewayOAuthCredentialCache.Pinned<RegisteredOAuthClient> pinned = useClientCache && registerLease != null
+                    ? clientCache
+                            .findAndPin(gateway.id(), issuer, ignored -> true)
+                            .orElse(null)
+                    : null;
+            RegisteredOAuthClient existing = pinned != null
+                    ? pinned.value()
+                    : (useClientCache && registerLease == null
+                                    ? clientCache.find(gateway.id(), issuer)
+                                    : useClientCache
+                                            ? Optional.<RegisteredOAuthClient>empty()
+                                            : store.findRegisteredClient(gateway.id(), issuer))
+                            .orElse(null);
+            boolean transferred = false;
+            try {
+                if (usable(existing, effective, Instant.now().getEpochSecond())) {
+                    applyRegisteredClient(effective, existing);
+                    if (pinned != null) {
+                        GatewayOAuthCredentialCache.Lease inner = pinned.lease();
+                        registerLease.accept(new GatewayOAuthCredentialCache.Lease() {
+                            @Override
+                            public void check() throws McpServiceException {
+                                inner.check();
+                                if (existing.clientSecretExpired(Instant.now().getEpochSecond())) {
+                                    throw new McpServiceException(-32001, "OAuth client credential expired");
+                                }
+                            }
+
+                            @Override
+                            public void close() {
+                                inner.close();
+                            }
+                        });
+                        transferred = true;
+                    }
+                    return effective;
+                }
+            } finally {
+                if (pinned != null && !transferred) pinned.lease().close();
             }
         }
         if (metadata != null && metadata.clientIdMetadataDocumentSupported()) {
@@ -247,7 +311,13 @@ final class GatewayOAuthClientResolver {
             existing = store.findRegisteredClient(gateway.id(), issuer).orElse(null);
             if (usable(existing, config, Instant.now().getEpochSecond())) return existing;
             RegisteredOAuthClient registered = register(gateway, issuer, config, metadata, beforeDispatch);
-            if (store.saveRegisteredClientIfRegistrationLease(registered, leaseId)) return registered;
+            boolean saved;
+            try {
+                saved = store.saveRegisteredClientIfRegistrationLease(registered, leaseId);
+            } finally {
+                clientCache.invalidate(gateway.id(), issuer);
+            }
+            if (saved) return registered;
             RegisteredOAuthClient successor = awaitPeerRegistration(gateway.id(), issuer, config);
             if (successor != null) return successor;
             throw new McpServiceException(
@@ -260,6 +330,10 @@ final class GatewayOAuthClientResolver {
                 // Lease expiry is the crash/recovery path; do not hide a successful registration.
             }
         }
+    }
+
+    void invalidateRegisteredClient(String gatewayId, String issuer) {
+        if (clientCache != null) clientCache.invalidate(gatewayId, issuer);
     }
 
     private RegisteredOAuthClient awaitPeerRegistration(String gatewayId, String issuer, ObjectNode config)
@@ -408,7 +482,7 @@ final class GatewayOAuthClientResolver {
         long now = Instant.now().getEpochSecond();
         CachedMetadata cached = metadataCache.get(issuer);
         if (cached != null && cached.expiresAt() > now) return cached.metadata();
-        if (cached != null) metadataCache.remove(issuer, cached);
+        if (cached != null) OAuthBackgroundWork.call(() -> metadataCache.remove(issuer, cached));
 
         Exception oauthFailure = null;
         Exception[] rejected = new Exception[1];
@@ -425,10 +499,11 @@ final class GatewayOAuthClientResolver {
         for (URI discovery : discoveryUris(issuer)) {
             try {
                 AuthorizationServerMetadata metadata = fetchMetadata(issuer, discovery, checked);
-                metadataCache.put(
-                        issuer, new CachedMetadata(metadata, Math.addExact(now, metadataCacheTtl.toSeconds())));
+                OAuthBackgroundWork.call(() -> metadataCache.put(
+                        issuer, new CachedMetadata(metadata, Math.addExact(now, metadataCacheTtl.toSeconds()))));
                 return metadata;
             } catch (Exception e) {
+                if (e instanceof InterruptedException interrupted) throw interrupted;
                 if (e == rejected[0]) throw e;
                 if (oauthFailure == null) oauthFailure = e;
             }

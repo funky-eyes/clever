@@ -1,6 +1,6 @@
 package icu.funkye.clever.tasks;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -57,7 +57,7 @@ public final class TaskStatusFingerprint {
         }
         if (node.isObject()) {
             List<String> names = new ArrayList<>();
-            node.fieldNames().forEachRemaining(names::add);
+            node.propertyNames().iterator().forEachRemaining(names::add);
             Collections.sort(names);
             digest.update(OBJECT_OPEN);
             boolean first = true;

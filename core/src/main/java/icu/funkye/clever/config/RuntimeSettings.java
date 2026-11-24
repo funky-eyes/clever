@@ -97,7 +97,8 @@ public final class RuntimeSettings {
         // The bundled clever-defaults.properties is documentation only, never a configuration source.
         // Retain the former built-in values even when no operator properties file is present.
         values.putIfAbsent("CLEVER_HOST", "127.0.0.1");
-        values.putIfAbsent("CLEVER_PORT", "8080");
+        values.putIfAbsent("CLEVER_PORT", "6011");
+        defaultIfBlank(values, "CLEVER_HTTP3_PORT", values.get("CLEVER_PORT"));
         values.putIfAbsent("CLEVER_AUTH_REQUIRED", "true");
         return Map.copyOf(values);
     }

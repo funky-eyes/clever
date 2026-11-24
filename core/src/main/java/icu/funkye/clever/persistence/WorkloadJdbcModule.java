@@ -1,11 +1,12 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.WorkloadCredentialStore;
 import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadCredentialStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -19,7 +20,8 @@ import java.util.Set;
 
 /** JDBC module owning authoritative workload/agent identities and their credentials. */
 public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final TypeReference<Set<String>> STRING_SET = new TypeReference<>() {};
 
     @Override

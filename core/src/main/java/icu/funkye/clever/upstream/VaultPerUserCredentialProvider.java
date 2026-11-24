@@ -1,9 +1,10 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.GatewayRecord;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -19,7 +20,8 @@ import java.util.Map;
 
 /** Reads Context-Forge-compatible per-user auth headers from HashiCorp Vault KV v2. */
 public final class VaultPerUserCredentialProvider implements PerUserCredentialProvider {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final VaultCredentialSettings settings;
     private final HttpClient client;
 
@@ -77,7 +79,7 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
         JsonNode headers = JSON.readTree(body).path("data").path("data").path("headers");
         if (!headers.isObject() || headers.isEmpty()) return Map.of();
         LinkedHashMap<String, String> out = new LinkedHashMap<>();
-        headers.fields().forEachRemaining(e -> {
+        headers.properties().iterator().forEachRemaining(e -> {
             if (e.getKey() != null
                     && !e.getKey().isBlank()
                     && e.getValue().isTextual()

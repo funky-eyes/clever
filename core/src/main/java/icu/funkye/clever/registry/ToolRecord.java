@@ -1,6 +1,6 @@
 package icu.funkye.clever.registry;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 public record ToolRecord(
         String id,

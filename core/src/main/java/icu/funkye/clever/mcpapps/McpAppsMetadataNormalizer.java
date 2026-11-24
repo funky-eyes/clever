@@ -1,8 +1,9 @@
 package icu.funkye.clever.mcpapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Normalizes MCP Apps metadata without destroying the original upstream {@code _meta} object.
@@ -10,7 +11,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * class exposes the protocol-neutral extensionMetadata view used by MCP 2026-07-28 and AppBridge.
  */
 public final class McpAppsMetadataNormalizer {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String LEGACY_RESOURCE_URI = "ui/resourceUri";
     private static final String DURABLE_EXTENSION_METADATA = "io.clever/extensionMetadata";
 

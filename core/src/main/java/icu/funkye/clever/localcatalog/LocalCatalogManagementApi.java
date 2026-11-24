@@ -1,10 +1,5 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -26,6 +21,12 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -34,8 +35,9 @@ import java.util.UUID;
 
 /** ContextForge-compatible CRUD for locally-authored REST Tools, Resources and Prompts. */
 public final class LocalCatalogManagementApi {
-    private static final ObjectMapper JSON =
-            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
     private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final LocalCatalogStore catalog;
     private final ServerStore servers;
@@ -1300,7 +1302,8 @@ public final class LocalCatalogManagementApi {
         if (value.headers() != null && value.headers().isObject()) {
             ObjectNode headers = node.putObject("headers");
             value.headers()
-                    .fields()
+                    .properties()
+                    .iterator()
                     .forEachRemaining(entry -> headers.put(
                             entry.getKey(), revealSecrets ? entry.getValue().asText() : "********"));
         }
@@ -1690,7 +1693,7 @@ public final class LocalCatalogManagementApi {
     private static void validateParameterMapping(String field, JsonNode mapping, java.util.Set<String> allowedStyles) {
         if (mapping == null || mapping.isNull()) return;
         if (!mapping.isObject()) throw new IllegalArgumentException(field + " must be an object");
-        mapping.fields().forEachRemaining(entry -> {
+        mapping.properties().iterator().forEachRemaining(entry -> {
             JsonNode value = entry.getValue();
             if (value.isTextual() && !value.textValue().isBlank()) return;
             if (!value.isObject())

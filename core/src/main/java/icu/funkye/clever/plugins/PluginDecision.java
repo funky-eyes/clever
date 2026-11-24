@@ -1,6 +1,6 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Explicit plugin outcome. Denial is distinct from plugin failure so policy modes can treat them differently. */
 public record PluginDecision(boolean allowed, JsonNode value, String reason) {

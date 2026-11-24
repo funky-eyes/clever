@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.localcatalog.LocalCatalogBatchStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
@@ -9,6 +8,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcLocalCatalogStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -27,7 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcLocalCatalogStoreTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void localCatalogUsesIndependentMigrationModuleExactHashesAndEncryptedSecrets() throws Exception {

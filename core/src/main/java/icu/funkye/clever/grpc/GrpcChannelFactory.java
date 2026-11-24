@@ -71,13 +71,13 @@ final class GrpcChannelFactory {
         }
     }
 
-    private static Channel attachMetadata(Channel channel, com.fasterxml.jackson.databind.JsonNode configured)
+    private static Channel attachMetadata(Channel channel, tools.jackson.databind.JsonNode configured)
             throws GrpcReflectionException {
         if (configured == null || configured.isNull() || configured.isEmpty()) return channel;
         Metadata metadata = new Metadata();
-        var fields = configured.fields();
+        var fields = configured.properties().iterator();
         while (fields.hasNext()) {
-            Map.Entry<String, com.fasterxml.jackson.databind.JsonNode> entry = fields.next();
+            Map.Entry<String, tools.jackson.databind.JsonNode> entry = fields.next();
             String key = entry.getKey();
             String value = entry.getValue().asText();
             try {

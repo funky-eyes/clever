@@ -40,7 +40,6 @@ public record CleverConfig(
         boolean oauthDiscoveryEnabled,
         boolean oauthProtectedResourceMetadataEnabled,
         Duration oauthProtectedResourceMetadataCacheTtl,
-        Duration oauthTokenExchangeNegativeTtl,
         int oauthTokenExchangeMaxCacheEntries,
         Optional<String> oauthClientMetadataBaseUrl,
         boolean dcrEnabled,
@@ -116,7 +115,6 @@ public record CleverConfig(
             boolean oauthDiscoveryEnabled,
             boolean oauthProtectedResourceMetadataEnabled,
             Duration oauthProtectedResourceMetadataCacheTtl,
-            Duration oauthTokenExchangeNegativeTtl,
             int oauthTokenExchangeMaxCacheEntries,
             Optional<String> oauthClientMetadataBaseUrl,
             boolean dcrEnabled,
@@ -189,7 +187,6 @@ public record CleverConfig(
                 oauthDiscoveryEnabled,
                 oauthProtectedResourceMetadataEnabled,
                 oauthProtectedResourceMetadataCacheTtl,
-                oauthTokenExchangeNegativeTtl,
                 oauthTokenExchangeMaxCacheEntries,
                 oauthClientMetadataBaseUrl,
                 dcrEnabled,
@@ -281,9 +278,6 @@ public record CleverConfig(
         if (oauthProtectedResourceMetadataCacheTtl.isNegative() || oauthProtectedResourceMetadataCacheTtl.isZero()) {
             throw new IllegalArgumentException("oauthProtectedResourceMetadataCacheTtl must be positive");
         }
-        if (oauthTokenExchangeNegativeTtl.isNegative() || oauthTokenExchangeNegativeTtl.isZero()) {
-            throw new IllegalArgumentException("oauthTokenExchangeNegativeTtl must be positive");
-        }
         if (oauthTokenExchangeMaxCacheEntries <= 0) {
             throw new IllegalArgumentException("oauthTokenExchangeMaxCacheEntries must be positive");
         }
@@ -347,8 +341,8 @@ public record CleverConfig(
         boolean tlsConfigured = cert.isPresent() && key.isPresent();
         return new CleverConfig(
                 value("CLEVER_HOST", "127.0.0.1"),
-                intValue("CLEVER_PORT", 8080),
-                intValue("CLEVER_HTTP3_PORT", 8443),
+                intValue("CLEVER_PORT", 6011),
+                intValue("CLEVER_HTTP3_PORT", intValue("CLEVER_PORT", 6011)),
                 intValue("CLEVER_WORKER_THREADS", Math.max(2, processors * 2)),
                 intValue("CLEVER_MAX_REQUEST_BYTES", 8 * 1024 * 1024),
                 "2026-07-28",
@@ -380,7 +374,6 @@ public record CleverConfig(
                 boolValue("CLEVER_OAUTH_DISCOVERY_ENABLED", true),
                 boolValue("CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED", true),
                 Duration.ofSeconds(intValue("CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_CACHE_TTL_SECONDS", 300)),
-                Duration.ofSeconds(intValue("CLEVER_OAUTH_TOKEN_EXCHANGE_NEGATIVE_TTL_SECONDS", 5)),
                 intValue("CLEVER_OAUTH_TOKEN_EXCHANGE_MAX_CACHE_ENTRIES", 10_000),
                 optionalValue("CLEVER_OAUTH_CLIENT_METADATA_BASE_URL"),
                 boolValue("CLEVER_DCR_ENABLED", true),
@@ -413,7 +406,7 @@ public record CleverConfig(
                 optionalValue("CLEVER_OIDC_JWKS_URI"),
                 csv("CLEVER_OIDC_ALLOWED_JWKS_HOSTS"),
                 boolValue("CLEVER_OIDC_JIT_PROVISIONING", true),
-                Duration.ofSeconds(intValue("CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS", 300)),
+                Duration.ofSeconds(intValue("CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS", 600)),
                 boolValue("CLEVER_OIDC_ALLOW_HTTP", false),
                 intValue("CLEVER_MAX_SUBSCRIPTIONS", 1024),
                 Duration.ofMillis(intValue("CLEVER_SUBSCRIPTION_POLL_INTERVAL_MS", 500)),

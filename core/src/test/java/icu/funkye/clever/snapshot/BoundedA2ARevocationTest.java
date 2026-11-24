@@ -1,6 +1,5 @@
 package icu.funkye.clever.snapshot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -11,6 +10,7 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.Base64;
@@ -39,7 +39,10 @@ class BoundedA2ARevocationTest {
                 null,
                 List.of(),
                 "bearer",
-                new ObjectMapper().createObjectNode().put("token", "old"),
+                JsonMapper.builderWithJackson2Defaults()
+                        .build()
+                        .createObjectNode()
+                        .put("token", "old"),
                 List.of(),
                 2000L,
                 true,

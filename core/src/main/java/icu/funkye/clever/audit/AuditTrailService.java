@@ -1,16 +1,17 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -22,7 +23,8 @@ import java.util.UUID;
 /** Best-effort compliance audit writer. Audit persistence must never change the business operation result. */
 public final class AuditTrailService {
     private static final Logger LOG = LoggerFactory.getLogger(AuditTrailService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_CONTEXT_DEPTH = 8;
     private static final int MAX_CONTEXT_ARRAY_ITEMS = 100;
     private static final int MAX_CONTEXT_STRING = 2048;
@@ -110,6 +112,80 @@ public final class AuditTrailService {
         }
     }
 
+    /** Capture bounded, credential-free request metadata before handing it to the audit worker. */
+    AuditRecord prepareDataPlane(
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String resourceId,
+            String resourceName,
+            boolean success,
+            String errorMessage,
+            JsonNode context)
+            throws Exception {
+        Principal principal = request.principal();
+        return new AuditRecord(
+                UUID.randomUUID().toString(),
+                System.currentTimeMillis(),
+                correlationId(request),
+                action,
+                resourceType,
+                resourceId,
+                resourceName,
+                principal == null ? null : principal.subject(),
+                null,
+                singleTeam(principal),
+                clientIp(request),
+                truncate(request.header("user-agent"), 2048),
+                truncate(request.path(), 8192),
+                truncate(request.method(), 32),
+                principal == null || principal.credentialType() == null
+                        ? null
+                        : principal.credentialType().name().toLowerCase(Locale.ROOT),
+                "restricted",
+                false,
+                success,
+                truncate(errorMessage, 4096),
+                serializedContext(enrichActorContext(context, principal)));
+    }
+
+    /** Runs only on the data-plane audit worker; management logging keeps its existing behavior. */
+    void persistDataPlane(AuditRecord r) {
+        try {
+            store.append(new AuditRecord(
+                    r.id(),
+                    r.timestamp(),
+                    r.correlationId(),
+                    r.action(),
+                    r.resourceType(),
+                    r.resourceId(),
+                    r.resourceName(),
+                    r.userId(),
+                    resolveEmail(r.userId()),
+                    r.teamId(),
+                    r.clientIp(),
+                    r.userAgent(),
+                    r.requestPath(),
+                    r.requestMethod(),
+                    r.authMethod(),
+                    r.dataClassification(),
+                    r.requiresReview(),
+                    r.success(),
+                    r.errorMessage(),
+                    r.contextJson()));
+            metrics.auditWriteSucceeded();
+        } catch (Exception failure) {
+            metrics.auditWriteFailed();
+            LOG.warn(
+                    "Data-plane audit persistence failed: {}",
+                    failure.getClass().getSimpleName());
+        }
+    }
+
+    void dataPlaneDropped() {
+        metrics.auditDataPlaneDropped();
+    }
+
     public static ObjectNode context() {
         return JSON.createObjectNode();
     }
@@ -169,10 +245,10 @@ public final class AuditTrailService {
 
     private static JsonNode sanitize(JsonNode value, int depth) {
         if (value == null || value.isNull()) return JSON.nullNode();
-        if (depth >= MAX_CONTEXT_DEPTH) return TextNode.valueOf("[TRUNCATED_DEPTH]");
+        if (depth >= MAX_CONTEXT_DEPTH) return StringNode.valueOf("[TRUNCATED_DEPTH]");
         if (value.isObject()) {
             ObjectNode result = JSON.createObjectNode();
-            value.fields().forEachRemaining(entry -> {
+            value.properties().iterator().forEachRemaining(entry -> {
                 String key = entry.getKey();
                 if (secretKey(key)) result.put(key, "[REDACTED]");
                 else result.set(key, sanitize(entry.getValue(), depth + 1));
@@ -191,7 +267,7 @@ public final class AuditTrailService {
             }
             return result;
         }
-        if (value.isTextual()) return TextNode.valueOf(truncate(value.asText(), MAX_CONTEXT_STRING));
+        if (value.isTextual()) return StringNode.valueOf(truncate(value.asText(), MAX_CONTEXT_STRING));
         return value.deepCopy();
     }
 

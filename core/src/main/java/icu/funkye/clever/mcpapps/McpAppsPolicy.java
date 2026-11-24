@@ -1,9 +1,10 @@
 package icu.funkye.clever.mcpapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.LinkedHashSet;
@@ -19,7 +20,8 @@ public final class McpAppsPolicy {
     public static final String EXTENSION_VERSION = "2026-01-26";
     public static final String RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Set<String> VISIBILITIES = Set.of("model", "app");
     private static final Set<String> RESOURCE_PERMISSION_KEYS =
             Set.of("camera", "microphone", "geolocation", "clipboardWrite");
@@ -152,7 +154,7 @@ public final class McpAppsPolicy {
 
     private static void validatePermissions(JsonNode permissions) {
         if (!permissions.isObject()) throw new IllegalArgumentException("MCP Apps permissions must be an object");
-        var fields = permissions.fields();
+        var fields = permissions.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (!RESOURCE_PERMISSION_KEYS.contains(entry.getKey())) {
@@ -191,7 +193,7 @@ public final class McpAppsPolicy {
     }
 
     private static void validateCsp(JsonNode csp) {
-        csp.fieldNames().forEachRemaining(key -> {
+        csp.propertyNames().iterator().forEachRemaining(key -> {
             if (!CSP_KEYS.contains(key)) throw new IllegalArgumentException("unsupported MCP Apps CSP key: " + key);
             JsonNode values = csp.get(key);
             if (!values.isArray()) throw new IllegalArgumentException("MCP Apps CSP domain lists must be arrays");

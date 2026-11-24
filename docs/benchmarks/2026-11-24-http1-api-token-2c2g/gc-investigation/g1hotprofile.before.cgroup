@@ -1,0 +1,12 @@
+1795521522511534761
+200000 100000
+usage_usec 1662279343
+user_usec 1441682529
+system_usec 220596813
+core_sched.force_idle_usec 0
+nr_periods 23362
+nr_throttled 4719
+throttled_usec 286017834
+nr_bursts 0
+burst_usec 0
+282693632

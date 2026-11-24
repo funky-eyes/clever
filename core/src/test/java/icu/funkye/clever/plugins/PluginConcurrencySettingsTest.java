@@ -1,8 +1,8 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -35,7 +35,7 @@ class PluginConcurrencySettingsTest {
         int count = 80;
         var entered = new CountDownLatch(count);
         var release = new CountDownLatch(1);
-        var json = new ObjectMapper();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
         CleverPlugin plugin = new CleverPlugin() {
             @Override
             public String name() {

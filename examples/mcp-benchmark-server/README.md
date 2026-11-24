@@ -9,7 +9,7 @@ This directory contains the Spring AI upstream and the three-protocol load drive
 | `sleep_5ms` | `Thread.sleep(5)` on a virtual thread |
 | `sleep_10ms` | `Thread.sleep(10)` on a virtual thread |
 
-The wait is a minimum rather than an exact service time. Each tool fails if it runs on a platform thread. `GET /benchmark/invocations` counts entries into each tool, including failed calls; counters reset at restart and their overhead is part of the measured work. Spring AI's MCP endpoint and the diagnostic endpoint are unauthenticated: isolate this fixture in a test network and do not expose it publicly.
+The wait is a minimum rather than an exact service time. Each tool fails if it runs on a platform thread. `GET /benchmark/invocations` counts entries into each tool, including failed calls. `GET /benchmark/tool-duration-nanos` returns cumulative execution time inside each tool, including failed calls and simulated sleep. Divide the difference in duration by the difference in invocation count over an idle-bounded measurement interval to estimate mean tool execution time. It does not include Spring AI protocol processing, network transit, or socket writes. `GET /benchmark/http-dispatch` reports a fixed count and duration for the servlet filter chain handling `POST /mcp`, plus the number that started asynchronous processing; this interval is not a final socket-write time, and an asynchronous dispatch can continue after the filter returns. The endpoints use only fixed fields and tool names, reset on restart, and their instrumentation overhead is part of the measured work. Spring AI's MCP endpoint and the diagnostic endpoints are unauthenticated: isolate this fixture in a test network and do not expose it publicly.
 
 ## Build and start the upstream
 
@@ -45,14 +45,14 @@ python -m pip install -r examples/mcp-benchmark-server/benchmark/requirements.tx
 
 Put the test token in `CLEVER_MCP_BENCH_TOKEN`; the driver does not write it into its output. The following runs **only the immediate scenario**, one protocol at a time. The exact approved host must match the URL; omit `--approved-host` for loopback. Run HTTP/1.1 and HTTP/2 as cleartext on the isolated test network; use certificate-verified TLS for HTTP/3. The HTTP/2 driver uses h2c prior knowledge, and the gateway must have `CLEVER_H2C_ENABLED=true`.
 
-Configure `CLEVER_TCP_TLS_ENABLED=false`, `CLEVER_H2C_ENABLED=true`, `CLEVER_HTTP3_ENABLED=true`, a certificate/key for HTTP/3, and the same value for `CLEVER_PORT` and `CLEVER_HTTP3_PORT`. One gateway process then serves cleartext HTTP/1.1 and h2c on TCP and HTTP/3 with TLS on UDP at the same port number. TCP TLS remains enabled by default when a certificate/key is configured. Do not interpret the differences as protocol-only comparisons, because HTTP/3 includes TLS costs while the other two do not.
+Configure `CLEVER_TCP_TLS_ENABLED=false`, `CLEVER_H2C_ENABLED=true`, `CLEVER_HTTP3_ENABLED=true`, and a certificate/key for HTTP/3. Unless explicitly overridden, `CLEVER_HTTP3_PORT` follows `CLEVER_PORT`. One gateway process then serves cleartext HTTP/1.1 and h2c on TCP and HTTP/3 with TLS on UDP at the same port number. TCP TLS remains enabled by default when a certificate/key is configured. Do not interpret the differences as protocol-only comparisons, because HTTP/3 includes TLS costs while the other two do not.
 
 After registering the demo upstream, the following opt-in smoke checks all three protocols on the same port using a small number of requests. It requires the benchmark dependencies, the test token, and a CA file matching the HTTP/3 certificate:
 
 ```sh
 export CLEVER_MCP_SAME_PORT_SMOKE=1
 export CLEVER_MCP_SAME_PORT_HOST='gateway.example.test'
-export CLEVER_MCP_SAME_PORT_PORT=8443
+export CLEVER_MCP_SAME_PORT_PORT=6011
 export CLEVER_MCP_SAME_PORT_CA='/path/to/test-ca.pem'
 python -m unittest discover -v -s examples/mcp-benchmark-server/benchmark/tests -p test_same_port_e2e.py
 ```
@@ -66,7 +66,7 @@ mkdir -p benchmark-results
 
 for protocol in h1 h2; do
   python examples/mcp-benchmark-server/benchmark/benchmark_mcp_protocols.py \
-    --url "http://${CLEVER_BENCH_HOST}:8443/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
+    --url "http://${CLEVER_BENCH_HOST}:6011/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
     --protocol "$protocol" --method tools/call --tool immediate \
     --warmup 2000 --requests 500000 --concurrency 16 --processes 4 \
     --raw-out "benchmark-results/${protocol}-immediate.samples.gz" \
@@ -75,7 +75,7 @@ done
 
 export CLEVER_BENCH_CA='/path/to/test-ca.pem'
 python examples/mcp-benchmark-server/benchmark/benchmark_mcp_protocols.py \
-  --url "https://${CLEVER_BENCH_HOST}:8443/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
+  --url "https://${CLEVER_BENCH_HOST}:6011/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
   --ca-file "${CLEVER_BENCH_CA}" --protocol h3 --method tools/call --tool immediate \
   --warmup 2000 --requests 500000 --concurrency 16 --processes 4 \
   --raw-out benchmark-results/h3-immediate.samples.gz > benchmark-results/h3-immediate.json
@@ -85,7 +85,7 @@ Choose the actual gateway port; HTTP/3 uses UDP, while HTTP/1.1 and HTTP/2 use T
 
 In multiprocess mode, `client.process_peak_rss_kib` is the lifetime high-water RSS of each client process, including setup and warmup. If `--pid` is supplied, `resources_by_process` contains each worker's separate samples of that PID; these overlapping observations must not be added together.
 
-Before running any sleep scenario, verify that **each** immediate run completed 500,000 requests with zero errors and an end-to-end mean RT below 2 ms, that neither service was CPU-throttled, and that the load generator had capacity. For a mean near 2 ms, recompute from the raw nanosecond samples rather than relying on the rounded JSON value. Only after that gate passes, repeat the same command with `--tool sleep_1ms`, `sleep_5ms`, then `sleep_10ms`, using distinct output names. For `tools/list`, use `--method tools/list` and omit `--tool`.
+Before running any sleep scenario, verify that **each** immediate run completed 500,000 requests with zero errors and a gateway-local mean below 2 ms, that neither service was CPU-throttled, and that the load generator had capacity. The per-protocol `clever_transport_duration_seconds` summary with `phase="request_local"` provides a diagnostic mean: divide the measurement-interval `_sum` delta by the corresponding `_count` delta. Its request-local interval excludes that request's observed upstream wait, but starts after request headers have been decoded and therefore does not include all protocol and TLS/QUIC processing. Additional evidence covering that omitted gateway work is required to establish the full gate; the exact definition and limits are in [Gateway metrics](../../docs/GATEWAY_METRICS.md). The example commands above include warmup within the driver process, so an external metric scrape around the whole command also includes warmup. To isolate the measurement, first run a separate 2,000-request warmup, scrape the metrics, then run 500,000 requests with `--warmup 0` and scrape again; record that the driver reconnected between runs. Capture an idle-bounded interval and account for any other requests, including metrics scrapes, on the same protocol. For example, scrape over HTTP/2 while measuring HTTP/1, and over HTTP/1 while measuring HTTP/2 or HTTP/3. The driver's raw samples measure end-to-end client latency and cannot establish this gateway-only gate. Prometheus summary quantiles cover a rolling window rather than the entire benchmark; do not describe them as whole-run percentiles. Only after that gate passes, repeat the same command with `--tool sleep_1ms`, `sleep_5ms`, then `sleep_10ms`, using distinct output names. For `tools/list`, use `--method tools/list` and omit `--tool`.
 
 Record the exact Clever commit and JAR checksum, demo source and image digests, Java/Python dependency versions, client and server limits, placement, TLS/protocol settings, warmup, concurrency, raw sample checksums, timing and error definitions alongside the results. Repeat runs and use a fixed-arrival-rate workload before drawing capacity conclusions. These scripts reproduce a diagnostic workload; they do not establish a GA comparison with a different mixed workload.
 

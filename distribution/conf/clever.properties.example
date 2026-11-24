@@ -44,7 +44,7 @@ clever.auth.required=true
 # clever.catalog.file=
 
 # === Data-plane audit ===
-# Enable synchronous durable MCP data-plane audit writes. Boolean, default false. Environment: CLEVER_DATA_PLANE_AUDIT_ENABLED.
+# Enable best-effort asynchronous MCP data-plane audit writes. Boolean, default false. Environment: CLEVER_DATA_PLANE_AUDIT_ENABLED.
 # clever.data.plane.audit.enabled=
 
 # === Database ===
@@ -106,8 +106,14 @@ clever.auth.required=true
 # clever.oauth.state.ttl.seconds=
 # Maximum token-exchange cache entries. Default: 10000. Environment: CLEVER_OAUTH_TOKEN_EXCHANGE_MAX_CACHE_ENTRIES.
 # clever.oauth.token.exchange.max.cache.entries=
-# Negative token-exchange cache lifetime in seconds. Default: 5. Environment: CLEVER_OAUTH_TOKEN_EXCHANGE_NEGATIVE_TTL_SECONDS.
-# clever.oauth.token.exchange.negative.ttl.seconds=
+# Maximum age of local user OAuth credential snapshots in seconds. Default: 300. Environment: CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS.
+# clever.oauth.user.token.cache.ttl.seconds=
+# Maximum retained local user OAuth credential snapshots. Default: 10000. Environment: CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES.
+# clever.oauth.user.token.cache.max.entries=
+# Maximum age of local DCR client snapshots in seconds. Default: 300. Environment: CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS.
+# clever.oauth.dcr.client.cache.ttl.seconds=
+# Maximum retained local DCR client snapshots. Default: 10000. Environment: CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES.
+# clever.oauth.dcr.client.cache.max.entries=
 
 # === General runtime settings ===
 # Comma-separated allowed HTTP Host values; unset means no configured allowlist. Environment: CLEVER_ALLOWED_HOSTS.
@@ -140,8 +146,8 @@ clever.host=127.0.0.1
 # clever.max.request.bytes=
 # Max subscriptions. See the corresponding Settings class for values and default. Environment: CLEVER_MAX_SUBSCRIPTIONS.
 # clever.max.subscriptions=
-# HTTP listener port; the built-in default is 8080. Environment: CLEVER_PORT.
-clever.port=8080
+# HTTP listener port; the built-in default is 6011. Environment: CLEVER_PORT.
+clever.port=6011
 # Local session token lifetime in seconds. Default: 28800. Environment: CLEVER_SESSION_TTL_SECONDS.
 # clever.session.ttl.seconds=
 # Tool preview enabled. See the corresponding Settings class for values and default. Environment: CLEVER_TOOL_PREVIEW_ENABLED.
@@ -152,7 +158,7 @@ clever.port=8080
 # === HTTP/3 ===
 # Enable HTTP/3. Default: enabled only when both TLS certificate and key are configured. Environment: CLEVER_HTTP3_ENABLED.
 # clever.http3.enabled=
-# UDP listener port for HTTP/3. Default: 8443. Environment: CLEVER_HTTP3_PORT.
+# UDP listener port for HTTP/3. Default: the effective CLEVER_PORT. Environment: CLEVER_HTTP3_PORT.
 # clever.http3.port=
 
 # === Identity propagation ===
@@ -190,6 +196,7 @@ clever.port=8080
 # clever.mcp.apps.session.ttl.seconds=
 
 # === MCP rate limiting ===
+# Limits are disabled by default and use independent per-replica counters.
 # Mcp rate limit enabled. See the corresponding Settings class for values and default. Environment: CLEVER_MCP_RATE_LIMIT_ENABLED.
 # clever.mcp.rate.limit.enabled=
 # Mcp rate limit requests. See the corresponding Settings class for values and default. Environment: CLEVER_MCP_RATE_LIMIT_REQUESTS.
@@ -244,7 +251,7 @@ clever.port=8080
 # clever.oidc.issuer=
 # Provision an account on first OIDC login. Direct-run default true; installed distribution default false. Environment: CLEVER_OIDC_JIT_PROVISIONING.
 # clever.oidc.jit.provisioning=
-# JWKS cache lifetime in seconds. Default: 300. Environment: CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS.
+# JWKS cache lifetime in seconds. Default: 600. Environment: CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS.
 # clever.oidc.jwks.cache.ttl.seconds=
 # Optional explicit JWKS endpoint used to verify OIDC signatures. Environment: CLEVER_OIDC_JWKS_URI.
 # clever.oidc.jwks.uri=

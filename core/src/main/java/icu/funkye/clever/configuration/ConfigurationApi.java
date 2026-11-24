@@ -1,9 +1,5 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.AuthService;
@@ -11,6 +7,11 @@ import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -19,8 +20,9 @@ import java.util.Set;
 
 /** ContextForge-compatible /export surface. Import is implemented separately to keep mutations auditable. */
 public final class ConfigurationApi {
-    private static final ObjectMapper JSON =
-            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
     private final AuthService auth;
     private final ConfigurationExportService exports;
     private final ConfigurationImportService imports;
@@ -129,7 +131,7 @@ public final class ConfigurationApi {
         if (!(raw instanceof ObjectNode object))
             throw new IllegalArgumentException("selected_entities must be an object");
         LinkedHashMap<String, Set<String>> selections = new LinkedHashMap<>();
-        object.fields().forEachRemaining(entry -> {
+        object.properties().iterator().forEachRemaining(entry -> {
             if (!entry.getValue().isArray()) {
                 throw new IllegalArgumentException(entry.getKey() + " selected_entities value must be an array");
             }
@@ -149,7 +151,7 @@ public final class ConfigurationApi {
         JsonNode parsed = JSON.readTree(request.body());
         if (!(parsed instanceof ObjectNode body)) return ApiSecurity.error(400, "JSON object body required");
         java.util.LinkedHashMap<String, Set<String>> selections = new java.util.LinkedHashMap<>();
-        var fields = body.fields();
+        var fields = body.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (!entry.getValue().isArray())
@@ -249,7 +251,7 @@ public final class ConfigurationApi {
         return counts;
     }
 
-    private static com.fasterxml.jackson.databind.node.ArrayNode stringArray(Set<String> values) {
+    private static tools.jackson.databind.node.ArrayNode stringArray(Set<String> values) {
         var result = JSON.createArrayNode();
         values.stream().sorted().forEach(result::add);
         return result;

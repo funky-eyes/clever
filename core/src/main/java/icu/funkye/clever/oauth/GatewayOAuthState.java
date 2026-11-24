@@ -29,6 +29,11 @@ public record GatewayOAuthState(
         }
     }
 
+    @Override
+    public String toString() {
+        return "GatewayOAuthState[redacted]";
+    }
+
     /** Source compatibility for pre-RFC9207 callers/tests; new authorization flows always record discovery issuer data. */
     public GatewayOAuthState(
             String stateHash,

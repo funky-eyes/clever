@@ -1,11 +1,11 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.plugins.ToolRetryDirective;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RetryThreadNettyE2ETest {
     @Test
     void retryWaitRunsOnVirtualThreadWithoutBlockingOtherRequests() throws Exception {
-        var json = new ObjectMapper();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
         var attempts = new AtomicInteger();
         var policyEntered = new CountDownLatch(1);
         var allVirtual = new AtomicBoolean(true);

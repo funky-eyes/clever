@@ -1,8 +1,5 @@
 package icu.funkye.clever.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.AuthService;
@@ -10,6 +7,10 @@ import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
@@ -24,7 +25,8 @@ import java.util.Objects;
 public final class SecretMaintenanceApi {
     static final String READ_PERMISSION = "security.secrets.read";
     static final String ROTATE_PERMISSION = "security.secrets.rotate";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int DEFAULT_MAX_ROWS_PER_COLUMN = 250;
     private static final int MAX_ROWS_PER_COLUMN = 1_000;
 

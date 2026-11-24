@@ -1,11 +1,12 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
 import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.security.SecretCipher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
@@ -28,7 +29,8 @@ import java.util.Optional;
 public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
     public static final int MAX_UPSTREAM_STATE_BYTES = 8 * 1024;
     public static final int MAX_INPUT_REQUESTS_BYTES = 32 * 1024;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     private final DataSource dataSource;
     private final SecretCipher secretCipher;

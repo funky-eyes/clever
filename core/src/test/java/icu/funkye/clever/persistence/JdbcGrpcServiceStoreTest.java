@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
 import icu.funkye.clever.grpc.GrpcMethodDefinition;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
@@ -8,6 +7,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcGrpcServiceStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -26,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcGrpcServiceStoreTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void grpcModuleIsMysqlPortableEncryptsMetadataAndUsesOptimisticLocking() throws Exception {

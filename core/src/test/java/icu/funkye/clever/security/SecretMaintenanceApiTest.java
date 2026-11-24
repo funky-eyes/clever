@@ -1,7 +1,5 @@
 package icu.funkye.clever.security;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditQuery;
 import icu.funkye.clever.audit.AuditRecord;
@@ -13,6 +11,9 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,8 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 
 final class SecretMaintenanceApiTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String CURRENT = "aaaaaaaaaaaa";
     private static final String OLD = "bbbbbbbbbbbb";
 

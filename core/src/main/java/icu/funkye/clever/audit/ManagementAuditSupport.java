@@ -1,10 +1,11 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 
@@ -13,7 +14,8 @@ import java.nio.charset.StandardCharsets;
  * and successful response projections; request bodies are never copied into audit context.
  */
 public final class ManagementAuditSupport {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_INSPECTED_RESPONSE_BYTES = 64 * 1024;
 
     private ManagementAuditSupport() {}
@@ -47,6 +49,25 @@ public final class ManagementAuditSupport {
                 success,
                 success ? null : "HTTP " + response.status(),
                 context);
+    }
+
+    /** Preserve direct A2A audit metadata while persisting it on the data-plane audit worker. */
+    public static void recordDataPlane(
+            DataPlaneAuditService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response) {
+        if (audit == null || request == null || action == null || resourceType == null || response == null) return;
+        String resourceId = blankToNull(request.pathParam("id"));
+        String resourceName = blankToNull(request.pathParam("name"));
+        if (response.status() < 400) {
+            ResourceProjection projection = responseProjection(response);
+            if (resourceId == null) resourceId = projection.id();
+            if (resourceName == null) resourceName = projection.name();
+        }
+        audit.directA2A(request, action, resourceType, resourceId, resourceName, permission, response.status());
     }
 
     private static ResourceProjection responseProjection(GatewayResponse response) {

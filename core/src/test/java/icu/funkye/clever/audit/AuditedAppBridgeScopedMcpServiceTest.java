@@ -1,9 +1,5 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.Principal;
@@ -15,11 +11,15 @@ import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,11 +29,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AuditedAppBridgeScopedMcpServiceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void auditsContentAccessAndToolFailureButNotDiscoveryOrSessionPolicyChecks() throws Exception {
-        List<Object> records = new ArrayList<>();
+        List<Object> records = new java.util.concurrent.CopyOnWriteArrayList<>();
         DataPlaneAuditService audit = audit(records);
         RecordingDelegate delegate = new RecordingDelegate();
         AuditedAppBridgeScopedMcpService service = new AuditedAppBridgeScopedMcpService(delegate, audit, "server-1");
@@ -50,6 +51,8 @@ class AuditedAppBridgeScopedMcpServiceTest {
         JsonNode resource = service.readAppResource(
                 "ui://widgets/main", JSON.createObjectNode().put("uri", "ui://widgets/main"), request);
         assertThat(resource.path("contents").isArray()).isTrue();
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (records.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
         assertThat(records).hasSize(1);
         assertThat(recordContains(records.get(0), "resources/read")).isTrue();
         AuditRecord resourceRead = (AuditRecord) records.get(0);
@@ -65,6 +68,7 @@ class AuditedAppBridgeScopedMcpServiceTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("tool failed");
 
+        audit.close();
         assertThat(records).hasSize(2);
         AuditRecord toolFailure = (AuditRecord) records.get(1);
         assertThat(recordContains(toolFailure, "tools/call")).isTrue();

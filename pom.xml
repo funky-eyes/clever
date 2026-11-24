@@ -34,10 +34,12 @@
     <maven.compiler.release>25</maven.compiler.release>
     <maven.compiler.parameters>true</maven.compiler.parameters>
     <netty.version>4.2.19.Final</netty.version>
-    <jackson.version>2.20.0</jackson.version>
-    <jackson-jq.version>1.6.2</jackson-jq.version>
+    <jackson.version>3.3.0</jackson.version>
+    <jackson.annotations.version>2.23</jackson.annotations.version>
+    <jackson-jq.version>2.0.0-alpha1</jackson-jq.version>
     <slf4j.version>2.0.17</slf4j.version>
     <logback.version>1.5.18</logback.version>
+    <bucket4j.version>8.23.0</bucket4j.version>
     <junit.version>5.13.4</junit.version>
     <assertj.version>3.27.3</assertj.version>
     <graal.buildtools.version>0.11.1</graal.buildtools.version>
@@ -141,6 +143,17 @@
                   <version>[25,26)</version>
                   <message>Clever requires GraalVM JDK 25 for development, tests and packaging; JDK 21 is unsupported.</message>
                 </requireJavaVersion>
+                <bannedDependencies>
+                  <searchTransitive>true</searchTransitive>
+                  <excludes>
+                    <exclude>com.fasterxml.jackson.core:jackson-core</exclude>
+                    <exclude>com.fasterxml.jackson.core:jackson-databind</exclude>
+                    <exclude>com.fasterxml.jackson.dataformat:*</exclude>
+                    <exclude>com.fasterxml.jackson.datatype:*</exclude>
+                    <exclude>com.fasterxml.jackson.module:*</exclude>
+                  </excludes>
+                  <message>Jackson 2 runtime modules are not supported; Jackson annotations remain shared with Jackson 3.</message>
+                </bannedDependencies>
               </rules>
             </configuration>
           </execution>

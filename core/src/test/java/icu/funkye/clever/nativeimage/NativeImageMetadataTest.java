@@ -1,8 +1,8 @@
 package icu.funkye.clever.nativeimage;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,7 +49,8 @@ class NativeImageMetadataTest {
 
     @Test
     void postgresqlOptionalDriverConfigurationLookupIsRegistered() throws IOException {
-        JsonNode metadata = new ObjectMapper()
+        JsonNode metadata = JsonMapper.builderWithJackson2Defaults()
+                .build()
                 .readTree(resourceAt("META-INF/native-image/org.postgresql/postgresql/reachability-metadata.json"));
         assertEquals(1, metadata.path("resources").size());
         assertEquals(
@@ -59,7 +60,8 @@ class NativeImageMetadataTest {
 
     @Test
     void nettyQuicServerCallbacksAreAvailableToTheHandlerMask() throws Exception {
-        JsonNode metadata = new ObjectMapper()
+        JsonNode metadata = JsonMapper.builderWithJackson2Defaults()
+                .build()
                 .readTree(resourceAt(
                         "META-INF/native-image/io.netty/netty-codec-classes-quic/reachability-metadata.json"));
         JsonNode entry = metadata.path("reflection").get(0);
@@ -80,7 +82,8 @@ class NativeImageMetadataTest {
 
     @Test
     void http3ConnectionAndStreamHandlersHaveScopedNativeMetadata() throws Exception {
-        JsonNode metadata = new ObjectMapper()
+        JsonNode metadata = JsonMapper.builderWithJackson2Defaults()
+                .build()
                 .readTree(resourceAt("META-INF/native-image/io.netty/netty-codec-http3/reachability-metadata.json"));
         JsonNode handlers = metadata.path("reflection");
         assertEquals(10, handlers.size());
@@ -102,15 +105,17 @@ class NativeImageMetadataTest {
 
     @Test
     void jacksonCollectionTypeQueriesHaveScopedNativeMetadata() throws IOException {
-        JsonNode metadata = new ObjectMapper()
-                .readTree(
-                        resourceAt(
-                                "META-INF/native-image/com.fasterxml.jackson.core/jackson-databind/reachability-metadata.json"));
+        JsonNode metadata = JsonMapper.builderWithJackson2Defaults()
+                .build()
+                .readTree(resourceAt(
+                        "META-INF/native-image/tools.jackson.core/jackson-databind/reachability-metadata.json"));
         String registrations = metadata.toString();
         assertTrue(registrations.contains("java.util.AbstractCollection"));
         assertTrue(registrations.contains("java.util.ImmutableCollections$AbstractImmutableSet"));
         assertTrue(registrations.contains("java.util.ImmutableCollections$SetN"));
         assertTrue(registrations.contains("java.util.ImmutableCollections$ListN"));
+        assertTrue(registrations.contains("tools.jackson.databind.ser.Serializers[]"));
+        assertFalse(registrations.contains("com.fasterxml.jackson.databind"));
         assertFalse(registrations.contains("allDeclaredFields"));
     }
 
@@ -130,7 +135,10 @@ class NativeImageMetadataTest {
     @Test
     void logbackEncoderMissingValueOfLookupHasOnlyScopedTypeMetadata() throws IOException {
         String metadata = resourceAt("META-INF/native-image/ch.qos.logback/logback-core/reachability-metadata.json");
-        JsonNode entries = new ObjectMapper().readTree(metadata).path("reflection");
+        JsonNode entries = JsonMapper.builderWithJackson2Defaults()
+                .build()
+                .readTree(metadata)
+                .path("reflection");
         assertEquals(1, entries.size());
         JsonNode encoder = entries.get(0);
         assertEquals("ch.qos.logback.core.encoder.Encoder", encoder.path("type").asText());

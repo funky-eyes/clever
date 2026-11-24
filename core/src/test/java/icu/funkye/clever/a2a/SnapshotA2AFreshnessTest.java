@@ -1,6 +1,5 @@
 package icu.funkye.clever.a2a;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
@@ -10,16 +9,19 @@ import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentPluginBindingStore;
 import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentStore;
 import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcToolDiscoverySnapshotData;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.AgentPreInvokeContext;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.registry.RegistryStore;
@@ -33,6 +35,7 @@ import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -55,7 +58,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SnapshotA2AFreshnessTest {
     @Test
     void refreshedOrExpiredSnapshotFencesA2AWithoutRequestThreadDatabaseReads() throws Exception {
-        var json = new ObjectMapper();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
         var calls = new AtomicInteger();
         var authorization = new AtomicReference<String>();
         var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -97,11 +100,16 @@ class SnapshotA2AFreshnessTest {
                     2000L,
                     true,
                     Visibility.PUBLIC,
-                    null,
+                    "agent-team",
                     null,
                     1,
                     1,
                     0));
+            var bindings = new JdbcA2AAgentPluginBindingStore(ds);
+            bindings.upsert(
+                    new A2AAgentPluginBindingStore.Seed(
+                            "agent-team", "planner", "test-refresh", PluginMode.ENFORCE, 1, "{}", "fail", null),
+                    "test");
             var server = servers.create(new ServerRecord(
                     "s1",
                     "server",
@@ -130,6 +138,7 @@ class SnapshotA2AFreshnessTest {
             var expired = new AtomicBoolean();
             var swapOnNextAgentHook = new AtomicBoolean();
             var replacement = new AtomicReference<JdbcCompositeSnapshotLoader.Snapshot>();
+            var boundAgentCalls = new AtomicInteger();
             McpSnapshotAccess snapshot = ignored -> {
                 if (expired.get()) throw new BoundedSnapshot.SnapshotUnavailableException();
                 return new McpSnapshotAccess.View(generation.get(), Principal.bootstrap());
@@ -166,10 +175,22 @@ class SnapshotA2AFreshnessTest {
                     if (swapOnNextAgentHook.compareAndSet(true, false)) generation.set(replacement.get());
                     return PluginDecision.allow(context.mutablePayload());
                 }
+
+                public PluginDecision onAgentPreInvoke(
+                        AgentPreInvokeContext context, tools.jackson.databind.JsonNode config) {
+                    boundAgentCalls.incrementAndGet();
+                    return onAgentPreInvoke(context);
+                }
             };
+            A2AAgentPluginBindingStore noBindingReads = (A2AAgentPluginBindingStore) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {A2AAgentPluginBindingStore.class}, (p, m, a) -> {
+                        throw new AssertionError("Unexpected request A2A binding read: " + m.getName());
+                    });
             try (var pipeline = new PluginPipeline(
                     new PluginRegistry(true, List.of(swapPlugin)),
-                    new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+                    new PluginExecutionSettings(Duration.ofSeconds(2)),
+                    null,
+                    noBindingReads)) {
                 var service = new RegistryMcpGatewayService(
                         noRegistryReads,
                         null,
@@ -197,6 +218,7 @@ class SnapshotA2AFreshnessTest {
                                 .asBoolean())
                         .isFalse();
                 assertThat(calls).hasValue(1);
+                assertThat(boundAgentCalls).hasValue(1);
                 assertThat(authorization).hasValue("Bearer old-secret");
 
                 var changed = agents.update(

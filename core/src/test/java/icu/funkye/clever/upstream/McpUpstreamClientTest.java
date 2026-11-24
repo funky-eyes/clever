@@ -1,9 +1,10 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -11,12 +12,16 @@ import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +33,129 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamClientTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void localOAuthRevocationAfterPreparationPreventsUpstreamDispatch() throws Exception {
+        exerciseOAuthRevocationFence(false);
+    }
+
+    @Test
+    void localOAuthRevocationBeforeSingleAttemptTransportPreventsUpstreamDispatch() throws Exception {
+        exerciseOAuthRevocationFence(true);
+    }
+
+    private void exerciseOAuthRevocationFence(boolean singleAttempt) throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                calls.incrementAndGet();
+                authorization.set(exchange.getRequestHeaders().getFirst("authorization"));
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                ObjectNode response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", request.get("id"));
+                response.putObject("result").put("resultType", "complete").putArray("content");
+                byte[] payload = response.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            ObjectNode oauthConfig = JSON.createObjectNode()
+                    .put("grant_type", "authorization_code")
+                    .put("authorization_url", root + "/authorize")
+                    .put("token_url", root + "/token")
+                    .put("redirect_uri", root + "/callback")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret")
+                    .put("omit_resource", true);
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    root + "/mcp",
+                    "streamable-http",
+                    "oauth",
+                    oauthConfig,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            var store = new GatewayOAuthTokenProviderTest.InMemoryOAuthStore();
+            long now = Instant.now().getEpochSecond();
+            store.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1", "user-1", "old", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var provider = new GatewayOAuthTokenProvider(
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    store,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(60));
+            var transport = singleAttempt
+                    ? new icu.funkye.clever.localcatalog.SingleAttemptHttpClient(
+                            1, Duration.ofSeconds(2), http.sslContext(), null)
+                    : null;
+            try (var client = new McpUpstreamClient(
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    provider,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
+                    PerUserCredentialProvider.disabled(),
+                    icu.funkye.clever.auth.IdentityPropagationSettings.disabled(),
+                    icu.funkye.clever.auth.IdentityPropagationSigner.disabled(),
+                    null,
+                    transport)) {
+                var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+                GatewayRequest inbound =
+                        new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(user);
+                ObjectNode params = JSON.createObjectNode().putObject("arguments");
+                AtomicInteger checks = new AtomicInteger();
+                assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {
+                            if (checks.incrementAndGet() == 2) provider.revokeLocalAuthorization("g1", "user-1");
+                        }))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("snapshot");
+                assertThat(calls).hasValue(0);
+                store.saveToken(GatewayOAuthTokenProviderTest.bound(
+                        gateway,
+                        new GatewayOAuthToken(
+                                "g1", "user-1", "new", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+                assertThat(client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {})
+                                .path("resultType")
+                                .asText())
+                        .isEqualTo("complete");
+                assertThat(calls).hasValue(1);
+                assertThat(authorization.get()).isEqualTo("Bearer new");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
 
     @Test
     void oauthCredentialRotationDuringPreparationRejectsTokenAndMcpDispatch() throws Exception {
@@ -144,7 +271,8 @@ class McpUpstreamClientTest {
                             .path("resultType")
                             .asText())
                     .isEqualTo("complete");
-            assertThat(checks).hasValue(2);
+            // The successful JDK transport checks once during preparation and again immediately before send.
+            assertThat(checks).hasValue(3);
             assertThat(network).hasValue(1);
         } finally {
             server.stop(0);

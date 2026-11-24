@@ -1,6 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -8,6 +7,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -21,6 +21,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamResponseStrictParsingTest {
+
+    @Test
+    void containerJsonRpcVersionsAreRejectedAsProtocolErrorsForJsonAndSse() {
+        for (String version : List.of("{}", "[]")) {
+            String response = "{\"jsonrpc\":" + version + ",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+            assertThatThrownBy(() -> invokeResponse("application/json", response))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                    .hasMessageContaining("JSON-RPC envelope");
+            assertThatThrownBy(() -> invokeResponse("text/event-stream", "data: " + response + "\n\n"))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                    .hasMessageContaining("Upstream SSE");
+        }
+    }
 
     @Test
     void jsonResponseRejectsTrailingRootAndDuplicateFields() {

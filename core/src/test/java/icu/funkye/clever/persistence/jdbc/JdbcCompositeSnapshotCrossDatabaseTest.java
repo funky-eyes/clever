@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
@@ -19,6 +18,8 @@ import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -43,7 +44,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Uses dedicated disposable databases: composite snapshots scan the entire catalog and identity tables. */
 class JdbcCompositeSnapshotCrossDatabaseTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void h2() throws Exception {
@@ -246,6 +248,31 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                 // changes credentials without incrementing the version must still be detected.
                 var independentLoader =
                         new JdbcCompositeSnapshotLoader(first, cipher, caps, false, pluginCaps, governanceCaps, true);
+                var beforeGatewayCredential = independentLoader.load();
+                String encryptedHeader = cipher.encrypt("{\"Authorization\":\"Bearer rotated-secret\"}");
+                assertThat(encryptedHeader).doesNotContain("rotated-secret");
+                try (var c = first.getConnection();
+                        var ps = c.prepareStatement("UPDATE clever_gateway SET add_headers_enc=? WHERE id=?")) {
+                    ps.setString(1, encryptedHeader);
+                    ps.setString(2, gatewayId);
+                    assertThat(ps.executeUpdate()).isEqualTo(1);
+                }
+                var rotatedGatewayCredential = secondLoader.load();
+                assertThat(beforeGatewayCredential.sameData(rotatedGatewayCredential))
+                        .isFalse();
+                assertThat(rotatedGatewayCredential
+                                .catalog()
+                                .getGateway(gatewayId)
+                                .orElseThrow()
+                                .addHeaders())
+                        .containsEntry("Authorization", "Bearer rotated-secret");
+                try (var c = first.getConnection();
+                        var ps = c.prepareStatement("UPDATE clever_gateway SET add_headers_enc=NULL WHERE id=?")) {
+                    ps.setString(1, gatewayId);
+                    assertThat(ps.executeUpdate()).isEqualTo(1);
+                }
+                assertThat(beforeGatewayCredential.sameData(independentLoader.load()))
+                        .isTrue();
                 var beforeRotation = independentLoader.load();
                 try (var c = first.getConnection();
                         var ps = c.prepareStatement("UPDATE clever_a2a_agent SET auth_config_enc=? WHERE id=?")) {
@@ -277,7 +304,7 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                 assertThat(disabled.sameData(secondLoader.load())).isTrue();
                 var initial = secondLoader.load();
                 assertThat(initial.sameData(secondLoader.load())).isTrue();
-                ((com.fasterxml.jackson.databind.node.ObjectNode) initial.resourcesAndPrompts()
+                ((tools.jackson.databind.node.ObjectNode) initial.resourcesAndPrompts()
                                 .getResource(resourceId)
                                 .orElseThrow()
                                 .meta())
@@ -343,8 +370,9 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                         p.setBoolean(1, false);
                         p.setString(2, "global");
                         h.setString(1, gatewayId);
-                        h.setString(2, "[]");
-                        h.setString(3, "[]");
+                        // GatewayGovernanceStore encodes empty header sets as empty strings.
+                        h.setString(2, "");
+                        h.setString(3, "");
                         h.setLong(4, 1);
                         h.setLong(5, millis);
                         for (var entry : List.of(
@@ -446,6 +474,14 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                 }
             } finally {
                 writeFinished.countDown();
+                // This fixture uses the shared disposable matrix database. Do not leave a policy behind
+                // that changes the global-emptiness precondition of later tests.
+                try (Connection cleanup = first.getConnection();
+                        PreparedStatement delete = cleanup.prepareStatement(
+                                "DELETE FROM clever_gateway_header_policy WHERE gateway_id=?")) {
+                    delete.setString(1, gatewayId);
+                    delete.executeUpdate();
+                }
             }
         }
     }

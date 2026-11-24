@@ -1,8 +1,9 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -24,7 +25,8 @@ public record ImportStatusRecord(
         long startedAt,
         long updatedAt,
         Long completedAt) {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     public ImportStatusRecord {
         if (importId == null || importId.isBlank()) throw new IllegalArgumentException("import id is required");

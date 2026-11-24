@@ -8,6 +8,11 @@ public interface DataPlaneAuthenticationSnapshot {
     Principal authenticate(LocalJwtService.TokenClaims claims, long now, boolean bootstrapConfigured)
             throws AuthenticationException;
 
+    /** The caller must verify the OIDC token before passing these identity claims. */
+    default Principal authenticateOidc(OidcAuthenticator.OidcIdentity identity) throws AuthenticationException {
+        throw new AuthenticationException("OIDC authentication is unavailable for snapshot requests");
+    }
+
     /** Workload bearer authentication must use the same fresh composite snapshot. */
     default WorkloadRecord authenticateWorkload(String credential, long now) throws AuthenticationException {
         throw new AuthenticationException("Workload authentication is unavailable for snapshot requests");

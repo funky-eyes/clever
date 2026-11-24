@@ -1,12 +1,13 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -15,7 +16,8 @@ import java.util.Set;
 
 /** Out-of-process MCP Streamable HTTP plugin. Caller credentials/headers are never forwarded. */
 public final class ExternalMcpPlugin implements CleverPlugin {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Set<PluginHook> SUPPORTED = Set.of(
             PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE,
             PluginHook.PROMPT_PRE_FETCH, PluginHook.PROMPT_POST_FETCH,

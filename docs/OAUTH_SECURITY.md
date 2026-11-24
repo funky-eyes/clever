@@ -35,6 +35,8 @@ An example per-user Gateway credential configuration:
 
 Exchange uses `grant_type=token-exchange`, an explicitly configured `token_url`, `client_id`, `client_secret` and `target_audience`; never expose user Bearer credentials as a generic upstream passthrough header. Exchange cache keys use credential/configuration fingerprints, not raw secrets; a rejected 401 evicts/fences affected cache state.
 
+Following [AISIX's token cache](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/token_cache.rs), access tokens are ordinary strings in process memory, while diagnostic string representations of token-bearing records do not disclose their values. AISIX deliberately omits Rust `Debug` for its cached tokens; Java records generate `toString()` by default, so Clever overrides it for OAuth token and authorization-state records. This is a diagnostic-output safeguard, not encryption of in-memory tokens. AISIX's [shared-store contract](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/shared_store.rs) delegates encryption at rest to the backend; Clever's configured JDBC secret encryption remains a separate storage behavior.
+
 ## Explicit boolean settings
 
 Do not use `1`, `yes`, or misspelled values for Clever security toggles.

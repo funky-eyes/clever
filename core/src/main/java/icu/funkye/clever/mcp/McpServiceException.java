@@ -1,6 +1,6 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 public final class McpServiceException extends Exception {
     private final int code;

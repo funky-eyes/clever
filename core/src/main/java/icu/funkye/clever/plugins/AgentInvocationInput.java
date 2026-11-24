@@ -1,6 +1,6 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Authorized A2A pre-invoke values after plugin filtering. */
 public record AgentInvocationInput(JsonNode parameters, JsonNode headers) {

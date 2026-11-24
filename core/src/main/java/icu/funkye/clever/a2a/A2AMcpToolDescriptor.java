@@ -1,7 +1,8 @@
 package icu.funkye.clever.a2a;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Shared, side-effect-free MCP projection for a registered A2A Agent.
@@ -9,7 +10,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * so preview never drifts from the dispatch contract.
  */
 public final class A2AMcpToolDescriptor {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     private A2AMcpToolDescriptor() {}
 

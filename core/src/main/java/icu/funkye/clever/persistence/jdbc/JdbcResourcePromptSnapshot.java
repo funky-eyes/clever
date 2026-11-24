@@ -1,11 +1,11 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.ResourceRecord;
+import tools.jackson.databind.JsonNode;
 
 import java.sql.Connection;
 import java.util.ArrayList;

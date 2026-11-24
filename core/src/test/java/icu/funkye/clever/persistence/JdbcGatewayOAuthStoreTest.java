@@ -26,13 +26,63 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcGatewayOAuthStoreTest {
     @Test
+    void endpointBindingUpgradePreservesLegacyEncryptedTokenWithoutTrustingIt() throws Exception {
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:oauth_endpoint_binding_upgrade;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        var migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2, List.of(new OAuthJdbcModule()));
+        migrator.migrate();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var store = new JdbcGatewayOAuthStore(ds, cipher);
+        try (Connection c = ds.getConnection();
+                Statement s = c.createStatement()) {
+            s.executeUpdate(
+                    "INSERT INTO clever_user(id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) "
+                            + "VALUES ('legacy-user','legacy-user',NULL,NULL,NULL,TRUE,FALSE,1,1,0)");
+            s.executeUpdate(
+                    "INSERT INTO clever_gateway(id,name,url,transport,auth_type,oauth_config_enc,enabled,visibility,team_id,owner_id,add_headers_enc,remove_headers_json,created_at,updated_at,version) "
+                            + "VALUES ('legacy-gateway','legacy','https://upstream.example/mcp','STREAMABLEHTTP','oauth',NULL,TRUE,'private',NULL,'legacy-user',NULL,'[]',1,1,0)");
+        }
+        store.saveToken(new GatewayOAuthToken(
+                "legacy-gateway",
+                "legacy-user",
+                "legacy-access",
+                "legacy-refresh",
+                "Bearer",
+                5000L,
+                List.of("read"),
+                1000,
+                1000));
+        try (Connection c = ds.getConnection();
+                Statement s = c.createStatement()) {
+            s.execute("ALTER TABLE clever_oauth_token DROP COLUMN endpoint_binding");
+            assertThat(s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='oauth' AND version=7"))
+                    .isEqualTo(1);
+        }
+
+        migrator.migrate();
+        GatewayOAuthToken token =
+                store.findToken("legacy-gateway", "legacy-user").orElseThrow();
+        assertThat(token.endpointBinding()).isNull();
+        assertThat(token.accessToken()).isEqualTo("legacy-access");
+        assertThat(token.refreshToken()).isEqualTo("legacy-refresh");
+        try (Connection c = ds.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT access_token_enc,refresh_token_enc FROM clever_oauth_token")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).startsWith("v2:").doesNotContain("legacy-access");
+            assertThat(rs.getString(2)).startsWith("v2:").doesNotContain("legacy-refresh");
+        }
+    }
+
+    @Test
     void authorizationCodeStateAndTokensAreDurableEncryptedAndSingleUse() throws Exception {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:gateway_oauth;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2, List.of(new OAuthJdbcModule())).migrate();
         SecretCipher cipher =
                 SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
-        JdbcGatewayOAuthStore store = new JdbcGatewayOAuthStore(ds, cipher);
+        JdbcGatewayOAuthStore store = new JdbcGatewayOAuthStore(
+                ds, cipher, java.time.Clock.fixed(java.time.Instant.EPOCH, java.time.ZoneOffset.UTC));
         try (Connection c = ds.getConnection();
                 Statement s = c.createStatement()) {
             s.executeUpdate(
@@ -85,7 +135,8 @@ class JdbcGatewayOAuthStoreTest {
                 5_000L,
                 List.of("read", "write"),
                 1_100,
-                1_100);
+                1_100,
+                "a".repeat(64));
         store.saveToken(first);
         assertThat(store.findToken("gateway-1", "user-1"))
                 .get()
@@ -95,9 +146,10 @@ class JdbcGatewayOAuthStoreTest {
         try (Connection c = ds.getConnection();
                 Statement s = c.createStatement();
                 ResultSet rs = s.executeQuery(
-                        "SELECT issuer,access_token_enc,refresh_token_enc FROM clever_oauth_token WHERE gateway_id='gateway-1'")) {
+                        "SELECT issuer,access_token_enc,refresh_token_enc,endpoint_binding FROM clever_oauth_token WHERE gateway_id='gateway-1'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("issuer")).isEqualTo("https://issuer.example");
+            assertThat(rs.getString("endpoint_binding")).isEqualTo("a".repeat(64));
             assertThat(rs.getString("access_token_enc")).startsWith("v2:").doesNotContain("access-secret-1");
             assertThat(rs.getString("refresh_token_enc")).startsWith("v2:").doesNotContain("refresh-secret-1");
         }
@@ -116,7 +168,8 @@ class JdbcGatewayOAuthStoreTest {
                 9_000L,
                 List.of("read"),
                 first.createdAt(),
-                1_200);
+                1_200,
+                "b".repeat(64));
         assertThat(store.saveRefreshedToken(refreshed, "wrong-owner")).isFalse();
         assertThat(store.saveRefreshedToken(refreshed, "lease-1")).isTrue();
         assertThat(store.findToken("gateway-1", "user-1"))

@@ -1,7 +1,7 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.auth.Principal;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Set;
 

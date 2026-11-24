@@ -1,9 +1,9 @@
 package icu.funkye.clever.mcpapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import icu.funkye.clever.routing.GatewayRequest;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /** Narrow adapter used by AppBridge so it reuses the normal server-scoped MCP execution path. */
 public interface AppBridgeScopedMcpService {

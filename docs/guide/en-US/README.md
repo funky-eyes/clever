@@ -4,6 +4,24 @@ The experimental Gateway/Tool snapshot shadow mode is disabled by default and do
 
 Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The default maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. This bound assumes each replica reads an authoritative, non-lagging database; verify database-proxy and replication lag separately.
 
+When Tool or A2A plugin bindings exist, supported MCP list requests, server discovery, and cancellation notifications can still use snapshots and execute global MCP hooks; `tools/call` may still fall back to the database-backed path.
+
+For catalog Tools, the background snapshot resolves team bindings using the database's own rules in the same consistent transaction, up to 256 team/Tool pairs and 20,000 matched bindings. Calls can use it when those bounds hold and no unsupported Agent bindings exist. Direct Proxy calls with Tool bindings, exceeded bounds, and other unsupported cases retain the database-backed path; targets absent from a selected snapshot are rejected.
+
+Agent bindings with `on_error: fail` or `ignore` can also be pre-resolved in that transaction, up to 256 team/Agent pairs and 20,000 matched bindings. `on_error: disable` retains the database-backed path because disabling after failure is durable.
+
+Gateway circuit policies are persisted and refreshed in the background. Circuit state and half-open probes are independent on each replica; status and reset operations affect only the replica serving that management request. There is no circuit limit unless a policy is configured. Policy changes can take effect after snapshot refresh, and an unavailable or expired policy snapshot rejects requests.
+
+The optional Tool circuit-breaker plugin also maintains its rolling window and half-open probe separately on each replica. Its state is reset when that replica restarts.
+
+MCP and Tool rate limits are disabled unless configured. Each replica uses independent Bucket4j token buckets, which reset on restart; aggregate capacity can increase with the number of replicas. Tool bindings support only `backend: memory` and `algorithm: token_bucket`; existing `fixed_window` and `sliding_window` settings must be changed explicitly and are not converted automatically.
+
+For MCP, `requests` is both the number of tokens refilled per `window` and the bucket capacity; after an idle period up to that many requests can be admitted in a burst. This is neither an exact sliding window nor a quota shared among replicas.
+
+Optional MCP data-plane audit uses a bounded 4,096-event in-memory queue and background persistence. A full queue drops events and a crash can lose events that have not been stored. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this is not lossless audit.
+
+Direct A2A invocation audit remains enabled independently of the MCP audit switch and uses the same queue.
+
 ## Configuration files
 
 Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
@@ -48,9 +66,25 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### Upstream OAuth credential caching
+
+User OAuth access tokens and dynamically registered clients use separate process-local caches. Their storage recheck intervals default to 300 seconds and can be changed with `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` and `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS`; their retained-entry limits default to 10,000 each and are configurable with `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` and `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES`. These are cache limits, not request-concurrency limits; active credentials can temporarily exceed the retained-entry target until requests complete. A cache miss waits for a background storage read on a virtual thread; refresh credentials, refresh leases and interactive authorization still use durable storage. As in [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs), if the store is unavailable after a user-token cache entry needs rechecking, an unexpired local access token may continue to be used. Consequently, revocation on another replica can take longer than the cache interval during an outage, with no time bound when the token expiry is unknown. Idle access-token snapshots with a known expired time are removed by the background sweep; an active request may retain its pinned snapshot until it finishes. The store is checked again after recovery; a user OAuth MCP request receiving HTTP 401 refreshes credentials and retries at most once; non-replayable interactive continuations remain single-attempt. Already-sent requests cannot be recalled. Verify timing for each replica and database-proxy topology.
+
+Each replica caches `client_credentials` tokens until 60 seconds before expiry. An omitted `expires_in` defaults to one hour; a supplied lifetime is capped at 30 days, and tokens valid for at most 60 seconds are not cached. The cache has no entry-count limit. Expired entries stop being reused immediately and are removed by a background sweep every 60 seconds. An upstream 401 invalidates the token for subsequent calls but does not replay the current MCP call. User authorization-code retries follow the separate rule above; token-exchange can also obtain a new token and retry once after a 401. Exchanged tokens are cached per replica until 60 seconds before expiry, defaulting to one hour when unspecified and capped at 30 days, without a database lease; a 401 seen by one replica does not immediately invalidate another replica. A background sweep removes expired exchanged tokens every 60 seconds. When a user OAuth token is the exchange subject, its separate lookup can still depend on durable storage.
+
+User authorization tokens are bound to the Gateway upstream URL and configured `oauth_config.token_url`. Legacy unbound tokens and tokens whose binding no longer matches after a configuration change require reauthorization; the binding does not store plaintext copies of those URLs. When no token URL is configured, this binding alone does not detect changes in discovery results for the same issuer.
+
+OIDC pending invitations and first-time provisioning still use the existing database path. A snapshot transition can briefly return HTTP 503; if Tool processing has started and its outcome is uncertain, the MCP error carries `retryable: false` and the client must not replay it automatically.
+
+OIDC signing keys and discovery addresses are cached for 600 seconds by default; configure `CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS` to change it. As in [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-proxy/src/jwt.rs), a previously fetched key remains usable while the identity provider is unavailable, so a revoked signing key may remain accepted until a successful refresh. Authentication fails if no key was cached; signature, issuer, audience, and token expiry are still verified.
+
+When MCP snapshot conditions are met, an already mapped, enabled OIDC user without a matching pending invitation can use the Tool snapshot on root and Virtual Server routes; identity and authorization come from the same snapshot. First-time provisioning, invitation redemption, and unsupported requests still use the database path. Freshness depends on authoritative database reads; already-sent requests cannot be recalled, and missing or expired signing keys can still require an IdP request.
+
 ### Optional Direct Proxy interactive continuations
 
-When snapshot prerequisites are met, root Direct Proxy `tools/list` and `tools/call` for open upstreams use an in-memory snapshot. A revocation or configuration change can remain unseen until the snapshot expires (five seconds by default, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`). Expired snapshots reject requests; an already dispatched request cannot be recalled. Tasks, MRTR, OAuth upstreams, and governance policies requiring database coordination retain their existing paths. Vault credential lookup can still require network I/O.
+Direct Proxy `tools/call` applies Tool pre-invoke plugins and validates their final arguments before forwarding. Tool post-invoke plugins apply to completed and Task results. Interactive handles remain bound to the client's original arguments.
+
+When snapshot prerequisites are met, root Direct Proxy `tools/list` and `tools/call` for open upstreams use an in-memory snapshot. Static Bearer and API-key upstreams can also use it when per-user credential overrides are disabled. A revocation or configuration change can remain unseen until the snapshot expires (five seconds by default, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`). Expired snapshots reject requests; an already dispatched request cannot be recalled. Tasks, MRTR, and OAuth upstreams retain their existing paths. Vault credential lookup can still require network I/O.
 
 MCP `input_required` on the root Direct Proxy endpoint is **disabled by default**. Enable it only with `CLEVER_DIRECT_PROXY_ENABLED=true`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`, durable JDBC storage, and a configured `CLEVER_ENCRYPTION_KEY`. Async Tasks use a separate flag. The upstream continuation state is encrypted and replaced with a local single-use handle that expires after two minutes. It is bound to the original Tool arguments, identity, Gateway version, and issued input methods; every round receives a fresh handle. There is **no automatic retry** after a consumed handle encounters an upstream failure or OAuth 401: restart the Tool interaction. Upstream responses without both nonempty `requestState` and `inputRequests` fail closed. This opt-in does not authorize Virtual Server or AppBridge routing.
 
@@ -174,7 +208,7 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 ## Security and production checklist
 
 - Use TLS and enforce authentication in production; do not place bearer tokens into version control.
-- TCP TLS defaults to enabled when the certificate and key are configured. For an isolated cleartext h1/h2c test alongside TLS HTTP/3, set `CLEVER_TCP_TLS_ENABLED=false`, enable h2c and HTTP/3, and configure matching TCP/UDP port numbers.
+- The default TCP port is 6011, and HTTP/3's UDP port follows the TCP port. TCP TLS defaults to enabled when the certificate and key are configured. For an isolated cleartext h1/h2c test alongside TLS HTTP/3, set `CLEVER_TCP_TLS_ENABLED=false` and enable h2c and HTTP/3.
 - Protect database credentials, the JWT signing secret, and the encryption key; store only a reviewed, private `conf/clever.env` if environment injection is unavailable.
 - Allow specific private-network upstream hosts only when needed, to preserve SSRF protection.
 - JVM and Native release acceptance are independent. Check the exact candidate SHA, archive hashes, and deployment smoke evidence before rollout.

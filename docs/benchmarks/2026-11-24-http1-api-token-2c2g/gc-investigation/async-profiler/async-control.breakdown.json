@@ -1,0 +1,495 @@
+{
+  "samples": 13183,
+  "threads": [
+    [
+      "[JVMCI-native Co tid=835]",
+      3989
+    ],
+    [
+      "[ForkJoinPool-1-worker-2 tid=867]",
+      2447
+    ],
+    [
+      "[ForkJoinPool-1-worker-1 tid=865]",
+      2447
+    ],
+    [
+      "[clever-outbound-io-1 tid=920]",
+      1080
+    ],
+    [
+      "[clever-outbound-io-0 tid=892]",
+      1070
+    ],
+    [
+      "[multiThreadIoEventLoopGroup-3-1 tid=863]",
+      685
+    ],
+    [
+      "[multiThreadIoEventLoopGroup-3-2 tid=866]",
+      676
+    ],
+    [
+      "[AsyncAppender-Worker-ASYNC tid=839]",
+      315
+    ],
+    [
+      "[ForkJoinPool-1-delayScheduler tid=868]",
+      173
+    ],
+    [
+      "[C1 CompilerThre tid=836]",
+      64
+    ],
+    [
+      "[G1 Refine#0 tid=825]",
+      50
+    ],
+    [
+      "[GC Thread#1 tid=840]",
+      39
+    ],
+    [
+      "[GC Thread#0 tid=822]",
+      38
+    ],
+    [
+      "[clever-snapshot-refresh tid=856]",
+      31
+    ],
+    [
+      "[clever-snapshot-refresh tid=855]",
+      29
+    ],
+    [
+      "[VM Thread tid=829]",
+      20
+    ],
+    [
+      "[clever-data-plane-audit tid=845]",
+      11
+    ],
+    [
+      "[clever-snapshot-refresh tid=848]",
+      8
+    ],
+    [
+      "[clever-notification-outbox tid=859]",
+      5
+    ],
+    [
+      "[G1 Conc#0 tid=824]",
+      4
+    ],
+    [
+      "[G1 Service tid=826]",
+      1
+    ],
+    [
+      "[Service Thread tid=833]",
+      1
+    ]
+  ],
+  "leaf": [
+    [
+      "__libc_write",
+      929
+    ],
+    [
+      "__writev",
+      302
+    ],
+    [
+      "pthread_cond_signal@@GLIBC_2.3.2",
+      284
+    ],
+    [
+      "__futex_abstimed_wait_common",
+      236
+    ],
+    [
+      "epoll_wait",
+      204
+    ],
+    [
+      "void com.oracle.svm.core.genscavenge.GreyToBlackObjRefVisitor::visitObjectReferences",
+      164
+    ],
+    [
+      "__GI___read",
+      144
+    ],
+    [
+      "java.util.HashMap.putVal_[i]",
+      106
+    ],
+    [
+      "itable stub",
+      99
+    ],
+    [
+      "java.lang.String.equals_[i]",
+      87
+    ],
+    [
+      "java.security.MessageDigest.isEqual_[i]",
+      85
+    ],
+    [
+      "[vdso]",
+      81
+    ],
+    [
+      "java.util.Arrays.copyOfRange_[i]",
+      65
+    ],
+    [
+      "java.lang.StringLatin1.toLowerCase_[i]",
+      63
+    ],
+    [
+      "void com.oracle.svm.core.genscavenge.compacting.PlanningVisitor::visitChunk",
+      61
+    ],
+    [
+      "jdk.internal.misc.Unsafe.allocateInstance_[i]",
+      55
+    ],
+    [
+      "tools.jackson.databind.node.ObjectNode.deepCopy_[i]",
+      54
+    ],
+    [
+      "int LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeIdAccessor::getNodeId",
+      53
+    ],
+    [
+      "__GI_epoll_ctl",
+      47
+    ],
+    [
+      "java.util.HashMap.getNode_[i]",
+      42
+    ],
+    [
+      "java.lang.System.arraycopy_[i]",
+      38
+    ],
+    [
+      "java.util.LinkedHashMap.linkNodeAtEnd_[i]",
+      36
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.iterators.PredicatedProxyNodeIterator::forward",
+      35
+    ],
+    [
+      "Stub<IntrinsicStubsGen.indexOf1S1>",
+      34
+    ],
+    [
+      "java.lang.invoke.MethodHandle.invokeBasic_[j]",
+      34
+    ],
+    [
+      "C1 Runtime slow_subtype_check_blob",
+      30
+    ],
+    [
+      "void com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil::copyLongsForward",
+      30
+    ],
+    [
+      "boolean LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeBitMap::isMarked",
+      30
+    ],
+    [
+      "LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.Node* LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeClass$RawEdgesIterator::forward",
+      30
+    ],
+    [
+      "java.util.HashMap.resize_[j]",
+      29
+    ],
+    [
+      "java.lang.String.hashCode_[i]",
+      29
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeUsageIterator::advance",
+      29
+    ],
+    [
+      "Stub<IntrinsicStubsGen.sha256ImplCompressMB>",
+      28
+    ],
+    [
+      "void com.oracle.svm.core.genscavenge.compacting.ObjectRefFixupVisitor::visitObjectReferences",
+      28
+    ],
+    [
+      "java.util.concurrent.ForkJoinPool.deactivate_[i]",
+      27
+    ],
+    [
+      "java.util.ArrayList.add_[i]",
+      27
+    ],
+    [
+      "java.lang.Object* java.util.ArrayList$Itr::next",
+      27
+    ],
+    [
+      "java.lang.Object* LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeMap::get",
+      27
+    ],
+    [
+      "Mutex::try_lock",
+      26
+    ],
+    [
+      "LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.Node* LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeClass$RawEdgesIterator::getAndAdvanceInput",
+      26
+    ],
+    [
+      "__tls_get_addr",
+      25
+    ],
+    [
+      "java.util.AbstractMap.equals_[i]",
+      25
+    ],
+    [
+      "LibGraalClassLoader_1583741e::jdk.graal.compiler.nodes.FixedNode* LibGraalClassLoader_1583741e::jdk.graal.compiler.nodes.AbstractBeginNode$BlockNodeIterator::next",
+      25
+    ],
+    [
+      "boolean LibGraalClassLoader_1583741e::jdk.graal.compiler.phases.common.CanonicalizerPhase::tryCanonicalize",
+      25
+    ],
+    [
+      "tools.jackson.databind.node.ObjectNode.deepCopy_[j]",
+      24
+    ],
+    [
+      "void com.oracle.svm.guest.staging.c.function.CEntryPointSetup$LeaveEpilogue::leave",
+      24
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeClass::applyEdges",
+      24
+    ],
+    [
+      "java.lang.Object* org.graalvm.collections.EconomicMapImpl::put",
+      24
+    ],
+    [
+      "java.util.concurrent.ForkJoinPool.runWorker_[j]",
+      23
+    ],
+    [
+      "Stub<IntrinsicStubsGen.arrayRegionEqualsS1S1>",
+      23
+    ],
+    [
+      "java.lang.StringLatin1.toLowerCase_[j]",
+      23
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.lir.LIRIntrospection::visitEach",
+      23
+    ],
+    [
+      "java.util.concurrent.DelayScheduler.loop_[1]",
+      23
+    ],
+    [
+      "java.util.LinkedHashMap.newNode_[i]",
+      22
+    ],
+    [
+      "vtable stub",
+      22
+    ],
+    [
+      "Stub<IntrinsicStubsGen.vectorizedHashCodeBoolean>",
+      22
+    ],
+    [
+      "java.lang.invoke.DirectMethodHandle.allocateInstance_[i]",
+      22
+    ],
+    [
+      "int org.graalvm.collections.EconomicMapImpl::findHash",
+      22
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.phases.common.util.EconomicSetNodeEventListener::changed",
+      22
+    ],
+    [
+      "java.util.ImmutableCollections$SetN.probe_[i]",
+      21
+    ],
+    [
+      "void java.util.ArrayList::add",
+      21
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.NodeMap::set",
+      21
+    ],
+    [
+      "int org.graalvm.collections.EconomicMapImpl::getHashIndex",
+      21
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.phases.schedule.SchedulePhase$Instance::scheduleEarliestIterative",
+      21
+    ],
+    [
+      "java.lang.String.isLatin1_[i]",
+      20
+    ],
+    [
+      "LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.iterators.NodeIterable* LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.Node::inputs",
+      20
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.core.common.util.CompilationAlarm::checkProgress",
+      20
+    ],
+    [
+      "Unsafe_AllocateInstance",
+      19
+    ],
+    [
+      "jbyte_disjoint_arraycopy",
+      19
+    ],
+    [
+      "void com.oracle.svm.core.genscavenge.GreyToBlackObjectVisitor::visitObject",
+      19
+    ],
+    [
+      "Stub<IntrinsicStubsGen.sha256ImplCompress>",
+      18
+    ],
+    [
+      "java.lang.Object.getClass_[i]",
+      18
+    ],
+    [
+      "icu.funkye.clever.auth.Principal.<init>_[j]",
+      18
+    ],
+    [
+      "tools.jackson.core.util.BufferRecycler.calloc_[i]",
+      18
+    ],
+    [
+      "java.util.LinkedHashMap.sequencedEntrySet_[i]",
+      18
+    ],
+    [
+      "java.util.Objects.requireNonNull_[i]",
+      18
+    ],
+    [
+      "clock_gettime@GLIBC_2.2.5",
+      18
+    ],
+    [
+      "java.lang.Object* java.util.ArrayList::get",
+      18
+    ],
+    [
+      "AccessInternal::PostRuntimeDispatch<G1BarrierSet::AccessBarrier<548964ul, G1BarrierSet>, (AccessInternal::BarrierType)2, 548964ul>::oop_access_barrier",
+      17
+    ],
+    [
+      "jdk.internal.util.Preconditions.checkIndex_[i]",
+      17
+    ],
+    [
+      "java.util.Objects.hashCode_[i]",
+      17
+    ],
+    [
+      "LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.Node* LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.Graph::findDuplicate",
+      17
+    ],
+    [
+      "void com.oracle.svm.core.graal.jdk.SubstrateArraycopySnippets::doArraycopy",
+      17
+    ],
+    [
+      "G1ParScanThreadState::trim_queue_to_threshold",
+      16
+    ],
+    [
+      "__lll_lock_wake",
+      16
+    ],
+    [
+      "java.util.HashMap.hash_[i]",
+      16
+    ],
+    [
+      "tools.jackson.databind.node.ObjectNode.get_[j]",
+      16
+    ],
+    [
+      "java.lang.Class.cast_[i]",
+      16
+    ],
+    [
+      "icu.funkye.clever.upstream.McpUpstreamClient.invokeInternal_[1]",
+      16
+    ],
+    [
+      "jdk.internal.misc.Unsafe.compareAndSetReference_[i]",
+      16
+    ],
+    [
+      "java.lang.Class.isInstance_[i]",
+      16
+    ],
+    [
+      "java.lang.Object* com.oracle.svm.core.graal.jdk.SubstrateObjectCloneSnippets::doClone",
+      16
+    ],
+    [
+      "boolean org.graalvm.collections.EconomicMapImpl::compareKeys",
+      16
+    ],
+    [
+      "java.lang.Object* LibGraalClassLoader_1583741e::jdk.graal.compiler.options.OptionKey::getValue",
+      16
+    ],
+    [
+      "void com.oracle.svm.core.genscavenge.compacting.ObjectMoveInfo::walkObjectsForFixup",
+      16
+    ],
+    [
+      "pthread_mutex_trylock@@GLIBC_2.34",
+      15
+    ],
+    [
+      "__memmove_avx_unaligned_erms",
+      15
+    ],
+    [
+      "java.util.Arrays.copyOf_[i]",
+      15
+    ],
+    [
+      "java.net.URI$Parser.scan_[i]",
+      15
+    ],
+    [
+      "void LibGraalClassLoader_1583741e::jdk.graal.compiler.graph.TypedGraphNodeIterator::forward",
+      15
+    ]
+  ]
+}

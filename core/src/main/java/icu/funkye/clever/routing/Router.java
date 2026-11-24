@@ -127,7 +127,7 @@ public final class Router {
                 span.markError();
                 span.setHttpStatus(503, false);
                 metrics.observeHttp(method, routeTemplate, 503, started);
-                String body = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                String body = tools.jackson.databind.node.JsonNodeFactory.instance
                         .objectNode()
                         .put("detail", unavailable.getMessage())
                         .toString();

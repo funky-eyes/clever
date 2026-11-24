@@ -1,0 +1,1 @@
+{"http-dispatch": {"async_started": 0, "count": 1178352, "duration_nanos": 375842517425}, "invocations": {"immediate": 1178312, "sleep_10ms": 0, "sleep_1ms": 0, "sleep_5ms": 0}, "tool-duration-nanos": {"immediate": 242422260, "sleep_10ms": 0, "sleep_1ms": 0, "sleep_5ms": 0}}

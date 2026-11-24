@@ -1,8 +1,9 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -22,7 +23,8 @@ import java.util.Set;
  * JDBC catalog on every request so revocation and scope changes fail closed immediately.</p>
  */
 public final class LocalJwtService {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder B64D = Base64.getUrlDecoder();
     private static final String ISSUER = "clever";
@@ -121,9 +123,7 @@ public final class LocalJwtService {
             long issuedAt = requiredIntegral(claims, "iat");
             long expiresAt = requiredIntegral(claims, "exp");
             long now = Instant.now().getEpochSecond();
-            if (issuedAt > now + CLOCK_SKEW_SECONDS || expiresAt <= now || expiresAt <= issuedAt) {
-                throw new AuthenticationException("JWT expired or invalid");
-            }
+            requireCurrentLifetime(issuedAt, expiresAt, now);
 
             if ("session".equals(tokenUse) && (claims.has("permissions") || claims.has("is_admin"))) {
                 throw new AuthenticationException("Session JWT must not embed authorization claims");
@@ -204,6 +204,18 @@ public final class LocalJwtService {
 
     private void requireConfiguredAuth() throws AuthenticationException {
         if (secret == null) throw new AuthenticationException("Local JWT authentication is not configured");
+    }
+
+    /** Recheck the time-dependent part when using claims verified earlier in the same request. */
+    void requireCurrentLifetime(TokenClaims claims, long now) throws AuthenticationException {
+        requireConfiguredAuth();
+        requireCurrentLifetime(claims.issuedAt(), claims.expiresAt(), now);
+    }
+
+    private static void requireCurrentLifetime(long issuedAt, long expiresAt, long now) throws AuthenticationException {
+        if (issuedAt > now + CLOCK_SKEW_SECONDS || expiresAt <= now || expiresAt <= issuedAt) {
+            throw new AuthenticationException("JWT expired or invalid");
+        }
     }
 
     public record TokenClaims(

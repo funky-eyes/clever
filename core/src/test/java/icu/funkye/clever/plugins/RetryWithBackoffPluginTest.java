@@ -1,15 +1,17 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.plugins.builtin.RetryWithBackoffPlugin;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RetryWithBackoffPluginTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final RetryWithBackoffPlugin plugin = new RetryWithBackoffPlugin();
 
     @Test
@@ -52,7 +54,7 @@ class RetryWithBackoffPluginTest {
                 .isNotEmpty();
     }
 
-    private static ToolPostInvokeContext context(com.fasterxml.jackson.databind.JsonNode result) {
+    private static ToolPostInvokeContext context(tools.jackson.databind.JsonNode result) {
         return new ToolPostInvokeContext(
                 "remote",
                 JSON.createObjectNode(),

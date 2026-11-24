@@ -1,9 +1,5 @@
 package icu.funkye.clever.roots;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -15,13 +11,19 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashSet;
 import java.util.Set;
 
 /** Root management API. Root state is intentionally process-local in v1.0.7 semantics. */
 public final class RootApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final AuthService auth;
     private final RootService roots;
     private final AuditTrailService audit;
@@ -128,7 +130,7 @@ public final class RootApi {
         JsonNode parsed = JSON.readTree(request.body());
         if (!(parsed instanceof ObjectNode body)) throw new IllegalArgumentException("JSON object body required");
         HashSet<String> unknown = new HashSet<>();
-        body.fieldNames().forEachRemaining(name -> {
+        body.propertyNames().iterator().forEachRemaining(name -> {
             if (!allowed.contains(name)) unknown.add(name);
         });
         if (!unknown.isEmpty()) throw new IllegalArgumentException("Unknown fields: " + String.join(",", unknown));

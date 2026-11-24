@@ -1,8 +1,5 @@
 package icu.funkye.clever.tasks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
@@ -19,6 +16,10 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -30,7 +31,8 @@ import java.util.UUID;
  * Every task operation is re-authorized; the opaque ID is routing state, not authorization by itself.
  */
 public final class TaskProxyService {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore registry;
     private final TaskStore tasks;
@@ -61,7 +63,7 @@ public final class TaskProxyService {
 
     public JsonNode bindToolResultIfTask(ToolRecord tool, JsonNode result, GatewayRequest request, String serverId)
             throws Exception {
-        if (!"task".equals(result.path("resultType").asText())) return result;
+        if (!"task".equals(result.path("resultType").asString(""))) return result;
         long started = metrics.startTimer();
         try {
             if (!tasks.available()) {
@@ -134,7 +136,7 @@ public final class TaskProxyService {
     public JsonNode bindDirectGatewayToolTask(
             GatewayRecord gateway, String toolName, JsonNode result, JsonNode callParams, GatewayRequest request)
             throws Exception {
-        if (!"task".equals(result.path("resultType").asText())) return result;
+        if (!"task".equals(result.path("resultType").asString(""))) return result;
         long started = metrics.startTimer();
         try {
             if (!tasks.available()) {
@@ -233,7 +235,7 @@ public final class TaskProxyService {
     }
 
     public boolean discardBoundTaskIfPresent(JsonNode result, GatewayRequest request) throws Exception {
-        if (result == null || !"task".equals(result.path("resultType").asText())) return false;
+        if (result == null || !"task".equals(result.path("resultType").asString(""))) return false;
         JsonNode id = result.get("taskId");
         if (id == null || !id.isTextual() || id.asText().isBlank()) return false;
         String cleverTaskId = id.asText();
@@ -247,7 +249,7 @@ public final class TaskProxyService {
     void validateCompletedToolOutput(TaskBinding binding, JsonNode task) throws Exception {
         if (binding == null
                 || task == null
-                || !"completed".equals(task.path("status").asText())) return;
+                || !"completed".equals(task.path("status").asString(""))) return;
         if (!"tools/call".equals(binding.sourceMethod()) || binding.sourceEntityId() == null) return;
         ToolRecord tool = registry.getTool(binding.sourceEntityId())
                 .orElseThrow(() -> new McpServiceException(-32602, "Task source Tool no longer exists"));
@@ -616,7 +618,7 @@ public final class TaskProxyService {
         if (!(value instanceof ObjectNode object)) {
             throw new McpServiceException(-32603, "Upstream tasks/get returned a non-object result");
         }
-        if (!"complete".equals(object.path("resultType").asText())) {
+        if (!"complete".equals(object.path("resultType").asString(""))) {
             throw new McpServiceException(-32603, "Upstream tasks/get returned invalid resultType");
         }
         validateTaskShape(object, false);

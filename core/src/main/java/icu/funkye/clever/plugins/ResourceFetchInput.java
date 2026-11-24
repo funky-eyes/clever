@@ -1,6 +1,6 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Resource pre-fetch output. The URI is re-authorized by the gateway before any provider fetch. */
 public record ResourceFetchInput(String uri, JsonNode metadata) {

@@ -1,6 +1,5 @@
 package icu.funkye.clever.routing;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.CleverPlugin;
@@ -12,6 +11,7 @@ import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -37,7 +37,7 @@ class RouterA2AIntegrityHeaderTest {
             @Override
             public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
                 ObjectNode headers = context.headers();
-                if ("application/json".equals(headers.path("content-type").asText())) {
+                if ("application/json".equals(headers.path("content-type").asText(""))) {
                     headers.put("content-type", "text/plain");
                 } else {
                     headers.put("content-type", "application/json");

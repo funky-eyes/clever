@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.grpc.GrpcStreamTaskState;
 import icu.funkye.clever.persistence.jdbc.JdbcGrpcStreamTaskStateStore;
 import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
@@ -8,6 +7,8 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.tasks.TaskBinding;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
@@ -22,7 +23,8 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcGrpcStreamTaskStateStoreTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void storesEncryptedResultAndUsesOwnedWorkerTransitions() throws Exception {

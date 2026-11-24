@@ -1,6 +1,5 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
@@ -27,6 +26,8 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -61,7 +62,7 @@ class ToolPluginBindingGlobalReadScopeTest {
         TeamRecord other = identities.createTeam("plugin-other-team", null, null, List.of());
 
         ToolPluginBindingStore bindings = new JdbcToolPluginBindingStore(ds);
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
         bindings.upsert(
                 List.of(
                         new ToolPluginBindingStore.Seed(

@@ -1,8 +1,9 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,7 +26,8 @@ public final class ToolPreviewOutputBudget {
     public static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     public static final int MAX_JSON_NODES = 20_000;
     public static final int MAX_JSON_DEPTH = 96;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     private ToolPreviewOutputBudget() {}
 
@@ -59,14 +61,14 @@ public final class ToolPreviewOutputBudget {
             // exact escaped byte count is enforced again during serialization.
             if (node.isTextual()) minimumSerializedBytes += node.textValue().length();
             if (minimumSerializedBytes > MAX_RESPONSE_BYTES) throw new Exceeded();
-            if (!node.isContainerNode()) continue;
+            if (!node.isContainer()) continue;
             if (!path.add(node)) throw new Exceeded();
             if (node.size() > MAX_JSON_NODES - visited) throw new Exceeded();
             stack.push(new Frame(node, frame.depth(), true));
             if (node.isArray()) {
                 for (JsonNode child : node) stack.push(new Frame(child, frame.depth() + 1, false));
             } else {
-                Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> field = fields.next();
                     minimumSerializedBytes += field.getKey().length();
@@ -82,11 +84,11 @@ public final class ToolPreviewOutputBudget {
         Objects.requireNonNull(value, "preview response");
         check(value);
         CappedOutput output = new CappedOutput();
-        try (JsonGenerator generator = JSON.getFactory().createGenerator(output)) {
+        try (JsonGenerator generator = JSON.tokenStreamFactory().createGenerator(output)) {
             JSON.writeTree(generator, value);
-        } catch (IOException failed) {
+        } catch (tools.jackson.core.JacksonException failed) {
             if (output.exceeded) throw new Exceeded();
-            throw failed;
+            throw new IOException(failed);
         }
         return output.bytes.toByteArray();
     }

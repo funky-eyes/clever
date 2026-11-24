@@ -1,10 +1,11 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
@@ -25,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Real signed-JWT acceptance for the OIDC aud/azp client-identity binding. */
 class OidcAuthorizedPartyBindingTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
     private static final String CLIENT_ID = "clever-oidc-test";
     private static final String OTHER_CLIENT = "another-relying-party";
@@ -95,7 +97,7 @@ class OidcAuthorizedPartyBindingTest {
                     .hasMessageContaining("azp");
 
             // A present azp must be a single client-id string, not another JSON type.
-            for (com.fasterxml.jackson.databind.JsonNode invalidAzp : new com.fasterxml.jackson.databind.JsonNode[] {
+            for (tools.jackson.databind.JsonNode invalidAzp : new tools.jackson.databind.JsonNode[] {
                 JSON.getNodeFactory().nullNode(),
                 JSON.getNodeFactory().numberNode(42),
                 JSON.getNodeFactory().booleanNode(true),
@@ -109,7 +111,7 @@ class OidcAuthorizedPartyBindingTest {
             }
 
             // Even a single-audience token must reject a present but malformed azp.
-            for (com.fasterxml.jackson.databind.JsonNode invalidAzp : new com.fasterxml.jackson.databind.JsonNode[] {
+            for (tools.jackson.databind.JsonNode invalidAzp : new tools.jackson.databind.JsonNode[] {
                 JSON.getNodeFactory().nullNode(),
                 JSON.getNodeFactory().numberNode(42),
                 JSON.getNodeFactory().booleanNode(false),
@@ -144,8 +146,7 @@ class OidcAuthorizedPartyBindingTest {
         return token(signingKey, issuer, JSON.getNodeFactory().textNode(audience), azp);
     }
 
-    private static String token(
-            KeyPair signingKey, String issuer, com.fasterxml.jackson.databind.JsonNode audience, String azp)
+    private static String token(KeyPair signingKey, String issuer, tools.jackson.databind.JsonNode audience, String azp)
             throws Exception {
         return tokenWithAzpNode(
                 signingKey,
@@ -157,8 +158,8 @@ class OidcAuthorizedPartyBindingTest {
     private static String tokenWithAzpNode(
             KeyPair signingKey,
             String issuer,
-            com.fasterxml.jackson.databind.JsonNode audience,
-            com.fasterxml.jackson.databind.JsonNode azp)
+            tools.jackson.databind.JsonNode audience,
+            tools.jackson.databind.JsonNode azp)
             throws Exception {
         ObjectNode header = JSON.createObjectNode();
         header.put("alg", "RS256");

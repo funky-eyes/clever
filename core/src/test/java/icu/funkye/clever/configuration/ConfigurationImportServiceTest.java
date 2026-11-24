@@ -1,7 +1,5 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
@@ -32,6 +30,9 @@ import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.testsupport.InMemoryA2AAgentStore;
 import icu.funkye.clever.testsupport.InMemoryLocalCatalogStore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -46,13 +47,15 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ConfigurationImportServiceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void dryRunValidatesEncryptedGatewayWithoutMutating() throws Exception {
         ConfigurationExportCrypto crypto = new ConfigurationExportCrypto("portable-secret");
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "new-backend");
         gateway.put("url", "https://mcp.example/mcp");
         gateway.put("transport", "STREAMABLEHTTP");
@@ -72,7 +75,8 @@ class ConfigurationImportServiceTest {
     @Test
     void directProxyModeImportsWithoutDiscoveryAndDryRunRejectsModeChange() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "direct-import");
         gateway.put("url", "https://direct.example.test/mcp");
         gateway.put("gateway_mode", "direct_proxy");
@@ -104,7 +108,8 @@ class ConfigurationImportServiceTest {
     @Test
     void sourceEnvelopeMustDecryptWithConfiguredExportSecret() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "secured");
         gateway.put("url", "https://mcp.example/mcp");
         gateway.put("auth_value", new ConfigurationExportCrypto("source").encrypt("{\"X-Key\":\"v\"}"));
@@ -120,7 +125,8 @@ class ConfigurationImportServiceTest {
     @Test
     void dryRunRejectsPlainOauthConfigWithoutEncryptedEnvelope() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "oauth-backend");
         gateway.put("url", "https://mcp.example/mcp");
         gateway.putObject("oauth_config").put("client_secret", "must-not-be-plaintext");
@@ -136,7 +142,7 @@ class ConfigurationImportServiceTest {
     @Test
     void malformedLocalToolPayloadIsRejectedInsteadOfSilentlyDropped() throws Exception {
         ObjectNode data = base();
-        data.with("entities").withArray("tools").addObject().put("name", "local-tool");
+        data.withObjectProperty("entities").withArray("tools").addObject().put("name", "local-tool");
         ConfigurationImportService service = new ConfigurationImportService(
                 new TestRegistry(), new TestServers(), null, null, Optional.of("secret"));
         var plan =
@@ -171,7 +177,8 @@ class ConfigurationImportServiceTest {
                 0,
                 0));
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "same");
         gateway.put("url", "https://new.example/mcp");
         ConfigurationImportService service =
@@ -185,11 +192,13 @@ class ConfigurationImportServiceTest {
     @Test
     void selectedEntitiesFiltersDryRunAndApplyUsingContextForgeIdentifiers() throws Exception {
         ObjectNode data = base();
-        ObjectNode first = data.with("entities").withArray("gateways").addObject();
+        ObjectNode first =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         first.put("name", "first");
         first.put("url", "https://first.example/mcp");
         first.put("enabled", false);
-        ObjectNode second = data.with("entities").withArray("gateways").addObject();
+        ObjectNode second =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         second.put("name", "second");
         second.put("url", "https://second.example/mcp");
         second.put("enabled", false);
@@ -223,11 +232,13 @@ class ConfigurationImportServiceTest {
     @Test
     void selectedEntitiesCannotHideMalformedUnselectedEntity() throws Exception {
         ObjectNode data = base();
-        ObjectNode selected = data.with("entities").withArray("gateways").addObject();
+        ObjectNode selected =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         selected.put("name", "selected");
         selected.put("url", "https://selected.example/mcp");
         selected.put("enabled", false);
-        ObjectNode malformed = data.with("entities").withArray("servers").addObject();
+        ObjectNode malformed =
+                data.withObjectProperty("entities").withArray("servers").addObject();
         malformed.put("description", "missing required name");
 
         ConfigurationImportService service = new ConfigurationImportService(
@@ -248,11 +259,12 @@ class ConfigurationImportServiceTest {
     @Test
     void selectedEntitiesCannotHideInvalidUnselectedEntityCollectionShape() throws Exception {
         ObjectNode data = base();
-        ObjectNode selected = data.with("entities").withArray("gateways").addObject();
+        ObjectNode selected =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         selected.put("name", "selected");
         selected.put("url", "https://selected.example/mcp");
         selected.put("enabled", false);
-        data.with("entities").put("servers", "not-an-array");
+        data.withObjectProperty("entities").put("servers", "not-an-array");
 
         ConfigurationImportService service = new ConfigurationImportService(
                 new TestRegistry(), new TestServers(), null, null, Optional.of("secret"));
@@ -272,11 +284,13 @@ class ConfigurationImportServiceTest {
     @Test
     void selectedServerCannotDependOnUnselectedIncomingGatewayThatDoesNotExistInTarget() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "not-selected");
         gateway.put("url", "https://backend.example/mcp");
         gateway.put("enabled", false);
-        ObjectNode server = data.with("entities").withArray("servers").addObject();
+        ObjectNode server =
+                data.withObjectProperty("entities").withArray("servers").addObject();
         server.put("name", "selected-server");
         ObjectNode descriptor =
                 server.putObject("clever_associations").putArray("tools").addObject();
@@ -299,12 +313,13 @@ class ConfigurationImportServiceTest {
     @Test
     void localServerAssociationTracksRenamedImportedToolInsteadOfExistingConflict() throws Exception {
         ObjectNode data = base();
-        ObjectNode tool = data.with("entities").withArray("tools").addObject();
+        ObjectNode tool = data.withObjectProperty("entities").withArray("tools").addObject();
         tool.put("name", "echo");
         tool.put("url", "https://api.example/echo");
         tool.put("integration_type", "REST");
         tool.put("request_type", "POST");
-        ObjectNode server = data.with("entities").withArray("servers").addObject();
+        ObjectNode server =
+                data.withObjectProperty("entities").withArray("servers").addObject();
         server.put("name", "local-view");
         ObjectNode descriptor =
                 server.putObject("clever_associations").putArray("tools").addObject();
@@ -373,7 +388,7 @@ class ConfigurationImportServiceTest {
     @Test
     void dryRunRejectsUnsupportedLocalToolPluginChainBeforeApply() throws Exception {
         ObjectNode data = base();
-        ObjectNode tool = data.with("entities").withArray("tools").addObject();
+        ObjectNode tool = data.withObjectProperty("entities").withArray("tools").addObject();
         tool.put("name", "secured");
         tool.put("url", "https://api.example/tool");
         tool.put("integration_type", "REST");
@@ -498,7 +513,8 @@ class ConfigurationImportServiceTest {
         agent.put(
                 "clever_secret_envelope",
                 new ConfigurationExportCrypto("portable-secret").encrypt(protectedSecret.toString()));
-        ObjectNode server = data.with("entities").withArray("servers").addObject();
+        ObjectNode server =
+                data.withObjectProperty("entities").withArray("servers").addObject();
         server.put("name", "agent-view");
         ObjectNode descriptor =
                 server.putObject("clever_associations").putArray("a2a_agents").addObject();
@@ -546,7 +562,8 @@ class ConfigurationImportServiceTest {
         agent.put("name", "planner");
         agent.put("endpoint_url", "https://new.example/a2a");
         agent.put("agent_type", "jsonrpc");
-        ObjectNode server = data.with("entities").withArray("servers").addObject();
+        ObjectNode server =
+                data.withObjectProperty("entities").withArray("servers").addObject();
         server.put("name", "agent-view");
         ObjectNode descriptor =
                 server.putObject("clever_associations").putArray("a2a_agents").addObject();
@@ -625,7 +642,8 @@ class ConfigurationImportServiceTest {
     @Test
     void selectedEntitiesCannotHideUnsafeUnselectedA2AExtension() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "selected");
         gateway.put("url", "https://selected.example/mcp");
         gateway.put("enabled", false);
@@ -741,7 +759,8 @@ class ConfigurationImportServiceTest {
     @Test
     void selectedEntitiesCannotHideMalformedUnselectedGrpcExtension() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "selected");
         gateway.put("url", "https://selected.example/mcp");
         gateway.put("enabled", false);
@@ -797,7 +816,8 @@ class ConfigurationImportServiceTest {
     @Test
     void applyIgnoresImportedScopeAndCreatesPrivateOwnedEntities() throws Exception {
         ObjectNode data = base();
-        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        ObjectNode gateway =
+                data.withObjectProperty("entities").withArray("gateways").addObject();
         gateway.put("name", "offline");
         gateway.put("url", "https://offline.example/mcp");
         gateway.put("transport", "STREAMABLEHTTP");
@@ -805,7 +825,8 @@ class ConfigurationImportServiceTest {
         gateway.put("visibility", "public");
         gateway.put("team_id", "attacker-team");
         gateway.put("owner_id", "attacker");
-        ObjectNode server = data.with("entities").withArray("servers").addObject();
+        ObjectNode server =
+                data.withObjectProperty("entities").withArray("servers").addObject();
         server.put("name", "view");
         server.put("enabled", true);
         server.put("visibility", "public");
@@ -865,7 +886,8 @@ class ConfigurationImportServiceTest {
                     local);
 
             ObjectNode data = base();
-            ObjectNode tool = data.with("entities").withArray("tools").addObject();
+            ObjectNode tool =
+                    data.withObjectProperty("entities").withArray("tools").addObject();
             tool.put("name", "outbox-tool");
             tool.put("url", "https://api.example/outbox");
             tool.put("integration_type", "REST");

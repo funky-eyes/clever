@@ -1,6 +1,6 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Stable persisted projection of one method discovered through gRPC Server Reflection. */
 public record GrpcMethodDefinition(

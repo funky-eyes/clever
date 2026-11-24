@@ -1,18 +1,22 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class JsonSchemaOutputValidatorTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final JsonSchemaOutputValidator validator = new JsonSchemaOutputValidator();
 
     @Test
     void retainsPreciseBoundsAndRejectsUnboundedDecimalArithmetic() throws Exception {
-        var exact = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        var exact = JsonMapper.builderWithJackson2Defaults()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
         var schema = exact.readTree("{\"type\":\"number\",\"minimum\":1.00000000000000000001}");
         assertThat(validator.validate(schema, exact.readTree("1")).valid()).isFalse();
         assertThat(validator

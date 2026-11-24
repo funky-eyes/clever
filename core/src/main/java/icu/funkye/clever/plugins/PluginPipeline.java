@@ -1,11 +1,7 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.execution.BucketConcurrencyGate;
 import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader;
@@ -13,6 +9,12 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
@@ -28,12 +30,13 @@ import java.util.concurrent.*;
 /** Deterministic, bounded build-time plugin execution pipeline shared by all MCP-backed tool protocols. */
 public final class PluginPipeline implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(PluginPipeline.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final PluginRegistry registry;
     private final Duration timeout;
     private final Duration stageTimeout;
     private final ExecutorService executor;
-    private final Semaphore permits;
+    private final BucketConcurrencyGate permits;
     private final ToolPluginBindingStore toolBindings;
     private final A2AAgentPluginBindingStore agentBindings;
     private final PlatformRuntimeMetrics metrics;
@@ -73,7 +76,7 @@ public final class PluginPipeline implements AutoCloseable {
         this.executor = registry.hasInstalledPlugins() ? Executors.newVirtualThreadPerTaskExecutor() : null;
         this.permits = executor == null || resolved.maxConcurrent() == 0
                 ? null
-                : new Semaphore(resolved.maxConcurrent(), true);
+                : new BucketConcurrencyGate(resolved.maxConcurrent());
     }
 
     public static PluginPipeline disabled() {
@@ -749,7 +752,7 @@ public final class PluginPipeline implements AutoCloseable {
 
     static ObjectNode safeExternalRequestHeaders(ObjectNode headers) {
         ObjectNode safe = JsonNodeFactory.instance.objectNode();
-        headers.fields().forEachRemaining(entry -> {
+        headers.properties().iterator().forEachRemaining(entry -> {
             String name = entry.getKey().toLowerCase(Locale.ROOT);
             if (!protectedRequestHeader(name)) safe.set(name, entry.getValue().deepCopy());
         });
@@ -758,7 +761,7 @@ public final class PluginPipeline implements AutoCloseable {
 
     static ObjectNode safeExternalResponseHeaders(ObjectNode headers) {
         ObjectNode safe = JsonNodeFactory.instance.objectNode();
-        headers.fields().forEachRemaining(entry -> {
+        headers.properties().iterator().forEachRemaining(entry -> {
             String name = entry.getKey().toLowerCase(Locale.ROOT);
             if (!protectedResponseHeader(name)) safe.set(name, entry.getValue().deepCopy());
         });
@@ -828,7 +831,7 @@ public final class PluginPipeline implements AutoCloseable {
     private static Map<String, List<String>> requestHeaders(JsonNode node) {
         if (node == null || !node.isObject()) throw new IllegalArgumentException("HTTP headers must be an object");
         Map<String, List<String>> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> {
+        node.properties().iterator().forEachRemaining(entry -> {
             String name = entry.getKey().toLowerCase(Locale.ROOT);
             JsonNode value = entry.getValue();
             if (value.isTextual()) out.put(name, List.of(value.asText()));
@@ -848,7 +851,7 @@ public final class PluginPipeline implements AutoCloseable {
         if (node == null || !node.isObject())
             throw new IllegalArgumentException("HTTP response headers must be an object");
         Map<String, String> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> {
+        node.properties().iterator().forEachRemaining(entry -> {
             if (!entry.getValue().isTextual())
                 throw new IllegalArgumentException("HTTP response header values must be text");
             out.put(entry.getKey().toLowerCase(Locale.ROOT), entry.getValue().asText());
@@ -1170,7 +1173,7 @@ public final class PluginPipeline implements AutoCloseable {
         }
         boolean acquired = permits == null;
         try {
-            if (permits != null) acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
+            if (permits != null) acquired = permits.tryAcquire(permitBudget);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
@@ -1179,17 +1182,11 @@ public final class PluginPipeline implements AutoCloseable {
             return handleFailure(
                     runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy capacity exhausted", null);
         }
-        Future<PluginDecision> future;
+        PermitTask<PluginDecision> future = new PermitTask<>(call, permits);
         try {
-            future = executor.submit(() -> {
-                try {
-                    return call.call();
-                } finally {
-                    if (permits != null) permits.release();
-                }
-            });
+            executor.execute(future);
         } catch (RejectedExecutionException e) {
-            if (permits != null) permits.release();
+            future.cancel(false);
             return handleFailure(runtime, PluginExecutionException.Kind.FAILURE, "Plugin policy unavailable", e);
         }
         long remaining = deadline - System.nanoTime();
@@ -1231,23 +1228,17 @@ public final class PluginPipeline implements AutoCloseable {
         if (permitBudget <= 0) return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, null);
         boolean acquired = permits == null;
         try {
-            if (permits != null) acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
+            if (permits != null) acquired = permits.tryAcquire(permitBudget);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
         }
         if (!acquired) return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, null);
-        Future<ToolRetryDirective> future;
+        PermitTask<ToolRetryDirective> future = new PermitTask<>(call, permits);
         try {
-            future = executor.submit(() -> {
-                try {
-                    return call.call();
-                } finally {
-                    if (permits != null) permits.release();
-                }
-            });
+            executor.execute(future);
         } catch (RejectedExecutionException e) {
-            if (permits != null) permits.release();
+            future.cancel(false);
             return retryFailure(runtime, PluginExecutionException.Kind.FAILURE, e);
         }
         long remaining = remainingNanos(deadline, System.nanoTime());
@@ -1267,6 +1258,32 @@ public final class PluginPipeline implements AutoCloseable {
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
+        }
+    }
+
+    /** A cancelled queued task releases immediately; a running task holds its permit until it exits. */
+    static final class PermitTask<T> extends FutureTask<T> {
+        private final BucketConcurrencyGate gate;
+        private final java.util.concurrent.atomic.AtomicInteger phase = new java.util.concurrent.atomic.AtomicInteger();
+
+        PermitTask(Callable<T> action, BucketConcurrencyGate gate) {
+            super(action);
+            this.gate = gate;
+        }
+
+        @Override
+        public void run() {
+            if (!phase.compareAndSet(0, 1)) return;
+            try {
+                super.run();
+            } finally {
+                if (phase.getAndSet(2) != 2 && gate != null) gate.release();
+            }
+        }
+
+        @Override
+        protected void done() {
+            if (phase.compareAndSet(0, 2) && gate != null) gate.release();
         }
     }
 
@@ -1333,7 +1350,7 @@ public final class PluginPipeline implements AutoCloseable {
             JsonNode ttlMs,
             JsonNode pollIntervalMs) {
         private static TaskEnvelope capture(JsonNode value) {
-            if (value == null || !"task".equals(value.path("resultType").asText())) {
+            if (value == null || !"task".equals(value.path("resultType").asString(""))) {
                 return new TaskEnvelope(false, null, null, null, null, null, null);
             }
             JsonNode id = value.get("taskId");
@@ -1354,7 +1371,7 @@ public final class PluginPipeline implements AutoCloseable {
 
         private boolean accepts(JsonNode candidate) {
             boolean candidateTask = candidate != null
-                    && "task".equals(candidate.path("resultType").asText());
+                    && "task".equals(candidate.path("resultType").asString(""));
             if (!task) return !candidateTask;
             if (!candidateTask || taskId == null) return false;
             JsonNode id = candidate.get("taskId");

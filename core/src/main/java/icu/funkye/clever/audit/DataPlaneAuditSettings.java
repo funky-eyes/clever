@@ -1,6 +1,6 @@
 package icu.funkye.clever.audit;
 
-/** Runtime switch for synchronous durable MCP data-plane audit writes. */
+/** Runtime switch for best-effort asynchronous MCP data-plane audit writes. */
 public record DataPlaneAuditSettings(boolean enabled) {
     public static DataPlaneAuditSettings fromSystem() {
         return new DataPlaneAuditSettings(parseBooleanSetting(

@@ -1,14 +1,13 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
 import icu.funkye.clever.subscriptions.SubscriptionFilter;
 import icu.funkye.clever.tasks.TaskCapability;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -81,7 +80,7 @@ final class McpRequestValidator {
             // authorizes the first occurrence, creating a parser differential on method/name/_meta or arguments.
             rpc = json.readerFor(JsonNode.class)
                     .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                     .readValue(request.body());
         } catch (Exception e) {
             throw new McpProtocolException(400, -32700, "Invalid JSON");
@@ -258,7 +257,8 @@ final class McpRequestValidator {
         if (!arguments.isObject()) {
             throw new McpProtocolException(400, -32602, "prompts/get arguments must be an object", id);
         }
-        java.util.Iterator<Map.Entry<String, JsonNode>> fields = arguments.fields();
+        java.util.Iterator<Map.Entry<String, JsonNode>> fields =
+                arguments.properties().iterator();
         while (fields.hasNext()) {
             if (!fields.next().getValue().isTextual()) {
                 throw new McpProtocolException(400, -32602, "prompts/get arguments values must be strings", id);
@@ -430,7 +430,8 @@ final class McpRequestValidator {
                     "_meta.io.modelcontextprotocol/clientCapabilities." + field + " must be an object",
                     id);
         }
-        java.util.Iterator<Map.Entry<String, JsonNode>> fields = map.fields();
+        java.util.Iterator<Map.Entry<String, JsonNode>> fields =
+                map.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             if (requirePrefixedKeys && !McpMetadataSemantics.validExtensionIdentifier(entry.getKey())) {

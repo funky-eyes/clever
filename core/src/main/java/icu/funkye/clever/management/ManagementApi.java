@@ -1,9 +1,5 @@
 package icu.funkye.clever.management;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -35,6 +31,11 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -45,7 +46,8 @@ import java.util.UUID;
 
 /** Initial ContextForge-compatible registry surface. Formal RBAC/OIDC replaces bootstrap auth next. */
 public final class ManagementApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final RegistryStore store;
     private final GatewayRegistryService registry;
     private final AuthService auth;
@@ -663,7 +665,7 @@ public final class ManagementApi {
                         && !t.authConfig().isEmpty());
         if (t.headers() != null && t.headers().isObject()) {
             ObjectNode headers = node.putObject("headers");
-            t.headers().fieldNames().forEachRemaining(name -> headers.put(name, "********"));
+            t.headers().propertyNames().iterator().forEachRemaining(name -> headers.put(name, "********"));
         }
         if (t.rateLimit() != null) node.put("rate_limit", t.rateLimit());
         if (t.timeoutMs() != null) node.put("timeout", t.timeoutMs());
@@ -803,7 +805,7 @@ public final class ManagementApi {
         if (value == null || value.isNull()) return Map.of();
         if (!value.isObject()) throw new IllegalArgumentException("add_headers must be an object");
         java.util.LinkedHashMap<String, String> result = new java.util.LinkedHashMap<>();
-        value.fields().forEachRemaining(entry -> {
+        value.properties().iterator().forEachRemaining(entry -> {
             if (entry.getKey().isBlank() || !entry.getValue().isTextual()) {
                 throw new IllegalArgumentException("add_headers keys and values must be non-empty strings");
             }

@@ -152,9 +152,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "lock-order-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -186,7 +184,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "lock-order-prompt",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode(),
+                new tools.jackson.databind.ObjectMapper().createArrayNode(),
                 null,
                 null,
                 true,
@@ -270,9 +268,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "gateway-scope-race-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -391,9 +387,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "gateway-enabled-race-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -515,9 +509,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "gateway-disabled-first-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -605,9 +597,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "gateway-scope-first-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -695,9 +685,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "gateway-delete-race-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -794,9 +782,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "gateway-delete-first-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,
@@ -851,9 +837,7 @@ class JdbcServerAssociationFenceTest {
                 gateway.id(),
                 "race-tool",
                 null,
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .createObjectNode()
-                        .put("type", "object"),
+                new tools.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                 null,
                 null,
                 null,

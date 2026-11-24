@@ -40,6 +40,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private long started;
     private long ioNanos;
     private long writeStarted;
+    private volatile long upstreamNanos;
     private int responseStatus;
     private final java.util.concurrent.atomic.AtomicBoolean writeObserved =
             new java.util.concurrent.atomic.AtomicBoolean();
@@ -195,7 +196,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                                     requestBody,
                                     ctx.channel().remoteAddress());
                         },
-                        effectiveScheme)
+                        effectiveScheme,
+                        value -> upstreamNanos = value)
                 .whenComplete((response, error) -> {
                     GatewayResponse ready =
                             error == null ? response : GatewayResponse.text(500, "internal server error");
@@ -244,7 +246,10 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         } else if (started != 0 && writeStarted != 0) {
             metrics.transportResponseCompleted(Protocol.HTTP3, responseStatus);
             long now = System.nanoTime();
-            metrics.observeTransport(Protocol.HTTP3, TransportPhase.REQUEST, now - started);
+            long elapsed = Math.max(0, now - started);
+            metrics.observeTransport(Protocol.HTTP3, TransportPhase.REQUEST, elapsed);
+            metrics.observeTransport(
+                    Protocol.HTTP3, TransportPhase.REQUEST_LOCAL, elapsed - Math.min(elapsed, upstreamNanos));
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.WRITE, now - writeStarted);
             AccessLog.record(metrics, Protocol.HTTP3, method, responseStatus, true, now - started);
         }

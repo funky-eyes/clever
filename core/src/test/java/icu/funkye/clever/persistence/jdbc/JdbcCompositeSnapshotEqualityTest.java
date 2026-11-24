@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.DecimalNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.grpc.GrpcMethodDefinition;
@@ -15,6 +12,10 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerRecord;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.DecimalNode;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -29,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcCompositeSnapshotEqualityTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void exactJsonRejectsTypeScaleOrderNullAndUnsupportedValues() {
@@ -361,10 +363,10 @@ class JdbcCompositeSnapshotEqualityTest {
 
         // Returned records must not mutate private snapshot state.
         var stableAfterMutation = loader.load();
-        ((com.fasterxml.jackson.databind.node.ObjectNode)
+        ((tools.jackson.databind.node.ObjectNode)
                         stableAfterMutation.catalog().getTool("t").orElseThrow().inputSchema())
                 .put("forged", true);
-        ((com.fasterxml.jackson.databind.node.ObjectNode) stableAfterMutation
+        ((tools.jackson.databind.node.ObjectNode) stableAfterMutation
                         .catalog()
                         .discovery()
                         .agentById("a")
@@ -431,9 +433,9 @@ class JdbcCompositeSnapshotEqualityTest {
         var pluginChanged = loader.load();
         execute(
                 ds,
-                "INSERT INTO clever_gateway_header_policy(gateway_id,passthrough_headers,remove_headers,version,updated_at) VALUES ('g','[]','[]',1,1)");
+                "INSERT INTO clever_gateway_header_policy(gateway_id,passthrough_headers,remove_headers,version,updated_at) VALUES ('g','','',1,1)");
         assertThat(pluginChanged.sameData(loader.load())).isFalse();
-        assertThat(loader.load().sameData(loader.load())).isFalse(); // nonempty governance is never reusable
+        assertThat(loader.load().sameData(loader.load())).isTrue(); // policy contents are fenced by the replica cache
     }
 
     private static void assertDifferentThenRestore(

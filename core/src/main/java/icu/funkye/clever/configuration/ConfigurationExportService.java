@@ -1,8 +1,5 @@
 package icu.funkye.clever.configuration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.IdentityStore;
@@ -24,6 +21,10 @@ import icu.funkye.clever.roots.RootRecord;
 import icu.funkye.clever.roots.RootService;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -72,7 +73,8 @@ public final class ConfigurationExportService {
         }
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final RegistryStore registry;
     private final ServerStore servers;
     private final IdentityStore identities;
@@ -249,7 +251,8 @@ public final class ConfigurationExportService {
 
         ObjectNode metadata = result.putObject("metadata");
         ObjectNode counts = metadata.putObject("entity_counts");
-        entities.fields()
+        entities.properties()
+                .iterator()
                 .forEachRemaining(
                         entry -> counts.put(entry.getKey(), entry.getValue().size()));
         metadata.set("dependencies", dependencies(visibleGateways, visibleServers));
@@ -296,7 +299,7 @@ public final class ConfigurationExportService {
                 new Options(Set.copyOf(normalized.keySet()), Set.of(), Set.of(), true, includeDependencies),
                 Map.copyOf(normalized));
         ObjectNode metadata = (ObjectNode) result.path("metadata");
-        ObjectNode exportOptions = metadata.with("export_options");
+        ObjectNode exportOptions = metadata.withObjectProperty("export_options");
         exportOptions.put("selective", true);
         ObjectNode selectionNode = exportOptions.putObject("entity_selections");
         normalized.forEach((type, values) -> {
@@ -771,10 +774,10 @@ public final class ConfigurationExportService {
         return result;
     }
 
-    private static boolean matchesJsonTags(com.fasterxml.jackson.databind.JsonNode tags, Set<String> filterTags) {
+    private static boolean matchesJsonTags(tools.jackson.databind.JsonNode tags, Set<String> filterTags) {
         if (filterTags.isEmpty()) return true;
         if (tags == null || !tags.isArray()) return false;
-        for (com.fasterxml.jackson.databind.JsonNode tag : tags) {
+        for (tools.jackson.databind.JsonNode tag : tags) {
             if (tag.isTextual() && filterTags.contains(tag.asText())) return true;
         }
         return false;

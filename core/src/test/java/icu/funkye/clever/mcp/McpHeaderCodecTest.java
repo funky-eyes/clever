@@ -1,10 +1,10 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -57,6 +57,30 @@ class McpHeaderCodecTest {
         assertThat(McpHeaderCodec.validToolDefinition(number)).isFalse();
         assertThat(McpHeaderCodec.validToolDefinition(arrayItem)).isFalse();
         assertThat(McpHeaderCodec.validToolDefinition(composed)).isFalse();
+    }
+
+    @Test
+    void malformedMirroredHeaderTypesRemainInvalidClientInput() throws Exception {
+        JsonNode invalidTypes = JSON.readTree("[[\"string\"],{},null,5]");
+        for (JsonNode invalidType : invalidTypes) {
+            ObjectNode tool = JSON.createObjectNode();
+            ObjectNode property = tool.putObject("inputSchema")
+                    .putObject("properties")
+                    .putObject("tenant")
+                    .put("x-mcp-header", "Tenant");
+            property.set("type", invalidType);
+            assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
+            assertThatThrownBy(
+                            () -> McpHeaderCodec.prepareModelToolCall(tool, JSON.createObjectNode(), request(Map.of())))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+            assertThatThrownBy(
+                            () -> McpHeaderCodec.prepareAppToolCall(tool, JSON.createObjectNode(), request(Map.of())))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+        }
     }
 
     @Test
@@ -218,6 +242,24 @@ class McpHeaderCodecTest {
                 request(Map.of(
                         "mcp-param-tenant", List.of("acme"),
                         "mcp-param-future-extension", List.of("opaque", "values"))));
+    }
+
+    @Test
+    void noBindingsKeepModelHeadersButStripUntrustedAppHeaders() throws Exception {
+        JsonNode tool = JSON.readTree("{\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        GatewayRequest inbound = request(Map.of(
+                "Mcp-Param-Future", List.of("first", "second"),
+                "Authorization", List.of("Bearer example")));
+        GatewayRequest model = McpHeaderCodec.prepareModelToolCall(tool, JSON.createObjectNode(), inbound);
+        assertThat(model.headerValues("mcp-param-future")).containsExactly("first", "second");
+        assertThat(model.header("authorization")).isEqualTo("Bearer example");
+        GatewayRequest app = McpHeaderCodec.prepareAppToolCall(tool, JSON.createObjectNode(), inbound);
+        assertThat(app.headerValues("mcp-param-future")).isEmpty();
+        assertThat(app.header("authorization")).isEqualTo("Bearer example");
+        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(tool, JSON.createArrayNode(), inbound))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
     }
 
     @Test

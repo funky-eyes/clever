@@ -37,7 +37,7 @@ separately configured durable audit trail.
 ## Durable audit
 
 - `GET /audit` and `GET /audit/{id}` require global `audit.read`; `GET /audit/export` uses global `audit.export`. Archive acknowledgement uses global `audit.archive.ack`. Team-narrowed permissions do not implicitly become global.
-- Control-plane mutation audit is durable in JDBC, recursively redacted and bounded. Enable synchronous MCP data-plane audit only when needed: `CLEVER_DATA_PLANE_AUDIT_ENABLED=true` (default off).
+- Control-plane mutation audit retains its existing JDBC path. MCP data-plane audit is optional (`CLEVER_DATA_PLANE_AUDIT_ENABLED=true`, default off); direct A2A invocation audit remains enabled independently of that switch. Both use a bounded 4,096-event in-memory queue. Full queues drop events; a crash can lose events not yet stored. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`.
 - The [AuditRetentionService](../core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java) **exists** and can delete old records in bounded batches after startup; it is not an unimplemented TODO.
 
 ```text

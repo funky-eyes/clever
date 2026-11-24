@@ -66,6 +66,14 @@ def safe_failure_kind(status, body):
     return kind + ':' + allowed[message] if isinstance(message, str) and message in allowed else kind + ':other'
 
 
+def record_failure(counter, kind, warmup):
+    """Keep counts and emit only the first three sanitized categories per phase and worker."""
+    counter[kind] += 1
+    if sum(counter.values()) <= 3:
+        print('benchmark_failure phase=%s kind=%s' % ('warmup' if warmup else 'measurement', kind),
+              file=sys.stderr, flush=True)
+
+
 def valid_result(status, content_type, data, request_id, method):
     if status != 200 or len(data) > MAX_RESPONSE:
         return False
@@ -247,11 +255,11 @@ async def run(args, coordinator=None):
         try:
             status, ctype, body = await request_fn(request_id)
             if not valid_result(status, ctype, body, request_id, args.method):
-                (warmup_errors if warm else errors)[safe_failure_kind(status, body)] += 1
+                record_failure(warmup_errors if warm else errors, safe_failure_kind(status, body), warm)
                 return
             success = True
         except Exception as exc:
-            (warmup_errors if warm else errors)[type(exc).__name__] += 1
+            record_failure(warmup_errors if warm else errors, type(exc).__name__, warm)
         finally:
             if not warm:
                 elapsed_ns = max(1, time.perf_counter_ns() - started)
@@ -263,7 +271,10 @@ async def run(args, coordinator=None):
 
     async def worker(index):
         async def work(request_fn):
-            for n in range(index, args.warmup, args.concurrency): await one(request_fn, n + 1, True)
+            for n in range(index, args.warmup, args.concurrency):
+                await one(request_fn, n + 1, True)
+                if warmup_errors:
+                    raise RuntimeError('warmup failed: ' + json.dumps(dict(warmup_errors), sort_keys=True))
             await barrier.wait()
             for n in range(index, args.requests, args.concurrency): await one(request_fn, n + 1, False)
             await barrier.finish()
@@ -369,13 +380,18 @@ async def run(args, coordinator=None):
     barrier = Barrier()
     sampler = asyncio.create_task(sample_resources())
     workers = [asyncio.create_task(worker(i)) for i in range(args.concurrency)]
+    ready = asyncio.create_task(barrier.ready.wait())
     try:
-        # Fail rather than hang if a connection cannot be established during warmup.
-        while not barrier.ready.is_set():
-            done, _ = await asyncio.wait(workers + [asyncio.create_task(barrier.ready.wait())], timeout=args.timeout, return_when=asyncio.FIRST_COMPLETED)
-            if not done: raise TimeoutError('worker_setup_timeout')
-            for task in workers:
-                if task.done(): task.result(); raise RuntimeError('worker_exited_before_measurement')
+        # The per-request timeout is not a deadline for the entire warmup.
+        # Account for each worker's share while still bounding connection setup.
+        warmup_per_worker = (args.warmup + args.concurrency - 1) // args.concurrency
+        warmup_timeout = max(60, (warmup_per_worker + 2) * args.timeout + 30)
+        done, _ = await asyncio.wait(workers + [ready], timeout=warmup_timeout,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if not done: raise TimeoutError('worker_setup_timeout')
+        for task in workers:
+            if task.done(): task.result(); raise RuntimeError('worker_exited_before_measurement')
+        if ready not in done: raise RuntimeError('worker_exited_before_measurement')
         if warmup_errors:
             raise RuntimeError('warmup failed: ' + json.dumps(dict(warmup_errors), sort_keys=True))
         if coordinator is not None:
@@ -402,8 +418,9 @@ async def run(args, coordinator=None):
         await asyncio.gather(*workers)
     finally:
         stop.set()
+        ready.cancel()
         for task in workers: task.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
+        await asyncio.gather(ready, *workers, return_exceptions=True)
         await sampler
     timings = [value / 1000000 for value in samples if value > 0]
     failed_timings = [-value / 1000000 for value in samples if value < 0]

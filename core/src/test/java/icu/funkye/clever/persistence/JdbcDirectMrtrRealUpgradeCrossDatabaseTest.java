@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
@@ -9,6 +7,9 @@ import icu.funkye.clever.persistence.jdbc.JdbcDirectProxyMrtrStore;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -38,7 +39,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * execute an archived v22 Clever binary or establish release rollback safety.</p>
  */
 class JdbcDirectMrtrRealUpgradeCrossDatabaseTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String ARG_FINGERPRINT = "A:" + "a".repeat(64);
 
     @Test

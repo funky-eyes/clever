@@ -12,10 +12,6 @@ public final class OAuthRuntimeMetrics {
     private final LongAdder localCacheHit = new LongAdder();
     private final LongAdder localCacheMiss = new LongAdder();
     private final LongAdder localSingleFlightWait = new LongAdder();
-    private final LongAdder negativeCacheHit = new LongAdder();
-    private final LongAdder durableCacheHit = new LongAdder();
-    private final LongAdder durableLeaseAcquired = new LongAdder();
-    private final LongAdder durableLeaseContended = new LongAdder();
     private final LongAdder exchangesSucceeded = new LongAdder();
     private final LongAdder exchangesFailed = new LongAdder();
     private final LongAdder invalidations = new LongAdder();
@@ -36,22 +32,6 @@ public final class OAuthRuntimeMetrics {
 
     public void localSingleFlightWait() {
         localSingleFlightWait.increment();
-    }
-
-    public void negativeCacheHit() {
-        negativeCacheHit.increment();
-    }
-
-    public void durableCacheHit() {
-        durableCacheHit.increment();
-    }
-
-    public void durableLeaseAcquired() {
-        durableLeaseAcquired.increment();
-    }
-
-    public void durableLeaseContended() {
-        durableLeaseContended.increment();
     }
 
     public void exchangeSucceeded() {
@@ -80,10 +60,6 @@ public final class OAuthRuntimeMetrics {
                 localCacheHit.sum(),
                 localCacheMiss.sum(),
                 localSingleFlightWait.sum(),
-                negativeCacheHit.sum(),
-                durableCacheHit.sum(),
-                durableLeaseAcquired.sum(),
-                durableLeaseContended.sum(),
                 exchangesSucceeded.sum(),
                 exchangesFailed.sum(),
                 invalidations.sum(),
@@ -115,26 +91,6 @@ public final class OAuthRuntimeMetrics {
                 "clever_oauth_token_exchange_l1_singleflight_waits_total",
                 "Process-local token-exchange requests that joined an in-flight exchange.",
                 s.localSingleFlightWait());
-        counter(
-                out,
-                "clever_oauth_token_exchange_negative_cache_hits_total",
-                "Process-local negative-cache hits after token-exchange failures.",
-                s.negativeCacheHit());
-        counter(
-                out,
-                "clever_oauth_token_exchange_l2_cache_hits_total",
-                "Durable multi-replica token-exchange cache hits.",
-                s.durableCacheHit());
-        counter(
-                out,
-                "clever_oauth_token_exchange_lease_acquired_total",
-                "Distributed token-exchange leases acquired.",
-                s.durableLeaseAcquired());
-        counter(
-                out,
-                "clever_oauth_token_exchange_lease_contended_total",
-                "Distributed token-exchange lease contention events.",
-                s.durableLeaseContended());
         counter(
                 out,
                 "clever_oauth_token_exchange_exchanges_succeeded_total",
@@ -174,10 +130,6 @@ public final class OAuthRuntimeMetrics {
             long localCacheHit,
             long localCacheMiss,
             long localSingleFlightWait,
-            long negativeCacheHit,
-            long durableCacheHit,
-            long durableLeaseAcquired,
-            long durableLeaseContended,
             long exchangesSucceeded,
             long exchangesFailed,
             long invalidations,

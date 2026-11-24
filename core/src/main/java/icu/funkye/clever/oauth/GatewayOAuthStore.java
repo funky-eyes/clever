@@ -3,8 +3,13 @@ package icu.funkye.clever.oauth;
 import java.util.List;
 import java.util.Optional;
 
-/** Durable OAuth vault/state/DCR capability, independent of the concrete storage backend. */
+/**
+ * Durable OAuth vault/state/DCR capability, independent of the concrete storage backend.
+ * Calls may run concurrently on different virtual threads; implementations must carry all transaction
+ * and authorization state explicitly rather than relying on the caller's thread-local context.
+ */
 public interface GatewayOAuthStore {
+    /** A nonblocking capability/configuration check; do not perform database or network I/O here. */
     boolean available();
 
     Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) throws Exception;
@@ -47,15 +52,20 @@ public interface GatewayOAuthStore {
             String gatewayId, String userId, String leaseId, long nowEpochSeconds, long leaseUntilEpochSeconds)
             throws Exception;
 
+    /** Whether another refresher still owns the lease. Unknown implementations conservatively wait. */
+    default boolean refreshLeaseActive(String gatewayId, String userId, long nowEpochSeconds) throws Exception {
+        return true;
+    }
+
     /**
      * Stores a refresh result only while the caller owns an unexpired lease, then releases that lease atomically.
-     * GatewayOAuthToken.updatedAt is the credential publication timestamp used for the expiry fence.
+     * Check expiry against both the supplied publication timestamp and the store's current time after any lock wait.
      */
     boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) throws Exception;
 
     /**
      * Deletes an invalid credential only while the caller owns an unexpired refresh lease. The explicit current
-     * time prevents a paused invalid_grant handler from deleting a credential after its ownership window ended.
+     * time and a fresh store-side time check prevent a paused handler from deleting after its ownership window ended.
      */
     boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId, long nowEpochSeconds)
             throws Exception;
@@ -99,7 +109,7 @@ public interface GatewayOAuthStore {
     /** Releases a DCR lease only when the caller still owns it. */
     void releaseRegistrationLease(String gatewayId, String issuer, String leaseId) throws Exception;
 
-    /** Whether this backend provides the optional multi-replica RFC 8693 exchange cache capability. */
+    /** Nonblocking capability check for the optional multi-replica RFC 8693 exchange cache. */
     default boolean supportsTokenExchangeCache() {
         return false;
     }

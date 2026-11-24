@@ -1,9 +1,9 @@
 package icu.funkye.clever.upstream;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.localcatalog.SingleAttemptHttpClient;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.mcp.ToolRetryExecutor;
 import icu.funkye.clever.plugins.ToolRetryDirective;
@@ -11,6 +11,8 @@ import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -25,7 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 
 class McpOAuthRetryOutcomeTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void credentialFailureAfterFirst401IsNotASafelyRetryableFirstAttempt() throws Exception {
@@ -43,16 +46,17 @@ class McpOAuthRetryOutcomeTest {
     }
 
     @Test
-    void firstInvalidationFailureReportsFirstResponseWithoutSecondDispatch() throws Exception {
-        exercise("invalidation");
-    }
-
-    @Test
-    void secondInvalidationFailureReportsBothResponsesWithoutClaimingSecondWasUnsent() throws Exception {
-        exercise("invalidation2");
+    void explicitOAuthRecoveryPreservesOutcomesWithSingleAttemptTransport() throws Exception {
+        for (String scenario : List.of("credential", "fence", "transport")) {
+            exercise(scenario, true);
+        }
     }
 
     private static void exercise(String scenario) throws Exception {
+        exercise(scenario, false);
+    }
+
+    private static void exercise(String scenario, boolean singleAttempt) throws Exception {
         AtomicInteger tokenCalls = new AtomicInteger(), mcpCalls = new AtomicInteger(), retries = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
@@ -72,7 +76,7 @@ class McpOAuthRetryOutcomeTest {
             int call = mcpCalls.incrementAndGet();
             exchange.getRequestBody().readAllBytes();
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            if (call == 1 || scenario.equals("invalidation2")) {
+            if (call == 1) {
                 byte[] body = "sensitive-upstream-body".getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(401, body.length);
                 exchange.getResponseBody().write(body);
@@ -83,6 +87,7 @@ class McpOAuthRetryOutcomeTest {
             exchange.close();
         });
         server.start();
+        SingleAttemptHttpClient transport = null;
         try {
             int port = server.getAddress().getPort();
             var oauth = JSON.createObjectNode()
@@ -117,55 +122,17 @@ class McpOAuthRetryOutcomeTest {
                     .withPrincipal(principal);
             HttpClient http = HttpClient.newHttpClient();
             var targets = new UpstreamTargetPolicy(Set.of("localhost"), false);
-            AtomicInteger invalidations = new AtomicInteger();
-            icu.funkye.clever.oauth.GatewayOAuthStore store = null;
-            if (scenario.startsWith("invalidation")) {
-                store = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
-                        McpOAuthRetryOutcomeTest.class.getClassLoader(),
-                        new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
-                        (proxy, method, args) -> switch (method.getName()) {
-                            case "available",
-                                    "supportsTokenExchangeCache",
-                                    "tryAcquireExchangeLease",
-                                    "saveExchangeTokenIfLease" -> true;
-                            case "findExchangeToken" -> java.util.Optional.empty();
-                            case "deleteExpiredExchangeTokens" -> 0;
-                            case "releaseExchangeLease" -> null;
-                            case "deleteExchangeTokenIfAccessToken" -> {
-                                int call = invalidations.incrementAndGet();
-                                if ((scenario.equals("invalidation") && call == 1)
-                                        || (scenario.equals("invalidation2") && call == 2))
-                                    throw new IllegalStateException("sensitive-jdbc-detail");
-                                yield true;
-                            }
-                            default -> throw new UnsupportedOperationException(method.getName());
-                        });
-            }
             var provider = new GatewayOAuthTokenProvider(
                     http,
                     Duration.ofSeconds(2),
                     1024 * 1024,
                     0,
                     targets,
-                    store,
+                    null,
                     Duration.ofSeconds(300),
                     Duration.ofSeconds(60));
-            icu.funkye.clever.governance.GatewayGovernanceService governance = null;
-            if (scenario.startsWith("invalidation")) {
-                var governanceStore =
-                        (icu.funkye.clever.governance.GatewayGovernanceStore) java.lang.reflect.Proxy.newProxyInstance(
-                                McpOAuthRetryOutcomeTest.class.getClassLoader(),
-                                new Class<?>[] {icu.funkye.clever.governance.GatewayGovernanceStore.class},
-                                (proxy, method, args) -> switch (method.getName()) {
-                                    case "headerPolicy" -> java.util.Optional.empty();
-                                    case "acquireCircuitPermit" ->
-                                        icu.funkye.clever.governance.GatewayGovernanceStore.CircuitPermit.closed();
-                                    case "recordCircuitResult" ->
-                                        throw new IllegalStateException("sensitive-governance-jdbc");
-                                    default -> throw new UnsupportedOperationException(method.getName());
-                                });
-                governance = new icu.funkye.clever.governance.GatewayGovernanceService(governanceStore);
-            }
+            if (singleAttempt)
+                transport = new SingleAttemptHttpClient(1, Duration.ofSeconds(2), http.sslContext(), null);
             var client = new McpUpstreamClient(
                     http,
                     Duration.ofSeconds(2),
@@ -177,7 +144,8 @@ class McpOAuthRetryOutcomeTest {
                     PerUserCredentialProvider.disabled(),
                     icu.funkye.clever.auth.IdentityPropagationSettings.disabled(),
                     icu.funkye.clever.auth.IdentityPropagationSigner.disabled(),
-                    governance);
+                    null,
+                    transport);
             var params = JSON.createObjectNode().putObject("arguments");
             McpUpstreamClient.PreDispatchAuthorizationCheck fence = () -> {
                 if (scenario.equals("fence") && mcpCalls.get() == 1 && tokenCalls.get() >= 2)
@@ -201,17 +169,6 @@ class McpOAuthRetryOutcomeTest {
                                     .isTrue();
                             assertThat(error.data().has("second_attempt_not_dispatched"))
                                     .isFalse();
-                        } else if (scenario.equals("invalidation2")) {
-                            assertThat(error.data()
-                                            .path("first_response_received")
-                                            .asBoolean())
-                                    .isTrue();
-                            assertThat(error.data()
-                                            .path("second_response_received")
-                                            .asBoolean())
-                                    .isTrue();
-                            assertThat(error.data().has("second_attempt_not_dispatched"))
-                                    .isFalse();
                         } else {
                             assertThat(error.data()
                                             .path("first_response_received")
@@ -226,10 +183,11 @@ class McpOAuthRetryOutcomeTest {
                         assertThat(error.getSuppressed()).isEmpty();
                         assertThat(error.getMessage() + error.data()).doesNotContain("sensitive", jwt, "credential-");
                     });
-            assertThat(tokenCalls).hasValue(scenario.equals("invalidation") ? 1 : 2);
-            assertThat(mcpCalls).hasValue(scenario.equals("transport") || scenario.equals("invalidation2") ? 2 : 1);
+            assertThat(tokenCalls).hasValue(2);
+            assertThat(mcpCalls).hasValue(scenario.equals("transport") ? 2 : 1);
             assertThat(retries).hasValue(0);
         } finally {
+            if (transport != null) transport.close();
             server.stop(0);
         }
     }

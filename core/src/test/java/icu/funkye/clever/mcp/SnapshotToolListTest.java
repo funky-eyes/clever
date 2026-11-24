@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.audit.AuditRecord;
 import icu.funkye.clever.audit.AuditTrailService;
@@ -43,6 +41,8 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -103,7 +103,10 @@ class SnapshotToolListTest {
                 1,
                 1,
                 1));
-        var schema = new ObjectMapper().createObjectNode().put("type", "object");
+        var schema = JsonMapper.builderWithJackson2Defaults()
+                .build()
+                .createObjectNode()
+                .put("type", "object");
         var method = new GrpcMethodDefinition(
                 "pkg.Service", "Method", "X\nY", "Input", "Output", false, false, schema, null);
         var secondMethod =
@@ -166,7 +169,7 @@ class SnapshotToolListTest {
                     throws Exception {
                 fence.check();
                 sent.incrementAndGet();
-                return new ObjectMapper().createObjectNode();
+                return JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
             }
         };
         var provider = new GrpcMcpToolProvider(noGrpcReads, invoker);
@@ -177,7 +180,7 @@ class SnapshotToolListTest {
                 .isEqualTo(one.id());
         McpSnapshotAccess access = ignored -> new McpSnapshotAccess.View(data, Principal.bootstrap());
         var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
-        var params = new ObjectMapper().createObjectNode();
+        var params = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
         params.putObject("arguments");
         var unscoped = new RegistryMcpGatewayService(
                 noReads,
@@ -278,7 +281,7 @@ class SnapshotToolListTest {
         upstreamServer.createContext("/mcp", exchange -> {
             try {
                 calls.incrementAndGet();
-                var json = new ObjectMapper();
+                var json = JsonMapper.builderWithJackson2Defaults().build();
                 var request = json.readTree(exchange.getRequestBody());
                 var response = json.createObjectNode().put("jsonrpc", "2.0");
                 response.set("id", request.get("id"));
@@ -328,7 +331,10 @@ class SnapshotToolListTest {
                     0,
                     0);
             jdbc.createGateway(gateway);
-            var schema = new ObjectMapper().createObjectNode().put("type", "object");
+            var schema = JsonMapper.builderWithJackson2Defaults()
+                    .build()
+                    .createObjectNode()
+                    .put("type", "object");
             jdbc.replaceSnapshot(
                     "g",
                     List.of(new ToolRecord(
@@ -458,7 +464,7 @@ class SnapshotToolListTest {
                     new icu.funkye.clever.governance.GatewayGovernanceService(
                             new icu.funkye.clever.persistence.jdbc.JdbcGatewayGovernanceStore(ds)));
             var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
-            var params = new ObjectMapper().createObjectNode();
+            var params = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
             params.putObject("arguments");
             McpSnapshotAccess stable = r -> new McpSnapshotAccess.View(original, Principal.bootstrap());
             var generation = new AtomicReference<>(original);
@@ -521,7 +527,8 @@ class SnapshotToolListTest {
                 for (String method : List.of("tools/list", "tools/call")) {
                     generation.set(original);
                     var response = handler.handle(rpcRequest(method));
-                    assertThat(new ObjectMapper()
+                    assertThat(JsonMapper.builderWithJackson2Defaults()
+                                    .build()
                                     .readTree(response.body())
                                     .path("error")
                                     .path("code")
@@ -529,6 +536,7 @@ class SnapshotToolListTest {
                             .isEqualTo(-32003);
                 }
                 assertThat(calls).hasValue(0);
+                audit.close();
                 assertThat(auditRecords).hasSize(2).allMatch(record -> !record.success());
             }
             var good = new RegistryMcpGatewayService(
@@ -714,7 +722,7 @@ class SnapshotToolListTest {
                 }
 
                 public ToolRetryDirective onToolRetry(
-                        ToolPostInvokeContext context, int attempt, com.fasterxml.jackson.databind.JsonNode config) {
+                        ToolPostInvokeContext context, int attempt, tools.jackson.databind.JsonNode config) {
                     current.set(deleted);
                     return ToolRetryDirective.retryAfter(0);
                 }
@@ -795,7 +803,7 @@ class SnapshotToolListTest {
                 }
 
                 public ToolRetryDirective onToolRetry(
-                        ToolPostInvokeContext context, int attempt, com.fasterxml.jackson.databind.JsonNode config) {
+                        ToolPostInvokeContext context, int attempt, tools.jackson.databind.JsonNode config) {
                     authorization.set(new Principal("user", CredentialType.SESSION, Set.of(), Set.of(), false));
                     return ToolRetryDirective.retryAfter(0);
                 }
@@ -891,7 +899,8 @@ class SnapshotToolListTest {
                 var handler = new McpGatewayHandler(
                         retrying, null, true, null, null, PlatformRuntimeMetrics.disabled(), pipeline, changing);
                 var response = handler.handle(rpcRequest("tools/call"));
-                assertThat(new ObjectMapper()
+                assertThat(JsonMapper.builderWithJackson2Defaults()
+                                .build()
                                 .readTree(response.body())
                                 .path("error")
                                 .path("code")
@@ -997,7 +1006,8 @@ class SnapshotToolListTest {
                     false,
                     null,
                     stable);
-            var taskRequestBody = new ObjectMapper().createObjectNode();
+            var taskRequestBody =
+                    JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
             var taskParams = params.deepCopy();
             taskParams
                     .putObject("_meta")
@@ -1006,7 +1016,12 @@ class SnapshotToolListTest {
                     .putObject("io.modelcontextprotocol/tasks");
             taskRequestBody.set("params", taskParams);
             var taskRequest = new GatewayRequest(
-                    "POST", "/mcp", null, Map.of(), new ObjectMapper().writeValueAsBytes(taskRequestBody), null);
+                    "POST",
+                    "/mcp",
+                    null,
+                    Map.of(),
+                    JsonMapper.builderWithJackson2Defaults().build().writeValueAsBytes(taskRequestBody),
+                    null);
             try {
                 taskAware.callTool("echo", taskParams, taskRequest);
                 throw new AssertionError("task binding failure expected");
@@ -1049,7 +1064,10 @@ class SnapshotToolListTest {
                 0,
                 0,
                 0));
-        var schema = new ObjectMapper().createObjectNode().put("type", "object");
+        var schema = JsonMapper.builderWithJackson2Defaults()
+                .build()
+                .createObjectNode()
+                .put("type", "object");
         jdbc.replaceSnapshot(
                 "g",
                 List.of(new ToolRecord(
@@ -1152,7 +1170,7 @@ class SnapshotToolListTest {
                     changing);
             var stableResponse = handler.handle(rpcRequest("tools/list"));
             assertThat(stableResponse.status()).isEqualTo(200);
-            var json = new ObjectMapper();
+            var json = JsonMapper.builderWithJackson2Defaults().build();
             assertThat(json.readTree(stableResponse.body()).path("result").path("tools"))
                     .hasSize(1);
             assertThat(observedSubject.get()).isEqualTo(principal.subject());
@@ -1177,6 +1195,17 @@ class SnapshotToolListTest {
                     List.of());
             current.set(new JdbcCompositeSnapshotLoader.Snapshot(
                     composite.authentication(), composite.catalog(), unsafeBindings));
+            observedSubject.set(null);
+            assertThat(handler.handle(rpcRequest("tools/list")).status()).isEqualTo(200);
+            assertThat(observedSubject.get()).isEqualTo(principal.subject());
+            var unavailableRuntime = new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot(
+                    new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                            true, true, false),
+                    null,
+                    unsafeBindings.toolBindings(),
+                    List.of());
+            current.set(new JdbcCompositeSnapshotLoader.Snapshot(
+                    composite.authentication(), composite.catalog(), unavailableRuntime));
             observedSubject.set(null);
             assertThat(handler.handle(rpcRequest("tools/list")).status()).isEqualTo(503);
             assertThat(observedSubject.get()).isNull();
@@ -1261,7 +1290,10 @@ class SnapshotToolListTest {
                     false,
                     null,
                     postAccess);
-            var completed = new ObjectMapper().createObjectNode().put("ok", true);
+            var completed = JsonMapper.builderWithJackson2Defaults()
+                    .build()
+                    .createObjectNode()
+                    .put("ok", true);
             postService.observeAgentPostSafely(
                     agent, completed, true, request.withPrincipal(principal), "model", composite.pluginPolicy());
             assertThat(postCalls).hasValue(1);
@@ -1287,7 +1319,7 @@ class SnapshotToolListTest {
                 expires);
         assertThat(expiredHandler.handle(rpcRequest("tools/list")).status()).isEqualTo(503);
         var unsupported = new McpGatewayHandler(
-                McpGatewayService.empty(new ObjectMapper()),
+                McpGatewayService.empty(JsonMapper.builderWithJackson2Defaults().build()),
                 null,
                 true,
                 null,
@@ -1297,7 +1329,8 @@ class SnapshotToolListTest {
                 r -> new McpSnapshotAccess.View(composite, principal));
         for (String method : List.of("tools/list", "tools/call")) {
             var response = unsupported.handle(rpcRequest(method));
-            assertThat(new ObjectMapper()
+            assertThat(JsonMapper.builderWithJackson2Defaults()
+                            .build()
                             .readTree(response.body())
                             .path("error")
                             .path("code")
@@ -1307,7 +1340,7 @@ class SnapshotToolListTest {
     }
 
     private static GatewayRequest rpcRequest(String method) throws Exception {
-        var json = new ObjectMapper();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
         var rpc = json.createObjectNode().put("jsonrpc", "2.0").put("id", 1).put("method", method);
         var params = rpc.putObject("params");
         if ("tools/call".equals(method)) {

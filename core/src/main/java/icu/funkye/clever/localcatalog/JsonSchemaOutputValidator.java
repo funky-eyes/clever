@@ -1,6 +1,6 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -78,7 +78,7 @@ final class JsonSchemaOutputValidator {
 
     Result validate(JsonNode schema, JsonNode value) {
         if (schema == null || schema.isNull()) return Result.success();
-        JsonNode instance = value == null ? com.fasterxml.jackson.databind.node.NullNode.getInstance() : value;
+        JsonNode instance = value == null ? tools.jackson.databind.node.NullNode.getInstance() : value;
         State state = new State(schema, maxEvaluations, maxDepth, maxViolations);
         if (!preflightSchema(
                 schema, "$schema", state, 0, java.util.Collections.newSetFromMap(new IdentityHashMap<>()))) {
@@ -142,7 +142,7 @@ final class JsonSchemaOutputValidator {
 
     private boolean preflightSchemaMap(JsonNode map, String path, State state, int depth, Set<JsonNode> visited) {
         if (map == null) return true;
-        Iterator<Map.Entry<String, JsonNode>> fields = map.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = map.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             if (!preflightSchema(entry.getValue(), childPath(path, entry.getKey()), state, depth + 1, visited))
@@ -423,7 +423,8 @@ final class JsonSchemaOutputValidator {
         JsonNode properties = schema.get("properties");
         Set<String> declared = new HashSet<>();
         if (properties != null && properties.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = properties.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields =
+                    properties.properties().iterator();
             while (fields.hasNext()) {
                 if (!state.consumeWork(path)) return false;
                 Map.Entry<String, JsonNode> field = fields.next();
@@ -442,7 +443,7 @@ final class JsonSchemaOutputValidator {
 
         JsonNode additional = schema.get("additionalProperties");
         if (additional != null) {
-            Iterator<String> names = value.fieldNames();
+            Iterator<String> names = value.propertyNames().iterator();
             while (names.hasNext()) {
                 if (!state.consumeWork(path)) return false;
                 String name = names.next();

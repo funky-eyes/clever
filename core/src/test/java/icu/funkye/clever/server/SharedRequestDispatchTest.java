@@ -20,6 +20,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class SharedRequestDispatchTest {
     @Test
+    void dispatchPublishesTheSameRequestsUpstreamWaitBeforeCompleting() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        var observed = new java.util.concurrent.atomic.AtomicLong(-1);
+        var router = new Router();
+        router.get("/timed", request -> {
+            long started = metrics.startTimer();
+            Thread.sleep(25);
+            metrics.observeUpstreamRoundTrip(PlatformRuntimeMetrics.UpstreamKind.MCP, started);
+            return GatewayResponse.text(200, "ok");
+        });
+        try (var executor = new BusinessExecutor()) {
+            var response = HttpRequestDispatch.submit(
+                            executor,
+                            metrics,
+                            PlatformRuntimeMetrics.Protocol.HTTP1,
+                            router,
+                            new HttpSecurityGuard(CleverConfig.fromSystem()),
+                            () -> new GatewayRequest(
+                                    "GET", "/timed", null, Map.of("host", List.of("localhost")), new byte[0], null),
+                            "http",
+                            observed::set)
+                    .get(5, TimeUnit.SECONDS);
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(observed.get()).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(25));
+        }
+    }
+
+    @Test
     void protocolsShareUnlimitedVirtualThreadDispatch() throws Exception {
         int count = 144;
         var entered = new CountDownLatch(count);

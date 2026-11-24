@@ -1,11 +1,11 @@
 package icu.funkye.clever.oauth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -110,19 +110,19 @@ class GatewayOAuthApiTest {
 
     @Test
     void tokenExchangeFetchToolsUsesOnDemandRefreshInsteadOfInteractiveAuthorizationStatus() {
-        var json = new ObjectMapper().createObjectNode();
+        var json = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
         json.put("grant_type", "token-exchange");
         GatewayRecord tokenExchange = gateway("tx", json);
         assertThat(GatewayOAuthApi.gatewayGrantType(tokenExchange)).isEqualTo("token-exchange");
         assertThat(GatewayOAuthApi.requiresStoredAuthorization(tokenExchange)).isFalse();
 
-        var authCodeJson = new ObjectMapper().createObjectNode();
+        var authCodeJson = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
         authCodeJson.put("grant_type", "authorization_code");
         GatewayRecord authCode = gateway("code", authCodeJson);
         assertThat(GatewayOAuthApi.requiresStoredAuthorization(authCode)).isTrue();
     }
 
-    private static GatewayRecord gateway(String id, com.fasterxml.jackson.databind.JsonNode oauthConfig) {
+    private static GatewayRecord gateway(String id, tools.jackson.databind.JsonNode oauthConfig) {
         return new GatewayRecord(
                 id,
                 id,

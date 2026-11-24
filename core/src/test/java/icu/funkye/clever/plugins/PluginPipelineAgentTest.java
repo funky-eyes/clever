@@ -1,8 +1,9 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -13,7 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PluginPipelineAgentTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void preTransformsParametersAndHeadersAndEnforceDenyStopsStage() throws Exception {
@@ -82,7 +84,7 @@ class PluginPipelineAgentTest {
             public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
                 assertThat(context.parameters().isArray()).isTrue();
                 ObjectNode payload = context.mutablePayload();
-                ((com.fasterxml.jackson.databind.node.ArrayNode) payload.get("parameters"))
+                ((tools.jackson.databind.node.ArrayNode) payload.get("parameters"))
                         .set(0, JSON.getNodeFactory().textNode("sanitized"));
                 return PluginDecision.allow(payload);
             }

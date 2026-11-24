@@ -23,8 +23,21 @@ final class HttpRequestDispatch {
             HttpSecurityGuard guard,
             Callable<GatewayRequest> requestFactory,
             String scheme) {
+        return submit(executor, metrics, protocol, router, guard, requestFactory, scheme, null);
+    }
+
+    static CompletableFuture<GatewayResponse> submit(
+            BusinessExecutor executor,
+            PlatformRuntimeMetrics metrics,
+            PlatformRuntimeMetrics.Protocol protocol,
+            Router router,
+            HttpSecurityGuard guard,
+            Callable<GatewayRequest> requestFactory,
+            String scheme,
+            java.util.function.LongConsumer upstreamNanosRecorder) {
         return executor.submit(() -> {
-            try (var ignored = metrics.beginBusiness(protocol)) {
+            var scope = metrics.beginBusiness(protocol);
+            try (scope) {
                 GatewayRequest request;
                 try {
                     request = requestFactory.call();
@@ -32,6 +45,8 @@ final class HttpRequestDispatch {
                     return GatewayResponse.text(400, "invalid request target");
                 }
                 return dispatch(router, guard, request, scheme);
+            } finally {
+                if (scope != null && upstreamNanosRecorder != null) upstreamNanosRecorder.accept(scope.upstreamNanos());
             }
         });
     }

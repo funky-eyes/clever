@@ -1,7 +1,7 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.plugins.ToolRetryDirective;
+import tools.jackson.databind.JsonNode;
 
 /** Executes actual Tool attempts again when a post-invoke resilience plugin requests a bounded retry. */
 public final class ToolRetryExecutor {

@@ -1,8 +1,5 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
@@ -35,6 +32,10 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -57,7 +58,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Netty request pipeline, not the test-only JDK HttpServer as an ingress.
  */
 class LocalToolPreviewNettyE2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String JWT_SECRET = "netty-preview-test-jwt-secret-at-least-32-characters";
     private static final String VALID = """
             {"arguments":{"id":3}}
@@ -196,7 +198,7 @@ class LocalToolPreviewNettyE2ETest {
                     assertThat(response.body()).doesNotContain("private-cookie", "upstream-secret", "very-secret");
                     JsonNode json = JSON.readTree(response.body());
                     assertThat(json.path("preHooksRun").get(0).asText()).isEqualTo("inspect-preview-headers");
-                    assertThat(json.path("warnings").findValuesAsText("code")).contains("unsafe_hook_skipped");
+                    assertThat(json.path("warnings").findValuesAsString("code")).contains("unsafe_hook_skipped");
 
                     // Duplicate fields must not become a first/last-value identity.
                     assertNoStore(

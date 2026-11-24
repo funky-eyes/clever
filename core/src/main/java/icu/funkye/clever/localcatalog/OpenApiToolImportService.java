@@ -1,13 +1,12 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.ArrayDeque;
@@ -25,19 +24,20 @@ import java.util.Set;
  * External $ref fetching is deliberately unsupported: import never performs network I/O.
  */
 public final class OpenApiToolImportService {
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+    private static final ObjectMapper YAML = new tools.jackson.dataformat.yaml.YAMLMapper();
     // Both JSON and YAML can express duplicate keys; accepting the last value
     // would make authentication, server URLs and imported operation settings ambiguous.
     // Also consume the entire input so a second JSON value/YAML document cannot be ignored.
     private static final ObjectReader STRICT_JSON_DOCUMENT = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final ObjectReader STRICT_YAML_DOCUMENT = YAML.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final Set<String> METHODS = Set.of("get", "post", "put", "patch", "delete", "head", "options");
     private static final int MAX_DOCUMENT_DEPTH = 256;
     private static final int MAX_DOCUMENT_NODES = 250_000;
@@ -71,7 +71,7 @@ public final class OpenApiToolImportService {
         ArrayList<ToolDefinition> tools = new ArrayList<>();
         LinkedHashSet<String> names = new LinkedHashSet<>();
 
-        var pathFields = paths.fields();
+        var pathFields = paths.properties().iterator();
         while (pathFields.hasNext()) {
             var pathEntry = pathFields.next();
             String path = pathEntry.getKey();
@@ -182,7 +182,7 @@ public final class OpenApiToolImportService {
             NodeFrame current = stack.pop();
             JsonNode node = current.node();
             if (current.exit()) {
-                if (node.isContainerNode()) ancestors.remove(node);
+                if (node.isContainer()) ancestors.remove(node);
                 continue;
             }
             if (current.depth() > MAX_DOCUMENT_DEPTH) {
@@ -192,12 +192,12 @@ public final class OpenApiToolImportService {
             if (++nodes > MAX_DOCUMENT_NODES) {
                 throw new IllegalArgumentException("OpenAPI document exceeds maximum node count " + MAX_DOCUMENT_NODES);
             }
-            if (!node.isContainerNode()) continue;
+            if (!node.isContainer()) continue;
             if (ancestors.put(node, Boolean.TRUE) != null) {
                 throw new IllegalArgumentException("OpenAPI document contains cyclic node references");
             }
             stack.push(new NodeFrame(node, current.depth(), true));
-            var children = node.elements();
+            var children = node.values().iterator();
             while (children.hasNext()) stack.push(new NodeFrame(children.next(), current.depth() + 1, false));
         }
     }
@@ -447,7 +447,7 @@ public final class OpenApiToolImportService {
         if (!responses.isObject()) return null;
         JsonNode selected = null;
         String selectedCode = null;
-        var fields = responses.fields();
+        var fields = responses.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (entry.getKey().startsWith("2")) {
@@ -512,7 +512,7 @@ public final class OpenApiToolImportService {
             boolean swagger2,
             String baseUrl) {
         ArrayList<SchemePlan> resolved = new ArrayList<>();
-        var fields = requirement.fields();
+        var fields = requirement.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             SecurityPlan plan = securityPlanForScheme(
@@ -906,7 +906,7 @@ public final class OpenApiToolImportService {
             if (ref != null && ref.isTextual() && ref.asText().startsWith("#/$defs/")) {
                 names.add(pointerTokenDecode(ref.asText().substring("#/$defs/".length())));
             }
-            var fields = node.fields();
+            var fields = node.properties().iterator();
             while (fields.hasNext()) collectDefRefs(fields.next().getValue(), names);
         } else if (node.isArray()) {
             for (JsonNode child : node) collectDefRefs(child, names);
@@ -927,7 +927,8 @@ public final class OpenApiToolImportService {
                 : document.path("components").path("schemas");
         ObjectNode defs = JSON.createObjectNode();
         if (!schemas.isObject()) return defs;
-        schemas.fields()
+        schemas.properties()
+                .iterator()
                 .forEachRemaining(entry -> defs.set(
                         entry.getKey(), safeSchema(entry.getValue(), swagger2, warnings, "schema " + entry.getKey())));
         return defs;
@@ -966,7 +967,7 @@ public final class OpenApiToolImportService {
             if (schemaDialect != null && schemaDialect.isTextual() && isAbsoluteUri(schemaDialect.asText())) {
                 object.remove("$schema");
             }
-            var fields = object.fields();
+            var fields = object.properties().iterator();
             while (fields.hasNext()) sanitizeSchemaReferences(fields.next().getValue(), warnings, context);
         } else if (node.isArray()) {
             for (JsonNode child : node) sanitizeSchemaReferences(child, warnings, context);
@@ -1088,7 +1089,8 @@ public final class OpenApiToolImportService {
         if (properties != null && properties.isObject()) {
             ObjectNode copy = JSON.createObjectNode();
             properties
-                    .fields()
+                    .properties()
+                    .iterator()
                     .forEachRemaining(entry -> copy.set(entry.getKey(), normalizeSchema(entry.getValue(), swagger2)));
             node.set("properties", copy);
         }
@@ -1166,9 +1168,9 @@ public final class OpenApiToolImportService {
                 String prefix = swagger2 ? "#/definitions/" : "#/components/schemas/";
                 if (value.startsWith(prefix)) object.put("$ref", "#/$defs/" + value.substring(prefix.length()));
             }
-            object.elements().forEachRemaining(child -> rewriteRefs(child, swagger2));
+            object.values().iterator().forEachRemaining(child -> rewriteRefs(child, swagger2));
         } else if (node.isArray()) {
-            node.elements().forEachRemaining(child -> rewriteRefs(child, swagger2));
+            node.values().iterator().forEachRemaining(child -> rewriteRefs(child, swagger2));
         }
     }
 
@@ -1189,7 +1191,7 @@ public final class OpenApiToolImportService {
         // without mutating the source document. OpenAPI 3.0 callers also benefit from the conservative merge.
         if (resolved.isObject() && value.size() > 1) {
             ObjectNode merged = ((ObjectNode) resolved).deepCopy();
-            var siblings = value.fields();
+            var siblings = value.properties().iterator();
             while (siblings.hasNext()) {
                 var sibling = siblings.next();
                 if (!"$ref".equals(sibling.getKey()))
@@ -1271,7 +1273,7 @@ public final class OpenApiToolImportService {
     private static String renderServerVariables(String raw, JsonNode variables, List<String> warnings) {
         String rendered = raw;
         if (variables != null && variables.isObject()) {
-            var fields = variables.fields();
+            var fields = variables.properties().iterator();
             while (fields.hasNext()) {
                 var entry = fields.next();
                 String defaultValue = text(entry.getValue(), "default");
@@ -1359,7 +1361,7 @@ public final class OpenApiToolImportService {
                 List.of("application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain")) {
             if (content.has(preferred)) return preferred;
         }
-        return content.fieldNames().next();
+        return content.propertyNames().iterator().next();
     }
 
     private static void addDefaultBodyEncoding(
@@ -1385,7 +1387,7 @@ public final class OpenApiToolImportService {
                 sourceProperties != null && sourceProperties.isObject() ? sourceProperties : normalizedProperties;
         if (properties == null || !properties.isObject()) return;
 
-        var fields = properties.fields();
+        var fields = properties.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (encoding.has(entry.getKey())) continue;
@@ -1426,7 +1428,7 @@ public final class OpenApiToolImportService {
             warnings.add(toolName + ": requestBody encoding must be an object and was ignored");
             return result;
         }
-        var fields = encoding.fields();
+        var fields = encoding.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (!entry.getValue().isObject()) continue;

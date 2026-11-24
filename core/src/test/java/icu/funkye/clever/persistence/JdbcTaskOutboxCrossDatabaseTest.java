@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
 import icu.funkye.clever.registry.Visibility;
@@ -11,6 +9,9 @@ import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStatusFingerprint;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -38,7 +39,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * disposable cross-database CI credentials are explicitly configured.
  */
 class JdbcTaskOutboxCrossDatabaseTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void postgresqlTaskOutboxIsAtomicWhenConfigured() throws Exception {

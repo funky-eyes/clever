@@ -1,11 +1,12 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.*;
@@ -14,7 +15,42 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 
 class PluginPipelineTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void cancelledPluginTaskReturnsPermitOnlyWhenItCannotStillRun() throws Exception {
+        var gate = new icu.funkye.clever.execution.BucketConcurrencyGate(1);
+        assertThat(gate.tryAcquire()).isTrue();
+        var queued = new PluginPipeline.PermitTask<>(() -> "unused", gate);
+        assertThat(queued.cancel(false)).isTrue();
+        assertThat(gate.tryAcquire()).isTrue();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var finish = new java.util.concurrent.CountDownLatch(1);
+        var running = new PluginPipeline.PermitTask<>(
+                () -> {
+                    entered.countDown();
+                    while (true) {
+                        try {
+                            finish.await();
+                            return "done";
+                        } catch (InterruptedException ignored) {
+                            // Deliberately model a non-cooperative plugin.
+                        }
+                    }
+                },
+                gate);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var runner = executor.submit(running::run);
+            assertThat(entered.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(running.cancel(true)).isTrue();
+            boolean permittedWhileRunning = gate.tryAcquire();
+            finish.countDown();
+            runner.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(permittedWhileRunning).isFalse();
+            assertThat(gate.tryAcquire()).isTrue();
+        }
+    }
 
     @Test
     void pluginMetricsCountDenialsAndFailOpenErrorsWithoutPluginNames() throws Exception {
@@ -502,6 +538,34 @@ class PluginPipelineTest {
                             "t", JSON.createObjectNode(), complete, Principal.bootstrap(), "s", "model"))
                     .isInstanceOfSatisfying(PluginExecutionException.class, e -> assertThat(e.kind())
                             .isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
+        }
+    }
+
+    @Test
+    void postPluginCannotReplaceTaskTypeWithContainer() throws Exception {
+        ObjectNode task = JSON.createObjectNode().put("resultType", "task").put("taskId", "task-1");
+        for (JsonNode invalid : List.of(JSON.createObjectNode(), JSON.createArrayNode())) {
+            CleverPlugin rewrite = new CleverPlugin() {
+                public String name() {
+                    return "invalid-task-type";
+                }
+
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.TOOL_POST_INVOKE);
+                }
+
+                public PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
+                    ObjectNode value = (ObjectNode) context.result().deepCopy();
+                    value.set("resultType", invalid);
+                    return PluginDecision.allow(value);
+                }
+            };
+            try (PluginPipeline pipeline = pipeline(List.of(rewrite), 500)) {
+                assertThatThrownBy(() -> pipeline.afterTool(
+                                "t", JSON.createObjectNode(), task, Principal.bootstrap(), "s", "model"))
+                        .isInstanceOfSatisfying(PluginExecutionException.class, error -> assertThat(error.kind())
+                                .isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
+            }
         }
     }
 

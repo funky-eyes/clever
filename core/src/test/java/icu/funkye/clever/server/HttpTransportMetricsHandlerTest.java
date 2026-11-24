@@ -7,6 +7,7 @@ import ch.qos.logback.core.AppenderBase;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -107,6 +109,7 @@ class HttpTransportMetricsHandlerTest {
             String text = metrics.prometheus();
             assertThat(text)
                     .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"request\"} 1")
+                    .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"request_local\"} 1")
                     .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"request_failed\"} 1")
                     .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"write_failed\"} 1")
                     .contains("clever_transport_requests_in_flight{protocol=\"http1\"} 0")
@@ -115,6 +118,45 @@ class HttpTransportMetricsHandlerTest {
                     .contains("clever_transport_response_body_bytes_total{protocol=\"http1\"} 3")
                     .contains("clever_transport_response_write_failures_total{protocol=\"http1\"} 1")
                     .doesNotContain("/secret/");
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void pipelinedRequestsKeepTheirOwnUpstreamTimeUntilFinalWrite() {
+        var metrics = new PlatformRuntimeMetrics();
+        var writes = new DelayedWrites();
+        var recorders = new ArrayList<java.util.function.LongConsumer>();
+        var capture = new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelRead(ChannelHandlerContext ctx, Object message) {
+                recorders.add(HttpTransportMetricsHandler.currentUpstreamRecorder(ctx));
+                ctx.fireChannelRead(message);
+            }
+        };
+        var channel = new EmbeddedChannel(
+                writes, new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1), capture);
+        try {
+            for (int i = 0; i < 2; i++) {
+                channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp"));
+                ReferenceCountUtil.release(channel.readInbound());
+            }
+            assertThat(recorders).hasSize(2).doesNotContainNull();
+            recorders.get(0).accept(Long.MAX_VALUE);
+            recorders.get(1).accept(0);
+            channel.writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK));
+            writes.complete(true);
+            channel.runPendingTasks();
+            assertThat(metrics.prometheus())
+                    .contains("clever_transport_duration_seconds_sum{protocol=\"http1\",phase=\"request_local\"} 0.0");
+            channel.writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK));
+            writes.complete(true);
+            channel.runPendingTasks();
+            assertThat(metrics.prometheus())
+                    .contains("clever_transport_duration_seconds_count{protocol=\"http1\",phase=\"request_local\"} 2")
+                    .doesNotContain(
+                            "clever_transport_duration_seconds_sum{protocol=\"http1\",phase=\"request_local\"} 0.0\n");
         } finally {
             channel.finishAndReleaseAll();
         }

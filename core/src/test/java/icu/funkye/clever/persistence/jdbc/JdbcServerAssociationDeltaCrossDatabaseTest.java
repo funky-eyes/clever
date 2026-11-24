@@ -1,6 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
@@ -37,6 +36,7 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -417,7 +417,7 @@ class JdbcServerAssociationDeltaCrossDatabaseTest {
                 gatewayId,
                 "upstream-" + id,
                 null,
-                new ObjectMapper().createArrayNode(),
+                JsonMapper.builderWithJackson2Defaults().build().createArrayNode(),
                 null,
                 null,
                 true,

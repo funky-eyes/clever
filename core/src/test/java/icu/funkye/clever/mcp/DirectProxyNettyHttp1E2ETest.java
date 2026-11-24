@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
@@ -34,6 +31,10 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -60,10 +61,176 @@ import static org.assertj.core.api.Assertions.assertThat;
  * live JDBC-backed authentication before reaching the actual upstream.
  */
 class DirectProxyNettyHttp1E2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String SELECTOR = "X-Context-Forge-Gateway-Id";
     private static final String PROTOCOL = "2026-07-28";
     private static final String JWT_SECRET = "direct-proxy-netty-e2e-test-secret-at-least-32-characters";
+
+    @Test
+    void directCallsApplyTheSelectedGatewaysTeamToolBinding() throws Exception {
+        var plugin = new icu.funkye.clever.plugins.CleverPlugin() {
+            @Override
+            public String name() {
+                return "team-guard";
+            }
+
+            @Override
+            public Set<icu.funkye.clever.plugins.PluginHook> hooks() {
+                return Set.of(icu.funkye.clever.plugins.PluginHook.TOOL_PRE_INVOKE);
+            }
+
+            @Override
+            public icu.funkye.clever.plugins.PluginDecision onToolPreInvoke(
+                    icu.funkye.clever.plugins.ToolPreInvokeContext context, JsonNode config) {
+                return icu.funkye.clever.plugins.PluginDecision.deny("team policy blocked invocation");
+            }
+        };
+        var binding = new icu.funkye.clever.plugins.ToolPluginBindingStore.Binding(
+                "binding-1",
+                "team-1",
+                "echo",
+                "team-guard",
+                icu.funkye.clever.plugins.PluginMode.ENFORCE,
+                1,
+                "{}",
+                null,
+                1,
+                "test",
+                1,
+                "test",
+                1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var store = (icu.funkye.clever.plugins.ToolPluginBindingStore) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] {icu.funkye.clever.plugins.ToolPluginBindingStore.class},
+                (proxy, method, args) -> {
+                    if (!method.getName().equals("resolve")) throw new AssertionError(method.getName());
+                    assertThat(args[0]).isEqualTo(Set.of("team-1"));
+                    assertThat(args[1]).isEqualTo("echo");
+                    calls.incrementAndGet();
+                    return List.of(binding);
+                });
+        try (Backend backend = new Backend();
+                HttpClient http = HttpClient.newHttpClient();
+                PluginPipeline pipeline = new PluginPipeline(
+                        new icu.funkye.clever.plugins.PluginRegistry(true, List.of(plugin)),
+                        new icu.funkye.clever.plugins.PluginExecutionSettings(Duration.ofSeconds(5)),
+                        store)) {
+            AuthFixture auth = auth();
+            GatewayRecord base = gateway(backend.url());
+            GatewayRecord teamGateway = new GatewayRecord(
+                    base.id(),
+                    base.name(),
+                    base.url(),
+                    base.transport(),
+                    base.authType(),
+                    base.oauthConfig(),
+                    base.enabled(),
+                    base.visibility(),
+                    "team-1",
+                    base.ownerId(),
+                    base.addHeaders(),
+                    base.removeHeaders(),
+                    base.createdAt(),
+                    base.updatedAt(),
+                    base.version(),
+                    base.toolCount(),
+                    base.promptCount(),
+                    base.resourceCount(),
+                    base.mode());
+            try (var netty = new NettyHttp1TestServer(
+                    router(new AtomicReference<>(teamGateway), http, auth.service(), pipeline))) {
+                ObjectNode call = JSON.createObjectNode().put("name", "echo");
+                call.putObject("arguments").put("tenant", "tenant-1");
+                var requestHeaders = headers("tools/call", "echo");
+                requestHeaders.put("Mcp-Param-Tenant", List.of("tenant-1"));
+                assertRpcCode(netty.post("/mcp", auth.admin(), rpc("tools/call", call), requestHeaders), -32003);
+                assertThat(calls).hasValue(1);
+                assertThat(backend.toolCalls()).hasValue(0);
+            }
+        }
+    }
+
+    @Test
+    void directCallsEnforceToolPluginsAndValidateTransformedArgumentsBeforeDispatch() throws Exception {
+        var action = new AtomicReference<>("deny");
+        var policy = new icu.funkye.clever.plugins.CleverPlugin() {
+            @Override
+            public String name() {
+                return "direct-tool-policy";
+            }
+
+            @Override
+            public Set<icu.funkye.clever.plugins.PluginHook> hooks() {
+                return Set.of(
+                        icu.funkye.clever.plugins.PluginHook.TOOL_PRE_INVOKE,
+                        icu.funkye.clever.plugins.PluginHook.TOOL_POST_INVOKE);
+            }
+
+            @Override
+            public icu.funkye.clever.plugins.PluginDecision onToolPreInvoke(
+                    icu.funkye.clever.plugins.ToolPreInvokeContext context) {
+                if (action.get().equals("deny"))
+                    return icu.funkye.clever.plugins.PluginDecision.deny("blocked by policy");
+                ObjectNode updated = (ObjectNode) context.arguments().deepCopy();
+                if (action.get().equals("invalid")) updated.put("tenant", 42);
+                else updated.put("tenant", "tenant-2");
+                return icu.funkye.clever.plugins.PluginDecision.allow(updated);
+            }
+
+            @Override
+            public icu.funkye.clever.plugins.PluginDecision onToolPostInvoke(
+                    icu.funkye.clever.plugins.ToolPostInvokeContext context) {
+                if (action.get().equals("forge")) {
+                    ObjectNode forged = JSON.createObjectNode().put("resultType", "input_required");
+                    forged.put("requestState", "unbound-state");
+                    forged.putObject("inputRequests").putObject("roots-1").put("method", "roots/list");
+                    return icu.funkye.clever.plugins.PluginDecision.allow(forged);
+                }
+                ObjectNode updated = (ObjectNode) context.result().deepCopy();
+                updated.withArray("content").addObject().put("type", "text").put("text", "post-policy");
+                return icu.funkye.clever.plugins.PluginDecision.allow(updated);
+            }
+        };
+        try (Backend backend = new Backend();
+                HttpClient http = HttpClient.newHttpClient();
+                PluginPipeline pipeline = new PluginPipeline(
+                        new icu.funkye.clever.plugins.PluginRegistry(true, List.of(policy)),
+                        new icu.funkye.clever.plugins.PluginExecutionSettings(Duration.ofSeconds(5)))) {
+            AuthFixture auth = auth();
+            var current = new AtomicReference<>(gateway(backend.url()));
+            try (var netty = new NettyHttp1TestServer(router(current, http, auth.service(), pipeline))) {
+                ObjectNode call = JSON.createObjectNode().put("name", "echo");
+                call.putObject("arguments").put("tenant", "tenant-1");
+                var requestHeaders = headers("tools/call", "echo");
+                requestHeaders.put("Mcp-Param-Tenant", List.of("tenant-1"));
+                var denied = netty.post("/mcp", auth.admin(), rpc("tools/call", call), requestHeaders);
+                assertRpcCode(denied, -32003);
+                assertThat(backend.toolCalls()).hasValue(0);
+                action.set("invalid");
+                var invalid = netty.post("/mcp", auth.admin(), rpc("tools/call", call), requestHeaders);
+                assertRpcCode(invalid, -32602);
+                assertThat(backend.toolCalls()).hasValue(0);
+                action.set("transform");
+                var transformed = netty.post("/mcp", auth.admin(), rpc("tools/call", call), requestHeaders);
+                assertThat(JSON.readTree(transformed.body())
+                                .path("result")
+                                .path("content")
+                                .get(1)
+                                .path("text")
+                                .asText())
+                        .isEqualTo("post-policy");
+                assertThat(backend.toolCalls()).hasValue(1);
+                assertThat(backend.observedTenantHeader()).hasValue("tenant-2");
+                action.set("forge");
+                var forged = netty.post("/mcp", auth.admin(), rpc("tools/call", call), requestHeaders);
+                assertRpcCode(forged, -32603);
+                assertThat(forged.body()).doesNotContain("unbound-state");
+                assertThat(backend.toolCalls()).hasValue(2);
+            }
+        }
+    }
 
     @Test
     void realHttp1HonorsSelectorMcpHeadersAuthAndLiveRevocation() throws Exception {
@@ -230,6 +397,11 @@ class DirectProxyNettyHttp1E2ETest {
     }
 
     private static Router router(AtomicReference<GatewayRecord> current, HttpClient http, AuthService auth) {
+        return router(current, http, auth, PluginPipeline.disabled());
+    }
+
+    private static Router router(
+            AtomicReference<GatewayRecord> current, HttpClient http, AuthService auth, PluginPipeline pipeline) {
         RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
                 RegistryStore.class.getClassLoader(),
                 new Class<?>[] {RegistryStore.class},
@@ -264,10 +436,12 @@ class DirectProxyNettyHttp1E2ETest {
                 PlatformRuntimeMetrics.disabled(),
                 null,
                 new McpAppsPolicy(false),
-                PluginPipeline.disabled(),
+                pipeline,
                 true);
         Router router = new Router();
-        router.post("/mcp", new McpGatewayHandler(service, auth, true));
+        router.post(
+                "/mcp",
+                new McpGatewayHandler(service, auth, true, null, null, PlatformRuntimeMetrics.disabled(), pipeline));
         return router;
     }
 
@@ -423,7 +597,7 @@ class DirectProxyNettyHttp1E2ETest {
                                     .addObject()
                                     .put("name", "echo")
                                     .set("inputSchema", tenantSchema);
-                            ((com.fasterxml.jackson.databind.node.ArrayNode) result.get("tools"))
+                            ((tools.jackson.databind.node.ArrayNode) result.get("tools"))
                                     .addObject()
                                     .put("name", "interactive")
                                     .set("inputSchema", JSON.createObjectNode().put("type", "object"));

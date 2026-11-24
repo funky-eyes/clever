@@ -1,7 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JqNoDefaultConcurrencyLimitTest {
     @Test
     void noConfiguredLimitAllowsMoreThanTwoConcurrentIsolatedWorkers() throws Exception {
-        var json = new ObjectMapper();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
         var barrier = new CyclicBarrier(3);
         try (var sandbox =
                         new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(15), 0, 1024 * 1024), 1024 * 1024);

@@ -73,6 +73,10 @@ class JdbcWorkloadAuthenticationSnapshotTest {
             assertThat(auth.authenticateMcpSnapshot(direct, first).credentialType())
                     .isEqualTo(CredentialType.WORKLOAD_TOKEN);
             Principal effective = auth.authenticateMcpSnapshot(delegated, first);
+            var verified = auth.authenticateMcpSnapshot(delegated, first, null);
+            assertThat(auth.authenticateMcpSnapshot(delegated, first, verified.verified())
+                            .principal())
+                    .isEqualTo(effective);
             assertThat(effective.delegatedWorkload()).isTrue();
             assertThat(effective.permissions()).containsExactly("tools.read");
             assertThat(effective.workloadIdentity().allowsServer("s")).isFalse();
@@ -81,6 +85,8 @@ class JdbcWorkloadAuthenticationSnapshotTest {
             assertThatThrownBy(() -> auth.authenticateMcpSnapshot(direct, revoked))
                     .isInstanceOf(AuthenticationException.class);
             assertThatThrownBy(() -> auth.authenticateMcpSnapshot(delegated, revoked))
+                    .isInstanceOf(AuthenticationException.class);
+            assertThatThrownBy(() -> auth.authenticateMcpSnapshot(delegated, revoked, verified.verified()))
                     .isInstanceOf(AuthenticationException.class);
             var noWorkload = new JdbcCompositeSnapshotLoader(
                             ds, SecretCipher.fromBase64(Optional.empty()), capabilities, false)

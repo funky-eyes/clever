@@ -1,7 +1,7 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import tools.jackson.databind.JsonNode;
 
 /** Narrow invocation boundary used by the MCP data plane and independently testable from grpc-java transport. */
 @FunctionalInterface

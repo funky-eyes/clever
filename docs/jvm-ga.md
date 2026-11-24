@@ -27,7 +27,7 @@ before making a public GA claim. The authoritative changing acceptance state is
 boolean environment values (for example `CLEVER_AUTH_REQUIRED=treu`)
 instead of silently parsing them as `false`. This applies to the core
 authentication, OAuth/DCR, OIDC, network and Root switches and to MCP
-rate-limit, durable data-plane audit, and Vault credential enable flags.
+rate-limit, best-effort data-plane audit, and Vault credential enable flags.
 Operators must explicitly use `true` or `false`. An absent or blank
 setting retains its prior default; this fix does **not** silently change
 the supported GA feature set. The ordinary JVM CI additionally exercises

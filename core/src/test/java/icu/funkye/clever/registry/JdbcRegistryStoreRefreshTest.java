@@ -1,6 +1,5 @@
 package icu.funkye.clever.registry;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -17,6 +16,8 @@ import icu.funkye.clever.upstream.UpstreamTestAccess;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -178,7 +179,8 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getGateway(gateway.id()).orElseThrow().mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private HikariDataSource dataSource;
     private JdbcRegistryStore store;
 
@@ -413,7 +415,7 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(1);
 
         var preciseDescriptor = resourceDescriptor.deepCopy();
-        ((com.fasterxml.jackson.databind.node.ObjectNode) preciseDescriptor.get("annotations"))
+        ((tools.jackson.databind.node.ObjectNode) preciseDescriptor.get("annotations"))
                 .put("priority", new java.math.BigDecimal("0.7000000000000001"));
         ResourceRecord preciseResource = new ResourceRecord(
                 resource.id(),

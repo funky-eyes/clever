@@ -1,6 +1,5 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
@@ -12,6 +11,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -41,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PasswordApiE2ETest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final String JWT_SECRET = "password-change-e2e-secret-password-change-123";
     private static final String OLD = "correct-password-123";
     private static final String NEXT = "replacement-password-456";
@@ -129,7 +131,7 @@ class PasswordApiE2ETest {
         Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
         byte[] modulus = publicKey.getModulus().toByteArray();
         byte[] exponent = publicKey.getPublicExponent().toByteArray();
-        com.fasterxml.jackson.databind.node.ObjectNode jwksDocument = JSON.createObjectNode();
+        tools.jackson.databind.node.ObjectNode jwksDocument = JSON.createObjectNode();
         jwksDocument
                 .putArray("keys")
                 .addObject()

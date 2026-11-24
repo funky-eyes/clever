@@ -18,6 +18,60 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SnapshotMcpRouterTest {
     @Test
+    void oidcRoutingRequiresExplicitEligibilityAndStaleSnapshotFailsClosed() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var selectorCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var router = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                true,
+                Optional.empty(),
+                () -> true,
+                () -> true,
+                false,
+                ignored -> false,
+                request -> {
+                    selectorCalls.incrementAndGet();
+                    return true;
+                });
+        assertThat(router.handle(request("tools/list", "Bearer external.oidc.token", false))
+                        .status())
+                .isEqualTo(204);
+        assertThat(selectorCalls).hasValue(1);
+        var fallback = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                true,
+                Optional.empty(),
+                () -> true,
+                () -> true,
+                false,
+                ignored -> false,
+                ignored -> false);
+        assertThat(fallback.handle(request("tools/list", "Bearer external.oidc.token", false))
+                        .status())
+                .isEqualTo(205);
+        var stale = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(503),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                true,
+                Optional.empty(),
+                () -> true,
+                () -> true,
+                false,
+                ignored -> false,
+                ignored -> {
+                    throw new BoundedSnapshot.SnapshotUnavailableException();
+                });
+        assertThat(stale.handle(request("tools/list", "Bearer external.oidc.token", false))
+                        .status())
+                .isEqualTo(503);
+    }
+
+    @Test
     void productionSettingsAreStrictAndUseConfiguredAge() {
         var defaults = ProductionSnapshotSettings.from(Map.of());
         assertThat(defaults.enabled()).isTrue();

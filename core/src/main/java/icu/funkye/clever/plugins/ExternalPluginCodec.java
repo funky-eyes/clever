@@ -1,6 +1,6 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Strict ContextForge-compatible PluginResult decoder. */
 final class ExternalPluginCodec {
@@ -50,8 +50,7 @@ final class ExternalPluginCodec {
         if (headers == null || !headers.isObject()) {
             throw new IllegalArgumentException("external plugin modified_payload.headers must be an object");
         }
-        com.fasterxml.jackson.databind.node.ObjectNode out =
-                com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        tools.jackson.databind.node.ObjectNode out = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         out.set("parameters", parameters.deepCopy());
         out.set("headers", headers.deepCopy());
         return PluginDecision.allow(out);
