@@ -37,6 +37,67 @@ class McpUpstreamClientTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void preparedFederatedToolCallOwnsAnIsolatedSingleUseSnapshot() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<tools.jackson.databind.JsonNode> received = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                calls.incrementAndGet();
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                received.set(request);
+                byte[] payload = completeResponse(request.path("id").asText());
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try (var client = clientForLoopback()) {
+            ObjectNode params = JSON.createObjectNode().put("name", "echo");
+            params.putObject("arguments").put("value", "original");
+            params.putObject("extra").put("nested", "before");
+            params.putObject("_meta").put("io.clever/identity", "forged");
+            ObjectNode effective = JSON.createObjectNode();
+            effective.putObject("nested").put("value", "validated");
+            var prepared = McpUpstreamClient.prepareFederatedToolCall(params, effective);
+            ((ObjectNode) params.path("extra")).put("nested", "changed");
+            ((ObjectNode) effective.path("nested")).put("value", "changed");
+            var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+            var result = client.invokePreparedFederatedTool(
+                    gateway(server),
+                    "echo",
+                    prepared,
+                    inbound,
+                    () -> {
+                        ((ObjectNode) params.path("_meta")).put("late", true);
+                        ((ObjectNode) effective.path("nested")).put("value", "changed-again");
+                    },
+                    null);
+            assertThat(result.path("resultType").asText()).isEqualTo("complete");
+            assertThat(calls).hasValue(1);
+            var forwarded = received.get().path("params");
+            assertThat(forwarded.path("arguments").path("nested").path("value").asText())
+                    .isEqualTo("validated");
+            assertThat(forwarded.path("extra").path("nested").asText()).isEqualTo("before");
+            assertThat(forwarded.path("_meta").has("io.clever/identity")).isFalse();
+            assertThat(forwarded.path("_meta").has("late")).isFalse();
+            assertThat(params.path("_meta").path("io.clever/identity").asText()).isEqualTo("forged");
+            assertThat(params.path("_meta").has("io.modelcontextprotocol/protocolVersion"))
+                    .isFalse();
+            assertThatThrownBy(() -> client.invokePreparedFederatedTool(
+                            gateway(server), "echo", prepared, inbound, () -> {}, null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("already consumed");
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void localOAuthRevocationAfterPreparationPreventsUpstreamDispatch() throws Exception {
         exerciseOAuthRevocationFence(false);
     }

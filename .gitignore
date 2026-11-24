@@ -14,3 +14,19 @@
 /conf/clever.properties
 /distribution/conf/clever.properties
 /distribution/conf/clever.env
+
+# Local benchmark captures and cluster-specific harnesses stay on the test host.
+# Keep only the human-readable report and the small analysis scripts in Git.
+/docs/benchmarks/2026-11-24-tool-snapshot-ab/*
+!/docs/benchmarks/2026-11-24-tool-snapshot-ab/README.md
+!/docs/benchmarks/2026-11-24-tool-snapshot-ab/analyze.py
+/docs/benchmarks/2026-11-24-tool-predispatch-copy/*
+!/docs/benchmarks/2026-11-24-tool-predispatch-copy/README.md
+!/docs/benchmarks/2026-11-24-tool-predispatch-copy/analyze-allocation.py
+!/docs/benchmarks/2026-11-24-tool-predispatch-copy/analyze-next.py
+/docs/benchmarks/2026-11-24-tool-arguments-copy/*
+!/docs/benchmarks/2026-11-24-tool-arguments-copy/README.md
+!/docs/benchmarks/2026-11-24-tool-arguments-copy/analyze-args.py
+
+# Desktop-provided task attachments are not project assets.
+/.codex-attachments/

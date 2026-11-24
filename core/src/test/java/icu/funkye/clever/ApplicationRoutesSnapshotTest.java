@@ -1197,6 +1197,46 @@ class ApplicationRoutesSnapshotTest {
                     }
                     awaitRefreshes(driver, hashRefresh + 2);
 
+                    // Changing a mutable Tool field without a version bump must still fence the old call.
+                    Gate schemaGate = new Gate();
+                    preRequestGate.set(schemaGate);
+                    priorCalls = upstreamCalls.get();
+                    var staleSchema = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return post(netty, session, "tools/call");
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    assertThat(schemaGate.reached.await(5, TimeUnit.SECONDS)).isTrue();
+                    int schemaRefresh = driver.refreshCommits.get();
+                    try (var c = DriverManager.getConnection(rawUrl, "sa", "");
+                            var update = c.prepareStatement("UPDATE clever_tool SET input_schema=? WHERE id=?")) {
+                        update.setString(1, "{\"type\":\"object\",\"additionalProperties\":false}");
+                        update.setString(2, tool.id());
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    awaitRefreshes(driver, schemaRefresh + 2);
+                    schemaGate.resume.countDown();
+                    var staleSchemaResponse = staleSchema.get(10, TimeUnit.SECONDS);
+                    assertThat(JSON.readTree(staleSchemaResponse.body())
+                                    .path("error")
+                                    .path("code")
+                                    .asInt())
+                            .as(staleSchemaResponse.body())
+                            .isEqualTo(-32003);
+                    assertThat(upstreamCalls)
+                            .as("no dispatch after unversioned schema change")
+                            .hasValue(priorCalls);
+                    schemaRefresh = driver.refreshCommits.get();
+                    try (var c = DriverManager.getConnection(rawUrl, "sa", "");
+                            var update = c.prepareStatement("UPDATE clever_tool SET input_schema=? WHERE id=?")) {
+                        update.setString(1, tool.inputSchema().toString());
+                        update.setString(2, tool.id());
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    awaitRefreshes(driver, schemaRefresh + 2);
+
                     Gate changedGate = new Gate();
                     preRequestGate.set(changedGate);
                     priorCalls = upstreamCalls.get();

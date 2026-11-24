@@ -1,10 +1,14 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -112,11 +116,13 @@ public final class JdbcGatewayToolSnapshotLoader {
 
     /** Immutable indexed view; returned records are copied because Jackson nodes are mutable. */
     public static final class Snapshot {
+        private static final McpAppsPolicy APPS_VISIBILITY = new McpAppsPolicy(true);
         private final Map<String, GatewayRecord> gateways;
         private final Map<String, ToolRecord> tools;
         private final List<String> gatewayOrder;
         private final List<String> toolOrder;
         private final Map<String, List<String>> toolsByName;
+        private final Map<String, List<ToolAccess>> toolAccessByName;
         private final Map<String, String> toolHashes;
         private final JdbcToolDiscoverySnapshotData discovery;
 
@@ -145,6 +151,29 @@ public final class JdbcGatewayToolSnapshotLoader {
             }
             names.replaceAll((name, ids) -> List.copyOf(ids));
             toolsByName = Map.copyOf(names);
+            Map<String, List<ToolAccess>> access = new LinkedHashMap<>();
+            names.forEach((name, ids) -> {
+                List<ToolAccess> entries = new ArrayList<>();
+                for (String id : ids) {
+                    ToolRecord tool = ts.get(id);
+                    GatewayRecord gateway = gs.get(tool.gatewayId());
+                    if (gateway == null || !gateway.enabled() || !tool.enabled()) continue;
+                    JsonNode existing = tool.descriptor() instanceof ObjectNode descriptor
+                            ? descriptor.get("extensionMetadata")
+                            : null;
+                    JsonNode metadata = McpAppsMetadataNormalizer.normalize(existing, tool.meta());
+                    entries.add(new ToolAccess(
+                            tool.id(),
+                            tool.gatewayId(),
+                            tool.visibility(),
+                            tool.teamId(),
+                            tool.ownerId(),
+                            APPS_VISIBILITY.modelVisible(metadata),
+                            APPS_VISIBILITY.appVisible(metadata)));
+                }
+                access.put(name, List.copyOf(entries));
+            });
+            toolAccessByName = Map.copyOf(access);
         }
 
         public JdbcToolDiscoverySnapshotData discovery() {
@@ -202,6 +231,31 @@ public final class JdbcGatewayToolSnapshotLoader {
                     .map(Snapshot::copy)
                     .toList();
         }
+
+        /** Immutable authorization fields only; mutable Tool schemas and descriptors never leave the snapshot. */
+        public List<ToolAccess> findToolAccessByName(String name) {
+            return toolAccessByName.getOrDefault(name, List.of());
+        }
+
+        /** Compares every Tool field without exposing or copying the snapshot's mutable JSON. */
+        public ToolAccess matchingToolAccess(ToolRecord expected) {
+            if (expected == null) return null;
+            ToolRecord current = tools.get(expected.id());
+            if (current == null || !current.equals(expected)) return null;
+            for (ToolAccess access : toolAccessByName.getOrDefault(current.name(), List.of())) {
+                if (access.id().equals(current.id())) return access;
+            }
+            return null;
+        }
+
+        public record ToolAccess(
+                String id,
+                String gatewayId,
+                Visibility visibility,
+                String teamId,
+                String ownerId,
+                boolean modelVisible,
+                boolean appVisible) {}
 
         private static GatewayRecord copy(GatewayRecord r) {
             return new GatewayRecord(

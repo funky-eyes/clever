@@ -1374,8 +1374,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // Header/body consistency alone cannot reject missing required fields, wrong JSON types, or
         // unsafe external $ref. Fail closed before any federated MCP network call or retry.
         validateGeneratedToolArguments(definition, arguments, "Federated");
-        ObjectNode forwarded = (ObjectNode) params.deepCopy();
-        forwarded.set("arguments", arguments.deepCopy());
+        var forwarded = McpUpstreamClient.prepareFederatedToolCall(params, arguments);
         // The pre-invoke policy, identity preparation and retry delays can
         // outlive a Tool/Gateway/Server mutation. Revalidate once before
         // reading credential-bearing Gateway fields, then at the HTTP send
@@ -1399,13 +1398,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 ? new McpUpstreamClient.GovernanceFastPath(
                         initialGovernance, () -> currentGovernancePolicy(toolRequest, initialView), replicaGovernance)
                 : null;
-        return upstream.invoke(
+        return upstream.invokePreparedFederatedTool(
                 dispatchGateway,
-                "tools/call",
                 name,
                 forwarded,
                 toolRequest,
-                null,
                 () -> requireCurrentFederatedToolRegistration(
                         tool,
                         authorizedGateway,
@@ -1535,14 +1532,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         requirePermission(principal, "tools.execute");
         if ("app".equals(audienceName)) requirePermission(principal, "tools.read");
         var catalog = view.snapshot().catalog();
-        var tool = catalog.getTool(resolved.id()).orElse(null);
+        var tool = catalog.matchingToolAccess(resolved);
         var gateway = catalog.getGateway(resolved.gatewayId()).orElse(null);
         ServerRecord server = snapshotServer(view, principal);
         requireSameSnapshotServer(server, authorizedServer);
         if (snapshotMatchingToolCount(view, resolved.name(), principal, server, audienceName) != 1
                 || tool == null
-                || !tool.equals(resolved)
-                || !tool.enabled()
+                || !resolved.enabled()
                 || gateway == null
                 || !gateway.equals(initiallyAuthorizedGateway)
                 || !gateway.enabled()
@@ -1560,9 +1556,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                         gateway.visibility(),
                                         gateway.teamId(),
                                         gateway.ownerId())))
-                || !audienceVisible(
-                        "app".equals(audienceName) ? ToolAudience.APP : ToolAudience.MODEL,
-                        federatedExtensionMetadata(tool))) {
+                || ("app".equals(audienceName)
+                        ? !mcpApps.enabled() || !tool.appVisible()
+                        : mcpApps.enabled() && !tool.modelVisible())) {
             throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
         }
     }
@@ -2403,7 +2399,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         ToolAudience audience = app ? ToolAudience.APP : ToolAudience.MODEL;
         var catalog = view.snapshot().catalog();
         int count = 0;
-        for (var tool : catalog.findToolsByName(name)) {
+        for (var tool : catalog.findToolAccessByName(name)) {
             if ((server == null || server.toolIds().contains(tool.id()))
                     && gatewayAllowsForView(view, Map.of(), tool.gatewayId(), principal, "tools.execute")
                     && (!app || gatewayAllowsForView(view, Map.of(), tool.gatewayId(), principal, "tools.read"))
@@ -2412,7 +2408,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     && (!app
                             || PermissionPolicy.can(
                                     principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId()))
-                    && audienceVisible(audience, federatedExtensionMetadata(tool))) count++;
+                    && (app ? mcpApps.enabled() && tool.appVisible() : !mcpApps.enabled() || tool.modelVisible()))
+                count++;
         }
         var discovery = catalog.discovery();
         if (localCatalog != null) {

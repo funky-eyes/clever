@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
@@ -137,10 +138,25 @@ class McpUpstreamOAuthTest {
         exerciseUser401(false, true);
     }
 
+    @Test
+    void preparedToolCallPreservesArgumentsAcrossUserOAuthRetry() throws Exception {
+        exerciseUser401(false, false, true);
+    }
+
+    @Test
+    void preparedToolCallDoesNotRetryAfterAuthorizationRevocation() throws Exception {
+        exerciseUser401(false, true, true);
+    }
+
     private void exerciseUser401(boolean rejectAgain, boolean denyRetry) throws Exception {
+        exerciseUser401(rejectAgain, denyRetry, false);
+    }
+
+    private void exerciseUser401(boolean rejectAgain, boolean denyRetry, boolean preparedTool) throws Exception {
         var tokenRequests = new AtomicInteger();
         var upstreamRequests = new AtomicInteger();
         var authorizations = java.util.Collections.synchronizedList(new ArrayList<String>());
+        var requestBodies = java.util.Collections.synchronizedList(new ArrayList<tools.jackson.databind.JsonNode>());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             tokenRequests.incrementAndGet();
@@ -151,17 +167,21 @@ class McpUpstreamOAuthTest {
         });
         server.createContext("/mcp", exchange -> {
             authorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            var body = JSON.readTree(exchange.getRequestBody());
+            requestBodies.add(body);
             int count = upstreamRequests.incrementAndGet();
             if (count == 1 || rejectAgain) {
                 text(exchange, 401, "rejected");
                 return;
             }
-            String id = JSON.readTree(exchange.getRequestBody()).path("id").asText();
+            String id = body.path("id").asText();
             json(
                     exchange,
                     200,
                     "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                            + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
+                            + (preparedTool
+                                    ? "\",\"result\":{\"resultType\":\"complete\",\"content\":[]}}"
+                                    : "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}"));
         });
         server.start();
         String root = "http://localhost:" + server.getAddress().getPort();
@@ -211,7 +231,54 @@ class McpUpstreamOAuthTest {
         var client = new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, provider);
         var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
         var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
-        if (denyRetry) {
+        if (preparedTool) {
+            var params = JSON.createObjectNode().put("name", "echo");
+            params.putObject("arguments").put("count", 1);
+            var effective = JSON.createObjectNode().put("count", 2);
+            var prepared = McpUpstreamClient.prepareFederatedToolCall(params, effective);
+            var fenceCalls = new AtomicInteger();
+            if (denyRetry) {
+                assertThatThrownBy(() -> client.invokePreparedFederatedTool(
+                                gateway,
+                                "echo",
+                                prepared,
+                                inbound,
+                                () -> {
+                                    fenceCalls.incrementAndGet();
+                                    if (upstreamRequests.get() != 0) throw new IllegalStateException("access revoked");
+                                },
+                                null))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> {
+                            var mcp = (McpServiceException) error;
+                            assertThat(mcp.code()).isEqualTo(-32003);
+                            assertThat(mcp.data()
+                                            .path("second_attempt_not_dispatched")
+                                            .asBoolean())
+                                    .isTrue();
+                            assertThat(mcp.data().path("retryable").asBoolean()).isFalse();
+                        });
+                assertThat(upstreamRequests).hasValue(1);
+                assertThat(requestBodies).hasSize(1);
+                assertThat(authorizations).containsExactly("Bearer old-access");
+                return;
+            }
+            assertThat(client.invokePreparedFederatedTool(
+                                    gateway, "echo", prepared, inbound, fenceCalls::incrementAndGet, null)
+                            .path("content")
+                            .isArray())
+                    .isTrue();
+            assertThat(fenceCalls.get()).isGreaterThanOrEqualTo(2);
+            assertThat(requestBodies).hasSize(2);
+            assertThat(requestBodies.get(1)).isEqualTo(requestBodies.getFirst());
+            assertThat(requestBodies
+                            .getFirst()
+                            .path("params")
+                            .path("arguments")
+                            .path("count")
+                            .asInt())
+                    .isEqualTo(2);
+        } else if (denyRetry) {
             assertThatThrownBy(() ->
                             client.invoke(gateway, "tools/list", null, JSON.createObjectNode(), inbound, null, () -> {
                                 if (upstreamRequests.get() != 0) throw new IllegalStateException("access revoked");

@@ -23,6 +23,98 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcGatewayToolSnapshotLoaderTest {
     @Test
+    void accessProjectionPreservesAudiencePolicyAndIsolatedSnapshotState() throws Exception {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:access-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (HikariDataSource dataSource = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.H2).migrate();
+            SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+            JdbcRegistryStore store = new JdbcRegistryStore(dataSource, cipher);
+            ObjectMapper json = JsonMapper.builderWithJackson2Defaults().build();
+            long now = System.currentTimeMillis();
+            store.createGateway(new GatewayRecord(
+                    "g",
+                    "gateway",
+                    "https://example.org/mcp",
+                    "streamable_http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    now,
+                    now,
+                    1,
+                    0,
+                    0,
+                    0));
+            var loader = new JdbcGatewayToolSnapshotLoader(dataSource, cipher);
+            String[] metadata = {
+                "{}",
+                "{\"ui\":{\"visibility\":[\"app\"]}}",
+                "{\"ui\":{\"visibility\":[\"model\"]}}",
+                "{\"ui\":{\"visibility\":[\"app\",\"model\"],\"resourceUri\":\"invalid\"}}",
+                "{\"ui\":\"malformed\"}",
+                "{}",
+                "{}",
+                "{\"ui\":{\"visibility\":[\"model\"]}}"
+            };
+            String appDescriptor =
+                    "{\"extensionMetadata\":{\"io.modelcontextprotocol/ui\":{\"visibility\":[\"app\"]}}}";
+            String[] descriptors = {
+                null, null, null, null, null, appDescriptor, "{\"extensionMetadata\":\"malformed\"}", appDescriptor
+            };
+            boolean[][] expected = {
+                {true, true},
+                {false, true},
+                {true, false},
+                {false, false},
+                {false, false},
+                {false, true},
+                {false, false},
+                {true, false}
+            };
+            for (int i = 0; i < metadata.length; i++) {
+                var meta = json.readTree(metadata[i]);
+                var tool = new ToolRecord(
+                        "t",
+                        "g",
+                        "tool",
+                        null,
+                        json.readTree("{\"type\":\"object\"}"),
+                        null,
+                        null,
+                        meta,
+                        descriptors[i] == null ? null : json.readTree(descriptors[i]),
+                        true,
+                        Visibility.PRIVATE,
+                        "team",
+                        "owner",
+                        now,
+                        now,
+                        i + 1);
+                store.replaceSnapshot("g", List.of(tool), List.of(), List.of());
+                var snapshot = loader.load();
+                var projection = snapshot.findToolAccessByName("tool").getFirst();
+                assertThat(projection.modelVisible()).as("model case %s", i).isEqualTo(expected[i][0]);
+                assertThat(projection.appVisible()).as("app case %s", i).isEqualTo(expected[i][1]);
+                var exposed = snapshot.findToolsByName("tool").getFirst();
+                assertThat(snapshot.matchingToolAccess(exposed)).isEqualTo(projection);
+                ((ObjectNode) exposed.meta()).put("plugin-mutated", true);
+                assertThat(snapshot.matchingToolAccess(exposed)).isNull();
+                assertThat(snapshot.findToolAccessByName("tool").getFirst()).isEqualTo(projection);
+                assertThat(snapshot.matchingToolAccess(snapshot.getTool("t").orElseThrow()))
+                        .isEqualTo(projection);
+                assertThat(snapshot.findToolAccessByName("TOOL")).isEmpty();
+            }
+        }
+    }
+
+    @Test
     void capturesScopeAndCredentialsAndDoesNotExposeMutableJson() throws Exception {
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:snapshot-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
@@ -339,6 +431,23 @@ class JdbcGatewayToolSnapshotLoaderTest {
             assertThat(snapshot.findToolsByName("tool"))
                     .extracting(ToolRecord::id)
                     .containsExactly("t");
+            var access = snapshot.findToolAccessByName("tool");
+            assertThat(access).hasSize(1);
+            assertThat(access.getFirst().id()).isEqualTo("t");
+            assertThat(access.getFirst().gatewayId()).isEqualTo("g");
+            assertThat(access.getFirst().visibility()).isEqualTo(Visibility.PRIVATE);
+            assertThat(access.getFirst().teamId()).isEqualTo("team");
+            assertThat(access.getFirst().ownerId()).isEqualTo("owner");
+            assertThat(access.getFirst().modelVisible()).isTrue();
+            assertThat(access.getFirst().appVisible()).isTrue();
+            var originalTool = snapshot.getTool("t").orElseThrow();
+            assertThat(snapshot.matchingToolAccess(originalTool)).isEqualTo(access.getFirst());
+            ((ObjectNode) originalTool.inputSchema()).put("type", "array");
+            assertThat(snapshot.matchingToolAccess(originalTool))
+                    .as("same ID and version must not hide a changed schema")
+                    .isNull();
+            org.assertj.core.api.Assertions.assertThatThrownBy(access::clear)
+                    .isInstanceOf(UnsupportedOperationException.class);
             ((ObjectNode) actual.oauthConfig()).put("token", "modified");
             ((ObjectNode) snapshot.getTool("t").orElseThrow().inputSchema()).put("type", "modified");
             assertThat(snapshot.getGateway("g")
@@ -356,6 +465,8 @@ class JdbcGatewayToolSnapshotLoaderTest {
             store.replaceSnapshot("g", List.of(), List.of(), List.of());
             assertThat(snapshot.getTool("t")).isPresent();
             assertThat(loader.load().getTool("t")).isEmpty();
+            assertThat(snapshot.findToolAccessByName("tool")).hasSize(1);
+            assertThat(loader.load().findToolAccessByName("tool")).isEmpty();
             store.replaceSnapshot("g", List.of(tool), List.of(), List.of());
             GatewayRecord current = store.getGateway("g").orElseThrow();
             store.updateGateway(new GatewayRecord(
@@ -381,6 +492,9 @@ class JdbcGatewayToolSnapshotLoaderTest {
             var disabled = loader.load();
             assertThat(disabled.listTools(false)).isEmpty();
             assertThat(disabled.findToolsByName("tool")).isEmpty();
+            assertThat(disabled.findToolAccessByName("tool")).isEmpty();
+            assertThat(disabled.matchingToolAccess(snapshot.getTool("t").orElseThrow()))
+                    .isNull();
             assertThat(disabled.listTools(true)).extracting(ToolRecord::id).containsExactly("t");
             assertThat(disabled.getTool("t")).isPresent();
             try (var connection = dataSource.getConnection();

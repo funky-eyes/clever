@@ -429,6 +429,58 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     /**
+     * An isolated Tool request snapshot whose mutable JSON is owned only by this client.
+     * It can be transferred to one invocation, including that invocation's internal OAuth retry.
+     */
+    public static final class PreparedFederatedToolCall {
+        private final java.util.concurrent.atomic.AtomicReference<ObjectNode> params;
+
+        private PreparedFederatedToolCall(ObjectNode params) {
+            this.params = new java.util.concurrent.atomic.AtomicReference<>(params);
+        }
+
+        private ObjectNode take() {
+            ObjectNode value = params.getAndSet(null);
+            if (value == null) throw new IllegalStateException("Prepared Tool call already consumed");
+            return value;
+        }
+    }
+
+    /** Copy the final arguments once, without copying the original arguments that they replace. */
+    public static PreparedFederatedToolCall prepareFederatedToolCall(JsonNode params, JsonNode arguments) {
+        if (params == null || !params.isObject() || arguments == null || !arguments.isObject()) {
+            throw new IllegalArgumentException("Tool params and arguments must be objects");
+        }
+        ObjectNode isolated = JSON.createObjectNode();
+        boolean hasArguments = false;
+        for (var entry : params.properties()) {
+            if ("arguments".equals(entry.getKey())) {
+                isolated.set("arguments", arguments.deepCopy());
+                hasArguments = true;
+            } else {
+                isolated.set(entry.getKey(), entry.getValue().deepCopy());
+            }
+        }
+        if (!hasArguments) isolated.set("arguments", arguments.deepCopy());
+        return new PreparedFederatedToolCall(isolated);
+    }
+
+    /** Transfers an isolated Tool request to one invocation; ordinary invoke methods remain defensive. */
+    public JsonNode invokePreparedFederatedTool(
+            GatewayRecord gateway,
+            String name,
+            PreparedFederatedToolCall prepared,
+            GatewayRequest inbound,
+            PreDispatchAuthorizationCheck authorizationCheck,
+            GovernanceFastPath fastPath)
+            throws Exception {
+        ObjectNode owned =
+                java.util.Objects.requireNonNull(prepared, "prepared").take();
+        return invokeInternal(
+                gateway, "tools/call", name, owned, inbound, null, authorizationCheck, true, fastPath, true);
+    }
+
+    /**
      * Resuming a consumed interactive requestState is not replayable. Even if an
      * OAuth exchange is rejected, do not send the same tools/call twice with
      * the same private upstream continuation. Return the 401 path to Clever
@@ -457,6 +509,31 @@ public final class McpUpstreamClient implements AutoCloseable {
             boolean allowExchange401Retry,
             GovernanceFastPath fastPath)
             throws Exception {
+        return invokeInternal(
+                gateway,
+                method,
+                name,
+                params,
+                inbound,
+                identityTeamId,
+                authorizationCheck,
+                allowExchange401Retry,
+                fastPath,
+                false);
+    }
+
+    private JsonNode invokeInternal(
+            GatewayRecord gateway,
+            String method,
+            String name,
+            JsonNode params,
+            GatewayRequest inbound,
+            String identityTeamId,
+            PreDispatchAuthorizationCheck authorizationCheck,
+            boolean allowExchange401Retry,
+            GovernanceFastPath fastPath,
+            boolean ownedParams)
+            throws Exception {
         if (fastPath != null && governance == null) {
             throw new IllegalStateException("Governance fast path requires the matching governance service");
         }
@@ -472,8 +549,9 @@ public final class McpUpstreamClient implements AutoCloseable {
         body.put("jsonrpc", "2.0");
         body.put("id", requestId);
         body.put("method", method);
-        ObjectNode requestParams =
-                params != null && params.isObject() ? ((ObjectNode) params).deepCopy() : JSON.createObjectNode();
+        ObjectNode requestParams = ownedParams
+                ? (ObjectNode) params
+                : params != null && params.isObject() ? ((ObjectNode) params).deepCopy() : JSON.createObjectNode();
         ObjectNode meta = requestParams.withObject("_meta");
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
         if (!meta.path("io.modelcontextprotocol/clientInfo").isObject()) {
