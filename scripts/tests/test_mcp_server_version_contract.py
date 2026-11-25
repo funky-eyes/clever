@@ -11,12 +11,15 @@ NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 class McpServerVersionContractTest(unittest.TestCase):
     def test_server_info_version_matches_all_maven_reactor_modules(self):
         root_pom = ET.parse(ROOT / "pom.xml").getroot()
-        version = root_pom.findtext("m:version", namespaces=NS)
-        self.assertRegex(version or "", r"^\d+\.\d+\.\d+$")
+        version_expression = root_pom.findtext("m:version", namespaces=NS)
+        version = root_pom.findtext("m:properties/m:revision", namespaces=NS)
+        self.assertEqual(version_expression, "${revision}")
+        self.assertRegex(version or "", r"^\d+\.\d+\.\d+(?:-SNAPSHOT)?$")
         for module in ("core", "console", "dependencies"):
             with self.subTest(module=module):
                 pom = ET.parse(ROOT / module / "pom.xml").getroot()
-                self.assertEqual(pom.findtext("m:parent/m:version", namespaces=NS), version)
+                self.assertEqual(pom.findtext("m:parent/m:version", namespaces=NS),
+                                 version_expression)
 
         base = ROOT / "core/src/main/java/icu/funkye/clever"
         shared = (base / "CleverVersion.java").read_text()

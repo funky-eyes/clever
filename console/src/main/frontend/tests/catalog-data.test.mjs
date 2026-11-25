@@ -23,6 +23,30 @@ test('local updates include optimistic version but never write masked headers', 
   assert.throws(() => parseJsonShape('{}', 'array'));
 });
 
+test('tool header rows preserve unchanged secrets and send explicit patches', () => {
+  const fields = { name: 'lookup', visibility: 'private', enabled: true, url: 'https://example.test',
+    request_type: 'POST', input_schema: '{"type":"object"}', header_entries: [
+      { name: 'Authorization', value: '', original_name: 'Authorization' },
+      { name: 'X-Trace', value: 'new', original_name: 'X-Trace' },
+    ], header_removals: ['Authorization'] };
+  const payload = catalogPayload('tools', fields, 7);
+  assert.deepEqual(payload.headers_patch, { 'X-Trace': 'new' });
+  assert.deepEqual(payload.headers_remove, ['Authorization']);
+  assert.throws(() => catalogPayload('tools', { ...fields, header_entries: [
+    { name: 'X-Trace', value: 'one' }, { name: 'x-trace', value: 'two' },
+  ] }, 7), /invalid_headers/);
+});
+
+test('prompt argument rows validate typed fields and retain extension metadata', () => {
+  const payload = catalogPayload('prompts', { name: 'p', visibility: 'private', enabled: true,
+    template: 'Hello {{name}}', prompt_arguments: [
+      { name: 'name', title: 'Name', description: 'A name', required: true, 'x-ui': { widget: 'text' } },
+    ] });
+  assert.deepEqual(payload.arguments, [{ 'x-ui': { widget: 'text' }, name: 'name', title: 'Name', description: 'A name', required: true }]);
+  assert.throws(() => catalogPayload('prompts', { name: 'p', visibility: 'private', enabled: true,
+    template: 'Hello', prompt_arguments: [{ name: 'x', required: 'yes' }] }), /invalid_prompt_arguments/);
+});
+
 test('execution requires an enabled tool with a real object schema for local or federated entries', async () => {
   const { toolInvocationTarget } = await import('../src/catalog-data.ts');
   const base = { id:'x', name:'test', gateway_id:null, version:0, enabled:true, visibility:'private' };

@@ -245,7 +245,7 @@ public final class GrpcManagementApi {
                 bool(body, "tls_enabled", existing.tlsEnabled()),
                 body.has("tls_cert_path") ? nullable(body, "tls_cert_path", 2048) : existing.tlsCertPath(),
                 body.has("tls_key_path") ? nullable(body, "tls_key_path", 2048) : existing.tlsKeyPath(),
-                body.has("grpc_metadata") ? grpcMetadata(body.get("grpc_metadata")) : existing.grpcMetadata(),
+                grpcMetadataForUpdate(body, existing.grpcMetadata()),
                 body.has("tags") ? strings(body.get("tags"), "tags", 64, 128) : existing.tags(),
                 body.has("timeout_ms")
                         ? boundedLong(body.get("timeout_ms"), "timeout_ms", 1, MAX_TIMEOUT_MS, null)
@@ -404,6 +404,11 @@ public final class GrpcManagementApi {
         if (service.tlsKeyPath() == null) node.putNull("tls_key_path");
         else node.put("tls_key_path", service.tlsKeyPath());
         node.put("grpc_metadata_configured", service.metadataConfigured());
+        ArrayNode metadataNames = node.putArray("grpc_metadata_names");
+        JsonNode metadata = service.grpcMetadata();
+        if (metadata != null && metadata.isObject()) {
+            metadata.properties().iterator().forEachRemaining(entry -> metadataNames.add(entry.getKey()));
+        }
         node.set("tags", JSON.valueToTree(service.tags()));
         node.put("timeout_ms", service.timeoutMs());
         node.put("max_message_bytes", service.maxMessageBytes());
@@ -494,10 +499,7 @@ public final class GrpcManagementApi {
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
-            if (!key.equals(key.toLowerCase(Locale.ROOT))
-                    || key.length() > 128
-                    || !key.matches("[0-9a-z_.-]+")
-                    || key.startsWith("grpc-")) {
+            if (!validGrpcMetadataName(key)) {
                 throw new IllegalArgumentException(
                         "grpc_metadata keys must be lowercase gRPC metadata names and must not use the grpc- reserved prefix");
             }
@@ -522,6 +524,51 @@ public final class GrpcManagementApi {
             out.put(key, text);
         }
         return out.isEmpty() ? null : out;
+    }
+
+    private static JsonNode grpcMetadataForUpdate(ObjectNode body, JsonNode existing) {
+        boolean patchRequested = body.has("grpc_metadata_patch") || body.has("grpc_metadata_remove");
+        if (!patchRequested) return body.has("grpc_metadata") ? grpcMetadata(body.get("grpc_metadata")) : existing;
+        if (body.has("grpc_metadata")) {
+            throw new IllegalArgumentException(
+                    "grpc_metadata cannot be combined with grpc_metadata_patch or grpc_metadata_remove");
+        }
+
+        ObjectNode merged =
+                existing != null && existing.isObject() ? ((ObjectNode) existing).deepCopy() : JSON.createObjectNode();
+        JsonNode removalNode = body.get("grpc_metadata_remove");
+        if (body.has("grpc_metadata_remove") && (removalNode == null || !removalNode.isArray())) {
+            throw new IllegalArgumentException("grpc_metadata_remove must be an array");
+        }
+        List<String> removals = strings(removalNode, "grpc_metadata_remove", 64, 128);
+        for (String name : removals) {
+            if (!validGrpcMetadataName(name))
+                throw new IllegalArgumentException("grpc_metadata_remove contains an invalid metadata name");
+            merged.remove(name);
+        }
+
+        JsonNode patch = body.get("grpc_metadata_patch");
+        if (patch != null) {
+            if (!patch.isObject()) throw new IllegalArgumentException("grpc_metadata_patch must be an object");
+            JsonNode validated = grpcMetadata(patch);
+            if (validated != null) {
+                validated
+                        .properties()
+                        .iterator()
+                        .forEachRemaining(entry ->
+                                merged.set(entry.getKey(), entry.getValue().deepCopy()));
+            }
+        }
+        if (merged.size() > 64) throw new IllegalArgumentException("grpc_metadata may contain at most 64 entries");
+        return merged.isEmpty() ? null : merged;
+    }
+
+    private static boolean validGrpcMetadataName(String key) {
+        return key != null
+                && key.equals(key.toLowerCase(Locale.ROOT))
+                && key.length() <= 128
+                && key.matches("[0-9a-z_.-]+")
+                && !key.startsWith("grpc-");
     }
 
     private static ObjectNode body(GatewayRequest request) {

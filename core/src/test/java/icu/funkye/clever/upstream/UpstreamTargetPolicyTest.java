@@ -20,6 +20,25 @@ class UpstreamTargetPolicyTest {
     }
 
     @Test
+    void permitsLoopbackMcpGatewaysExceptCleverTcpListener() {
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of(), false);
+
+        assertThat(policy.validateMcpGatewayUrl("http://127.0.0.1:18081/mcp", 6011)
+                        .getHost())
+                .isEqualTo("127.0.0.1");
+        assertThatThrownBy(() -> policy.validateMcpGatewayUrl("http://127.0.0.1:6011/mcp", 6011))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Clever's TCP listener");
+        assertThatThrownBy(() -> policy.validateMcpGatewayUrl("https://127.0.0.1/mcp", 443))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Clever's TCP listener");
+        assertThatThrownBy(() -> policy.validateMcpGatewayUrl("http://10.0.0.2/mcp", 6011))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validate("http://127.0.0.1:18081/mcp"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void allowsExplicitPrivateTargetsWithoutOpeningEveryPrivateNetwork() {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("10.0.0.1", "localhost"), false);
         assertThat(policy.validate("http://10.0.0.1:8080/mcp").getHost()).isEqualTo("10.0.0.1");

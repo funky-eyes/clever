@@ -4,6 +4,7 @@ import type { TableProps } from 'antd';
 import { ApiHttpError } from '../api-error';
 import { grpcPayload, readGrpcServices, type GrpcFields, type GrpcService } from '../grpc-data';
 import type { MessageKey } from '../i18n';
+import { MapEntriesEditor } from '../map-entries-editor';
 
 type Props = { api: (path: string, init?: RequestInit) => Promise<unknown>; authenticated: boolean; t: (key: MessageKey) => string };
 type Method = { full_name: string; input_type: string; output_type: string; client_streaming: boolean; server_streaming: boolean; input_schema?: unknown; output_schema?: unknown };
@@ -35,8 +36,15 @@ export function GrpcPage({ api, authenticated, t }: Props) {
   }, [api, authenticated, revision, form, t]);
   function openEditor(service?: GrpcService) {
     form.resetFields(); setError(null); setEditor(service ?? 'new');
-    form.setFieldsValue(service ? { ...service, description: service.description ?? '', tls_cert_path: service.tls_cert_path ?? '', tls_key_path: service.tls_key_path ?? '', team_id: service.team_id ?? '', tags: service.tags.join(', ') } : {
+    form.setFieldsValue(service ? {
+      ...service,
+      description: service.description ?? '', tls_cert_path: service.tls_cert_path ?? '', tls_key_path: service.tls_key_path ?? '',
+      team_id: service.team_id ?? '', tags: service.tags.join(', '),
+      metadata_entries: (service.grpc_metadata_names ?? []).map(name => ({ name, value: '', original_name: name })),
+      metadata_removals: [], replace_metadata: false,
+    } : {
       reflection_enabled: true, tls_enabled: false, enabled: true, visibility: 'private', timeout_ms: 30000, max_message_bytes: 4194304,
+      metadata_entries: [], metadata_removals: [], replace_metadata: false,
     });
   }
   async function save(fields: GrpcFields) {
@@ -120,7 +128,26 @@ export function GrpcPage({ api, authenticated, t }: Props) {
         <Form.Item name="reflection_enabled" label={t('grpcReflection')} valuePropName="checked"><Switch /></Form.Item>
         <Form.Item name="tls_enabled" label={t('grpcTls')} valuePropName="checked"><Switch /></Form.Item>
         {tls && <><Form.Item name="tls_cert_path" label={t('grpcCertPath')}><Input /></Form.Item><Form.Item name="tls_key_path" label={t('grpcKeyPath')}><Input /></Form.Item></>}
-        <Form.Item name="metadata_json" label={t('grpcMetadata')} extra={t('grpcMetadataHint')}><Input.Password autoComplete="off" /></Form.Item>
+        <Form.Item label={t('grpcMetadata')} extra={t('grpcMetadataHint')}>
+          <MapEntriesEditor
+            form={form}
+            listField="metadata_entries"
+            replaceField="replace_metadata"
+            removeField="metadata_removals"
+            namePlaceholder={t('grpcMetadataName')}
+            valuePlaceholder={t('grpcMetadataValue')}
+            preserveValuePlaceholder={t('grpcKeepMetadata')}
+            removeLabel={t('delete')}
+            addLabel={t('grpcAddMetadata')}
+            clearLabel={t('grpcClearMetadata')}
+            invalidMessage={t('grpcMetadataInvalid')}
+            maxEntries={64}
+            validateName={name => /^[0-9a-z_.-]{1,128}$/.test(name) && !name.startsWith('grpc-')}
+            validateValue={(name, value) => name.endsWith('-bin')
+              ? /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/.test(value)
+              : [...value].every(char => char.charCodeAt(0) >= 0x20 && char.charCodeAt(0) <= 0x7e)}
+          />
+        </Form.Item>
         <Form.Item name="tags" label={t('grpcTags')} extra={t('a2aCommaSeparated')}><Input /></Form.Item>
         <Form.Item name="timeout_ms" label={t('grpcTimeout')} rules={[{ required: true }]}><InputNumber min={1} max={300000} precision={0} style={{ width: '100%' }} /></Form.Item>
         <Form.Item name="max_message_bytes" label={t('grpcMaxMessage')} rules={[{ required: true }]}><InputNumber min={1} max={67108864} precision={0} style={{ width: '100%' }} /></Form.Item>

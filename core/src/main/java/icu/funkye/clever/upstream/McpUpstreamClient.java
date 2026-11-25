@@ -69,6 +69,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     private final SingleAttemptHttpClient transport;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
+    private final int cleverTcpPort;
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthTokenProvider oauthTokenProvider;
     private final PerUserCredentialProvider perUserCredentialProvider;
@@ -117,6 +118,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                 .build();
         this.requestTimeout = config.upstreamRequestTimeout();
         this.maxResponseBytes = config.upstreamMaxResponseBytes();
+        this.cleverTcpPort = config.tcpPort();
         this.targetPolicy =
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
@@ -298,6 +300,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         this.transport = transport;
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
+        this.cleverTcpPort = -1;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.perUserCredentialProvider =
@@ -334,7 +337,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */
     public void validateConfiguration(GatewayRecord gateway) throws Exception {
         if (gateway == null) throw new IllegalArgumentException("Gateway is required");
-        targetPolicy.validate(gateway.url());
+        targetPolicy.validateMcpGatewayUrl(gateway.url(), cleverTcpPort);
         GatewayCredentialResolver.validate(gateway);
         oauthTokenProvider.validateConfiguration(gateway);
     }
@@ -540,7 +543,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (fastPath != null && fastPath.replicaGovernance() && !governance.localEnabled()) {
             throw new IllegalStateException("Configured governance requires replica policy snapshots");
         }
-        URI uri = targetPolicy.validate(gateway.url());
+        URI uri = targetPolicy.validateMcpGatewayUrl(gateway.url(), cleverTcpPort);
         Principal upstreamPrincipal =
                 inbound == null || inbound.principal() == null ? Principal.anonymous() : inbound.principal();
         boolean identityDisclosureAllowed = identitySigner.disclosureAllowed(uri);

@@ -66,6 +66,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### JVM / AOT 메모리 설정
+
+서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 G1을 기본으로 사용하고 Seata 방식의 `-Xms2048m -Xmx2048m -Xss512k`를 설정합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
+
 ### 업스트림 OAuth 자격 증명 캐시
 
 사용자 OAuth 액세스 토큰과 동적 등록 클라이언트는 별도의 프로세스 내 캐시를 사용합니다. 저장소 재확인 간격은 각각 기본 300초이며 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS`와 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS`로 조정합니다. 보관 항목 한도는 각각 기본 10,000개이며 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES`와 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES`로 조정합니다. 이는 요청 동시성 제한이 아니며 진행 중인 요청이 보유한 항목은 완료될 때까지 보관 목표를 일시적으로 초과할 수 있습니다. 캐시 미스 시 가상 스레드에서 백그라운드 읽기를 기다리며, 갱신 자격 증명과 임대 및 대화형 인가는 영구 저장소를 사용합니다. [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs)처럼 재확인 시 저장소를 사용할 수 없으면 만료되지 않은 로컬 액세스 토큰을 계속 사용할 수 있습니다. 따라서 장애 중 다른 복제본의 취소 반영은 캐시 간격보다 늦어질 수 있으며 토큰 만료 시각을 모르면 상한이 없습니다. 만료가 확인된 유휴 액세스 토큰 스냅샷은 백그라운드에서 삭제하며 진행 중인 요청은 완료될 때까지 보유할 수 있습니다. 복구 후 다시 확인하며, 사용자 OAuth MCP 요청이 HTTP 401을 받으면 자격 증명을 갱신하고 최대 한 번 재전송합니다. 재실행할 수 없는 대화형 이어가기 요청은 한 번만 전송합니다. 이미 전송된 요청은 취소할 수 없습니다. 각 복제본과 데이터베이스 프록시 구성에서 시효를 검증하세요.

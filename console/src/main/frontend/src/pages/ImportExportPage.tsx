@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Input, Popconfirm, Select, Space, Typography, Upload } from 'antd';
+import { Alert, Button, Card, Checkbox, Form, Input, Popconfirm, Select, Space, Typography, Upload } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
-import { buildConfigurationImport, exportTypes, hasCompletedAt, importTypes, importApplyGuard, isTerminalImport, parseObject, parseSelections, readConfigurationExport, readImportResult, readImportResultForMode, type ConflictStrategy, type ImportResult } from '../import-export-data';
+import { buildConfigurationImport, exportTypes, hasCompletedAt, importTypes, importApplyGuard, isTerminalImport, parseObject, readConfigurationExport, readImportResult, readImportResultForMode, type ConflictStrategy, type ImportResult, type Selections } from '../import-export-data';
 
 type Props = { api: (path: string, init?: RequestInit) => Promise<unknown>; authenticated: boolean; t: (key: MessageKey) => string };
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
@@ -10,6 +10,55 @@ const statusKeys: Record<string, MessageKey> = { validated: 'configStatusValidat
 const exportTypeKeys: Record<(typeof exportTypes)[number], MessageKey> = {
   gateways: 'gateway', servers: 'serversTitle', tools: 'tools', resources: 'resources', prompts: 'prompts', roots: 'rootsTitle',
 };
+const selectionTypeKeys: Record<(typeof importTypes)[number], MessageKey> = {
+  ...exportTypeKeys, a2a_agents: 'a2aTitle', grpc_services: 'grpcTitle',
+};
+type SelectionRow = { entity_type?: string; ids?: string[] };
+type SelectionEditorProps = {
+  allowedTypes: readonly string[]; value?: Selections; disabled: boolean;
+  t: (key: MessageKey) => string; onChange: (selection: Selections | undefined, valid: boolean) => void;
+};
+function selectionFromRows(rows: SelectionRow[] | undefined, allowedTypes: readonly string[]): { selection?: Selections; valid: boolean } {
+  if (!rows?.length) return { valid: true };
+  const result: Selections = {};
+  for (const row of rows) {
+    const type = typeof row.entity_type === 'string' ? row.entity_type : '';
+    const ids = Array.isArray(row.ids) ? [...new Set(row.ids.map(id => id.trim()).filter(Boolean))] : [];
+    if (!allowedTypes.includes(type) || ids.length === 0 || result[type]) return { valid: false };
+    result[type] = ids;
+  }
+  return Object.keys(result).length > 0 ? { selection: result, valid: true } : { valid: false };
+}
+function SelectionEditor({ allowedTypes, value, disabled, t, onChange }: SelectionEditorProps) {
+  const [form] = Form.useForm<{ rows?: SelectionRow[] }>();
+  const initialRows = Object.entries(value ?? {}).map(([entity_type, ids]) => ({ entity_type, ids }));
+  return <Form form={form} layout="vertical" initialValues={{ rows: initialRows }} disabled={disabled}
+    onValuesChange={(_, fields: { rows?: SelectionRow[] }) => {
+      const parsed = selectionFromRows(fields.rows, allowedTypes);
+      onChange(parsed.selection, parsed.valid);
+    }}>
+    <Form.List name="rows" rules={[{
+      validator: async (_, rows: SelectionRow[] | undefined) => {
+        const types = (rows ?? []).map(row => row.entity_type).filter((type): type is string => !!type);
+        if (new Set(types).size !== types.length) throw new Error(t('configSelectionDuplicate'));
+      },
+    }]}>
+      {(fields, { add, remove }, { errors }) => <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+        {fields.map(({ key, name, ...restField }) => <Space.Compact block key={key}>
+          <Form.Item {...restField} name={[name, 'entity_type']} rules={[{ required: true, message: t('configSelectionInvalid') }]} style={{ width: '34%', marginBottom: 0 }}>
+            <Select placeholder={t('configSelectionType')} options={allowedTypes.map(type => ({ value: type, label: t(selectionTypeKeys[type as keyof typeof selectionTypeKeys]) }))} />
+          </Form.Item>
+          <Form.Item {...restField} name={[name, 'ids']} rules={[{ required: true, type: 'array', min: 1, message: t('configSelectionInvalid') }]} style={{ flex: 1, marginBottom: 0 }}>
+            <Select mode="tags" tokenSeparators={[',']} placeholder={t('configSelectionIds')} />
+          </Form.Item>
+          <Button htmlType="button" danger onClick={() => remove(name)}>{t('delete')}</Button>
+        </Space.Compact>)}
+        <Button htmlType="button" disabled={disabled} onClick={() => add({ ids: [] })}>{t('configSelectionAdd')}</Button>
+        <Form.ErrorList errors={errors} />
+      </Space>}
+    </Form.List>
+  </Form>;
+}
 const progressKeys: [string, MessageKey][] = [
   ['total', 'configCountTotal'], ['processed', 'configCountProcessed'], ['created', 'configCountCreated'],
   ['updated', 'configCountUpdated'], ['skipped', 'configCountSkipped'], ['failed', 'configCountFailed'],
@@ -22,8 +71,10 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [fileName, setFileName] = useState('');
   const [strategy, setStrategy] = useState<ConflictStrategy>('skip');
-  const [importSelection, setImportSelection] = useState('');
-  const [exportSelection, setExportSelection] = useState('');
+  const [importSelection, setImportSelection] = useState<Selections | undefined>();
+  const [exportSelection, setExportSelection] = useState<Selections | undefined>();
+  const [importSelectionValid, setImportSelectionValid] = useState(true);
+  const [exportSelectionValid, setExportSelectionValid] = useState(true);
   const [exportTypesValue, setExportTypesValue] = useState<string[]>([]);
   const [selective, setSelective] = useState(false);
   const [inactive, setInactive] = useState(false);
@@ -80,16 +131,14 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
       setFileName(file.name);
     } catch { if (generation.current === current && draft.current === currentDraft) setError(t('configInvalidJson')); }
   }
-  function parsedSelection(raw: string, importing: boolean) {
-    return raw.trim() ? parseSelections(raw, importing ? importTypes : exportTypes) : undefined;
-  }
   async function exportConfig() {
     if (inFlight.current) return;
     inFlight.current = true;
     const current = generation.current;
     setBusy(true); setError(null);
     try {
-      const selection = selective ? parsedSelection(exportSelection, false) : undefined;
+      if (selective && !exportSelectionValid) throw new TypeError('selection');
+      const selection = selective ? exportSelection : undefined;
       if (selective && !selection) throw new TypeError('selection');
       const params = new URLSearchParams({ include_dependencies: String(dependencies) });
       if (!selective) {
@@ -105,7 +154,8 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
       setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (reason) {
       if (current !== generation.current) return;
-      setError(reason instanceof ApiHttpError ? reason.message : t('configInvalidJson'));
+      setError(reason instanceof ApiHttpError ? reason.message
+        : reason instanceof Error && reason.message === 'selection' ? t('configSelectionInvalid') : t('configInvalidJson'));
     } finally { if (current === generation.current) { inFlight.current = false; setBusy(false); } }
   }
   async function importConfig(dryRun: boolean) {
@@ -116,7 +166,8 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
     setBusy(true); setError(null); setPreviewReady(false); setResult(null);
     let issue: number | null = null;
     try {
-      const selection = parsedSelection(importSelection, true);
+      if (!importSelectionValid) throw new TypeError('selection');
+      const selection = importSelection;
       const body = buildConfigurationImport(data.current, dryRun, strategy, selection);
       if (!dryRun) {
         issue = importApplyGuard.begin();
@@ -146,7 +197,7 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
         } catch { if (issue !== null) { importApplyGuard.unknown(issue); pendingApply.current = null; syncApplyGuard(); } else setError(t('configInvalidResponse')); }
       } else if (issue !== null) { importApplyGuard.unknown(issue); pendingApply.current = null; syncApplyGuard(); }
       else if (reason instanceof ApiHttpError) setError(t('configInvalidResponse'));
-      else setError(t('configInvalidJson'));
+      else setError(reason instanceof Error && reason.message === 'selection' ? t('configSelectionInvalid') : t('configInvalidJson'));
     } finally { if (current === generation.current) { inFlight.current = false; setBusy(false); } }
   }
   async function lookup() {
@@ -172,7 +223,9 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
       <Typography.Paragraph type="secondary">{t('configExportHint')}</Typography.Paragraph>
       <Space orientation="vertical" style={{ width: '100%' }}>
         <Checkbox checked={selective} onChange={event => setSelective(event.target.checked)}>{t('configSelective')}</Checkbox>
-        {selective ? <><Typography.Text>{t('configSelectiveInactive')}</Typography.Text><Input.TextArea value={exportSelection} onChange={event => setExportSelection(event.target.value)} placeholder={t('configSelectionHint')} maxLength={10000} /></> : <>
+        {selective ? <><Typography.Text>{t('configSelectiveInactive')}</Typography.Text><Typography.Paragraph type="secondary">{t('configSelectionHint')}</Typography.Paragraph>
+          <SelectionEditor allowedTypes={exportTypes} value={exportSelection} disabled={busy} t={t}
+            onChange={(selection, valid) => { setExportSelection(selection); setExportSelectionValid(valid); }} /></> : <>
           <Select mode="multiple" style={{ width: '100%' }} aria-label={t('configExportTypes')} placeholder={t('configExportTypes')} options={exportTypes.map(value => ({ value, label: t(exportTypeKeys[value]) }))} value={exportTypesValue} onChange={setExportTypesValue} />
           <Checkbox checked={inactive} onChange={event => setInactive(event.target.checked)}>{t('configExportInactive')}</Checkbox>
         </>}
@@ -191,7 +244,9 @@ export function ImportExportPage({ api, authenticated, t }: Props) {
         <Typography.Text>{t('configConflictStrategy')}</Typography.Text>
         <Select<ConflictStrategy> disabled={busy} value={strategy} style={{ width: '100%' }} onChange={value => { setStrategy(value); invalidate(); }} options={(['skip', 'fail', 'update', 'rename'] as const).map((value, index) => ({ value, label: t((['configSkip', 'configFail', 'configUpdate', 'configRename'] as const)[index]) }))} />
         <Typography.Text>{t('configSelections')}</Typography.Text>
-        <Input.TextArea disabled={busy} value={importSelection} onChange={event => { setImportSelection(event.target.value); invalidate(); }} placeholder={t('configSelectionHint')} maxLength={10000} />
+        <Typography.Paragraph type="secondary">{t('configSelectionHint')}</Typography.Paragraph>
+        <SelectionEditor allowedTypes={importTypes} value={importSelection} disabled={busy} t={t}
+          onChange={(selection, valid) => { setImportSelection(selection); setImportSelectionValid(valid); invalidate(); }} />
         <Space><Button disabled={!authenticated || busy || applyUnknown || !fileName} onClick={() => void importConfig(true)}>{t('configPreview')}</Button>
           <Popconfirm title={t('configApplyConfirm')} okText={t('configApply')} cancelText={t('cancel')} onConfirm={() => importConfig(false)}><Button danger type="primary" disabled={!authenticated || busy || applyBlocked || !previewReady}>{t('configApply')}</Button></Popconfirm></Space>
         <Space.Compact style={{ width: '100%' }}><Input value={statusId} onChange={event => setStatusId(event.target.value)} aria-label={t('configStatusId')} placeholder={t('configStatusId')} maxLength={36} /><Button disabled={!authenticated || busy || !statusId.trim()} onClick={() => void lookup()}>{t('configLookup')}</Button></Space.Compact>

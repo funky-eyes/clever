@@ -174,7 +174,7 @@ export function PluginsPage({ api, t }: Props) {
         <Form.Item name="plugin_id" label={t('pluginsPlugin')} rules={[{ required:true }]}><Select showSearch options={plugins.map(plugin => ({value:plugin.name,label:plugin.name}))} /></Form.Item>
         <Form.Item name="mode" label={t('pluginsMode')} rules={[{ required:true }]}><Select options={modes.filter(option => option.value !== 'enforce_ignore_error')} /></Form.Item>
         <Form.Item name="priority" label={t('pluginsPriority')} rules={[{ required:true }]}><InputNumber min={1} max={1000} precision={0} /></Form.Item>
-        <Form.Item name="config" label={t('pluginsConfig')} rules={[{ required:true }]}><Input.TextArea rows={4} /></Form.Item>
+        <Form.Item name="config" label={t('pluginsConfig')} extra={t('pluginsConfigHint')} rules={[{ required:true }]}><Input.TextArea rows={4} style={{ fontFamily: 'monospace' }} /></Form.Item>
         {kind === 'agent' && <Form.Item name="on_error" label={t('pluginsOnError')}><Select options={['fail','ignore','disable'].map(value => ({value,label:value}))} /></Form.Item>}
       </Form>
     </Modal>

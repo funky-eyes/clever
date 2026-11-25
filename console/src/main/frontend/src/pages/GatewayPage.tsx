@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import { ApiHttpError } from '../api-error';
-import { gatewayAuth, gatewayPayload, readGateways, type Gateway, type GatewayAuth, type GatewayFields } from '../gateway-data';
+import { gatewayAuth, gatewayPayload, isValidGatewayEndpoint, normalizeGatewayEndpoint, readGateways, type Gateway, type GatewayAuth, type GatewayFields } from '../gateway-data';
+import { MapEntriesEditor } from '../map-entries-editor';
 import { versionedDeletePath } from '../versioned-delete';
 import type { MessageKey } from '../i18n';
 
@@ -39,9 +40,14 @@ export function GatewayPage({ api, authenticated, t }: Props) {
   }, [api, authenticated, revision, form]);
   function openEditor(gateway?: Gateway) {
     form.resetFields(); setError(null); setEditor(gateway ?? 'new');
-    form.setFieldsValue(gateway ? { ...gateway, team_id: gateway.team_id ?? '', auth_type: gatewayAuth(gateway.auth_type) ?? 'open', remove_headers: gateway.remove_headers.join(', ') } : {
-      transport: 'STREAMABLEHTTP', gateway_mode: 'catalog', auth_type: 'open', enabled: true, visibility: 'private',
+    form.setFieldsValue({
+      ...(gateway ? { ...gateway, team_id: gateway.team_id ?? '', auth_type: gatewayAuth(gateway.auth_type) ?? 'open' } : {
+        transport: 'STREAMABLEHTTP', gateway_mode: 'catalog', auth_type: 'open', enabled: true, visibility: 'private',
+      }),
+      header_entries: [],
+      header_removals: [],
     });
+    if (gateway) form.setFieldValue('header_entries', Object.keys(gateway.add_headers).map(name => ({ name, value: '', original_name: name })));
   }
   async function save(fields: GatewayFields) {
     const signal = lifecycle.current?.signal;
@@ -57,6 +63,7 @@ export function GatewayPage({ api, authenticated, t }: Props) {
       if (!signal.aborted) {
         if (cause instanceof ApiHttpError && cause.status === 409) { form.resetFields(); setEditor(null); setBusy(false); setNotice('gatewayConflict'); setRevision(v => v + 1); }
         else if (cause instanceof Error && cause.message === 'invalid_json') setError(t('gatewayInvalidJson'));
+        else if (cause instanceof Error && cause.message === 'invalid_headers') setError(t('gatewayInvalidHeaders'));
         else if (cause instanceof Error && cause.message === 'secret_required') setError(t('gatewaySecretRequired'));
         else setError(cause instanceof Error ? cause.message : String(cause));
       }
@@ -118,16 +125,45 @@ export function GatewayPage({ api, authenticated, t }: Props) {
       {error && <Alert type="error" showIcon message={error} />}
       <Form<GatewayFields> form={form} layout="vertical" onFinish={save}>
         <Form.Item name="name" label={t('name')} rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item name="url" label={t('endpoint')} rules={[{ required: true }, { type: 'url' }]}><Input /></Form.Item>
+        <Form.Item
+          name="url"
+          label={t('endpoint')}
+          rules={[
+            { required: true },
+            {
+              validator: (_, value) => !value?.trim() || isValidGatewayEndpoint(value)
+                ? Promise.resolve()
+                : Promise.reject(new Error(t('endpointInvalid'))),
+            },
+          ]}
+        >
+          <Input onBlur={event => form.setFieldValue('url', normalizeGatewayEndpoint(event.currentTarget.value))} />
+        </Form.Item>
         <Form.Item name="transport" label={t('gatewayTransport')}><Select options={[{ value: 'STREAMABLEHTTP', label: 'Streamable HTTP' }]} /></Form.Item>
         <Form.Item name="gateway_mode" label={t('gatewayMode')} extra={editor !== 'new' ? t('gatewayModeImmutable') : undefined}><Select disabled={editor !== 'new'} options={[{ value: 'catalog', label: 'Catalog' }, { value: 'direct_proxy', label: 'Direct Proxy' }]} /></Form.Item>
         <Form.Item name="visibility" label={t('visibility')}><Select options={(['private', 'team', 'public'] as const).map(value => ({ value, label: t(value) }))} /></Form.Item>
         {visibility === 'team' && <Form.Item name="team_id" label={t('teamId')} rules={[{ required: true }]}><Input /></Form.Item>}
         <Form.Item name="enabled" label={t('gatewayStatus')} valuePropName="checked"><Switch /></Form.Item>
         <Form.Item name="auth_type" label={t('gatewayAuth')}><Select options={(Object.keys(authKeys) as GatewayAuth[]).map(value => ({ value, label: t(authKeys[value]) }))} /></Form.Item>
-        {editor !== 'new' && editor && <Typography.Paragraph type="secondary">{Object.keys(editor.add_headers).join(', ')}</Typography.Paragraph>}
-        <Form.Item name="headers_json" label={t('gatewayHeaders')} extra={t('gatewayHeadersHint')}><Input.Password autoComplete="off" /></Form.Item>
-        <Form.Item name="remove_headers" label={t('gatewayRemoveHeaders')} extra={t('a2aCommaSeparated')}><Input /></Form.Item>
+        <Form.Item label={t('gatewayHeaders')} extra={t('gatewayHeadersHint')}>
+          <MapEntriesEditor
+            form={form}
+            listField="header_entries"
+            removeField="header_removals"
+            namePlaceholder={t('gatewayHeaderName')}
+            valuePlaceholder={t('gatewayHeaderValue')}
+            preserveValuePlaceholder={t('gatewayKeepHeaderValue')}
+            removeLabel={t('delete')}
+            addLabel={t('gatewayAddHeader')}
+            clearLabel={t('gatewayClearHeaders')}
+            invalidMessage={t('gatewayInvalidHeaders')}
+            validateName={name => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)}
+            validateValue={(_, value) => !/[\r\n]/.test(value)}
+          />
+        </Form.Item>
+        <Form.Item name="remove_headers" label={t('gatewayRemoveHeaders')} extra={t('gatewayRemoveHeadersHint')}>
+          <Select mode="tags" tokenSeparators={[',']} options={[]} />
+        </Form.Item>
         {authType === 'oauth' && <Form.Item name="oauth_json" label={t('gatewayOAuthConfig')} extra={t('gatewayOAuthHint')} preserve={false}><Input.Password autoComplete="off" /></Form.Item>}
         <Button htmlType="submit" type="primary" loading={busy}>{t('gatewaySave')}</Button>
       </Form>

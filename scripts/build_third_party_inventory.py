@@ -88,10 +88,7 @@ def get_text(node, tag: str, *, required: bool = False) -> str | None:
 
 def maven_declarations(root: Path) -> tuple[str, list[dict], dict[str, str]]:
     parent = read_pom(root / "pom.xml")
-    version = get_text(parent, "version", required=True)
-    if not MAVEN_VERSION.fullmatch(version):
-        raise InventoryError("Malformed Maven project version")
-    properties = {"project.version": version}
+    properties = {}
     props = parent.find("m:properties", NS)
     if props is None:
         raise InventoryError("Maven release properties missing")
@@ -110,6 +107,11 @@ def maven_declarations(root: Path) -> tuple[str, list[dict], dict[str, str]]:
             raise InventoryError("Unresolved Maven version " + raw)
         return value
 
+    version = resolve(get_text(parent, "version", required=True))
+    if "project.version" in properties:
+        raise InventoryError("Conflicting Maven property project.version")
+    properties["project.version"] = version
+
     bom = read_pom(root / "dependencies/pom.xml")
     managed = {}
     for dep in bom.findall("m:dependencyManagement/m:dependencies/m:dependency", NS):
@@ -120,7 +122,11 @@ def maven_declarations(root: Path) -> tuple[str, list[dict], dict[str, str]]:
         managed[key] = resolve(get_text(dep, "version", required=True))
 
     core = read_pom(root / "core/pom.xml")
-    if get_text(core, "artifactId") != "clever-core" or get_text(core.find("m:parent", NS), "version") != version:
+    core_parent = core.find("m:parent", NS)
+    core_revision = core.findtext("m:properties/m:revision", namespaces=NS)
+    if (get_text(core, "artifactId") != "clever-core"
+            or (core_revision is not None and resolve(core_revision.strip()) != version)
+            or resolve(get_text(core_parent, "version", required=True)) != version):
         raise InventoryError("Core POM does not belong to frozen release")
     deps = list(core.findall("m:dependencies/m:dependency", NS))
     linux = core.find("m:profiles/m:profile[m:id='linux-native-transports']", NS)

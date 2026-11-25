@@ -10,7 +10,7 @@ type Props = {
   authenticated: boolean;
   locale: ConsoleLocale;
   t: (key: MessageKey) => string;
-  onCurrentRevoked: () => void;
+  onCurrentRevoked: (allSessions?: boolean) => void;
 };
 
 /** Self-service only. AuthApi accepts session JWTs, never API/bootstrap tokens, for these routes. */
@@ -80,7 +80,7 @@ export function SessionsPage({ api, authenticated, locale, t, onCurrentRevoked }
     setError(null);
     try {
       await api('/auth/logout-all', { method: 'POST', signal });
-      if (!signal.aborted) onCurrentRevoked();
+      if (!signal.aborted) onCurrentRevoked(true);
     } catch (cause) {
       if (!signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

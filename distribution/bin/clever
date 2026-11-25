@@ -18,6 +18,23 @@ usage() {
   echo "Usage: bin/clever {run|start|stop|restart|status} [application arguments]"
   exit 2
 }
+
+valid_memory_size() {
+  case "$1" in
+    ''|*[!0123456789kKmMgG]*) return 1 ;;
+  esac
+  case "$1" in
+    *[kK]|*[mM]|*[gG]) digits=${1%?} ;;
+    *) digits=$1 ;;
+  esac
+  case "$digits" in
+    ''|*[!0123456789]*) return 1 ;;
+  esac
+  case "$digits" in
+    *[123456789]*) ;;
+    *) return 1 ;;
+  esac
+}
 operation=${1:-}
 [ -n "$operation" ] || usage
 shift
@@ -139,6 +156,38 @@ load_environment() {
     export CLEVER_DCR_ENABLED CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS
     export CLEVER_OIDC_JIT_PROVISIONING
   fi
+  if [ "$KIND" = jvm ]; then
+    JVM_GC=${CLEVER_JVM_GC:-G1}
+    JVM_XMS=${CLEVER_JVM_XMS:-2048m}
+    JVM_XMX=${CLEVER_JVM_XMX:-2048m}
+    JVM_XSS=${CLEVER_JVM_XSS:-512k}
+    case "$JVM_GC" in
+      G1) JVM_GC_FLAG=-XX:+UseG1GC ;;
+      Parallel) JVM_GC_FLAG=-XX:+UseParallelGC ;;
+      Serial) JVM_GC_FLAG=-XX:+UseSerialGC ;;
+      ZGC) JVM_GC_FLAG=-XX:+UseZGC ;;
+      *) echo "CLEVER_JVM_GC must be one of G1, Parallel, Serial, or ZGC" >&2; exit 2 ;;
+    esac
+    valid_memory_size "$JVM_XMS" || { echo "CLEVER_JVM_XMS must be a memory size such as 512m" >&2; exit 2; }
+    valid_memory_size "$JVM_XMX" || { echo "CLEVER_JVM_XMX must be a memory size such as 2g" >&2; exit 2; }
+    valid_memory_size "$JVM_XSS" || { echo "CLEVER_JVM_XSS must be a memory size such as 512k" >&2; exit 2; }
+  else
+    AOT_MAX_HEAP_PERCENT=${CLEVER_AOT_MAX_HEAP_PERCENT:-75}
+    AOT_XMS=${CLEVER_AOT_XMS:-}
+    AOT_XMX=${CLEVER_AOT_XMX:-}
+    AOT_STACK_SIZE=${CLEVER_AOT_STACK_SIZE:-512k}
+    case "$AOT_MAX_HEAP_PERCENT" in
+      100|[123456789]|[123456789][0123456789]) ;;
+      *) echo "CLEVER_AOT_MAX_HEAP_PERCENT must be an integer from 1 to 100" >&2; exit 2 ;;
+    esac
+    if [ -n "$AOT_XMS" ]; then
+      valid_memory_size "$AOT_XMS" || { echo "CLEVER_AOT_XMS must be a memory size such as 512m" >&2; exit 2; }
+    fi
+    if [ -n "$AOT_XMX" ]; then
+      valid_memory_size "$AOT_XMX" || { echo "CLEVER_AOT_XMX must be a memory size such as 2g" >&2; exit 2; }
+    fi
+    valid_memory_size "$AOT_STACK_SIZE" || { echo "CLEVER_AOT_STACK_SIZE must be a memory size such as 512k" >&2; exit 2; }
+  fi
   JAVA_CMD=${CLEVER_JAVA:-}
   if [ -z "$JAVA_CMD" ]; then
     if [ -n "${JAVA_HOME:-}" ]; then
@@ -256,10 +305,18 @@ run_foreground() {
   cd "$ROOT"
   if [ "$KIND" = jvm ]; then
     if [ -n "$JVM_CLASSPATH" ]; then
-      exec "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication "$@"
+      exec "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" \
+        -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication "$@"
     fi
-    exec "$JAVA_CMD" -jar "$JAR" "$@"
+    exec "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" -jar "$JAR" "$@"
   else
+    set -- "-XX:StackSize=$AOT_STACK_SIZE" "$@"
+    if [ -n "$AOT_XMS" ]; then set -- "-Xms$AOT_XMS" "$@"; fi
+    if [ -n "$AOT_XMX" ]; then
+      set -- "-Xmx$AOT_XMX" "$@"
+    else
+      set -- "-XX:MaximumHeapSizePercent=$AOT_MAX_HEAP_PERCENT" "$@"
+    fi
     exec "$NATIVE" "$@"
   fi
 }
@@ -291,12 +348,22 @@ start_background() {
   rm -f "$PID_FILE"
   if [ "$KIND" = jvm ]; then
     if [ -n "$JVM_CLASSPATH" ]; then
-      ( cd "$ROOT"; nohup "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+      ( cd "$ROOT"; nohup "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
     else
-      ( cd "$ROOT"; nohup "$JAVA_CMD" -jar "$JAR" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+      ( cd "$ROOT"; nohup "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" -jar "$JAR" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
     fi
   else
-    ( cd "$ROOT"; nohup "$NATIVE" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+    (
+      cd "$ROOT"
+      set -- "-XX:StackSize=$AOT_STACK_SIZE"
+      if [ -n "$AOT_XMS" ]; then set -- "$@" "-Xms$AOT_XMS"; fi
+      if [ -n "$AOT_XMX" ]; then
+        set -- "$@" "-Xmx$AOT_XMX"
+      else
+        set -- "$@" "-XX:MaximumHeapSizePercent=$AOT_MAX_HEAP_PERCENT"
+      fi
+      nohup "$NATIVE" "$@" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending"
+    )
   fi
   read -r pid < "$RUN_DIR/clever.pid.pending"
   rm -f "$RUN_DIR/clever.pid.pending"

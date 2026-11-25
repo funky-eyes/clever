@@ -173,7 +173,7 @@ export function A2APage({ api, authenticated, t }: Props) {
       <Alert type="warning" showIcon message={t('a2aInvokeCorrelationLimit')} />
       <Form<Invocation> form={invokeForm} layout="vertical" onFinish={invoke}>
         <Form.Item name="method" label={t('a2aMethod')} extra={t('a2aOptional')}><Input /></Form.Item>
-        <Form.Item name="parameters" label={t('a2aParameters')} rules={[{ required: true }]}><Input.TextArea rows={8} /></Form.Item>
+        <Form.Item name="parameters" label={t('a2aParameters')} extra={t('a2aParametersHint')} rules={[{ required: true }]}><Input.TextArea rows={8} style={{ fontFamily: 'monospace' }} /></Form.Item>
         <Button htmlType="submit" type="primary" loading={busy} disabled={invokeUnknown || invokeStorageUnavailable}>{t('a2aCall')}</Button>
       </Form>
       {response !== null && <><Typography.Title level={5}>{t('a2aResponse')}</Typography.Title><pre style={{ overflow: 'auto', whiteSpace: 'pre-wrap' }}>{response}</pre></>}

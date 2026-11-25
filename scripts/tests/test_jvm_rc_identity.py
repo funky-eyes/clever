@@ -26,12 +26,13 @@ class JvmRcIdentityTest(unittest.TestCase):
         (self.root / "pom.xml").write_text(
             '<project xmlns="http://maven.apache.org/POM/4.0.0">'
             '<modelVersion>4.0.0</modelVersion><groupId>icu.funkye.clever</groupId>'
-            f'<artifactId>clever-parent</artifactId><version>{version}</version>'
+            '<artifactId>clever-parent</artifactId><version>${revision}</version>'
             '<packaging>pom</packaging><modules><module>dependencies</module>'
             '<module>console</module><module>core</module></modules>'
-            f'<properties><netty.version>{netty}</netty.version></properties></project>')
+            f'<properties><revision>{version}</revision><netty.version>{netty}</netty.version>'
+            '</properties></project>')
 
-    def write_child(self, module, version=VERSION):
+    def write_child(self, module, version="${revision}"):
         path = self.root / module
         path.mkdir(exist_ok=True)
         (path / "pom.xml").write_text(

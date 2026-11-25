@@ -66,6 +66,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### JVM / AOT 内存设置
+
+可在服务环境或私有 `conf/clever.env` 中调整启动器参数。JVM 包默认使用 G1，并采用 Seata 风格的 `-Xms2048m -Xmx2048m -Xss512k`。通过 `CLEVER_JVM_GC` 可选择 `G1`、`Parallel`、`Serial` 或 `ZGC`；`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 分别设置 heap 初始值、上限和线程栈。AOT 包默认使用 Native Image Serial GC，最大堆比例为 75%，线程栈为 512k；可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 调整比例，或用 `CLEVER_AOT_XMX=2g` 固定最大堆（固定值优先）。`CLEVER_AOT_XMS` 可选设置初始堆，`CLEVER_AOT_STACK_SIZE` 设置线程栈。前台 `run` 和后台 `start` / `restart` 使用相同设置。
+
 ### 上游 OAuth 凭据缓存
 
 用户 OAuth access token 与动态注册客户端分别使用进程内缓存，重新读取存储的间隔默认均为 300 秒，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 调整；各自保留的条目默认上限为 10,000，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 调整。这是缓存容量，不是请求并发限制；活跃请求持有的条目可能暂时超过保留目标，请求结束后会后台回收。缓存未命中时请求在虚拟线程等待后台读取；刷新凭据、刷新租约和交互式授权仍依赖持久化存储。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，用户 token 缓存到期后若存储不可用，可以继续使用本地尚未过期的 access token；因此故障期间其他副本的撤销可能超过缓存间隔才生效，未知 token 过期时间时无法给出撤销上限。后台会清理明确已过期且空闲的访问令牌快照，进行中的请求可能暂时持有快照至结束。存储恢复后会再次检查，用户 OAuth 的 MCP 请求收到 HTTP 401 后，会刷新凭据并最多重发一次；不可重放的交互式续接仍只发送一次。已发送的请求无法撤回。应分别验证实际副本和数据库代理拓扑的时效。

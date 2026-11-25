@@ -66,6 +66,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### JVM / AOT のメモリ設定
+
+起動時のメモリ値は、サービス環境または非公開の `conf/clever.env` で設定できます。JVM パッケージは G1 を既定で使い、Seata に合わせた `-Xms2048m -Xmx2048m -Xss512k` を設定します。`CLEVER_JVM_GC` で `G1`、`Parallel`、`Serial`、`ZGC` を選び、`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX`、`CLEVER_JVM_XSS` でヒープとスレッドスタックを変更できます。AOT パッケージは GraalVM Native Image の Serial GC を使い、最大ヒープ比率 75% とスレッドスタック 512k を既定値とします。`CLEVER_AOT_MAX_HEAP_PERCENT=60` で比率を変更でき、`CLEVER_AOT_XMX=2g` を指定すると固定上限が優先されます。`CLEVER_AOT_XMS` は初期ヒープ、`CLEVER_AOT_STACK_SIZE` はスレッドスタックの任意設定です。フォアグラウンドの `run` とバックグラウンドの `start` / `restart` に同じ設定が適用されます。
+
 ### 上流 OAuth 認証情報のキャッシュ
 
 ユーザー OAuth アクセストークンと動的登録クライアントは別々のプロセス内キャッシュを使います。ストレージの再確認間隔は既定 300 秒で、`CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` と `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` で変更できます。保持件数はそれぞれ既定 10,000 件で、`CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` と `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` で変更できます。これは要求の同時実行数制限ではなく、実行中の要求が保持する件数は完了まで一時的に上限を超える場合があります。キャッシュミス時は仮想スレッドでバックグラウンドの読み取りを待ち、更新用認証情報、更新リース、対話的認可には永続ストレージを使います。[AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) と同様に、再確認時にストレージが利用できなければ、有効期限内のローカルトークンを使い続ける場合があります。このため障害中は他のレプリカでの取消反映がキャッシュ間隔を超え、トークンの期限が不明なら上限はありません。期限が明確に切れた未使用のアクセストークンスナップショットはバックグラウンドで削除します。処理中の要求は終了までスナップショットを保持する場合があります。復旧後に再確認します。ユーザー OAuth の MCP 要求が HTTP 401 を受けた場合は認証情報を更新して最大 1 回再送します。再実行できない対話的な継続要求は 1 回だけ送信します。送信済み要求は取り消せません。各レプリカとデータベースプロキシの構成で時効を検証してください。

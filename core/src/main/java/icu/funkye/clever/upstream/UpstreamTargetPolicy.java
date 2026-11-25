@@ -69,6 +69,19 @@ public final class UpstreamTargetPolicy {
     }
 
     public URI validate(String value) {
+        return validate(value, false, -1);
+    }
+
+    /**
+     * Validates an MCP gateway endpoint, allowing loopback targets for local and sidecar gateways unless they
+     * target Clever's own TCP listener. Other upstream URL paths continue to use {@link #validate(String)} and its
+     * strict policy.
+     */
+    public URI validateMcpGatewayUrl(String value, int cleverTcpPort) {
+        return validate(value, true, cleverTcpPort);
+    }
+
+    private URI validate(String value, boolean allowLoopback, int cleverTcpPort) {
         final URI uri;
         try {
             uri = URI.create(value);
@@ -88,6 +101,7 @@ public final class UpstreamTargetPolicy {
         if (uri.getPort() == 0 || uri.getPort() > 65535) {
             throw new IllegalArgumentException("MCP gateway URL contains an invalid port");
         }
+        int targetPort = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
 
         String host = canonicalHost(uri.getHost());
         boolean explicitlyAllowed = matchesAllowedPrivateHost(host);
@@ -100,6 +114,12 @@ public final class UpstreamTargetPolicy {
         if (addresses.length == 0) throw new IllegalArgumentException("MCP gateway host resolved to no addresses");
 
         for (InetAddress address : addresses) {
+            if (allowLoopback && address.isLoopbackAddress()) {
+                if (cleverTcpPort > 0 && targetPort == cleverTcpPort) {
+                    throw new IllegalArgumentException("MCP gateway URL must not target Clever's TCP listener");
+                }
+                continue;
+            }
             AddressClass addressClass = classify(address);
             if (addressClass == AddressClass.PUBLIC) continue;
             if (addressClass == AddressClass.UNROUTABLE) {

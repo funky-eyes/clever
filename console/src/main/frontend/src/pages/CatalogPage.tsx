@@ -1,11 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Checkbox, Collapse, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Typography } from 'antd';
 import type { MessageKey } from '../i18n';
 import { ToolInvoke } from './ToolInvoke';
 import { createRequestScope, type RequestScope } from '../request-scope';
 import { ApiHttpError } from '../api-error';
 import { catalogImportGuard, readOpenApiImportResult } from '../catalog-import-guard';
-import { catalogPayload, parseJsonShape, readCatalog, toolInvocationTarget, type CatalogEntry, type CatalogForm, type CatalogKind } from '../catalog-data';
+import { catalogPayload, parseJsonShape, readCatalog, readPromptArguments, toolInvocationTarget, type CatalogEntry, type CatalogForm, type CatalogKind } from '../catalog-data';
+import { MapEntriesEditor } from '../map-entries-editor';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 type Props = { api: Api; t: (key: MessageKey) => string };
@@ -83,6 +84,8 @@ export function CatalogPage({ api, t }: Props) {
       setError(e.status === 409 ? t('catalogVersionConflict') : errorText(e));
       await load(scope, true); return;
     }
+    if (e instanceof Error && e.message === 'invalid_headers') { setError(t('gatewayInvalidHeaders')); return; }
+    if (e instanceof Error && e.message === 'invalid_prompt_arguments') { setError(t('catalogArgumentInvalid')); return; }
     setError(errorText(e));
   }
 
@@ -93,13 +96,19 @@ export function CatalogPage({ api, t }: Props) {
       const detail = row ? await scope.request('/' + kind + '/' + encodeURIComponent(row.id)) as Record<string, unknown> : {};
       scope.ensureActive();
       if (row && (typeof detail.version !== 'number' || !Number.isInteger(detail.version))) throw new TypeError('Invalid catalog version');
+      const headerNames = detail.headers && typeof detail.headers === 'object' && !Array.isArray(detail.headers)
+        ? Object.keys(detail.headers as Record<string, unknown>) : [];
       form.setFieldsValue({
         name: String(detail.name ?? ''), description: String(detail.description ?? ''),
         visibility: String(detail.visibility ?? 'private'), team_id: String(detail.team_id ?? ''),
         enabled: detail.enabled !== false, url: String(detail.url ?? ''),
         request_type: String(detail.request_type ?? 'POST'), input_schema: pretty(detail.inputSchema, '{"type":"object"}'),
-        headers: '', uri: String(detail.uri ?? ''), mime_type: String(detail.mimeType ?? ''),
-        content: String(detail.content ?? ''), template: String(detail.template ?? ''), arguments: pretty(detail.arguments, '[]'),
+        headers: '',
+        header_entries: headerNames.map(name => ({ name, value: '', original_name: name })),
+        header_removals: [], replace_headers: false,
+        uri: String(detail.uri ?? ''), mime_type: String(detail.mimeType ?? ''),
+        content: String(detail.content ?? ''), template: String(detail.template ?? ''),
+        prompt_arguments: kind === 'prompts' ? readPromptArguments(detail.arguments ?? []) : [],
       });
       setEditing(row ? { ...row, version: detail.version as number } : null);
     } catch (e) { await writeFailure(e, scope, 'edit:' + (row?.id ?? 'new')); }
@@ -195,19 +204,73 @@ export function CatalogPage({ api, t }: Props) {
         <Form.Item name="enabled" label={t('catalogStatus')} valuePropName="checked"><Switch /></Form.Item>
         {kind === 'tools' && <><Form.Item name="url" label={t('catalogUrl')} rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="request_type" label={t('catalogMethod')}><Select options={['GET','POST','PUT','PATCH','DELETE'].map(value => ({value,label:value}))} /></Form.Item>
-          <Form.Item name="input_schema" label={t('catalogSchema')} rules={[{ required: true }]}><Input.TextArea rows={4} /></Form.Item>
-          <Form.Item name="headers" label={t('catalogHeaders')}><Input.TextArea rows={2} /></Form.Item></>}
+          <Form.Item name="input_schema" label={t('catalogSchema')} extra={t('catalogSchemaHint')} rules={[{ required: true }]}><Input.TextArea rows={4} style={{ fontFamily: 'monospace' }} /></Form.Item>
+          <Form.Item label={t('catalogHeaders')} extra={t('catalogHeadersHint')}>
+            <MapEntriesEditor
+              form={form}
+              listField="header_entries"
+              replaceField="replace_headers"
+              removeField="header_removals"
+              namePlaceholder={t('gatewayHeaderName')}
+              valuePlaceholder={t('gatewayHeaderValue')}
+              preserveValuePlaceholder={t('gatewayKeepHeaderValue')}
+              removeLabel={t('delete')}
+              addLabel={t('gatewayAddHeader')}
+              clearLabel={t('gatewayClearHeaders')}
+              invalidMessage={t('gatewayInvalidHeaders')}
+              validateName={name => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)}
+              validateValue={(_, value) => !/[\r\n]/.test(value)}
+            />
+          </Form.Item></>}
         {kind === 'resources' && <><Form.Item name="uri" label={t('catalogUri')} rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="mime_type" label={t('catalogMimeType')}><Input /></Form.Item>
           <Form.Item name="content" label={t('catalogContent')}><Input.TextArea rows={4} /></Form.Item></>}
         {kind === 'prompts' && <><Form.Item name="template" label={t('catalogTemplate')} rules={[{ required: true }]}><Input.TextArea rows={4} /></Form.Item>
-          <Form.Item name="arguments" label={t('catalogArguments')}><Input.TextArea rows={3} /></Form.Item></>}
+          <Form.Item label={t('catalogArguments')}>
+            <Form.List
+              name="prompt_arguments"
+              rules={[{
+                validator: async (_, rows: Array<{ name?: string }> | undefined) => {
+                  const names = (rows ?? []).map(argument => argument.name?.trim().toLowerCase()).filter(Boolean);
+                  if (new Set(names).size !== names.length) throw new Error(t('catalogArgumentInvalid'));
+                },
+              }]}
+            >
+              {(fields, { add, remove }, { errors }) => (
+                <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+                  {fields.map(({ key, name, ...restField }) => (
+                    <Space.Compact block key={key}>
+                      <Form.Item {...restField} name={[name, 'name']} rules={[{ required: true, whitespace: true, message: t('catalogArgumentInvalid') }]} style={{ width: '25%', marginBottom: 0 }}>
+                        <Input placeholder={t('catalogArgumentName')} />
+                      </Form.Item>
+                      <Form.Item {...restField} name={[name, 'title']} style={{ width: '25%', marginBottom: 0 }}>
+                        <Input placeholder={t('catalogArgumentTitle')} />
+                      </Form.Item>
+                      <Form.Item {...restField} name={[name, 'description']} style={{ flex: 1, marginBottom: 0 }}>
+                        <Input placeholder={t('catalogArgumentDescription')} />
+                      </Form.Item>
+                      <Form.Item {...restField} name={[name, 'required']} valuePropName="checked" style={{ marginBottom: 0 }}>
+                        <Checkbox>{t('catalogArgumentRequired')}</Checkbox>
+                      </Form.Item>
+                      <Button htmlType="button" danger onClick={() => remove(name)}>{t('delete')}</Button>
+                    </Space.Compact>
+                  ))}
+                  <Button htmlType="button" onClick={() => add({ name: '', title: '', description: '', required: false })}>{t('catalogArgumentAdd')}</Button>
+                  <Form.ErrorList errors={errors} />
+                </Space>
+              )}
+            </Form.List>
+          </Form.Item></>}
       </Form></>
     </Modal>
     <Modal open={!!preview} title={t('catalogPreview')} onCancel={() => setPreview(null)} onOk={() => void runPreview()}
       okText={t('catalogPreview')} cancelText={t('cancel')} confirmLoading={busy}>
       {error && <Alert type="error" showIcon message={error} />}
-      <Typography.Paragraph>{t('catalogPreviewArguments')}</Typography.Paragraph><Input.TextArea value={previewInput} onChange={event => setPreviewInput(event.target.value)} rows={4} />
+      {preview !== null && preview.inputSchema !== null && typeof preview.inputSchema === 'object' && !Array.isArray(preview.inputSchema)
+        && <Collapse size="small" items={[{ key: 'schema', label: t('toolInvokeSchema'), children: <pre style={{ overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'monospace' }}>{JSON.stringify(preview.inputSchema, null, 2)}</pre> }]} />}
+      <Typography.Paragraph>{t('catalogPreviewArguments')}</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">{t('catalogPreviewArgumentsHint')}</Typography.Paragraph>
+      <Input.TextArea value={previewInput} onChange={event => setPreviewInput(event.target.value)} rows={4} style={{ fontFamily: 'monospace' }} />
       {previewResult && <><Typography.Paragraph>{t('catalogPreviewResult')}</Typography.Paragraph><pre style={{overflow:'auto'}}>{previewResult}</pre></>}
     </Modal>
     <Modal open={importOpen} title={t('catalogImport')} onCancel={() => { if (!busy) setImportOpen(false); }} closable={!busy} maskClosable={!busy} keyboard={!busy} footer={<Space>
@@ -216,7 +279,9 @@ export function CatalogPage({ api, t }: Props) {
       {error && <Alert type="error" showIcon message={error} />}
       {!importStorageAvailable && <Alert type="error" showIcon message={t('catalogImportStorageUnavailable')} />}
       {importUnknown && <Space orientation="vertical"><Alert type="warning" showIcon message={t('catalogImportUnknown')} /><Button disabled={busy} onClick={() => { const scope = scopeRef.current; if (scope) void load(scope, true); }}>{t('refreshView')}</Button><Checkbox disabled={!importStorageAvailable || !importReviewReady || busy} onChange={event => { if (event.target.checked) { catalogImportGuard.acknowledge(); syncImportGuard(); } }}>{t('catalogImportReviewed')}</Checkbox></Space>}
-      <Typography.Paragraph>{t('catalogImportDocument')}</Typography.Paragraph><Input.TextArea value={importSpec} onChange={event => setImportSpec(event.target.value)} rows={6} />
+      <Typography.Paragraph>{t('catalogImportDocument')}</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">{t('catalogImportDocumentHint')}</Typography.Paragraph>
+      <Input.TextArea value={importSpec} onChange={event => setImportSpec(event.target.value)} rows={6} style={{ fontFamily: 'monospace' }} />
       <Typography.Paragraph>{t('catalogImportBaseUrl')}</Typography.Paragraph><Input value={importBase} onChange={event => setImportBase(event.target.value)} />
       {importResult && <><Typography.Paragraph>{t('catalogImportResult')}</Typography.Paragraph><pre style={{overflow:'auto'}}>{importResult}</pre></>}
     </Modal>

@@ -31,6 +31,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -42,10 +44,12 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.UUID;
 
 /** Initial ContextForge-compatible registry surface. Formal RBAC/OIDC replaces bootstrap auth next. */
 public final class ManagementApi {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagementApi.class);
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private final RegistryStore store;
@@ -125,6 +129,8 @@ public final class ManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                logManagementRejection(
+                        "management.authenticate", permission, auditAction, resourceType, request.pathParam("id"), e);
                 return unauthorized(e.getMessage());
             }
             if (!principal.authenticated()) return unauthorized("Authentication required");
@@ -138,15 +144,137 @@ public final class ManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (OptimisticLockException e) {
+                logManagementRejection(
+                        managementOperation(permission, auditAction, resourceType),
+                        permission,
+                        auditAction,
+                        resourceType,
+                        request.pathParam("id"),
+                        e);
                 response = error(409, e.getMessage());
             } catch (IllegalArgumentException e) {
+                logManagementRejection(
+                        managementOperation(permission, auditAction, resourceType),
+                        permission,
+                        auditAction,
+                        resourceType,
+                        request.pathParam("id"),
+                        e);
                 response = error(400, e.getMessage());
             } catch (Exception e) {
+                logManagementFailure(
+                        managementOperation(permission, auditAction, resourceType),
+                        permission,
+                        auditAction,
+                        resourceType,
+                        request.pathParam("id"),
+                        e);
                 response = error(502, "Management operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
             return response;
         };
+    }
+
+    private static void logManagementRejection(
+            String operation,
+            String permission,
+            AuditAction auditAction,
+            String resourceType,
+            String resourceId,
+            Exception failure) {
+        LOG.warn(
+                "Management request rejected: operation={}, permission={}, action={}, resourceType={}, resourceId={}, "
+                        + "failureType={}",
+                operation,
+                permission,
+                auditAction == null ? "none" : auditAction.name(),
+                resourceType == null ? "none" : resourceType,
+                safeDiagnosticValue(resourceId),
+                failure.getClass().getName());
+    }
+
+    private static String managementOperation(String permission, AuditAction auditAction, String resourceType) {
+        if (resourceType == null || auditAction == null) return permission;
+        return resourceType + "." + auditAction.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static void logManagementFailure(
+            String operation,
+            String permission,
+            AuditAction auditAction,
+            String resourceType,
+            String resourceId,
+            Throwable failure) {
+        LOG.error(
+                "Management operation failed: operation={}, permission={}, action={}, resourceType={}, resourceId={}, "
+                        + "failureCategory={}, exceptionTypes={}, failureCodes={}, internalStack={}",
+                operation,
+                permission,
+                auditAction == null ? "none" : auditAction.name(),
+                resourceType == null ? "none" : resourceType,
+                safeDiagnosticValue(resourceId),
+                managementFailureCategory(failure),
+                managementFailureTypes(failure),
+                managementFailureCodes(failure),
+                managementFailureStack(failure));
+    }
+
+    private static String safeDiagnosticValue(String value) {
+        if (value == null || value.isBlank()) return "none";
+        String sanitized = value.replaceAll("[\\p{Cc}]", "?");
+        return sanitized.length() <= 128 ? sanitized : sanitized.substring(0, 128);
+    }
+
+    private static String managementFailureCategory(Throwable failure) {
+        for (int depth = 0; failure != null && depth < 16; depth++, failure = failure.getCause()) {
+            if (failure instanceof java.net.http.HttpTimeoutException
+                    || failure instanceof java.net.SocketTimeoutException) return "timeout";
+            if (failure instanceof java.net.ConnectException) return "connect";
+            if (failure instanceof McpServiceException) return "upstream_mcp";
+            if (failure instanceof java.sql.SQLException) return "storage";
+            if (failure instanceof java.io.IOException) return "io";
+            if (failure instanceof InterruptedException) return "interrupted";
+        }
+        return "internal";
+    }
+
+    private static String managementFailureTypes(Throwable failure) {
+        StringJoiner types = new StringJoiner(" <- ");
+        for (int depth = 0; failure != null && depth < 8; depth++, failure = failure.getCause()) {
+            types.add(failure.getClass().getName());
+        }
+        return types.length() == 0 ? "unknown" : types.toString();
+    }
+
+    private static String managementFailureCodes(Throwable failure) {
+        StringJoiner codes = new StringJoiner(",");
+        for (int depth = 0; failure != null && depth < 8; depth++, failure = failure.getCause()) {
+            if (failure instanceof McpServiceException mcp) codes.add("mcp=" + mcp.code());
+            if (failure instanceof java.sql.SQLException sql) {
+                String state = safeDiagnosticValue(sql.getSQLState());
+                if (!"none".equals(state)) codes.add("sqlState=" + state);
+                codes.add("sqlVendor=" + sql.getErrorCode());
+            }
+        }
+        return codes.length() == 0 ? "none" : codes.toString();
+    }
+
+    private static String managementFailureStack(Throwable failure) {
+        StringJoiner frames = new StringJoiner(" <- ");
+        int recordedFrames = 0;
+        for (int depth = 0;
+                failure != null && depth < 8 && recordedFrames < 24;
+                depth++, failure = failure.getCause()) {
+            for (StackTraceElement frame : failure.getStackTrace()) {
+                String className = frame.getClassName();
+                if (className.startsWith("icu.funkye.clever.")) {
+                    frames.add(className + "#" + frame.getMethodName() + ":" + frame.getLineNumber());
+                    if (++recordedFrames >= 24) break;
+                }
+            }
+        }
+        return frames.length() == 0 ? "unknown" : frames.toString();
     }
 
     private GatewayResponse listGateways(GatewayRequest request) throws Exception {
@@ -244,7 +372,7 @@ public final class ManagementApi {
                 visibility,
                 teamId,
                 ownerId,
-                body.has("add_headers") ? stringMap(body.get("add_headers")) : existing.addHeaders(),
+                gatewayHeadersForUpdate(body, existing.addHeaders()),
                 body.has("remove_headers") ? stringList(body.get("remove_headers")) : existing.removeHeaders(),
                 existing.createdAt(),
                 System.currentTimeMillis(),
@@ -313,6 +441,8 @@ public final class ManagementApi {
             GatewayRecord refreshed = registry.refresh(existing.id(), request);
             return GatewayResponse.json(200, gatewayJson(refreshed).toString());
         } catch (McpServiceException e) {
+            logManagementFailure(
+                    "gateway.refresh", "gateways.update", AuditAction.EXECUTE, "gateway", existing.id(), e);
             return refreshMcpFailure(existing, e);
         }
     }
@@ -328,6 +458,8 @@ public final class ManagementApi {
             GatewayRegistryService.RefreshResult result = registry.refreshCatalog(existing.id(), request);
             return GatewayResponse.json(200, refreshResultJson(result).toString());
         } catch (McpServiceException e) {
+            logManagementFailure(
+                    "gateway.catalog_refresh", "gateways.update", AuditAction.EXECUTE, "gateway", existing.id(), e);
             return refreshMcpFailure(existing, e);
         }
     }
@@ -356,8 +488,15 @@ public final class ManagementApi {
         if (changes == null || gatewayId == null) return null;
         try {
             return changes.captureGatewayImpact(gatewayId);
-        } catch (Exception ignored) {
+        } catch (Exception failure) {
             // The Gateway mutation is already committed; impact capture is notification best-effort only.
+            logManagementFailure(
+                    "registry_change.capture_gateway_impact",
+                    "gateways.update",
+                    AuditAction.UPDATE,
+                    "gateway",
+                    gatewayId,
+                    failure);
             return null;
         }
     }
@@ -366,8 +505,15 @@ public final class ManagementApi {
         if (changes == null || gateway == null || impact == null) return;
         try {
             changes.publishGatewayImpact(gateway, impact);
-        } catch (Exception ignored) {
+        } catch (Exception failure) {
             // The registry mutation is already committed; notification failure must not manufacture a false 5xx.
+            logManagementFailure(
+                    "registry_change.publish_gateway_impact",
+                    "gateways.update",
+                    AuditAction.UPDATE,
+                    "gateway",
+                    gateway.id(),
+                    failure);
         }
     }
 
@@ -375,8 +521,15 @@ public final class ManagementApi {
         if (changes == null || gateway == null) return;
         try {
             changes.publishGatewayRemoval(gateway);
-        } catch (Exception ignored) {
+        } catch (Exception failure) {
             // The Gateway is already deleted; journal failure must not manufacture a false 5xx.
+            logManagementFailure(
+                    "registry_change.publish_gateway_removal",
+                    "gateways.delete",
+                    AuditAction.DELETE,
+                    "gateway",
+                    gateway.id(),
+                    failure);
         }
     }
 
@@ -537,7 +690,7 @@ public final class ManagementApi {
             if (value < 0) throw new IllegalArgumentException("limit must be >= 0");
             return value;
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("limit must be an integer");
+            throw new IllegalArgumentException("limit must be an integer", e);
         }
     }
 
@@ -564,7 +717,7 @@ public final class ManagementApi {
             if (!value.startsWith("v1:") || value.length() <= 3) throw new IllegalArgumentException("Invalid cursor");
             return value.substring(3);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid cursor");
+            throw new IllegalArgumentException("Invalid cursor", e);
         }
     }
 
@@ -812,6 +965,61 @@ public final class ManagementApi {
             result.put(entry.getKey(), entry.getValue().asText());
         });
         return Map.copyOf(result);
+    }
+
+    private static Map<String, String> gatewayHeadersForUpdate(ObjectNode body, Map<String, String> existing) {
+        boolean patchRequested = body.has("add_headers_patch") || body.has("add_headers_remove");
+        if (!patchRequested) return body.has("add_headers") ? stringMap(body.get("add_headers")) : existing;
+        if (body.has("add_headers")) {
+            throw new IllegalArgumentException(
+                    "add_headers cannot be combined with add_headers_patch or add_headers_remove");
+        }
+
+        java.util.LinkedHashMap<String, String> merged = new java.util.LinkedHashMap<>();
+        if (existing != null) merged.putAll(existing);
+        JsonNode removalNode = body.get("add_headers_remove");
+        if (body.has("add_headers_remove") && (removalNode == null || !removalNode.isArray())) {
+            throw new IllegalArgumentException("add_headers_remove must be an array");
+        }
+        List<String> removals = stringList(removalNode);
+        for (String name : removals) {
+            if (!validHttpFieldName(name))
+                throw new IllegalArgumentException("add_headers_remove entries must be HTTP field names");
+            removeHeaderCaseInsensitive(merged, name);
+        }
+        JsonNode patchNode = body.get("add_headers_patch");
+        if (patchNode != null) {
+            if (!patchNode.isObject()) throw new IllegalArgumentException("add_headers_patch must be an object");
+            if (patchNode.size() > 128)
+                throw new IllegalArgumentException("add_headers_patch may contain at most 128 entries");
+            patchNode.properties().iterator().forEachRemaining(entry -> {
+                String name = entry.getKey();
+                JsonNode value = entry.getValue();
+                if (!validHttpFieldName(name)
+                        || !value.isTextual()
+                        || value.asText().contains("\r")
+                        || value.asText().contains("\n")) {
+                    throw new IllegalArgumentException(
+                            "add_headers_patch must contain valid HTTP names and string values");
+                }
+                removeHeaderCaseInsensitive(merged, name);
+                merged.put(name, value.asText());
+            });
+        }
+        if (merged.size() > 128) throw new IllegalArgumentException("add_headers may contain at most 128 entries");
+        return Map.copyOf(merged);
+    }
+
+    private static void removeHeaderCaseInsensitive(Map<String, String> headers, String name) {
+        List<String> matches = new ArrayList<>();
+        headers.keySet().forEach(key -> {
+            if (key.equalsIgnoreCase(name)) matches.add(key);
+        });
+        matches.forEach(headers::remove);
+    }
+
+    private static boolean validHttpFieldName(String name) {
+        return name != null && name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     }
 
     private static List<String> stringList(JsonNode value) {

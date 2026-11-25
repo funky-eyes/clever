@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Modal, Space, Typography } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Input, Modal, Space, Typography } from 'antd';
 import { executeTool, toolRequest } from '../tool-invoke-data';
 import { toolInvokeGuard } from '../tool-invoke-guard';
 import type { MessageKey } from '../i18n';
@@ -61,8 +61,11 @@ export function ToolInvoke({ api, t, tool, onClose }: Props) {
     {error && <Alert type="error" showIcon message={error} />}
     {storageUnavailable && <Alert type="error" showIcon message={t('toolInvokeStorageUnavailable')} />}
     {outcomeUnknown && <Alert type="warning" showIcon message={t('toolInvokeOutcomeUnknown')} description={<Space direction="vertical"><Checkbox checked={reviewed} onChange={e => setReviewed(e.target.checked)}>{t('toolInvokeReviewed')}</Checkbox><Button disabled={!reviewed || busy || storageUnavailable} onClick={() => { if (toolInvokeGuard.acknowledge()) { setOutcomeUnknown(false); setReviewed(false); } else setStorageUnavailable(!toolInvokeGuard.storageAvailable()); }}>{t('toolInvokeAcknowledge')}</Button></Space>} />}
+    {tool?.inputSchema !== undefined && tool.inputSchema !== null && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)
+      && <Collapse size="small" items={[{ key: 'schema', label: t('toolInvokeSchema'), children: <pre style={{ overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'monospace' }}>{JSON.stringify(tool.inputSchema, null, 2)}</pre> }]} />}
     <Typography.Paragraph>{t('toolInvokeArguments')}</Typography.Paragraph>
-    <Input.TextArea value={argumentsJson} onChange={event => setArgumentsJson(event.target.value)} rows={6} />
+    <Typography.Paragraph type="secondary">{t('toolInvokeArgumentsHint')}</Typography.Paragraph>
+    <Input.TextArea value={argumentsJson} onChange={event => setArgumentsJson(event.target.value)} rows={6} style={{ fontFamily: 'monospace' }} />
     <Button type="primary" loading={busy} disabled={outcomeUnknown || storageUnavailable} onClick={() => void invoke()}>{t('toolInvokeExecute')}</Button>
     {result !== null && <><Typography.Paragraph>{t(resultStatus === 'error' ? 'toolInvokeFailed' : resultStatus === 'incomplete' ? 'toolInvokeIncomplete' : 'toolInvokeResult')}</Typography.Paragraph><pre style={{ overflow:'auto', whiteSpace:'pre-wrap' }}>{result}</pre></>}
   </Modal>;

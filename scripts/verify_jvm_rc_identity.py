@@ -34,6 +34,20 @@ def read_pom(path: Path) -> ET.Element:
         raise IdentityError(f"unreadable release POM: {path}") from exc
 
 
+def resolve_version(
+    pom: ET.Element, value: str, label: str, *, inherited: ET.Element | None = None
+) -> str:
+    match = re.fullmatch(r"\$\{([A-Za-z0-9_.-]+)\}", value)
+    if match is None:
+        return value
+    path = "m:properties/m:" + match.group(1)
+    if pom.find(path, NS) is not None:
+        return required(pom, path, label)
+    if inherited is not None:
+        return required(inherited, path, label)
+    return required(pom, path, label)
+
+
 def verify_identity(root: Path, *, sha: str, event: str,
                     ref_type: str = "", ref_name: str = "",
                     requested_sha: str = "", requested_version: str = "",
@@ -47,7 +61,9 @@ def verify_identity(root: Path, *, sha: str, event: str,
             or required(parent, "m:artifactId", "parent artifactId") != "clever-parent"
             or required(parent, "m:packaging", "parent packaging") != "pom"):
         raise IdentityError("unexpected JVM release reactor identity")
-    version = required(parent, "m:version", "parent version")
+    version = resolve_version(
+        parent, required(parent, "m:version", "parent version"), "revision property"
+    )
     if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
         raise IdentityError(f"JVM RC requires frozen three-part release version: {version}")
     netty = required(parent, "m:properties/m:netty.version", "Netty version")
@@ -59,11 +75,21 @@ def verify_identity(root: Path, *, sha: str, event: str,
     for module in MODULES:
         child = read_pom(root / module / "pom.xml")
         for name, expected in (("groupId", "icu.funkye.clever"),
-                               ("artifactId", "clever-parent"), ("version", version)):
+                               ("artifactId", "clever-parent")):
             if required(child, "m:parent/m:" + name, f"{module} parent {name}") != expected:
                 raise IdentityError(f"{module}: {name} does not match release parent")
+        parent_version = resolve_version(
+            child,
+            required(child, "m:parent/m:version", f"{module} parent version"),
+            "revision property",
+            inherited=parent,
+        )
+        if parent_version != version:
+            raise IdentityError(f"{module}: version does not match release parent")
         child_version = child.findtext("m:version", namespaces=NS)
-        if child_version is not None and child_version != version:
+        if (child_version is not None
+                and resolve_version(child, child_version, "revision property",
+                                    inherited=parent) != version):
             raise IdentityError(f"{module}: explicit version conflicts with release parent")
     if event == "push":
         if candidate_kind == "native":

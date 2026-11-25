@@ -9,7 +9,9 @@ export type Gateway = {
 export type GatewayFields = {
   name: string; url: string; transport: string; auth_type: GatewayAuth; gateway_mode: string;
   enabled: boolean; visibility: Gateway['visibility']; team_id?: string;
-  headers_json?: string; oauth_json?: string; remove_headers?: string;
+  header_entries?: Array<{ name: string; value: string; original_name?: string }>;
+  header_removals?: string[];
+  headers_json?: string; oauth_json?: string; remove_headers?: string[];
 };
 const authTypes: string[] = ['open', 'static-bearer', 'static-api-key', 'vault-bearer', 'vault-api-key', 'oauth'];
 export function readGateways(value: unknown): Gateway[] {
@@ -31,6 +33,25 @@ export function gatewayAuth(value: string): GatewayAuth | null {
   const v = value?.trim().toLowerCase();
   return authTypes.includes(v) ? v as GatewayAuth : null;
 }
+function staticAuthHeader(value: GatewayAuth | null): string | null {
+  if (value === 'static-bearer') return 'Authorization';
+  if (value === 'static-api-key') return 'x-api-key';
+  return null;
+}
+export function normalizeGatewayEndpoint(value: string): string {
+  const endpoint = value.trim();
+  if (!endpoint || /^[a-z][a-z\d+.-]*:\/\//i.test(endpoint)) return endpoint;
+  if (endpoint.startsWith('//')) return `http:${endpoint}`;
+  return `http://${endpoint}`;
+}
+export function isValidGatewayEndpoint(value: string): boolean {
+  try {
+    const endpoint = new URL(normalizeGatewayEndpoint(value));
+    return (endpoint.protocol === 'http:' || endpoint.protocol === 'https:') && !!endpoint.hostname;
+  } catch {
+    return false;
+  }
+}
 function object(text: string): Record<string, unknown> {
   let result: unknown;
   try { result = JSON.parse(text); } catch { throw new Error('invalid_json'); }
@@ -39,26 +60,76 @@ function object(text: string): Record<string, unknown> {
 }
 export function gatewayPayload(fields: GatewayFields, existing?: Gateway): Record<string, unknown> {
   const changedAuth = !!existing && gatewayAuth(existing.auth_type) !== fields.auth_type;
+  const removeHeaders: string[] = [];
+  const removedNames = new Set<string>();
+  for (const rawName of fields.remove_headers ?? []) {
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!name) continue;
+    const normalizedName = name.toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || removedNames.has(normalizedName)) {
+      throw new Error('invalid_headers');
+    }
+    removedNames.add(normalizedName);
+    removeHeaders.push(name);
+  }
   const payload: Record<string, unknown> = {
-    name: fields.name.trim(), url: fields.url.trim(), transport: fields.transport,
+    name: fields.name.trim(), url: normalizeGatewayEndpoint(fields.url), transport: fields.transport,
     enabled: fields.enabled, visibility: fields.visibility, team_id: fields.visibility === 'team' ? fields.team_id?.trim() : null,
     auth_type: fields.auth_type,
-    remove_headers: (fields.remove_headers ?? '').split(',').map(x => x.trim()).filter(Boolean),
+    remove_headers: removeHeaders,
   };
   if (existing) payload.version = existing.version;
   else payload.gateway_mode = fields.gateway_mode;
   const replacement = fields.headers_json?.trim();
-  if (replacement) {
-    const headers = object(replacement);
-    if (Object.entries(headers).some(([key, value]) => !key.trim() || typeof value !== 'string' || value === '********')) throw new Error('invalid_json');
+  const headerEntries = fields.header_entries ?? [];
+  const patch: Record<string, string> = {};
+  const seen = new Set<string>();
+  const removals = new Map((fields.header_removals ?? []).map(name => [name.toLowerCase(), name]));
+  if (changedAuth && existing) {
+    for (const name of [staticAuthHeader(gatewayAuth(existing.auth_type)), staticAuthHeader(fields.auth_type)]) {
+      if (name) removals.set(name.toLowerCase(), name);
+    }
+  }
+  for (const entry of headerEntries) {
+    const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+    const value = typeof entry?.value === 'string' ? entry.value : '';
+    const originalName = typeof entry?.original_name === 'string' ? entry.original_name : '';
+    if (!name) continue;
+    const normalizedName = name.toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[\r\n]/.test(value) || seen.has(normalizedName)) {
+      throw new Error('invalid_headers');
+    }
+    seen.add(normalizedName);
+    if (originalName && normalizedName === originalName.toLowerCase() && value === '') continue;
+    if (!value) throw new Error('invalid_headers');
+    if (originalName && normalizedName !== originalName.toLowerCase()) removals.set(originalName.toLowerCase(), originalName);
+    Object.defineProperty(patch, name, { value, enumerable: true, configurable: true, writable: true });
+  }
+  const replacementHeaders = replacement ? object(replacement) : null;
+  if (replacementHeaders && Object.entries(replacementHeaders).some(([key, value]) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || typeof value !== 'string' || /[\r\n]/.test(value) || value === '********')) {
+    throw new Error('invalid_json');
+  }
+  if (replacementHeaders) payload.add_headers = replacementHeaders;
+  else if (existing) {
+    if (Object.keys(patch).length > 0) payload.add_headers_patch = patch;
+    if (removals.size > 0) payload.add_headers_remove = [...removals.values()];
+  } else {
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(patch)) Object.defineProperty(headers, name, { value, enumerable: true, configurable: true, writable: true });
     payload.add_headers = headers;
-  } else if (!existing || changedAuth) payload.add_headers = {};
-  const headers = payload.add_headers as Record<string, string> | undefined;
+  }
+  const requestedHeaders = replacementHeaders ?? patch;
+  const expectedHeaderName = fields.auth_type === 'static-bearer' ? 'authorization' : 'x-api-key';
+  const expectedHeaderChanged = !existing || changedAuth
+    || replacementHeaders !== null
+    || removals.has(expectedHeaderName)
+    || Object.keys(requestedHeaders).some(name => name.toLowerCase() === expectedHeaderName);
   if (fields.auth_type === 'static-bearer' || fields.auth_type === 'static-api-key') {
-    if (!existing || changedAuth || replacement) {
-      const expected = fields.auth_type === 'static-bearer' ? 'authorization' : 'x-api-key';
-      const values = Object.entries(headers ?? {}).filter(([key]) => key.toLowerCase() === expected).map(([, value]) => value);
-      if (values.length !== 1 || !values[0].trim() || (expected === 'authorization' && !/^Bearer\s+\S/i.test(values[0]))) throw new Error('secret_required');
+    if (expectedHeaderChanged) {
+      const values = Object.entries(requestedHeaders).filter(([key]) => key.toLowerCase() === expectedHeaderName).map(([, value]) => value);
+      const secret = values[0];
+      if (values.length !== 1 || typeof secret !== 'string' || !secret.trim()
+        || (expectedHeaderName === 'authorization' && !/^Bearer\s+\S/i.test(secret))) throw new Error('secret_required');
     }
   }
   if (fields.auth_type === 'oauth') {

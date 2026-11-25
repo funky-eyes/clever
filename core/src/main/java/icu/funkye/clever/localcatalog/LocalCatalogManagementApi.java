@@ -338,7 +338,7 @@ public final class LocalCatalogManagementApi {
                         ? normalizeMethod(firstText(body, "request_type", "requestType"))
                         : existing.requestType(),
                 body.has("description") ? nullableText(body, "description") : existing.description(),
-                body.has("headers") ? objectOrEmpty(body.get("headers")) : existing.headers(),
+                toolHeadersForUpdate(body, existing.headers()),
                 hasAny(body, "input_schema", "inputSchema")
                         ? objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema())
                         : existing.inputSchema(),
@@ -1511,6 +1511,55 @@ public final class LocalCatalogManagementApi {
 
     private static ObjectNode objectOrEmpty(JsonNode value) {
         return value != null && value.isObject() ? ((ObjectNode) value).deepCopy() : JSON.createObjectNode();
+    }
+
+    private static JsonNode toolHeadersForUpdate(ObjectNode body, JsonNode existing) {
+        boolean patchRequested = body.has("headers_patch") || body.has("headers_remove");
+        if (!patchRequested) return body.has("headers") ? objectOrEmpty(body.get("headers")) : copyOrNull(existing);
+        if (body.has("headers"))
+            throw new IllegalArgumentException("headers cannot be combined with headers_patch or headers_remove");
+
+        ObjectNode merged = objectOrEmpty(existing);
+        JsonNode removals = body.get("headers_remove");
+        if (removals != null) {
+            if (!removals.isArray()) throw new IllegalArgumentException("headers_remove must be an array");
+            for (JsonNode item : removals) {
+                if (!item.isTextual() || !validHttpFieldName(item.asText()))
+                    throw new IllegalArgumentException("headers_remove entries must be HTTP field names");
+                removeHeaderCaseInsensitive(merged, item.asText());
+            }
+        }
+
+        JsonNode patch = body.get("headers_patch");
+        if (patch != null) {
+            if (!patch.isObject()) throw new IllegalArgumentException("headers_patch must be an object");
+            if (patch.size() > 128) throw new IllegalArgumentException("headers_patch may contain at most 128 entries");
+            patch.properties().iterator().forEachRemaining(entry -> {
+                String name = entry.getKey();
+                JsonNode value = entry.getValue();
+                if (!validHttpFieldName(name)
+                        || !value.isTextual()
+                        || value.asText().contains("\r")
+                        || value.asText().contains("\n"))
+                    throw new IllegalArgumentException("headers_patch must contain valid HTTP names and string values");
+                removeHeaderCaseInsensitive(merged, name);
+                merged.put(name, value.asText());
+            });
+        }
+        if (merged.size() > 128) throw new IllegalArgumentException("headers may contain at most 128 entries");
+        return merged.isEmpty() ? null : merged;
+    }
+
+    private static void removeHeaderCaseInsensitive(ObjectNode headers, String name) {
+        java.util.ArrayList<String> matches = new java.util.ArrayList<>();
+        headers.properties().iterator().forEachRemaining(entry -> {
+            if (entry.getKey().equalsIgnoreCase(name)) matches.add(entry.getKey());
+        });
+        matches.forEach(headers::remove);
+    }
+
+    private static boolean validHttpFieldName(String name) {
+        return name != null && name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     }
 
     private static ObjectNode objectOrDefault(JsonNode value, ObjectNode fallback) {

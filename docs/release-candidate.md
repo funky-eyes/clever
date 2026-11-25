@@ -9,12 +9,7 @@ Promotion uses a canonical single-parent commit whose tree is byte-for-byte iden
 
 ## 1. Freeze the release version
 
-For the current release target, replace the development version with `0.3.42` in all four Maven reactor POMs:
-
-- `pom.xml`
-- `dependencies/pom.xml` parent version
-- `console/pom.xml` parent version
-- `core/pom.xml` parent version
+For the current release target, set the root `pom.xml` `<revision>` property and `CleverVersion.VERSION` to `0.3.42`. The root project and all three reactor modules use `${revision}`; leave the child POM references unchanged. Keep the MCP version contract test synchronized with the frozen value.
 
 Update the README release-status/version examples in the same commit. Do not change the independent frontend package version merely to match the Maven reactor.
 

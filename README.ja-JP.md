@@ -4,7 +4,7 @@
 
 Clever は Java 25 / Netty ベースの AI・MCP ゲートウェイです。JDBC ベースのコントロールプレーンと MCP `2026-07-28` のデータプレーンを備え、Redis の実行時依存を必要としない ContextForge 型のゲートウェイ用途を想定しています。
 
-**リリース状況：** `0.3.42` のソースツリーは開発／リリース候補のベースラインであり、**GA リリースとして宣言されていません**。JVM JAR と Native Image は、それぞれ対象コミットの厳密な成果物に対して独立した検証が必要です。[現在の状態](docs/CURRENT_STATE.md)と[リリース・検証](docs/README.ja-JP.md#リリースと検証)を参照してください。
+**リリース状況：** 開発バージョンは `0.3.42-SNAPSHOT` で、このソースツリーは**GA リリースとして宣言されていません**。リリース候補では `-SNAPSHOT` のないバージョンを固定し、JVM と Native Image の成果物を個別に厳密検証します。[現在の状態](docs/CURRENT_STATE.md)と[リリース・検証](docs/README.ja-JP.md#リリースと検証)を参照してください。
 
 ## クイックスタート
 
@@ -15,7 +15,7 @@ Clever は Java 25 / Netty ベースの AI・MCP ゲートウェイです。JDBC
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.42.jar
+java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
 設定なしで使える H2 データベースは**開発専用**です。本番デプロイ時はデータベース、暗号化キー、認証情報、TLS を明示的に設定してください。[設定](docs/CONFIGURATION.md)と[ストレージ](docs/STORAGE.md)を参照し、開発インスタンスを本番サービスとして公開しないでください。

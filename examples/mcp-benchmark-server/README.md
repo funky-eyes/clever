@@ -27,11 +27,11 @@ docker build -t YOUR_REGISTRY/clever-mcp-benchmark:YOUR_TAG examples/mcp-benchma
 docker push YOUR_REGISTRY/clever-mcp-benchmark:YOUR_TAG
 ```
 
-Set that image in `k8s-upstream.yaml` and apply the file in a **dedicated test namespace**. It creates one upstream replica and an internal ClusterIP service, with requests and limits of 2 CPU / 2 GiB. `SERVER_ADDRESS=0.0.0.0` makes the service reachable inside that network. Run the Clever gateway separately with the same 2 CPU / 2 GiB requests and limits, using a Zulu JDK 25 JVM image. Use a separate load-generator environment with enough capacity; capture pod placement and actual CPU, throttling, memory and node utilization for all three components.
+Set that image in `k8s-upstream.yaml` and apply the file in a **dedicated test namespace**. It creates one upstream replica and an internal ClusterIP service, with requests and limits of 2 CPU / 2 GiB. The manifest overrides the local-only default with `SERVER_ADDRESS=0.0.0.0` so the service is reachable inside that network. Run the Clever gateway separately with the same 2 CPU / 2 GiB requests and limits, using a Zulu JDK 25 JVM image. Use a separate load-generator environment with enough capacity; capture pod placement and actual CPU, throttling, memory and node utilization for all three components.
 
 Configure the gateway's private-upstream allowlist for the exact service name, for example `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=clever-mcp-benchmark-upstream.YOUR_NAMESPACE.svc.cluster.local`. Configure trusted TLS on the gateway for the hostname used by the client. Register `http://clever-mcp-benchmark-upstream.YOUR_NAMESPACE.svc.cluster.local:18081/mcp` as a Streamable HTTP gateway through Clever's management API or console. Wait until its four tools appear in Clever's `tools/list`. The upstream and gateway must use the same protocol revision; the gateway authentication token below is an explicitly provisioned **test** credential.
 
-For a local run, both processes can share loopback; allowlist `127.0.0.1` and register `http://127.0.0.1:18081/mcp`. A local run is useful for functional checks but is not equivalent to the separately resourced k3s measurement.
+For a local run, both processes can share loopback. Allowlist `127.0.0.1` and register `http://127.0.0.1:18081/mcp`. A local run is useful for functional checks but is not equivalent to the separately resourced k3s measurement.
 
 ## Run the load driver
 

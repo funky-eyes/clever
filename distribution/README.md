@@ -108,6 +108,36 @@ their bytes, just like its runtime payload; missing guides fail the build.
     ./bin/clever stop             TERM only; no unsafe SIGKILL
     ./bin/clever restart
 
+### Runtime memory settings
+
+The JVM launcher defaults to G1 with `-Xms2048m -Xmx2048m -Xss512k`, following
+the heap and thread-stack values used by Apache Seata's server launcher.
+Select a collector with `CLEVER_JVM_GC=G1|Parallel|Serial|ZGC`; memory values
+are controlled with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`.
+Set these in the service environment or private `conf/clever.env`.
+
+The AOT launcher uses GraalVM Native Image's default Serial GC, with a Clever
+launcher default maximum heap cap of 75% of physical memory and a 512k thread
+stack. Set
+`CLEVER_AOT_MAX_HEAP_PERCENT` (1–100) to change the heap percentage. For a
+fixed maximum, set `CLEVER_AOT_XMX`; that takes precedence over the percentage.
+`CLEVER_AOT_XMS` optionally sets the initial heap, and
+`CLEVER_AOT_STACK_SIZE` sets the per-thread stack size. The same environment
+settings apply to foreground `run` and managed background `start`/`restart`.
+
+```sh
+# JVM example: smaller footprint
+CLEVER_JVM_XMS=512m
+CLEVER_JVM_XMX=2g
+CLEVER_JVM_XSS=512k
+
+# JVM example: select ZGC
+CLEVER_JVM_GC=ZGC
+
+# AOT example: cap max heap at 60% of physical memory
+CLEVER_AOT_MAX_HEAP_PERCENT=60
+```
+
 Launcher-managed business and access logs default to `$HOME/logs/clever/clever.log` and
 `${user.home}/logs/clever/access.log`, with rotated files in `history/`. Set
 `CLEVER_LOG_HOME` in the service environment or `conf/clever.env` to choose a

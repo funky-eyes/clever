@@ -32,6 +32,26 @@ import './style.css';
 type LoginFields = { username: string; password: string };
 type LoginResponse = { access_token: string; token_type: string; token_use: 'session'; expires_in: number };
 let initialResetToken = consumeResetToken(window.location, window.history);
+// Persist only interactive session JWTs across reloads; pasted API/workload credentials remain memory-only.
+const SESSION_TOKEN_STORAGE_KEY = 'clever.console.session-token';
+
+function readStoredSessionToken(): string {
+  try { return window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY) ?? ''; }
+  catch { return ''; }
+}
+
+function storeSessionToken(token: string): void {
+  try { window.localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token); }
+  catch { /* Keep the console usable when browser storage is unavailable. */ }
+}
+
+function clearStoredSessionToken(expectedToken?: string): void {
+  try {
+    if (expectedToken !== undefined && window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY) !== expectedToken) return;
+    window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+  }
+  catch { /* Keep the console usable when browser storage is unavailable. */ }
+}
 
 type Status = { type: 'info' | 'success' | 'error'; key?: MessageKey; text?: string };
 
@@ -45,7 +65,7 @@ function Console({ locale, onLocaleChange }: {
   const [loginForm] = Form.useForm<LoginFields>();
   const loginRequest = useRef<AbortController | null>(null);
   useEffect(() => () => loginRequest.current?.abort(), []);
-  const [token, setToken] = useState('');
+  const [token, setToken] = useState(readStoredSessionToken);
   const [resetToken, setResetToken] = useState(() => { const value = initialResetToken; initialResetToken = null; return value; });
   const [showRecovery, setShowRecovery] = useState(Boolean(resetToken));
   const [tokenDraft, setTokenDraft] = useState('');
@@ -72,6 +92,10 @@ function Console({ locale, onLocaleChange }: {
     let body: unknown = null;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
     if (!response.ok) {
+      if (response.status === 401) {
+        clearStoredSessionToken(token);
+        setToken(current => current === token ? '' : current);
+      }
       const detail = body && typeof body === 'object' && 'detail' in body
         ? String((body as { detail: unknown }).detail)
         : response.status + ' ' + response.statusText;
@@ -80,13 +104,14 @@ function Console({ locale, onLocaleChange }: {
     return body;
   }, [token]);
 
-  const onCurrentRevoked = useCallback(() => {
+  const onCurrentRevoked = useCallback((allSessions = false) => {
     loginRequest.current?.abort();
     setBusy(false);
-    setToken('');
+    clearStoredSessionToken(allSessions ? undefined : token);
+    setToken(current => allSessions || current === token ? '' : current);
     setActiveSection('gateways');
     setStatus({ type: 'info', key: 'sessionsCurrentRevoked' });
-  }, []);
+  }, [token]);
 
   async function login(fields: LoginFields) {
     if (loginRequest.current) return;
@@ -103,9 +128,13 @@ function Console({ locale, onLocaleChange }: {
       });
       const body = await response.json() as LoginResponse | { detail?: string };
       if (controller.signal.aborted) return;
-      if (!response.ok || !('access_token' in body)) {
+      if (!response.ok
+        || !('access_token' in body)
+        || typeof body.access_token !== 'string'
+        || body.token_use !== 'session') {
         throw new Error('detail' in body ? body.detail ?? t('loginFailed') : t('loginFailed'));
       }
+      storeSessionToken(body.access_token);
       setToken(body.access_token);
       setTokenDraft('');
       setActiveSection('gateways');
@@ -150,7 +179,7 @@ function Console({ locale, onLocaleChange }: {
           <div className="token-login"><Typography.Text type="secondary">{t('credentialsHint')}</Typography.Text>
             <Space.Compact block><Input.Password aria-label={t('tokenAria')} value={tokenDraft} autoComplete="off"
               onChange={event => setTokenDraft(event.target.value)} placeholder={t('tokenPlaceholder')} />
-              <Button disabled={busy || !tokenDraft.trim()} onClick={() => { setToken(tokenDraft.trim()); setTokenDraft(''); }}>{t('continueAction')}</Button>
+              <Button disabled={busy || !tokenDraft.trim()} onClick={() => { clearStoredSessionToken(); setToken(tokenDraft.trim()); setTokenDraft(''); }}>{t('continueAction')}</Button>
             </Space.Compact>
           </div>
         </Card>}
@@ -191,7 +220,7 @@ function Console({ locale, onLocaleChange }: {
           <Space size="middle" className="header-actions">
             <Select<ConsoleLocale> aria-label={t('language')} className="language-selector" value={locale}
               onChange={onLocaleChange} options={[{ label: '简体中文', value: 'zh-CN' }, { label: 'English', value: 'en-US' }]} />
-            <Button onClick={() => { setBusy(false); setToken(''); setActiveSection('gateways'); setStatus({ type: 'info', key: 'credentialsCleared' }); }}>{t('clearCredentials')}</Button>
+            <Button onClick={() => { setBusy(false); clearStoredSessionToken(); setToken(''); setActiveSection('gateways'); setStatus({ type: 'info', key: 'credentialsCleared' }); }}>{t('clearCredentials')}</Button>
           </Space>
         </Layout.Header>
         <Layout.Content className="console-content">

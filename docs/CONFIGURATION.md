@@ -14,7 +14,7 @@ JSON is formatted as well.
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.42.jar
+java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
 For a manually provisioned MySQL database on the JVM, use the [storage runbook](STORAGE.md). Native Image supports PostgreSQL only; configure PostgreSQL explicitly when running the bare executable, or use the distribution launcher, which defaults to PostgreSQL. PostgreSQL acceptance tests are available in the [Storage Matrix](../.github/workflows/storage-matrix.yml); do not treat H2 as a production database.

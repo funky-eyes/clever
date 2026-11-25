@@ -15,14 +15,14 @@ from build_third_party_inventory import InventoryError, generate, main, read_jso
 
 ROOT_POM = '''<?xml version="1.0"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
-<groupId>icu.funkye.clever</groupId><artifactId>clever-parent</artifactId><version>0.3.41</version>
-<properties><netty.version>4.2.19.Final</netty.version></properties></project>'''
+<groupId>icu.funkye.clever</groupId><artifactId>clever-parent</artifactId><version>${revision}</version>
+<properties><revision>0.3.41</revision><netty.version>4.2.19.Final</netty.version></properties></project>'''
 BOM_POM = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
 <dependencyManagement><dependencies><dependency><groupId>io.netty</groupId>
 <artifactId>netty-common</artifactId><version>${netty.version}</version>
 </dependency></dependencies></dependencyManagement></project>'''
 CORE_POM = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
-<parent><version>0.3.41</version></parent><artifactId>clever-core</artifactId>
+<parent><version>${revision}</version></parent><artifactId>clever-core</artifactId>
 <dependencies>
 <dependency><groupId>io.netty</groupId><artifactId>netty-common</artifactId></dependency>
 <dependency><groupId>junit</groupId><artifactId>junit</artifactId><scope>test</scope></dependency>
@@ -234,7 +234,10 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         if not (checkout / "pom.xml").is_file():
             self.skipTest("synthetic-only local test; full repository is exercised in CI")
         report = generate(checkout)
-        version = ET.parse(checkout / "pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version")
+        pom = ET.parse(checkout / "pom.xml").getroot()
+        ns = "{http://maven.apache.org/POM/4.0.0}"
+        self.assertEqual(pom.findtext(ns + "version"), "${revision}")
+        version = pom.findtext(ns + "properties/" + ns + "revision")
         self.assertTrue(version)
         self.assertEqual(report["project"], "icu.funkye.clever:clever-core:" + version)
         self.assertGreater(report["counts"]["maven_direct"], 20)

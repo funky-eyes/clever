@@ -199,22 +199,55 @@ class DualDistributionTest(unittest.TestCase):
             '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
             '  exit 0\n'
             'fi\n'
-            'printf "%s\\n" "$PWD" "$1" "$2" "$3"\n')
+            'printf "%s\\n" "$PWD" "$@"\n')
         fakejava.chmod(0o755)
         env = dict(os.environ, CLEVER_JAVA=str(fakejava))
         res = subprocess.run([str(launcher), "run", "hello"],
                              env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(0, res.returncode, res.stderr)
-        self.assertEqual([str(base), "-jar", str(base / "lib/clever-core.jar"), "hello"],
+        self.assertEqual([str(base), "-XX:+UseG1GC", "-Xms2048m", "-Xmx2048m", "-Xss512k",
+                          "-jar", str(base / "lib/clever-core.jar"), "hello"],
                          res.stdout.splitlines())
         (base / "meta/runtime").write_text("aot\n")
         fakebin = base / "bin/clever-server"
-        fakebin.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$1"\n')
+        fakebin.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
         fakebin.chmod(0o755)
         res = subprocess.run([str(launcher), "run", "hello"],
                              env=env, capture_output=True, text=True, timeout=10)
-        self.assertEqual([str(base), "hello"], res.stdout.splitlines())
+        self.assertEqual([str(base), "-XX:MaximumHeapSizePercent=75", "-XX:StackSize=512k", "hello"],
+                         res.stdout.splitlines())
         self.assertEqual(0, res.returncode, res.stderr)
+
+        env.update(CLEVER_AOT_XMS="256m", CLEVER_AOT_XMX="1g", CLEVER_AOT_STACK_SIZE="1m")
+        res = subprocess.run([str(launcher), "run", "hello"], env=env,
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual([str(base), "-Xmx1g", "-Xms256m", "-XX:StackSize=1m", "hello"],
+                         res.stdout.splitlines())
+        self.assertEqual(0, res.returncode, res.stderr)
+
+        env["CLEVER_AOT_XMX"] = "0m"
+        rejected = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=10)
+        self.assertEqual(2, rejected.returncode)
+        self.assertIn("CLEVER_AOT_XMX must be a memory size", rejected.stderr)
+
+    def test_launcher_rejects_zero_jvm_memory_sizes(self):
+        base = self.root / "zero-memory-install"
+        for d in ("bin", "conf", "lib", "meta"):
+            (base / d).mkdir(parents=True, exist_ok=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        fakejava = self.root / "zero-memory-java"
+        fakejava.write_text('#!/bin/sh\nif [ "$1" = "-version" ]; then echo \'openjdk version "25.0.4"\' >&2; exit 0; fi\necho launched\n')
+        fakejava.chmod(0o755)
+        env = dict(os.environ, CLEVER_JAVA=str(fakejava), CLEVER_JVM_XMS="000m")
+        rejected = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=10)
+        self.assertEqual(2, rejected.returncode)
+        self.assertIn("CLEVER_JVM_XMS must be a memory size", rejected.stderr)
 
     def test_launcher_selects_file_logging_and_rejects_invalid_directory(self):
         base = self.root / "logging-install"
@@ -266,7 +299,8 @@ class DualDistributionTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ["-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
+                         ["-XX:+UseG1GC", "-Xms2048m", "-Xmx2048m", "-Xss512k",
+                          "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
                           "icu.funkye.clever.CleverApplication", "hello"])
         for invalid in ("not-absolute.jar", str(self.root / "missing.jar")):
             env["CLEVER_MYSQL_DRIVER_JAR"] = invalid
@@ -310,19 +344,20 @@ class DualDistributionTest(unittest.TestCase):
         # PostgreSQL with no external JAR keeps the regular executable JAR.
         empty = run()
         self.assertEqual(empty.returncode, 0, empty.stderr)
+        jvm_options = ["-XX:+UseG1GC", "-Xms2048m", "-Xmx2048m", "-Xss512k"]
         self.assertEqual(empty.stdout.splitlines(),
-                         ["-jar", str(base / "lib/clever-core.jar")])
+                         jvm_options + ["-jar", str(base / "lib/clever-core.jar")])
         driver = base / "libs/mysql-connector-j-9.7.0.jar"
         driver.write_bytes(b"independently-provided driver")
         mysql = run()
         self.assertEqual(mysql.returncode, 0, mysql.stderr)
-        self.assertEqual(mysql.stdout.splitlines(), [
+        self.assertEqual(mysql.stdout.splitlines(), jvm_options + [
             "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
             "icu.funkye.clever.CleverApplication"])
         # Generic external JDBC libs work too, without a custom classloader.
         other = base / "libs/other-driver.jar"
         other.write_bytes(b"operator plugin")
-        self.assertEqual(run().stdout.splitlines(), [
+        self.assertEqual(run().stdout.splitlines(), jvm_options + [
             "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver) + ":" + str(other),
             "icu.funkye.clever.CleverApplication"])
         driver.unlink()

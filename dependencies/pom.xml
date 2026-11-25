@@ -6,7 +6,7 @@
   <parent>
     <groupId>icu.funkye.clever</groupId>
     <artifactId>clever-parent</artifactId>
-    <version>0.3.42</version>
+    <version>${revision}</version>
   </parent>
 
   <artifactId>clever-dependencies</artifactId>

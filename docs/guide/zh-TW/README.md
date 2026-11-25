@@ -66,6 +66,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### JVM / AOT 記憶體設定
+
+可在服務環境或私有 `conf/clever.env` 中設定啟動器參數。JVM 套件預設使用 G1，並採用 Seata 風格的 `-Xms2048m -Xmx2048m -Xss512k`。可透過 `CLEVER_JVM_GC` 選擇 `G1`、`Parallel`、`Serial` 或 `ZGC`，並以 `CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 設定堆積與執行緒堆疊大小。AOT 套件預設使用 GraalVM Native Image Serial GC，最大堆積比例為 75%，執行緒堆疊為 512k。可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 調整比例，或設定 `CLEVER_AOT_XMX=2g` 固定最大堆積（固定值優先）。`CLEVER_AOT_XMS` 可選擇設定初始堆積，`CLEVER_AOT_STACK_SIZE` 設定執行緒堆疊。前景 `run` 和背景 `start` / `restart` 使用相同設定。
+
 ### 上游 OAuth 憑證快取
 
 使用者 OAuth access token 與動態註冊用戶端分別使用程序內快取，重新讀取儲存的間隔預設皆為 300 秒，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 調整；各自保留的項目預設上限為 10,000，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 調整。這是快取容量，並非請求並行限制；執行中請求持有的項目可能暫時超過保留目標，請求結束後會在背景回收。快取未命中時請求在虛擬執行緒等待背景讀取；更新憑證、更新租約和互動式授權仍依賴持久化儲存。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，重新檢查時若儲存不可用，可以繼續使用本機尚未過期的 access token；因此故障期間其他副本的撤銷可能超過快取間隔才生效，若 token 過期時間未知則沒有撤銷上限。背景會清理明確已到期且閒置的 access token 快照，進行中的請求可能暫時持有快照至結束。儲存恢復後會再次檢查，使用者 OAuth 的 MCP 請求收到 HTTP 401 後會更新憑證並最多重送一次；不可重放的互動式續接仍只傳送一次。已送出的請求無法撤回。應分別驗證實際副本和資料庫代理拓撲的時效。
