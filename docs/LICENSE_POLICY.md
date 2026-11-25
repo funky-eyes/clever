@@ -55,6 +55,8 @@ is needed to make an authorized project's licensing decision.
 
 ## Independent third-party notices
 
+The root POM, embedded JAR resources, release archives and legal regression tests now bind to Netty `4.2.21.Final`. The exact upstream 4.2.21-tagged NOTICE, Quiche and BoringSSL files have the same Git blob IDs as their 4.2.19 predecessors: `21367472ae93ec2e7e2fc2998589023498b0ef18`, `c044775c1d9e6065434d079e852e1a4865dfdf0b` and `37a5b7439bf6d245179326da069fa561e20067ef`. Tests bind those original bytes and verify the embedded and packaged copies. This confirms these three files are unchanged upstream inputs; it does not establish which optional native components ship or complete the broader third-party license audit.
+
 The PostgreSQL JDBC Driver 42.7.13 retains its own PostgreSQL License. Its
 binary copyright/conditions/disclaimer are included as
 `LICENSES/third-party/postgresql-42.7.13.txt` in both the shaded JVM JAR
@@ -63,15 +65,15 @@ Checker Qual 3.55.1 and SLF4J API 2.0.17 are similarly preserved verbatim at
 `LICENSES/third-party/checker-qual-3.55.1.txt` and
 `LICENSES/third-party/slf4j-api-2.0.17.txt`, including the upstream copyright
 notices. The independently versioned upstream attribution NOTICES for
-gRPC Java 1.83.1 and Netty 4.2.19.Final are also retained verbatim in
+gRPC Java 1.83.1 and Netty 4.2.21.Final are also retained verbatim in
 `LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt` and
-`LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt`, including the
+`LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt`, including the
 upstream Netty native/third-party component inventory. Netty's QUIC
 native components are statically linked against Quiche and BoringSSL;
 the specific original binary-linked license and disclaimer files are
 independently preserved as
-`LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt` and
-`LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt`.
+`LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt` and
+`LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt`.
 In particular Quiche's BSD-2-Clause license requires reproduction of
 copyright, conditions and disclaimer with binary redistribution.
 The original Apache License 2.0 grant for gRPC/Netty is distinct from Clever's

@@ -115,9 +115,9 @@ class DualDistributionTest(unittest.TestCase):
                                          "LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt",
                                          "LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt",
                                          "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
-                                         "LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt",
-                                         "LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt",
-                                         "LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt"):
+                                         "LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt",
+                                         "LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt",
+                                         "LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt"):
                         self.assertIn(license_name, names)
                         member_name = (one.name.removesuffix(".tar.gz")
                                        + "/" + license_name)

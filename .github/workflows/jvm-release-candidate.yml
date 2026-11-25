@@ -473,9 +473,21 @@ jobs:
       - name: Verify project LICENSE and NOTICE archive integrity
         env:
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_APPROVED_LICENSE_SHA256: ${{ vars.CLEVER_APPROVED_LICENSE_SHA256 }}
+          CLEVER_APPROVED_NOTICE_SHA256: ${{ vars.CLEVER_APPROVED_NOTICE_SHA256 }}
         run: |
           set -euo pipefail
+          legal_args=()
+          if [[ -n "${CLEVER_APPROVED_LICENSE_SHA256:-}" || -n "${CLEVER_APPROVED_NOTICE_SHA256:-}" ]]; then
+            if [[ -z "${CLEVER_APPROVED_LICENSE_SHA256:-}" || -z "${CLEVER_APPROVED_NOTICE_SHA256:-}" ]]; then
+              echo "Both approved LICENSE and NOTICE SHA-256 variables must be configured together" >&2
+              exit 1
+            fi
+            legal_args+=(--approved-license-sha256 "$CLEVER_APPROVED_LICENSE_SHA256"
+                         --approved-notice-sha256 "$CLEVER_APPROVED_NOTICE_SHA256")
+          fi
           python3 scripts/verify_release_legal.py --root . --release-grade \
+            "${legal_args[@]}" \
             --expected-archive-count 1 \
             --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
           echo "LICENSE/NOTICE: source/archive byte integrity PASS; independent third-party notices remain a separate distribution check." >> "$GITHUB_STEP_SUMMARY"

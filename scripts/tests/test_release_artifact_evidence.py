@@ -18,7 +18,7 @@ from verify_release_artifacts import EvidenceError, verify_artifacts
 SHA = "a" * 40
 TREE = "b" * 40
 VERSION = "0.3.41"
-NETTY_VERSION = "4.2.19.Final"
+NETTY_VERSION = "4.2.21.Final"
 JAR = f"clever-core-{VERSION}.jar"
 NATIVE = f"clever-{VERSION}-linux-amd64.tar.gz"
 

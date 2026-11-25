@@ -16,7 +16,7 @@ from build_third_party_inventory import InventoryError, generate, main, read_jso
 ROOT_POM = '''<?xml version="1.0"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
 <groupId>icu.funkye.clever</groupId><artifactId>clever-parent</artifactId><version>${revision}</version>
-<properties><revision>0.3.41</revision><netty.version>4.2.19.Final</netty.version></properties></project>'''
+<properties><revision>0.3.41</revision><netty.version>4.2.21.Final</netty.version></properties></project>'''
 BOM_POM = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
 <dependencyManagement><dependencies><dependency><groupId>io.netty</groupId>
 <artifactId>netty-common</artifactId><version>${netty.version}</version>
@@ -61,12 +61,12 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         self.tree_data = {"groupId": "icu.funkye.clever", "artifactId": "clever-core",
                           "version": "0.3.41", "children": [
                               {"groupId": "io.netty", "artifactId": "netty-common",
-                               "version": "4.2.19.Final", "type": "jar", "scope": "compile",
+                               "version": "4.2.21.Final", "type": "jar", "scope": "compile",
                                "children": [
                                    {"groupId": "org.example", "artifactId": "transitive-only",
                                     "version": "2.4.0", "type": "jar", "scope": "runtime"}]},
                               {"groupId": "io.netty", "artifactId": "netty-codec-native-quic",
-                               "version": "4.2.19.Final", "type": "jar", "scope": "runtime",
+                               "version": "4.2.21.Final", "type": "jar", "scope": "runtime",
                                "classifier": "linux-x86_64"}]}
         self.write_tree()
 
@@ -132,9 +132,9 @@ class ThirdPartyInventoryTest(unittest.TestCase):
 
     def test_original_maven_missing_pom_jar_or_mutated_source_fails_closed(self):
         repo = self.make_original_maven_files()
-        folder = repo / "io/netty/netty-common/4.2.19.Final"
-        pom = folder / "netty-common-4.2.19.Final.pom"
-        jar = folder / "netty-common-4.2.19.Final.jar"
+        folder = repo / "io/netty/netty-common/4.2.21.Final"
+        pom = folder / "netty-common-4.2.21.Final.pom"
+        jar = folder / "netty-common-4.2.21.Final.jar"
         pom_bytes = pom.read_bytes()
         jar_bytes = jar.read_bytes()
         for target, content in ((pom, pom_bytes), (jar, jar_bytes)):
@@ -159,7 +159,7 @@ class ThirdPartyInventoryTest(unittest.TestCase):
 
     def test_original_maven_pom_without_namespace_preserves_direct_licenses(self):
         repo = self.make_original_maven_files()
-        pom = repo / "io/netty/netty-common/4.2.19.Final/netty-common-4.2.19.Final.pom"
+        pom = repo / "io/netty/netty-common/4.2.21.Final/netty-common-4.2.21.Final.pom"
         pom.write_text('<project><licenses><license><name> MPL 2.0 </name>'
                        '<url>https://example.org/mpl</url><distribution>repo</distribution>'
                        '</license></licenses></project>', encoding="utf-8")

@@ -27,12 +27,12 @@ archived LICENSE/NOTICE to match the checked-out source byte-for-byte and emits
 SHA-256 digests for source and archives. Repository release policy additionally
 requires both `CLEVER_APPROVED_LICENSE_SHA256` and
 `CLEVER_APPROVED_NOTICE_SHA256` when review digests are configured, and matching
-archive bytes. **Implementation gap:** the inspected workflows do not pass
-these variables to the verifier; source-byte parity alone does not enforce the
-configured independent pins. Close and verify that gap on the exact candidate
-before relying on configured pins. Both workflows preserve unpublished Draft
-assets until the release maintainer authorizes publication after functional,
-dependency and artifact checks.
+archive bytes. Both RC workflows pass the optional repository variables to
+the verifier. When either is configured, the workflow requires both and the
+verifier checks the exact archived LICENSE and NOTICE bytes against them. If
+neither is set, an unpublished Draft candidate remains permitted. Draft assets
+stay unpublished until the release maintainer authorizes publication after
+functional, dependency and artifact checks.
 
 Example for a JVM-only release candidate:
 
@@ -47,8 +47,7 @@ JVM and AOT archives. For an additional independent byte pin, operators
 may supply both `--approved-license-sha256` and
 `--approved-notice-sha256`. They provide independent byte pins, not proof of
 licensing authority or compliance. The CLI options are optional, but repository
-release policy requires both configured review pins to match. The workflow
-gap above remains open until the exact candidate enforces them.
+release policy requires both configured review pins to match. The RC workflows enforce this conditional pairing before preserving any Draft candidate.
 
 The verifier rejects missing/placeholder/non-regular legal files, incorrect
 archive counts, unsafe or duplicate archive entries, and mismatching bytes.
@@ -57,6 +56,8 @@ and does not automatically authorize public GA. A new license/notice commit
 changes the tree, so any old Draft RC remains immutable historical evidence.
 
 ## Third-party dependency inventory (auditor input, not a legal verdict)
+
+Netty now uses version `4.2.21.Final` consistently in the root POM, embedded JAR resources, release archives and legal regression tests. The upstream 4.2.21-tagged NOTICE, Quiche and BoringSSL files have the same Git blob IDs as the 4.2.19 files: `21367472ae93ec2e7e2fc2998589023498b0ef18`, `c044775c1d9e6065434d079e852e1a4865dfdf0b` and `37a5b7439bf6d245179326da069fa561e20067ef`. Tests bind those exact source bytes and verify their packaged copies. This checks these three texts only; it does not establish the shipped native-component inventory or complete the wider third-party license audit.
 
 The release-only JVM and JVM+AOT RC workflows collect a reproducible third-party
 **dependency metadata** report after the full JVM test pass. It includes:
@@ -180,20 +181,20 @@ Git-tag texts are kept at `LICENSES/third-party/checker-qual-3.55.1.txt`
 and `LICENSES/third-party/slf4j-api-2.0.17.txt`, embedded into the JVM JAR
 and included in both distribution formats. The upstream root NOTICE texts for
 gRPC Java 1.83.1 (Git blob `f70c5620cf75a7c10de39134b889d4c4379b33d2`)
-and Netty 4.2.19.Final (Git blob
+and Netty 4.2.21.Final (Git blob
 `21367472ae93ec2e7e2fc2998589023498b0ef18`) are independently
 preserved at `LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt` and
-`LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt`, both in the shaded
+`LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt`, both in the shaded
 JVM JAR and distribution archives. Their original Git-tag blobs are
 checked by regression tests and the actual JAR/archive copies are verified
 byte-for-byte. The Netty QUIC-linked original
-[Quiche BSD-2-Clause terms](https://github.com/netty/netty/blob/netty-4.2.19.Final/license/LICENSE.quiche.txt),
+[Quiche BSD-2-Clause terms](https://github.com/netty/netty/blob/netty-4.2.21.Final/license/LICENSE.quiche.txt),
 Git blob `c044775c1d9e6065434d079e852e1a4865dfdf0b`,
-and [BoringSSL notices](https://github.com/netty/netty/blob/netty-4.2.19.Final/license/LICENSE.boringssl.txt),
+and [BoringSSL notices](https://github.com/netty/netty/blob/netty-4.2.21.Final/license/LICENSE.boringssl.txt),
 Git blob `37a5b7439bf6d245179326da069fa561e20067ef`,
 are also preserved independently in
-`LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt` and
-`LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt`
+`LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt` and
+`LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt`
 and verified in the JAR/archive. Quiche expressly requires copyright,
 conditions and disclaimer retention in binary redistribution.
 This fixes concrete source-JAR collision/linked-native attribution

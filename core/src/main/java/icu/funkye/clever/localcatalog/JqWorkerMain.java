@@ -59,8 +59,6 @@ public final class JqWorkerMain {
             try {
                 length = in.readInt();
             } catch (EOFException eof) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:61", eof);
                 return;
             }
             if (length <= 0 || length > MAX_FRAME_BYTES) return;
@@ -112,16 +110,10 @@ public final class JqWorkerMain {
             if (encoded.length > maxOutput + 128) return error("output_limit");
             return encoded;
         } catch (WorkerFailure failure) {
-            icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:114", failure);
             return error(failure.code);
         } catch (IllegalArgumentException invalid) {
-            icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:118", invalid);
             return error("invalid");
         } catch (Throwable failure) {
-            icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:122", failure);
             return error("execution");
         }
     }

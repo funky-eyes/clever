@@ -157,13 +157,13 @@ Exact uploaded JVM RC assets are four files:
 After downloading the exact run's files, independently verify:
 
 ```bash
-# Set VERSION to the frozen Maven version of this exact candidate.
+# Set VERSION and NETTY_VERSION from the frozen exact-candidate source/provenance.
 python3 scripts/verify_jvm_release_artifacts.py \
   --artifacts release-artifacts \
   --sha "$CANONICAL_SHA" \
   --tree "$CANONICAL_TREE" \
   --version "$VERSION" \
-  --netty-version 4.2.19.Final
+  --netty-version "$NETTY_VERSION"
 ```
 
 The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.

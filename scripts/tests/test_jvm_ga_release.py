@@ -20,7 +20,7 @@ from verify_jvm_release_artifacts import (
 SHA = "a" * 40
 TREE = "b" * 40
 VERSION = "0.3.41"
-NETTY = "4.2.19.Final"
+NETTY = "4.2.21.Final"
 JAR = f"clever-core-{VERSION}.jar"
 
 
@@ -320,11 +320,15 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         for component in ("Form", "Table", "Input", "Select", "Popconfirm", "Card", "ConfigProvider"):
             self.assertIn(component, source + gateway_source)
         self.assertNotRegex(source, r"<(button|input|form|select|table|textarea)\b")
-        # Only a non-sensitive locale preference may survive a page reload.
-        # Credential material remains in React memory and is explicitly cleared.
+        # Interactive session JWTs may persist; pasted API/workload credentials
+        # stay in memory and first clear any previously stored session JWT.
         storage_keys = re.findall(r"localStorage\.(?:getItem|setItem)\('([^']+)'", source)
         self.assertEqual(["clever.console.locale", "clever.console.locale"], storage_keys)
-        self.assertEqual(2, source.count("localStorage."))
+        self.assertIn("const SESSION_TOKEN_STORAGE_KEY = 'clever.console.session-token'", source)
+        self.assertIn("storeSessionToken(body.access_token)", source)
+        self.assertIn("clearStoredSessionToken(allSessions ? undefined : token)", source)
+        self.assertIn("clearStoredSessionToken(); setToken(tokenDraft.trim())", source)
+        self.assertNotIn("storeSessionToken(tokenDraft", source)
         self.assertNotIn("sessionStorage", source)
         self.assertIn("{t('clearCredentials')}", source)
         self.assertIn("setToken('')", source)

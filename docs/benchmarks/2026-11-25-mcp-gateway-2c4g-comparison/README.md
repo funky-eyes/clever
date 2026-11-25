@@ -47,42 +47,15 @@ The Context Forge release identifies `v1.1.1` as released on 2026-11-10 ([offici
 - Clever's `request_local` wall-clock mean was 0.492 ms for call and 0.326 ms for list. It begins after request headers are decoded and excludes upstream connection/response waiting; it is not client end-to-end RT.
 - The partial Context Forge call and the 10,000-request list run both show low throughput compared with the completed Clever/AISIX windows. The list run measured 78.878 QPS, 50.699 ms mean RT and 98.203 ms P99 while the gateway was at its 2-core CPU limit. That is about 56.4 times lower QPS than Clever's completed list run and 21.9 times lower than AISIX's; AISIX exposed one Tool while Clever and Context Forge exposed four, and authentication paths differ. This is a strong diagnostic signal of poor performance in this Context Forge setup, not a controlled capacity ranking or release acceptance result.
 
-## Completed-run results
+## Additional result details
 
-### Clever `0.3.42`
+Sampled maximum memory for Clever was 656 MiB (`tools/call`) and 741 MiB (`tools/list`); AISIX's sampled maximum working sets were 17.75 and 17.52 MiB respectively. These use the differing accounting methods described above. For Context Forge's partial call, the upstream counter increased from 8,436,449 to 8,490,990; subtracting the 15,000 completed warmups yields the approximate 39,541 calls in the summary. The client did not emit a final count, error total or latency distribution.
 
-Source `f2756fafa64bee1df368b4910bca6513b6b3756b`; JAR SHA-256 `a3eee4b019a15b4686fbfc8030dcefcd637643d1376afe1cccc12d9c41d843cc`.
+The complete pre-consolidation report, including repeated per-product result tables, is available from Git:
 
-| Method | QPS | Client mean / P99 | Gateway local mean | Avg CPU | Avg / sampled max memory | CFS throttling |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tools/call` | 2,022.7 | 1.977 / 5.776 ms | 0.492 ms | 1.572 cores (78.6%) | 604 / 656 MiB | 432 / 2,742 periods; 19.59 s |
-| `tools/list` | 4,451.5 | 0.898 / 2.595 ms | 0.326 ms | 1.342 cores (67.1%) | 698 / 741 MiB | 2 / 1,382 periods; 0.004 s |
-
-Both methods completed 500,000 requests with zero client errors. The detailed run notes identify the authorization-path limitation above.
-
-### AISIX `1.11.0`
-
-Linux amd64 OCI manifest `sha256:3ac44d5e0f19ec5471fe64a0b037dc322b8cf9accc55bd4897fad176878e434d`.
-
-| Method | QPS | Client mean / P99 | Avg CPU | Avg / sampled max memory | CFS throttling |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/call` | 1,795.7 | 2.227 / 4.595 ms | 1.034 cores (51.7%) | 17.32 / 17.75 MiB | 0 / 2,721 periods |
-| `tools/list` | 1,724.1 | 2.320 / 5.386 ms | 1.031 cores (51.6%) | 17.09 / 17.52 MiB | 0 / 2,892 periods |
-
-Both methods completed 500,000 requests with zero errors. AISIX exposed one Tool while the full Spring AI demo had four, so list work and tool inventory differ.
-
-### IBM Context Forge `v1.1.1` (partial call and 10,000-request list)
-
-Linux amd64 manifest `sha256:88479e8dc90867656ee89c9b79b7cff53464f4ec33f56b71e4ead4e43519ba40`.
-
-| Method | Upstream-observed requests | Approx QPS | Client RT | Avg CPU | Avg / sampled max working set | CFS throttling |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tools/call` | ~39,541 successes; target 500,000 | ~48.8 | Not emitted | 1.820 cores (91.0%) | 817.7 / 819.9 MiB | 69 / 7,959 periods; 1.842 s |
-| `tools/list` | 10,000 successes / 0 errors | 78.878 | 50.699 / 34.182 / 81.289 / 98.203 ms (mean / P50 / P95 / P99) | 2.024 cores (101.2%*) | 781.5 / 781.9 MiB | 367 / 1,342 periods; 0.240 s |
-
-The partial call run followed the required 15,000-call warmup and 5-second wait. The upstream counter changed from `8,436,449` to `8,490,990` (delta `54,541`); subtracting the 15,000 successful warmup calls gives an estimate of `39,541` measured successes. Since the client was stopped before writing its final summary, the report does not claim a final client request count, zero errors, mean RT, or P99.
-
-The `tools/list` window ran for 126.778 seconds and returned all 10,000 successful requests. Its CPU counter delta interpolates to 2.024 cores, 1.2% above the configured 2-core quota; interpret this as approximately 2 cores and quota saturation, not extra CPU capacity. Its 27.35% throttled-period rate confirms the gateway was frequently waiting on its CPU quota. The benchmark-specific route limiter override and SQLite database are material differences from a default or production deployment. The `tools/call` window remains incomplete; neither run establishes a production capacity ceiling.
+```sh
+git show d2fbdeca2319bf7c7030c00c50d3dae4432aff23:docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md
+```
 
 ## Raw evidence
 

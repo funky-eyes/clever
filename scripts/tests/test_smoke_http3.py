@@ -417,6 +417,8 @@ class Http3NativeCertificateAndToolSmokeTest(unittest.TestCase):
             fake_python.chmod(0o755)
             env = os.environ.copy()
             env.update(
+                CLEVER_PORT="8080",
+                CLEVER_HTTP3_PORT="8443",
                 CLEVER_HTTP3_ENABLED="true",
                 CLEVER_SMOKE_HTTP3_PORT="8443",
                 CLEVER_SMOKE_PYTHON=str(fake_python),

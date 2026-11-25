@@ -45,10 +45,10 @@ LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-LICENSE.txt,
 LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt,
 LICENSES/third-party/jackson-core-3.3.0-jsoniter-scala-LICENSE.txt, and
 LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt.
-gRPC Java 1.83.1 and Netty 4.2.19.Final retain independent Apache-2.0
+gRPC Java 1.83.1 and Netty 4.2.21.Final retain independent Apache-2.0
 attribution notices (including Netty native/third-party component credits)
 at LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt and
-LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt.
+LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt.
 These are not Clever-owned license terms; the applicable Apache License 2.0
 text is retained independently in LICENSES/Apache-2.0.txt.
 Reactor Netty 1.3.7 and Reactor Core 3.8.7 are independently licensed under
@@ -57,6 +57,6 @@ its upstream license is retained at
 LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt.
 The Netty native QUIC linkage additionally retains Quiche's separate BSD-2-Clause
 copyright/conditions/disclaimer and the upstream BoringSSL license notices at
-LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt and
-LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt.
+LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt and
+LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt.
 Other dependency requirements remain separate.

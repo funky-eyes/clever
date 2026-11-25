@@ -14,7 +14,7 @@ POM = ROOT / "core" / "pom.xml"
 ROOT_POM = ROOT / "pom.xml"
 BOM_POM = ROOT / "dependencies" / "pom.xml"
 NS = "{http://maven.apache.org/POM/4.0.0}"
-MINIMUM_NETTY_PATCH = 19
+MINIMUM_NETTY_PATCH = 21
 
 
 def find(parent: ET.Element, name: str) -> ET.Element | None:
@@ -30,10 +30,10 @@ def check_netty_alignment(core: ET.Element, root_pom_path: Path, bom_pom_path: P
     parent = ET.parse(root_pom_path).getroot()
     properties = find(parent, "properties")
     netty_version = value(properties, "netty.version") if properties is not None else None
-    # Netty 4.2.19.Final patches HTTP, Handler, and native io_uring security issues.
+    # Keep the reviewed minimum at the exact 4.2.21.Final release line in use.
     match = re.fullmatch(r"4\.2\.(\d+)\.Final", netty_version or "")
     if match is None or int(match.group(1)) < MINIMUM_NETTY_PATCH:
-        raise SystemExit("Netty version must be 4.2.19.Final or newer in reviewed 4.2.x")
+        raise SystemExit("Netty version must be 4.2.21.Final or newer in reviewed 4.2.x")
 
     bom = ET.parse(bom_pom_path).getroot()
     management = find(bom, "dependencyManagement")

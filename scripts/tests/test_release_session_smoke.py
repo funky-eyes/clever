@@ -132,6 +132,7 @@ class ReleaseSessionSmokeTest(unittest.TestCase):
         env = os.environ.copy()
         env.update(CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN="temporary-token",
                    CLEVER_AUTH_REQUIRED="true", CLEVER_SMOKE_SESSION_LOGIN="true",
+                   CLEVER_PORT="8080",
                    CLEVER_SMOKE_BASE_URL="https://127.0.0.1:8080")
         for key in ("CLEVER_JWT_SECRET", "CLEVER_BOOTSTRAP_ADMIN_USERNAME",
                     "CLEVER_BOOTSTRAP_ADMIN_PASSWORD"):

@@ -23,7 +23,7 @@ COMPLETE = (
     "[WARNING]   - META-INF/NOTICE\n"
 )
 TRUNCATED = (
-    "[WARNING] grpc-netty-shaded-1.83.1.jar, netty-codec-native-quic-4.2.19.Final-linux-x86_64.jar "
+    "[WARNING] grpc-netty-shaded-1.83.1.jar, netty-codec-native-quic-4.2.21.Final-linux-x86_64.jar "
     "define 36 overlapping resources: \n"
     "[WARNING]   - META-INF/license/LICENSE.boringssl.txt\n"
     "[WARNING]   - META-INF/license/LICENSE.mvn-wrapper.txt\n"
@@ -115,7 +115,7 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
             record("io.grpc", "grpc-netty-shaded", "1.83.1",
                    {"META-INF/license/LICENSE.boringssl.txt": b"boringssl notice",
                     "META-INF/license/LICENSE.mvn-wrapper.txt": b"retained license"}),
-            record("io.netty", "netty-codec-native-quic", "4.2.19.Final",
+            record("io.netty", "netty-codec-native-quic", "4.2.21.Final",
                    {"META-INF/license/LICENSE.boringssl.txt": b"different boringssl",
                     "META-INF/license/LICENSE.mvn-wrapper.txt": b"another license"},
                    "linux-x86_64"),

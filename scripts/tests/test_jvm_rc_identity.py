@@ -10,7 +10,7 @@ from verify_jvm_rc_identity import IdentityError, verify_identity
 
 SHA = "a" * 40
 VERSION = "0.3.41"
-NETTY = "4.2.19.Final"
+NETTY = "4.2.21.Final"
 
 
 class JvmRcIdentityTest(unittest.TestCase):

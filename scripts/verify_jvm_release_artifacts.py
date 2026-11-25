@@ -27,9 +27,9 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt",
     "LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt",
     "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
-    "LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt",
-    "LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt",
-    "LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt",
+    "LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt",
+    "LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt",
+    "LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt",
 )
 MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
 FRONTEND_LICENSE_REPORT = "static/assets/third-party-licenses.json"
