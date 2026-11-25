@@ -27,7 +27,8 @@ class BenchmarkApplicationTest {
             for (String name : List.of("immediate", "sleep_1ms", "sleep_5ms", "sleep_10ms")) {
                 assertThat(list).contains("\"name\":\"" + name + "\"");
                 String call = request(client, "tools/call", name, "{\"name\":\"" + name + "\",\"arguments\":{}}");
-                assertThat(call).contains("\"resultType\":\"complete\"")
+                assertThat(call)
+                        .contains("\"resultType\":\"complete\"")
                         .contains("\"isError\":false")
                         .contains("\"text\":\"ok\"");
             }
@@ -64,18 +65,20 @@ class BenchmarkApplicationTest {
         var tools = new BenchmarkTools();
         assertThatThrownBy(tools::immediate).isInstanceOf(IllegalStateException.class);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var calls = List.<java.util.concurrent.Callable<String>>of(
-                    tools::sleep1ms, tools::sleep5ms, tools::sleep10ms);
+            var calls =
+                    List.<java.util.concurrent.Callable<String>>of(tools::sleep1ms, tools::sleep5ms, tools::sleep10ms);
             int[] waits = {1, 5, 10};
             for (int i = 0; i < waits.length; i++) {
                 final int expectedMillis = waits[i];
                 var call = calls.get(i);
                 assertThat(executor.submit(() -> {
-                            long start = System.nanoTime();
-                            assertThat(call.call()).isEqualTo("ok");
-                            return System.nanoTime() - start;
-                        }).get())
-                        .isGreaterThanOrEqualTo(Duration.ofMillis(expectedMillis).toNanos());
+                                    long start = System.nanoTime();
+                                    assertThat(call.call()).isEqualTo("ok");
+                                    return System.nanoTime() - start;
+                                })
+                                .get())
+                        .isGreaterThanOrEqualTo(
+                                Duration.ofMillis(expectedMillis).toNanos());
             }
             assertThat(tools.toolDurationNanos().get("sleep_10ms"))
                     .isGreaterThanOrEqualTo(Duration.ofMillis(10).toNanos());
@@ -88,8 +91,7 @@ class BenchmarkApplicationTest {
                 + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
                 + "\"io.modelcontextprotocol/clientInfo\":{\"name\":\"benchmark-test\",\"version\":\"1\"},"
                 + "\"io.modelcontextprotocol/clientCapabilities\":{}}}";
-        String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"" + method
-                + "\",\"params\":" + params + "}";
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"" + method + "\",\"params\":" + params + "}";
         var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/mcp"))
                 .timeout(Duration.ofSeconds(10))
                 .header("content-type", "application/json")

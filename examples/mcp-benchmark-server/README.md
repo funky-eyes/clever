@@ -13,10 +13,12 @@ The wait is a minimum rather than an exact service time. Each tool fails if it r
 
 ## Build and start the upstream
 
+This is a child module of the Clever Maven reactor. Open the repository root `pom.xml` in IntelliJ IDEA or VS Code's Maven extension to import it with the rest of the project and discover `BenchmarkApplication.main`.
+
 From the repository root, with JDK 25 and Maven installed:
 
 ```sh
-mvn -f examples/mcp-benchmark-server/pom.xml verify
+mvn -pl examples/mcp-benchmark-server -am verify
 java -jar examples/mcp-benchmark-server/target/mcp-benchmark-server-0.3.42-SNAPSHOT.jar
 ```
 

@@ -27,6 +27,7 @@
     <module>dependencies</module>
     <module>console</module>
     <module>core</module>
+    <module>examples/mcp-benchmark-server</module>
   </modules>
 
   <properties>

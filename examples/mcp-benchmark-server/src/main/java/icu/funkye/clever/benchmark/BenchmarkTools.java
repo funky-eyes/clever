@@ -38,13 +38,27 @@ public class BenchmarkTools {
     }
 
     Map<String, Long> invocations() {
-        return Map.of("immediate", immediate.sum(), "sleep_1ms", sleep1.sum(),
-                "sleep_5ms", sleep5.sum(), "sleep_10ms", sleep10.sum());
+        return Map.of(
+                "immediate",
+                immediate.sum(),
+                "sleep_1ms",
+                sleep1.sum(),
+                "sleep_5ms",
+                sleep5.sum(),
+                "sleep_10ms",
+                sleep10.sum());
     }
 
     Map<String, Long> toolDurationNanos() {
-        return Map.of("immediate", immediateNanos.sum(), "sleep_1ms", sleep1Nanos.sum(),
-                "sleep_5ms", sleep5Nanos.sum(), "sleep_10ms", sleep10Nanos.sum());
+        return Map.of(
+                "immediate",
+                immediateNanos.sum(),
+                "sleep_1ms",
+                sleep1Nanos.sum(),
+                "sleep_5ms",
+                sleep5Nanos.sum(),
+                "sleep_10ms",
+                sleep10Nanos.sum());
     }
 
     private static String respond(int delayMillis, LongAdder count, LongAdder durationNanos) {

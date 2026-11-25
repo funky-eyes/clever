@@ -15,7 +15,9 @@ class McpServerVersionContractTest(unittest.TestCase):
         version = root_pom.findtext("m:properties/m:revision", namespaces=NS)
         self.assertEqual(version_expression, "${revision}")
         self.assertRegex(version or "", r"^\d+\.\d+\.\d+(?:-SNAPSHOT)?$")
-        for module in ("core", "console", "dependencies"):
+        modules = tuple(node.text for node in root_pom.findall("m:modules/m:module", NS))
+        self.assertEqual(modules, ("dependencies", "console", "core", "examples/mcp-benchmark-server"))
+        for module in modules:
             with self.subTest(module=module):
                 pom = ET.parse(ROOT / module / "pom.xml").getroot()
                 self.assertEqual(pom.findtext("m:parent/m:version", namespaces=NS),
@@ -23,13 +25,18 @@ class McpServerVersionContractTest(unittest.TestCase):
 
         benchmark = ROOT / "examples/mcp-benchmark-server"
         benchmark_pom = ET.parse(benchmark / "pom.xml").getroot()
-        artifact_version = benchmark_pom.findtext("m:version", namespaces=NS)
-        self.assertEqual(artifact_version, version)
+        self.assertIsNone(benchmark_pom.find("m:version", NS))
+        self.assertEqual(benchmark_pom.findtext("m:parent/m:groupId", namespaces=NS),
+                         "icu.funkye.clever")
+        self.assertEqual(benchmark_pom.findtext("m:parent/m:artifactId", namespaces=NS),
+                         "clever-parent")
+        self.assertEqual(benchmark_pom.findtext("m:parent/m:version", namespaces=NS),
+                         version_expression)
         artifact_name = f"mcp-benchmark-server-{version}.jar"
         self.assertIn(artifact_name, (benchmark / "Dockerfile").read_text())
         self.assertIn(artifact_name, (benchmark / "README.md").read_text())
         properties = (benchmark / "src/main/resources/application.properties").read_text()
-        self.assertIn(f"spring.ai.mcp.server.version={version}", properties)
+        self.assertIn("spring.ai.mcp.server.version=@project.version@", properties)
 
         base = ROOT / "core/src/main/java/icu/funkye/clever"
         shared = (base / "CleverVersion.java").read_text()

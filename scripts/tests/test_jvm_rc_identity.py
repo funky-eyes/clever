@@ -19,7 +19,7 @@ class JvmRcIdentityTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.write_parent()
-        for module in ("dependencies", "console", "core"):
+        for module in ("dependencies", "console", "core", "examples/mcp-benchmark-server"):
             self.write_child(module)
 
     def write_parent(self, version=VERSION, netty=NETTY):
@@ -28,18 +28,20 @@ class JvmRcIdentityTest(unittest.TestCase):
             '<modelVersion>4.0.0</modelVersion><groupId>icu.funkye.clever</groupId>'
             '<artifactId>clever-parent</artifactId><version>${revision}</version>'
             '<packaging>pom</packaging><modules><module>dependencies</module>'
-            '<module>console</module><module>core</module></modules>'
+            '<module>console</module><module>core</module>'
+            '<module>examples/mcp-benchmark-server</module></modules>'
             f'<properties><revision>{version}</revision><netty.version>{netty}</netty.version>'
             '</properties></project>')
 
     def write_child(self, module, version="${revision}"):
         path = self.root / module
-        path.mkdir(exist_ok=True)
+        path.mkdir(parents=True, exist_ok=True)
+        artifact_id = "mcp-benchmark-server" if module == "examples/mcp-benchmark-server" else f"clever-{module}"
         (path / "pom.xml").write_text(
             '<project xmlns="http://maven.apache.org/POM/4.0.0"><parent>'
             '<groupId>icu.funkye.clever</groupId><artifactId>clever-parent</artifactId>'
             f'<version>{version}</version></parent>'
-            f'<artifactId>clever-{module}</artifactId></project>')
+            f'<artifactId>{artifact_id}</artifactId></project>')
 
     def check(self, **kw):
         settings = dict(sha=SHA, event="push", ref_type="branch",
