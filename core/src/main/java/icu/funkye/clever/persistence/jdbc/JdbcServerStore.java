@@ -65,6 +65,8 @@ public final class JdbcServerStore implements ServerStore {
         if (other instanceof JdbcSessionTokenStore sessions) return sessions.usesDataSource(dataSource);
         if (other instanceof JdbcA2AAgentStore agents) return agents.usesDataSource(dataSource);
         if (other instanceof JdbcGrpcServiceStore services) return services.usesDataSource(dataSource);
+        if (other instanceof JdbcRegistryStore registry) return registry.usesDataSource(dataSource);
+        if (other instanceof JdbcLocalCatalogStore catalog) return catalog.usesDataSource(dataSource);
         return false;
     }
 
@@ -161,11 +163,6 @@ public final class JdbcServerStore implements ServerStore {
         Objects.requireNonNull(expected, "expected");
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(session, "session");
-        // The catalog has two independently writable provider tables. A missing provider row cannot
-        // be locked portably against a concurrent insert; do not treat it as a uniqueness fence.
-        if (target.entityType() != ServerAssociationSnapshot.EntityType.A2A
-                && target.entityType() != ServerAssociationSnapshot.EntityType.GRPC)
-            throw new UnsupportedOperationException("Cross-provider association fencing unavailable");
         try (Connection c = dataSource.getConnection()) {
             boolean ac = c.getAutoCommit();
             c.setAutoCommit(false);
@@ -179,6 +176,16 @@ public final class JdbcServerStore implements ServerStore {
                         || !Objects.equals(before.teamId(), expected.teamId())
                         || !Objects.equals(before.ownerId(), expected.ownerId()))
                     throw new OptimisticLockException("Server changed before association update");
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT incarnation FROM clever_server_incarnation WHERE server_id=? FOR UPDATE")) {
+                    ps.setString(1, expected.id());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (expected.incarnation() == null
+                                || !rs.next()
+                                || !expected.incarnation().equals(rs.getString(1)))
+                            throw new OptimisticLockException("Server identity changed before association update");
+                    }
+                }
                 lockFederatedGateways(c, List.of(target));
                 lockAuthorizationSnapshot(c, target);
                 if (add) lockRequiredTeamMemberships(c, before, List.of(target));

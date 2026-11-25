@@ -3,9 +3,14 @@ package icu.funkye.clever.servers;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.localcatalog.LocalCatalogStore;
+import icu.funkye.clever.localcatalog.LocalPromptRecord;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.*;
 import icu.funkye.clever.registry.OptimisticLockException;
+import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -34,6 +39,163 @@ class JdbcServerAssociationDeltaTest {
     @org.junit.jupiter.api.AfterEach
     void closeFixtures() {
         Fixture.closeAll();
+    }
+
+    @Test
+    void routeChangesEachCatalogAssociationAndPreservesOtherAssociations() throws Exception {
+        Fixture f = new Fixture();
+        LocalCatalogStore catalog = f.backend.stores().require(LocalCatalogStore.class);
+        catalog.createTool(new LocalToolRecord(
+                "tool",
+                "tool",
+                null,
+                "https://example.com/tool",
+                "GET",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "open",
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L));
+        catalog.createResource(new LocalResourceRecord(
+                "resource",
+                "https://example.com/resource",
+                "resource",
+                null,
+                "text/plain",
+                "content",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L));
+        catalog.createPrompt(new LocalPromptRecord(
+                "prompt", "prompt", null, null, "hello", null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L));
+        Router router = new Router();
+        var service = new ServerRegistryService(
+                f.servers, f.backend.stores().require(RegistryStore.class), catalog, f.agents);
+        new ServerManagementApi(f.servers, service, f.auth, f.identities).register(router);
+        int version = 0;
+        for (String type : List.of("tool", "resource", "prompt")) {
+            String add = "{\"type\":\"" + type + "\",\"operation\":\"add\",\"id\":\"" + type + "\",\"version\":"
+                    + version + "}";
+            assertThat(call(router, f.path, f.narrowedToken, add).status()).isEqualTo(403);
+            assertThat(call(router, f.path, f.token, add).status()).isEqualTo(200);
+            assertThat(call(router, f.path, f.token, add).status()).isEqualTo(409);
+            version++;
+        }
+        var associated = f.servers.get("server").orElseThrow();
+        assertThat(associated.toolIds()).containsExactly("tool");
+        assertThat(associated.resourceIds()).containsExactly("resource");
+        assertThat(associated.promptIds()).containsExactly("prompt");
+        assertThat(associated.a2aAgentIds()).containsExactly("hidden");
+        for (String type : List.of("tool", "resource", "prompt")) {
+            String remove = "{\"type\":\"" + type + "\",\"operation\":\"remove\",\"id\":\"" + type + "\",\"version\":"
+                    + version++ + "}";
+            assertThat(call(router, f.path, f.token, remove).status()).isEqualTo(200);
+        }
+        assertThat(f.servers.get("server").orElseThrow().a2aAgentIds()).containsExactly("hidden");
+        assertThat(f.outboxCount()).isEqualTo(6);
+    }
+
+    @Test
+    void replacedServerIdentityRejectsStaleAssociation() throws Exception {
+        Fixture f = new Fixture();
+        ServerRecord original = f.servers.get("server").orElseThrow();
+        try (Connection c = f.ds.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_server_incarnation SET incarnation=? WHERE server_id=?")) {
+            ps.setString(1, UUID.randomUUID().toString());
+            ps.setString(2, original.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThatThrownBy(() -> f.servers.changeAssociation(original, f.target, true, f.session))
+                .isInstanceOf(OptimisticLockException.class);
+        assertThat(f.outboxCount()).isZero();
+    }
+
+    @Test
+    void catalogAssociationWaitsForTheServerRowLock() throws Exception {
+        Fixture f = new Fixture();
+        var catalog = f.backend.stores().require(LocalCatalogStore.class);
+        catalog.createPrompt(new LocalPromptRecord(
+                "prompt", "prompt", null, null, "hello", null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L));
+        var snapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.PROMPT,
+                "prompt",
+                ServerAssociationSnapshot.Provider.LOCAL,
+                0,
+                Visibility.PUBLIC,
+                null,
+                null);
+        var server = f.servers.get("server").orElseThrow();
+        try (Connection blocker = f.ds.getConnection();
+                var executor = Executors.newSingleThreadExecutor()) {
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps =
+                    blocker.prepareStatement("SELECT id FROM clever_server WHERE id=? FOR UPDATE")) {
+                ps.setString(1, "server");
+                try (var rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                }
+            }
+            var result = executor.submit(() -> f.servers.changeAssociation(server, snapshot, true, f.session));
+            assertThat(waitForBlockedQuery(f.ds, "clever_server")).isTrue();
+            assertThat(result.isDone()).isFalse();
+            blocker.commit();
+            assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        }
+        assertThat(f.servers.get("server").orElseThrow().promptIds()).containsExactly("prompt");
+        assertThat(f.outboxCount()).isEqualTo(1);
+    }
+
+    @Test
+    void catalogTargetDisabledWhileWaitingDoesNotWriteAssociation() throws Exception {
+        Fixture f = new Fixture();
+        var catalog = f.backend.stores().require(LocalCatalogStore.class);
+        catalog.createPrompt(new LocalPromptRecord(
+                "prompt", "prompt", null, null, "hello", null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L));
+        var snapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.PROMPT,
+                "prompt",
+                ServerAssociationSnapshot.Provider.LOCAL,
+                0,
+                Visibility.PUBLIC,
+                null,
+                null);
+        var server = f.servers.get("server").orElseThrow();
+        try (Connection blocker = f.ds.getConnection();
+                var executor = Executors.newSingleThreadExecutor()) {
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "UPDATE clever_local_prompt SET enabled=FALSE, version=version+1 WHERE id=?")) {
+                ps.setString(1, "prompt");
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+            var result = executor.submit(() -> f.servers.changeAssociation(server, snapshot, true, f.session));
+            assertThat(waitForBlockedQuery(f.ds, "clever_local_prompt")).isTrue();
+            blocker.commit();
+            assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(OptimisticLockException.class);
+        }
+        assertThat(f.servers.get("server").orElseThrow().promptIds()).isEmpty();
+        assertThat(f.outboxCount()).isZero();
     }
 
     @Test

@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Modal, Popconfirm, Select, Space, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
+import { readCatalog, type CatalogEntry } from '../catalog-data';
+import { readGateways, type Gateway } from '../gateway-data';
 import type { MessageKey } from '../i18n';
-import { associationKinds, associationListPaths, associationPayload, associationKindAvailable, readAssociationCandidates, validateAssociationResult,
+import { associationKinds, associationListPaths, associationPayload, associationKindAvailable, catalogAssociationOptions, readAssociationCandidates, readServers, validateAssociationResult,
   type AssociationCandidate, type AssociationKind, type AssociationOperation, type ServerRecord } from '../server-data';
 
 type Props = {
@@ -18,10 +20,15 @@ const typeLabels: Record<AssociationKind, MessageKey> = {
 
 /** A filtered association projection must never be sent back as a replacement set. */
 export function ServerAssociationsModal({ api, server, t, onClose, onFinished }: Props) {
-  const [kind, setKind] = useState<AssociationKind>('a2a');
+  const [kind, setKind] = useState<AssociationKind>('tool');
+  const [currentServer, setCurrentServer] = useState(server);
+  const [changed, setChanged] = useState(false);
   const [operation, setOperation] = useState<AssociationOperation>('add');
   const [id, setId] = useState<string | undefined>();
   const [candidates, setCandidates] = useState<AssociationCandidate[]>([]);
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
+  const [gateways, setGateways] = useState<Gateway[]>([]);
+  const [source, setSource] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,18 +40,26 @@ export function ServerAssociationsModal({ api, server, t, onClose, onFinished }:
   useEffect(() => {
     const controller = new AbortController();
     const generation = ++candidateGeneration.current;
-    setId(undefined); setCandidates([]); setLoadError(false);
-    if (operation === 'remove') { setLoading(false); return () => controller.abort(); }
+    setId(undefined); setCandidates([]); setCatalog([]); setGateways([]); setSource(undefined); setLoadError(false);
+    const catalogKind = kind === 'tool' || kind === 'resource' || kind === 'prompt';
+    if (operation === 'remove' && !catalogKind) { setLoading(false); return () => controller.abort(); }
     setLoading(true);
-    void api(associationListPaths[kind], { signal: controller.signal, cache: 'no-store' })
-      .then(value => { if (!controller.signal.aborted && generation === candidateGeneration.current) setCandidates(readAssociationCandidates(value)); })
+    const options = { signal: controller.signal, cache: 'no-store' as const };
+    void Promise.all([api(associationListPaths[kind], options), ...(catalogKind ? [api('/gateways', options)] : [])])
+      .then(([value, services]) => {
+        if (controller.signal.aborted || generation !== candidateGeneration.current) return;
+        if (catalogKind) { setCatalog(readCatalog(value)); setGateways(readGateways(services)); }
+        else setCandidates(readAssociationCandidates(value));
+      })
       .catch(() => { if (!controller.signal.aborted && generation === candidateGeneration.current) setLoadError(true); })
       .finally(() => { if (!controller.signal.aborted && generation === candidateGeneration.current) setLoading(false); });
     return () => { candidateGeneration.current++; controller.abort(); };
   }, [api, kind, operation]);
 
-  const visibleIds = server[associationKinds[kind]];
-  const options = operation === 'add'
+  const visibleIds = currentServer[associationKinds[kind]];
+  const catalogKind = kind === 'tool' || kind === 'resource' || kind === 'prompt';
+  const options = catalogKind ? catalogAssociationOptions(catalog, source, visibleIds, operation)
+    : operation === 'add'
     ? candidates.filter(item => !visibleIds.includes(item.id)).map(item => ({ value: item.id, label: `${item.label} (${item.id})` }))
     : visibleIds.map(value => ({ value, label: value }));
 
@@ -53,12 +68,15 @@ export function ServerAssociationsModal({ api, server, t, onClose, onFinished }:
     const controller = new AbortController();
     inFlight.current = controller; setBusy(true);
     try {
-      const result = await api('/servers/' + encodeURIComponent(server.id) + '/associations', {
+      const serverPath = '/servers/' + encodeURIComponent(currentServer.id);
+      const result = await api(serverPath + '/associations', {
         method: 'POST', signal: controller.signal, cache: 'no-store',
-        body: JSON.stringify(associationPayload(kind, operation, id, server.version)),
+        body: JSON.stringify(associationPayload(kind, operation, id, currentServer.version)),
       });
-      validateAssociationResult(result, server.id, server.version);
-      if (live.current && !controller.signal.aborted) onFinished();
+      validateAssociationResult(result, currentServer.id, currentServer.version);
+      const refreshed = readServers([await api(serverPath, { signal: controller.signal, cache: 'no-store' })])[0];
+      if (refreshed.id !== currentServer.id || refreshed.version < currentServer.version + 1) throw new TypeError('Invalid server refresh');
+      if (live.current && !controller.signal.aborted) { setCurrentServer(refreshed); setChanged(true); setId(undefined); }
     } catch (reason) {
       if (!live.current || controller.signal.aborted) return;
       if (reason instanceof ApiHttpError && reason.status === 409) onFinished('serverConflict');
@@ -71,11 +89,11 @@ export function ServerAssociationsModal({ api, server, t, onClose, onFinished }:
     }
   }
   return <Modal open title={t('serverManageAssociations')} footer={null} destroyOnHidden
-    onCancel={() => { if (!inFlight.current) onClose(); }} closable={!busy} maskClosable={!busy} keyboard={!busy}>
+    onCancel={() => { if (!inFlight.current) { if (changed) onFinished(); else onClose(); } }} closable={!busy} maskClosable={!busy} keyboard={!busy}>
     <Typography.Paragraph strong>{server.name}</Typography.Paragraph>
     <Alert type="info" showIcon message={t('serverAssociationSafety')} description={t('serverAssociationRestricted')} />
-    <Alert type="warning" showIcon message={t('serverAssociationProviderUnavailable')} />
     <Alert type="warning" showIcon message={t('serverAssociationInterrupted')} />
+    {changed && <Alert type="success" showIcon message={t('serverAssociationSaved')} />}
     <Space orientation="vertical" style={{ width: '100%' }}>
       <Typography.Text>{t('serverAssociationType')}</Typography.Text>
       <Select<AssociationKind> aria-label={t('serverAssociationType')} style={{ width: '100%' }} value={kind} disabled={busy}
@@ -83,6 +101,10 @@ export function ServerAssociationsModal({ api, server, t, onClose, onFinished }:
       <Typography.Text>{t('serverAssociationOperation')}</Typography.Text>
       <Select<AssociationOperation> aria-label={t('serverAssociationOperation')} style={{ width: '100%' }} value={operation} disabled={busy}
         onChange={value => { candidateGeneration.current++; setId(undefined); setCandidates([]); setLoading(value === 'add'); setOperation(value); }} options={(['add', 'remove'] as const).map(value => ({ value, label: t(value === 'add' ? 'serverAssociationAdd' : 'serverAssociationRemove') }))} />
+      {catalogKind && <><Typography.Text>{t('serverSelectSources')}</Typography.Text>
+        <Select<string> aria-label={t('serverSelectSources')} style={{ width: '100%' }} value={source} onChange={value => { setSource(value); setId(undefined); }}
+          disabled={busy || loading || loadError} showSearch optionFilterProp="label"
+          options={[{ value: '__local__', label: t('catalogLocal') }, ...gateways.map(g => ({ value: g.id, label: `${g.name} (${g.url})` }))]} /></>}
       <Typography.Text>{t('serverAssociationCandidate')}</Typography.Text>
       <Select<string> aria-label={t('serverAssociationCandidate')} style={{ width: '100%' }} value={id} onChange={setId}
         disabled={busy || loading || loadError || options.length === 0} showSearch optionFilterProp="label" loading={loading}

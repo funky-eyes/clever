@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canSafelyDeleteServer, readServers, safeServerDeletePath, serverPayload } from '../src/server-data.ts';
 
-const form = { name: ' Demo ', enabled: true, visibility: 'team', team_id: ' team-1 ', tags: 'one, two', associated_a2a_agents: 'agent-1, agent-2' };
+const form = { name: ' Demo ', enabled: true, visibility: 'team', team_id: ' team-1 ', tags: 'one, two', associated_tools: ['tool-1', 'tool-2'], associated_a2a_agents: ['agent-1', 'agent-2'] };
 test('creation supplies associations while update preserves unobservable associations', () => {
   const created = serverPayload(form);
   assert.deepEqual(created.associated_a2a_agents, ['agent-1', 'agent-2']);
-  assert.deepEqual(created.associated_tools, []);
+  assert.deepEqual(created.associated_tools, ['tool-1', 'tool-2']);
+  assert.deepEqual(created.associated_resources, []);
   const updated = serverPayload(form, 5);
   assert.equal(updated.version, 5);
   assert.equal(updated.team_id, 'team-1');
@@ -50,7 +51,8 @@ test('association changes carry one resource and version, never the filtered ass
   const { associationPayload } = await import('../src/server-data.ts');
   assert.deepEqual(associationPayload('a2a', 'add', 'agent-1', 5), { type: 'a2a', operation: 'add', id: 'agent-1', version: 5 });
   assert.deepEqual(associationPayload('grpc', 'remove', 'grpc-1', 0), { type: 'grpc', operation: 'remove', id: 'grpc-1', version: 0 });
-  for (const kind of ['tool', 'resource', 'prompt']) assert.throws(() => associationPayload(kind, 'add', 'x', 1));
+  for (const kind of ['tool', 'resource', 'prompt'])
+    assert.deepEqual(associationPayload(kind, 'add', 'x', 1), { type: kind, operation: 'add', id: 'x', version: 1 });
   assert.throws(() => associationPayload('a2a', 'remove', ' ', 1));
   assert.throws(() => associationPayload('a2a', 'remove', 'x', 1.2));
   assert.throws(() => associationPayload('other', 'add', 'x', 1));
@@ -61,6 +63,21 @@ test('association candidates reject malformed responses and omit disabled or rep
   assert.deepEqual(readAssociationCandidates([{ id: 'r', uri: 'file:///doc', enabled: true }]), [{ id: 'r', label: 'file:///doc' }]);
   assert.throws(() => readAssociationCandidates({ items: [] }));
   assert.throws(() => readAssociationCandidates([{ id: 'x' }]));
+});
+
+test('catalog association choices respect the selected service and visible associations', async () => {
+  const { catalogAssociationOptions } = await import('../src/server-data.ts');
+  const entries = [
+    { id: 'a', name: 'A', gateway_id: 'g1', enabled: true },
+    { id: 'b', name: 'B', gateway_id: 'g1', enabled: true },
+    { id: 'c', name: 'C', gateway_id: 'g2', enabled: true },
+    { id: 'd', name: 'D', gateway_id: null, enabled: true },
+    { id: 'e', name: 'E', gateway_id: 'g1', enabled: false },
+  ];
+  assert.deepEqual(catalogAssociationOptions(entries, 'g1', ['a'], 'add'), [{ value: 'b', label: 'B (b)' }]);
+  assert.deepEqual(catalogAssociationOptions(entries, 'g1', ['a'], 'remove'), [{ value: 'a', label: 'A (a)' }]);
+  assert.deepEqual(catalogAssociationOptions(entries, '__local__', [], 'add'), [{ value: 'd', label: 'D (d)' }]);
+  assert.deepEqual(catalogAssociationOptions(entries, undefined, [], 'add'), []);
 });
 
 test('association responses must identify the same server and a current version', async () => {

@@ -1,6 +1,6 @@
 # Candidate cross-provider association fence
 
-This is a **design and experiment record**, not an implemented migration, a supported rollout procedure, or GA acceptance. The current single-association endpoint intentionally rejects Tool, Resource and Prompt changes with HTTP 503. A2A and gRPC use a separate single-provider path. Do not remove the fail-closed guard until the requirements and acceptance below are met.
+This is a **design and experiment record**, not an implemented migration, a supported rollout procedure, or GA acceptance. The single-association endpoint now accepts Tool, Resource and Prompt changes under the same transactional session and row-lock checks as A2A and gRPC. Those checks reject an already observed duplicate provider but do **not** prevent concurrent creation of the same ID in the other provider table. The individual table indexes do not enforce cross-table uniqueness. The durable identity design below remains unimplemented.
 
 The available single-provider path is restricted to an unrestricted local session for a user whose persisted `is_admin` flag is true. It requires the standard `JdbcStorageBackend` transaction authority, identical store DataSource objects and matching registry wiring; custom or separately wrapped DataSources fail closed. The underlying configured database still needs to provide one authoritative transactional database. The checks do not revoke an already committed operation.
 

@@ -123,7 +123,7 @@ public final class ServerRegistryService {
         return switch (type) {
             case A2A -> jdbc.sharesDataSource(a2aAgents);
             case GRPC -> jdbc.sharesDataSource(grpcServices);
-            default -> false;
+            case TOOL, RESOURCE, PROMPT -> jdbc.sharesDataSource(registry) && jdbc.sharesDataSource(localCatalog);
         };
     }
 

@@ -18,6 +18,8 @@ import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.StoreRegistry;
@@ -90,12 +92,81 @@ class JdbcServerAssociationDeltaCrossDatabaseTest {
             safeDeleteRejectsRecreatedId(f);
             routerUsesProductionAuthority(f);
             concurrentAddPreservesOtherAssociation(f);
+            catalogAssociationAddRemove(f);
             grpcAddRemoveAndTargetMutationFence(f);
             revokedSessionWhileWaitingRejectsMutation(f);
             changedTargetWhileWaitingRejectsMutation(f);
             demotedAdminWhileWaitingRejectsMutation(f);
             sessionExpiresWhileWaitingForTargetRejectsMutation(f);
-            concurrentProviderInsertionFailsClosed(f);
+            duplicateProviderIsRejected(f);
+        }
+    }
+
+    private static void catalogAssociationAddRemove(Fixture f) throws Exception {
+        String id = f.id();
+        f.catalog.createTool(new LocalToolRecord(
+                id,
+                "tool-" + id,
+                null,
+                "https://example.test/" + id,
+                "GET",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "open",
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0));
+        f.catalog.createResource(new LocalResourceRecord(
+                id,
+                "https://example.test/" + id,
+                "resource-" + id,
+                null,
+                "text/plain",
+                "content",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0));
+        f.catalog.createPrompt(new LocalPromptRecord(
+                id, "local-" + id, null, null, "hello", null, null, true, Visibility.PUBLIC, null, null, 1, 1, 0));
+        var session = f.session();
+        for (var type : List.of(
+                ServerAssociationSnapshot.EntityType.TOOL,
+                ServerAssociationSnapshot.EntityType.RESOURCE,
+                ServerAssociationSnapshot.EntityType.PROMPT)) {
+            var server = f.serverWithHiddenAgent();
+            var snapshot = new ServerAssociationSnapshot(
+                    type, id, ServerAssociationSnapshot.Provider.LOCAL, 0, Visibility.PUBLIC, null, null);
+            assertThat(f.servers.changeAssociation(server, snapshot, true, session))
+                    .isEqualTo(server.version() + 1);
+            var added = f.servers.get(server.id()).orElseThrow();
+            assertThat(
+                            switch (type) {
+                                case TOOL -> added.toolIds();
+                                case RESOURCE -> added.resourceIds();
+                                case PROMPT -> added.promptIds();
+                                default -> throw new AssertionError();
+                            })
+                    .containsExactly(id);
+            assertThat(added.a2aAgentIds()).containsAll(server.a2aAgentIds());
+            assertThat(f.servers.changeAssociation(added, snapshot, false, session))
+                    .isEqualTo(added.version() + 1);
         }
     }
 
@@ -387,7 +458,7 @@ class JdbcServerAssociationDeltaCrossDatabaseTest {
         f.assertUnchanged(server, target.id(), events);
     }
 
-    private static void concurrentProviderInsertionFailsClosed(Fixture f) throws Exception {
+    private static void duplicateProviderIsRejected(Fixture f) throws Exception {
         ServerRecord server = f.serverWithHiddenAgent();
         String id = f.id(), gatewayId = f.id();
         LocalPromptRecord local = f.catalog.createPrompt(new LocalPromptRecord(
@@ -437,23 +508,9 @@ class JdbcServerAssociationDeltaCrossDatabaseTest {
                 null);
         ManagementSessionFence session = f.session();
         long events = f.events(server.id());
-        CountDownLatch gate = new CountDownLatch(1);
-        try (var executor = Executors.newFixedThreadPool(2)) {
-            Future<?> insert = executor.submit(() -> {
-                gate.await();
-                registry.replaceSnapshot(gatewayId, List.of(), List.of(), List.of(federated));
-                return null;
-            });
-            Future<?> change = executor.submit(() -> {
-                gate.await();
-                return f.servers.changeAssociation(server, target, true, session);
-            });
-            gate.countDown();
-            insert.get(15, TimeUnit.SECONDS);
-            assertThatThrownBy(() -> change.get(15, TimeUnit.SECONDS))
-                    .isInstanceOf(ExecutionException.class)
-                    .hasCauseInstanceOf(UnsupportedOperationException.class);
-        }
+        registry.replaceSnapshot(gatewayId, List.of(), List.of(), List.of(federated));
+        assertThatThrownBy(() -> f.servers.changeAssociation(server, target, true, session))
+                .isInstanceOf(OptimisticLockException.class);
         try (Connection c = f.ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM clever_prompt WHERE id=?")) {
             ps.setString(1, id);

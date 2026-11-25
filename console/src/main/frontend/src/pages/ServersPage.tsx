@@ -2,9 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Alert, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import { ApiHttpError } from '../api-error';
+import { readCatalog, type CatalogEntry } from '../catalog-data';
+import { readGateways, type Gateway } from '../gateway-data';
 import type { MessageKey } from '../i18n';
 import { ServerAssociationsModal } from './ServerAssociationsModal';
-import { canSafelyDeleteServer, readServers, safeServerDeletePath, serverPayload, type ServerForm, type ServerRecord } from '../server-data';
+import { canSafelyDeleteServer, readAssociationCandidates, readServers, safeServerDeletePath, serverPayload, type AssociationCandidate, type ServerForm, type ServerRecord } from '../server-data';
 
 type Props = { api: (path: string, init?: RequestInit) => Promise<unknown>; authenticated: boolean; t: (key: MessageKey) => string };
 
@@ -18,6 +20,13 @@ export function ServersPage({ api, authenticated, t }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [sources, setSources] = useState<string[]>([]);
+  const [gateways, setGateways] = useState<Gateway[]>([]);
+  const [catalog, setCatalog] = useState<Record<'tools' | 'resources' | 'prompts', CatalogEntry[]>>({ tools: [], resources: [], prompts: [] });
+  const [extras, setExtras] = useState<Record<'a2a' | 'grpc', AssociationCandidate[]>>({ a2a: [], grpc: [] });
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [candidateError, setCandidateError] = useState(false);
+  const [available, setAvailable] = useState<string[]>([]);
   const active = useRef(new Set<AbortController>());
   const generation = useRef(0);
 
@@ -50,6 +59,49 @@ export function ServersPage({ api, authenticated, t }: Props) {
     }
     return () => { generation.current++; controller.abort(); for (const pending of active.current) pending.abort(); active.current.clear(); };
   }, [api, authenticated, revision]);
+
+  useEffect(() => {
+    if (editing !== 'new') return;
+    const controller = new AbortController();
+    setSources([]); setGateways([]); setCatalog({ tools: [], resources: [], prompts: [] });
+    setExtras({ a2a: [], grpc: [] }); setAvailable([]); setCandidateError(false); setCandidateLoading(true);
+    const paths = ['/gateways', '/tools', '/resources', '/prompts', '/a2a', '/grpc'];
+    void Promise.allSettled(paths.map(path =>
+      api(path, { signal: controller.signal, cache: 'no-store' })))
+      .then(results => {
+        if (controller.signal.aborted) return;
+        const ok: string[] = [];
+        results.forEach((result, index) => {
+          try {
+            if (result.status !== 'fulfilled') throw result.reason;
+            const path = paths[index];
+            if (path === '/gateways') setGateways(readGateways(result.value));
+            else if (path === '/tools' || path === '/resources' || path === '/prompts') {
+              const kind = path.slice(1) as 'tools' | 'resources' | 'prompts';
+              const entries = readCatalog(result.value);
+              setCatalog(current => ({ ...current, [kind]: entries }));
+            } else {
+              const kind = path.slice(1) as 'a2a' | 'grpc';
+              const entries = readAssociationCandidates(result.value);
+              setExtras(current => ({ ...current, [kind]: entries }));
+            }
+            ok.push(path);
+          } catch { setCandidateError(true); }
+        });
+        setAvailable(ok);
+      })
+      .finally(() => { if (!controller.signal.aborted) setCandidateLoading(false); });
+    return () => controller.abort();
+  }, [api, editing]);
+
+  const catalogFields = [['associated_tools', 'tools', 'serverTools'], ['associated_resources', 'resources', 'serverResources'], ['associated_prompts', 'prompts', 'serverPrompts']] as const;
+  function changeSources(next: string[]) {
+    setSources(next);
+    for (const [field, kind] of catalogFields) {
+      const allowed = new Set(catalog[kind].filter(item => next.includes(item.gateway_id ?? '__local__')).map(item => item.id));
+      form.setFieldValue(field, (form.getFieldValue(field) ?? []).filter((id: string) => allowed.has(id)));
+    }
+  }
 
   function open(record: ServerRecord | 'new') {
     setError(null);
@@ -114,7 +166,7 @@ export function ServersPage({ api, authenticated, t }: Props) {
     <Table<ServerRecord> rowKey="id" columns={columns} dataSource={items} loading={busy} scroll={{ x: 850 }} />
     {associating && <ServerAssociationsModal api={api} server={associating} t={t} onClose={() => setAssociating(null)}
       onFinished={notice => { setAssociating(null); setError(notice ? t(notice) : null); setRevision(value => value + 1); }} />}
-    <Modal title={t(editing === 'new' ? 'serverCreate' : 'serverEdit')} open={editing !== null} onCancel={() => { setEditing(null); form.resetFields(); }} onOk={() => form.submit()} okText={t('serverSave')} cancelText={t('cancel')} confirmLoading={busy} destroyOnHidden>
+    <Modal title={t(editing === 'new' ? 'serverCreate' : 'serverEdit')} open={editing !== null} onCancel={() => { setEditing(null); form.resetFields(); }} onOk={() => form.submit()} okText={t('serverSave')} cancelText={t('cancel')} confirmLoading={busy} okButtonProps={{ disabled: editing === 'new' && candidateLoading }} destroyOnHidden>
       <Form<ServerForm> form={form} layout="vertical" onFinish={save}>
         <Form.Item name="name" label={t('name')} rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>
         <Form.Item name="description" label={t('serverDescription')}><Input.TextArea /></Form.Item>
@@ -124,7 +176,12 @@ export function ServersPage({ api, authenticated, t }: Props) {
         {visibility === 'team' && <Form.Item name="team_id" label={t('teamId')} rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>}
         <Form.Item name="enabled" label={t('serverEnabled')} valuePropName="checked"><Switch /></Form.Item>
         {editing === 'new' && <><Typography.Title level={5}>{t('serverAssociations')}</Typography.Title><Typography.Paragraph type="secondary">{t('serverAssociationHint')}</Typography.Paragraph>
-          {([['associated_tools', 'serverTools'], ['associated_resources', 'serverResources'], ['associated_prompts', 'serverPrompts'], ['associated_a2a_agents', 'serverAgents'], ['associated_grpc_services', 'serverGrpc']] as const).map(([field, label]) => <Form.Item key={field} name={field} label={t(label)} extra={t('serverIdsHint')}><Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} /></Form.Item>)}
+          {candidateError && <Alert type="warning" showIcon message={t('serverCandidatesFailed')} />}
+          <Form.Item label={t('serverSelectSources')}><Select mode="multiple" showSearch optionFilterProp="label" loading={candidateLoading} disabled={candidateLoading} value={sources} onChange={changeSources} placeholder={t('serverSelectSources')} options={[{ value: '__local__', label: t('catalogLocal') }, ...gateways.filter(g => g.enabled && g.gateway_mode !== 'direct_proxy').map(g => ({ value: g.id, label: `${g.name} (${g.url})` }))]} /></Form.Item>
+          {catalogFields.map(([field, kind, label]) => <Form.Item key={field} name={field} label={t(label)}>
+            <Select mode="multiple" showSearch optionFilterProp="label" disabled={candidateLoading || !available.includes('/' + kind) || !sources.length} placeholder={t('serverSelectItems')} options={catalog[kind].filter(item => item.enabled && sources.includes(item.gateway_id ?? '__local__')).map(item => ({ value: item.id, label: `${item.name} (${item.gateway_id === null ? t('catalogLocal') : gateways.find(g => g.id === item.gateway_id)?.name ?? item.gateway_id})` }))} />
+          </Form.Item>)}
+          {([['associated_a2a_agents', 'a2a', 'serverAgents'], ['associated_grpc_services', 'grpc', 'serverGrpc']] as const).map(([field, kind, label]) => <Form.Item key={field} name={field} label={t(label)}><Select mode="multiple" showSearch optionFilterProp="label" disabled={candidateLoading || !available.includes('/' + kind)} placeholder={t('serverSelectItems')} options={extras[kind].map(item => ({ value: item.id, label: `${item.label} (${item.id})` }))} /></Form.Item>)}
         </>}
       </Form>
     </Modal>

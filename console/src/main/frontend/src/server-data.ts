@@ -1,3 +1,5 @@
+import type { CatalogEntry } from './catalog-data';
+
 export type ServerVisibility = 'public' | 'team' | 'private';
 export type ServerRecord = {
   id: string; name: string; description: string | null; icon: string | null; tags: string[];
@@ -8,8 +10,8 @@ export type ServerRecord = {
 export type ServerForm = {
   name: string; description?: string; icon?: string; tags?: string; enabled: boolean;
   visibility: ServerVisibility; team_id?: string;
-  associated_tools?: string; associated_resources?: string; associated_prompts?: string;
-  associated_a2a_agents?: string; associated_grpc_services?: string;
+  associated_tools?: string[]; associated_resources?: string[]; associated_prompts?: string[];
+  associated_a2a_agents?: string[]; associated_grpc_services?: string[];
 };
 const associations = ['associated_tools', 'associated_resources', 'associated_prompts', 'associated_a2a_agents', 'associated_grpc_services'] as const;
 
@@ -22,7 +24,7 @@ export function serverPayload(form: ServerForm, version?: number): Record<string
     visibility: form.visibility, team_id: form.visibility === 'team' ? form.team_id?.trim() : null,
   };
   if (version !== undefined) payload.version = version;
-  else for (const field of associations) payload[field] = split(form[field]);
+  else for (const field of associations) payload[field] = form[field] ?? [];
   return payload;
 }
 
@@ -63,6 +65,11 @@ export function canSafelyDeleteServer(server: Pick<ServerRecord, 'incarnation'>)
 export type AssociationKind = 'tool' | 'resource' | 'prompt' | 'a2a' | 'grpc';
 export type AssociationOperation = 'add' | 'remove';
 export type AssociationCandidate = { id: string; label: string };
+export function catalogAssociationOptions(entries: CatalogEntry[], source: string | undefined, visibleIds: string[], operation: AssociationOperation) {
+  return entries.filter(item => (item.gateway_id ?? '__local__') === source &&
+    (operation === 'add' ? item.enabled && !visibleIds.includes(item.id) : visibleIds.includes(item.id)))
+    .map(item => ({ value: item.id, label: `${item.name} (${item.id})` }));
+}
 export const associationKinds: Record<AssociationKind, keyof Pick<ServerRecord, 'associated_tools' | 'associated_resources' | 'associated_prompts' | 'associated_a2a_agents' | 'associated_grpc_services'>> = {
   tool: 'associated_tools', resource: 'associated_resources', prompt: 'associated_prompts',
   a2a: 'associated_a2a_agents', grpc: 'associated_grpc_services',
@@ -87,7 +94,7 @@ export function readAssociationCandidates(value: unknown): AssociationCandidate[
 }
 
 export function associationKindAvailable(type: AssociationKind): boolean {
-  return type === 'a2a' || type === 'grpc';
+  return Object.hasOwn(associationKinds, type);
 }
 
 /** Send exactly one explicit change and an observed Server version, never the projected set. */
