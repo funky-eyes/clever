@@ -103,10 +103,18 @@ their bytes, just like its runtime payload; missing guides fail the build.
 ## Operator commands
 
     ./bin/clever run              foreground (Docker, systemd, supervisor)
-    ./bin/clever start            background, logs/clever.log
+    ./bin/clever start            background, stderr in logs/clever.log
     ./bin/clever status
     ./bin/clever stop             TERM only; no unsafe SIGKILL
     ./bin/clever restart
+
+Launcher-managed business and access logs default to `$HOME/logs/clever/clever.log` and
+`${user.home}/logs/clever/access.log`, with rotated files in `history/`. Set
+`CLEVER_LOG_HOME` in the service environment or `conf/clever.env` to choose a
+writable directory for either runtime. The launcher checks that the log directory
+and active files can be opened before starting. Direct IDE or JAR execution uses
+console logging only. In background mode, the launcher's
+`logs/clever.log` contains standard-error diagnostics and is not rotated.
 
 The launcher changes to the extracted installation directory before starting.
 PostgreSQL is its default production database; if an operator explicitly

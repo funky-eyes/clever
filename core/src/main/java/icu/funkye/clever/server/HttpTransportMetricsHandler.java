@@ -25,6 +25,7 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
     private static final class Timing {
         final long started;
         final String method;
+        final String uri;
         final AtomicBoolean completed = new AtomicBoolean();
         long ioNanos;
         long writeStarted;
@@ -32,9 +33,10 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
         int status;
         boolean finalResponse;
 
-        Timing(long started, String method) {
+        Timing(long started, String method, String uri) {
             this.started = started;
             this.method = method;
+            this.uri = uri;
         }
     }
 
@@ -69,8 +71,8 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
                 requests.clear();
                 reading = null;
             } else if (recording && began != 0) {
-                reading =
-                        new Timing(began, AccessLog.safeMethod(request.method().name()));
+                reading = new Timing(
+                        began, AccessLog.safeMethod(request.method().name()), AccessLog.safeUri(request.uri()));
                 requests.addLast(reading);
                 metrics.transportRequestStarted(protocol);
             } else if (!recording) {
@@ -123,7 +125,13 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
                                 elapsed - Math.min(elapsed, current.upstreamNanos));
                         metrics.observeTransport(protocol, TransportPhase.WRITE, now - current.writeStarted);
                         AccessLog.record(
-                                metrics, protocol, current.method, current.status, true, now - current.started);
+                                metrics,
+                                protocol,
+                                current.method,
+                                current.uri,
+                                current.status,
+                                true,
+                                now - current.started);
                         requests.remove(current);
                     }
                 } else if (last && current.completed.compareAndSet(false, true)) {
@@ -149,7 +157,7 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
         metrics.transportWriteFailed(protocol);
         long now = System.nanoTime();
         metrics.observeTransport(protocol, TransportPhase.REQUEST_FAILED, now - request.started);
-        AccessLog.record(metrics, protocol, request.method, request.status, false, now - request.started);
+        AccessLog.record(metrics, protocol, request.method, request.uri, request.status, false, now - request.started);
         if (request.writeStarted != 0)
             metrics.observeTransport(protocol, TransportPhase.WRITE_FAILED, now - request.writeStarted);
     }

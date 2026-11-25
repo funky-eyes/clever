@@ -1,5 +1,8 @@
 package icu.funkye.clever.server;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -8,7 +11,9 @@ import icu.funkye.clever.routing.Router;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -16,6 +21,45 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class Http3VirtualThreadTest {
+    @Test
+    void failedHttp3WriteLogsPathWithoutQuery() {
+        var logger = (Logger) LoggerFactory.getLogger("icu.funkye.clever.access");
+        var lines = new ConcurrentLinkedQueue<String>();
+        var collector = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                lines.add(event.getFormattedMessage());
+            }
+        };
+        collector.start();
+        logger.addAppender(collector);
+        try (var business = new BusinessExecutor()) {
+            var dispatcher = new Http3RequestDispatcher(
+                    65536, business, new HttpSecurityGuard(CleverConfig.fromSystem()), new Router());
+            var channel = new EmbeddedChannel(dispatcher);
+            try {
+                var headers = new DefaultHttp3HeadersFrame();
+                headers.headers()
+                        .method("GET")
+                        .scheme("https")
+                        .authority("localhost")
+                        .path("/mcp?token=secret");
+                dispatcher.channelRead(channel.pipeline().context(dispatcher), headers);
+                channel.close();
+                assertThat(lines)
+                        .singleElement()
+                        .asString()
+                        .contains("protocol=http3", "uri=/mcp", "outcome=write_failed")
+                        .doesNotContain("token=secret");
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        } finally {
+            logger.detachAppender(collector);
+            collector.stop();
+        }
+    }
+
     @Test
     void decodedHttp3RequestDispatchesOnAVirtualThread() throws Exception {
         var called = new CountDownLatch(1);

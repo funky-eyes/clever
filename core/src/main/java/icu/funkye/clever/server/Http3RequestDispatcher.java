@@ -240,7 +240,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             metrics.transportWriteFailed(Protocol.HTTP3);
             long now = System.nanoTime();
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.REQUEST_FAILED, now - started);
-            AccessLog.record(metrics, Protocol.HTTP3, method, responseStatus, false, now - started);
+            AccessLog.record(metrics, Protocol.HTTP3, method, uri, responseStatus, false, now - started);
             if (writeStarted != 0)
                 metrics.observeTransport(Protocol.HTTP3, TransportPhase.WRITE_FAILED, now - writeStarted);
         } else if (started != 0 && writeStarted != 0) {
@@ -251,7 +251,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             metrics.observeTransport(
                     Protocol.HTTP3, TransportPhase.REQUEST_LOCAL, elapsed - Math.min(elapsed, upstreamNanos));
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.WRITE, now - writeStarted);
-            AccessLog.record(metrics, Protocol.HTTP3, method, responseStatus, true, now - started);
+            AccessLog.record(metrics, Protocol.HTTP3, method, uri, responseStatus, true, now - started);
         }
     }
 

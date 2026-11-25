@@ -9,6 +9,8 @@
 /clever.properties
 /core/src/main/resources/clever.properties
 /data/
+/logs/
+/core/logs/
 **/tsconfig.tsbuildinfo
 **/__pycache__/
 /conf/clever.properties

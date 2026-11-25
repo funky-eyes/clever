@@ -20,16 +20,28 @@ Review `CLEVER_OTEL_QUEUE_CAPACITY`, `CLEVER_OTEL_BATCH_SIZE`, `CLEVER_OTEL_MAX_
 
 ### Asynchronous logs
 
-The bundled Logback configuration sends business and access logs to standard output through a
-bounded `AsyncAppender` queue of 8,192 events. It does not wait for queue space: a full queue can
+Direct execution, including from IDEA or VS Code, sends business and access logs to standard
+output and does not create log files. The distribution launcher selects file logging for both
+`run` and `start`: business logs go to `$HOME/logs/clever/clever.log` and access logs to
+`access.log` in the same directory. Set `CLEVER_LOG_HOME` in the environment or `conf/clever.env`
+to change the directory. The launcher checks that the directory and active files can be opened
+before starting; runtime disk failures can still prevent writes. In background mode, the launcher
+retains standard-error diagnostics in the installation's `logs/clever.log`; this stream is not
+rotated by Logback.
+Each of the two application logs rolls at 100 MB, retaining its active file and nine numbered files
+in `history/` (`clever.1.log` through `clever.9.log`, and `access.1.log` through `access.9.log`).
+The size check uses Logback's default interval, so a file may temporarily exceed the threshold.
+The console appender, or each file appender when launched by script, uses a bounded `AsyncAppender` queue of
+8,192 events. No queue waits for space: a full queue can
 drop events, including errors. Logback's queue uses an internal lock; asynchronous logging is not a
 claim that the entire logging implementation is lock-free. Shutdown attempts to flush for up to
 five seconds, but concurrent shutdown hooks, forced termination, or a blocked output can lose logs.
 
 Access records are submitted to the async appender directly from the final local response write
-callback. They contain protocol, a normalized HTTP method, status, write outcome,
-and elapsed time from the first decoded request headers; they do not contain the URI, headers,
-credentials or body. `clever_access_log_admission_dropped_total` counts records rejected by the
+callback. They contain protocol, a normalized HTTP method, the raw URI path, status, write outcome,
+and elapsed time from the first decoded request headers. Query strings, headers and bodies are not
+recorded; path segments can contain sensitive data and operators should protect the log files.
+Paths are limited to 2,048 characters, with control characters replaced. `clever_access_log_admission_dropped_total` counts records rejected by the
 timing bounds or logger failure. It does not count events dropped later
 inside Logback's own full queue. Access logs are operational diagnostics and do not replace the
 separately configured durable audit trail.

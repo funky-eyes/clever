@@ -52,6 +52,14 @@ class DualDistributionTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        old_log_home = os.environ.get("CLEVER_LOG_HOME")
+        os.environ["CLEVER_LOG_HOME"] = str(self.root / "application logs")
+        def restore_log_home():
+            if old_log_home is None:
+                os.environ.pop("CLEVER_LOG_HOME", None)
+            else:
+                os.environ["CLEVER_LOG_HOME"] = old_log_home
+        self.addCleanup(restore_log_home)
         self.jvm_file = self.root / "candidate.jar"
         self.aot_file = self.root / "candidate-native"
         fake_jar(self.jvm_file)
@@ -207,6 +215,30 @@ class DualDistributionTest(unittest.TestCase):
                              env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual([str(base), "hello"], res.stdout.splitlines())
         self.assertEqual(0, res.returncode, res.stderr)
+
+    def test_launcher_selects_file_logging_and_rejects_invalid_directory(self):
+        base = self.root / "logging-install"
+        for folder in ("bin", "conf", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        binary = base / "bin/clever-server"
+        binary.write_text('#!/bin/sh\nprintf "%s\\n" "$CLEVER_LOG_CONFIGURATION"\n')
+        binary.chmod(0o755)
+        result = subprocess.run([str(launcher), "run"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "logback-file.xml")
+        self.assertTrue((self.root / "application logs/clever.log").is_file())
+        self.assertTrue((self.root / "application logs/access.log").is_file())
+        invalid = self.root / "not-a-directory"
+        invalid.write_text("x")
+        env = dict(os.environ, CLEVER_LOG_HOME=str(invalid))
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Clever log directory is not writable", result.stderr)
+        self.assertNotIn("logback-file.xml", result.stdout)
 
     def test_launcher_uses_external_mysql_classpath_without_bundling_driver(self):
         base = self.root / "mysql-install"
@@ -767,11 +799,15 @@ class DualDistributionTest(unittest.TestCase):
         launcher.chmod(0o755)
         (base / "meta/runtime").write_text("aot\n")
         server = base / "bin/clever-server"
-        server.write_text("#!/bin/sh\nwhile :; do sleep 1; done\n")
+        server.write_text("#!/bin/sh\necho duplicate-business-output\necho runtime-diagnostic >&2\n"
+                          "while :; do sleep 1; done\n")
         server.chmod(0o755)
         subprocess.run([str(launcher), "start"], check=True, timeout=10,
                        capture_output=True)
         try:
+            diagnostics = (base / "logs/clever.log").read_text()
+            self.assertIn("runtime-diagnostic", diagnostics)
+            self.assertNotIn("duplicate-business-output", diagnostics)
             online = subprocess.run([str(launcher), "status"], timeout=10,
                                     capture_output=True)
             self.assertEqual(0, online.returncode, online.stderr)
@@ -787,6 +823,42 @@ class DualDistributionTest(unittest.TestCase):
             # Prevent orphaned fixture process if an assertion fails mid-test.
             if (base / "run/clever.pid").is_file():
                 pid = (base / "run/clever.pid").read_text().split()[0]
+                if pid.isdecimal():
+                    try:
+                        os.kill(int(pid), 15)
+                    except ProcessLookupError:
+                        pass
+
+    @unittest.skipUnless(sys.platform == "linux" and Path("/proc/self/stat").is_file(),
+                         "managed release lifecycle requires Linux /proc")
+    def test_jvm_background_keeps_stderr_without_duplicate_stdout(self):
+        base = self.root / "managed jvm"
+        for name in ("bin", "conf", "lib", "meta"):
+            (base / name).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("jvm\n")
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        java = base / "bin/java25"
+        java.write_text("#!/bin/sh\n"
+                        "if [ \"$1\" = -version ]; then echo 'java version \"25.0.3\"' >&2; exit 0; fi\n"
+                        "echo duplicate-business-output\necho runtime-diagnostic >&2\n"
+                        "while :; do sleep 1; done\n")
+        java.chmod(0o755)
+        env = dict(os.environ, CLEVER_JAVA=str(java))
+        result = subprocess.run([str(launcher), "start"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        try:
+            diagnostics = (base / "logs/clever.log").read_text()
+            self.assertIn("runtime-diagnostic", diagnostics)
+            self.assertNotIn("duplicate-business-output", diagnostics)
+            stopped = subprocess.run([str(launcher), "stop"], env=env, capture_output=True, text=True, timeout=35)
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+        finally:
+            pid_file = base / "run/clever.pid"
+            if pid_file.is_file():
+                pid = pid_file.read_text().split()[0]
                 if pid.isdecimal():
                     try:
                         os.kill(int(pid), 15)

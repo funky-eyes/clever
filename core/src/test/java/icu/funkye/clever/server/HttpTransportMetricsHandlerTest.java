@@ -56,7 +56,8 @@ class HttpTransportMetricsHandlerTest {
             var channel = new EmbeddedChannel(
                     writes, new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
             try {
-                var request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/secret-token");
+                var request =
+                        new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp?token=secret-token");
                 request.headers().set("Authorization", "Bearer secret-value");
                 channel.writeInbound(request);
                 ReferenceCountUtil.release(channel.readInbound());
@@ -69,7 +70,13 @@ class HttpTransportMetricsHandlerTest {
                 assertThat(lines)
                         .singleElement()
                         .asString()
-                        .contains("protocol=http1", "method=POST", "status=200", "outcome=complete", "duration_ms=")
+                        .contains(
+                                "protocol=http1",
+                                "method=POST",
+                                "uri=/mcp",
+                                "status=200",
+                                "outcome=complete",
+                                "duration_ms=")
                         .doesNotContain("secret-token", "secret-value", "Authorization");
             } finally {
                 channel.finishAndReleaseAll();
@@ -80,6 +87,15 @@ class HttpTransportMetricsHandlerTest {
             logger.setLevel(originalLevel);
             collector.stop();
         }
+    }
+
+    @Test
+    void accessUrisExcludeQueryAndCannotForgeLogLines() {
+        assertThat(AccessLog.safeUri("/mcp/路径?token=secret")).isEqualTo("/mcp/路径");
+        assertThat(AccessLog.safeUri("/foo\r\n forged#fragment")).isEqualTo("/foo___forged");
+        assertThat(AccessLog.safeUri("http://user:secret@example.test/path")).isEqualTo("-");
+        assertThat(AccessLog.safeUri(null)).isEqualTo("-");
+        assertThat(AccessLog.safeUri("/" + "x".repeat(3000))).hasSize(2051).endsWith("...");
     }
 
     @Test

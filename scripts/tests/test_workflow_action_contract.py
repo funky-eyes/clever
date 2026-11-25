@@ -383,7 +383,9 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertLess(release.index(shared), release.index("      - name: Build exact Native Image"))
         self.assertIn(validator, native)
         self.assertLess(native.index(validator), native.index("python3 scripts/smoke_session_auth.py"))
-        self.assertIn('--log "$LOG" --tcp-port "$PORT"', native)
+        self.assertIn('LOG_CHECK=$LOG', native)
+        self.assertIn('LOG_CHECK="$SMOKE_LOG_DIRECTORY/clever.log"', native)
+        self.assertIn('--log "$LOG_CHECK" --tcp-port "$PORT"', native)
         self.assertNotIn(validator + " || true", native)
 
     def test_manual_native_smoke_credentials_are_ephemeral_and_masked(self):

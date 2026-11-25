@@ -39,10 +39,23 @@ logback_methods = {
 required_logback_methods = {
     ("ch.qos.logback.classic.AsyncAppender", "<init>", ()),
     ("ch.qos.logback.core.hook.DefaultShutdownHook", "<init>", ()),
+    ("ch.qos.logback.core.status.OnErrorConsoleStatusListener", "<init>", ()),
     ("ch.qos.logback.core.AsyncAppenderBase", "setQueueSize", ("int",)),
     ("ch.qos.logback.core.AsyncAppenderBase", "setDiscardingThreshold", ("int",)),
     ("ch.qos.logback.core.AsyncAppenderBase", "setNeverBlock", ("boolean",)),
     ("ch.qos.logback.core.AsyncAppenderBase", "setMaxFlushTime", ("int",)),
+    ("ch.qos.logback.core.rolling.RollingFileAppender", "<init>", ()),
+    ("ch.qos.logback.core.rolling.RollingFileAppender", "setFile", ("java.lang.String",)),
+    ("ch.qos.logback.core.rolling.RollingFileAppender", "setRollingPolicy", ("ch.qos.logback.core.rolling.RollingPolicy",)),
+    ("ch.qos.logback.core.rolling.RollingFileAppender", "setTriggeringPolicy", ("ch.qos.logback.core.rolling.TriggeringPolicy",)),
+    ("ch.qos.logback.core.rolling.FixedWindowRollingPolicy", "<init>", ()),
+    ("ch.qos.logback.core.rolling.FixedWindowRollingPolicy", "setMinIndex", ("int",)),
+    ("ch.qos.logback.core.rolling.FixedWindowRollingPolicy", "setMaxIndex", ("int",)),
+    ("ch.qos.logback.core.rolling.RollingPolicyBase", "setFileNamePattern", ("java.lang.String",)),
+    ("ch.qos.logback.core.rolling.RollingPolicyBase", "setParent", ("ch.qos.logback.core.FileAppender",)),
+    ("ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy", "<init>", ()),
+    ("ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy", "setMaxFileSize", ("ch.qos.logback.core.util.FileSize",)),
+    ("ch.qos.logback.core.util.FileSize", "valueOf", ("java.lang.String",)),
 }
 if required_logback_methods - logback_methods:
     raise SystemExit("missing scoped AsyncAppender metadata: " + str(sorted(required_logback_methods - logback_methods)))
@@ -121,6 +134,8 @@ required_resources = (
     "logback.scmo",
     "logback-test.xml",
     "logback.xml",
+    "logback-console.xml",
+    "logback-file.xml",
     "static/**",
 )
 for required in required_resources:

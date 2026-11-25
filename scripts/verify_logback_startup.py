@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require the real Logback ConsoleAppender startup record in release smoke.
+"""Require the real Logback startup record in release smoke.
 
 A healthy HTTP listener by itself cannot prove that GraalVM successfully
 configured Logback. This stdlib-only gate checks the exact configured logging
@@ -58,7 +58,7 @@ def main() -> int:
         print("Logback release smoke FAILED: missing configured INFO startup record "
               "for expected TCP port", file=sys.stderr)
         return 1
-    print("Logback release smoke: configured ConsoleAppender startup record verified")
+    print("Logback release smoke: configured appender startup record verified")
     return 0
 
 

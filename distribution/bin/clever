@@ -89,6 +89,16 @@ load_environment() {
     . "$ROOT/conf/clever.env"
     set +a
   fi
+  # The launcher selects file logging for either runtime. Direct IDE/JAR
+  # execution uses the bundled console configuration instead.
+  CLEVER_LOG_CONFIGURATION=logback-file.xml
+  CLEVER_LOG_HOME=${CLEVER_LOG_HOME:-${HOME:?HOME or CLEVER_LOG_HOME is required}/logs/clever}
+  export CLEVER_LOG_CONFIGURATION CLEVER_LOG_HOME
+  if ! mkdir -p "$CLEVER_LOG_HOME/history" || [ ! -w "$CLEVER_LOG_HOME/history" ] ||
+     ! ( : >> "$CLEVER_LOG_HOME/clever.log" && : >> "$CLEVER_LOG_HOME/access.log" ); then
+    echo "Clever log directory is not writable: $CLEVER_LOG_HOME" >&2
+    exit 2
+  fi
   # Properties are read by the application on both runtimes. Avoid exporting
   # launcher defaults over them; the application applies the same profile
   # defaults after combining the properties and operator environment.
@@ -281,12 +291,12 @@ start_background() {
   rm -f "$PID_FILE"
   if [ "$KIND" = jvm ]; then
     if [ -n "$JVM_CLASSPATH" ]; then
-      ( cd "$ROOT"; nohup "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+      ( cd "$ROOT"; nohup "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
     else
-      ( cd "$ROOT"; nohup "$JAVA_CMD" -jar "$JAR" >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+      ( cd "$ROOT"; nohup "$JAVA_CMD" -jar "$JAR" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
     fi
   else
-    ( cd "$ROOT"; nohup "$NATIVE" >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+    ( cd "$ROOT"; nohup "$NATIVE" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
   fi
   read -r pid < "$RUN_DIR/clever.pid.pending"
   rm -f "$RUN_DIR/clever.pid.pending"
@@ -300,7 +310,7 @@ start_background() {
     echo "Clever exited during startup; see logs/clever.log" >&2
     return 1
   fi
-  echo "Clever started (pid $pid); logs/clever.log"
+  echo "Clever started (pid $pid); stderr: logs/clever.log; application logs: CLEVER_LOG_HOME or user home"
 }
 
 stop_background() {

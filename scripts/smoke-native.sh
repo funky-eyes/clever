@@ -169,6 +169,8 @@ if [ "${CLEVER_SMOKE_SESSION_LOGIN:-false}" = "true" ]; then
   esac
 fi
 LOG=${CLEVER_SMOKE_LOG:-/tmp/clever-native-startup.txt}
+LOG_CHECK=$LOG
+SMOKE_LOG_DIRECTORY=""
 HEALTH=/tmp/clever-native-health.json
 ROOT_HEADERS=/tmp/clever-native-root.headers
 CONSOLE=/tmp/clever-native-console.html
@@ -230,6 +232,12 @@ if [ "${#SMOKE_DURATION}" -gt 3 ] || [ "$SMOKE_DURATION" -lt 15 ] || [ "$SMOKE_D
   echo "CLEVER_SMOKE_DURATION_SECONDS must be between 15 and 180" >&2
   exit 2
 fi
+if [ "${CLEVER_SMOKE_DISTRIBUTION:-false}" = "true" ]; then
+  SMOKE_LOG_DIRECTORY=$(mktemp -d "${TMPDIR:-/tmp}/clever-smoke-logs.XXXXXX")
+  CLEVER_LOG_HOME=$SMOKE_LOG_DIRECTORY
+  export CLEVER_LOG_HOME
+  LOG_CHECK="$SMOKE_LOG_DIRECTORY/clever.log"
+fi
 set +e
 if command -v timeout >/dev/null 2>&1; then
   timeout --kill-after=10s "${SMOKE_DURATION}s" "$@" >"$LOG" 2>&1 &
@@ -253,6 +261,9 @@ cleanup() {
   fi
   if [ -n "$MOCK_DIR" ]; then
     rm -rf "$MOCK_DIR"
+  fi
+  if [ -n "$SMOKE_LOG_DIRECTORY" ]; then
+    rm -rf "$SMOKE_LOG_DIRECTORY"
   fi
 }
 trap cleanup EXIT
@@ -285,6 +296,7 @@ done
 if [ "$ready" -ne 1 ]; then
   echo "Native server did not become healthy" >&2
   cat "$LOG" >&2 || true
+  if [ "$LOG_CHECK" != "$LOG" ]; then cat "$LOG_CHECK" >&2 || true; fi
   # The EXIT trap terminates the running server; waiting here would stall
   # until the full timeout after the readiness budget is exhausted.
   exit 1
@@ -293,7 +305,7 @@ fi
 # A grep hit inside error text or duplicated JSON members is not health evidence.
 python3 scripts/verify_native_smoke_response.py --file "$HEALTH" --kind health --http-status 200
 # The HTTP listener may be healthy even if GraalVM failed to configure Logback.
-python3 scripts/verify_logback_startup.py --log "$LOG" --tcp-port "$PORT"
+python3 scripts/verify_logback_startup.py --log "$LOG_CHECK" --tcp-port "$PORT"
 
 # A Native binary that only accepts the bootstrap token has not proven JWT,
 # PBKDF2, durable session lookup or immediate revocation compatibility.
