@@ -43,6 +43,21 @@ java -jar core/target/clever-core-0.3.42.jar
 
 贡献者与 Agent 的约束请阅读 [AGENTS.md](AGENTS.md)。发布候选必须以**精确提交及其实际打包二进制产物**为对象通过检查；仅单元测试通过不代表正式 GA。
 
+## MCP 网关基准：2 核 / 4 GiB（2026-11-25）
+
+本次使用同一个 Spring AI demo 上游和 4 路 HTTP/1.1 并发，对比 Clever、AISIX 与 IBM Context Forge。Clever 和 AISIX 的 `call`、`list` 均完成 50 万次。由于 Context Forge 性能过差，`tools/call` 在约 39,500 次上游成功后提前停止；另对 `tools/list` 完成了 15,000 次预热、等待 5 秒后的 10,000 次正式请求。被中止的 `call` 没有客户端延迟和错误汇总。
+
+| 产品 / 版本 | 方法 | 请求数 | QPS | 客户端平均 RT / P99 | 平均 CPU | 平均内存 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Clever `0.3.42`（`f2756fa`） | `tools/call` | 500,000 / 0 错误 | 2,022.7 | 1.977 / 5.776 ms | 1.572 核（78.6%） | 604 MiB |
+| Clever `0.3.42`（`f2756fa`） | `tools/list` | 500,000 / 0 错误 | 4,451.5 | 0.898 / 2.595 ms | 1.342 核（67.1%） | 698 MiB |
+| AISIX `1.11.0` | `tools/call` | 500,000 / 0 错误 | 1,795.7 | 2.227 / 4.595 ms | 1.034 核（51.7%） | 17.32 MiB |
+| AISIX `1.11.0` | `tools/list` | 500,000 / 0 错误 | 1,724.1 | 2.320 / 5.386 ms | 1.031 核（51.6%） | 17.09 MiB |
+| IBM Context Forge `v1.1.1` | `tools/call`（部分窗口） | 约 39,541 次上游成功 / 目标 500,000；错误数不可得 | 约 48.8 | 不可得 | 1.820 核（91.0%） | 817.7 MiB |
+| IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 0 错误 | 78.878 | 50.699 / 98.203 ms | 2.024 核（101.2%*） | 781.5 MiB |
+
+这些是诊断数据，不构成严格等价的容量对比：可见 Tool 数和认证路径不同；Context Forge 使用 2 个 Gunicorn worker、SQLite，并在此次压测配置中关闭路由限流。内存指标中，Clever 使用 `memory.current`，AISIX 和 Context Forge 使用 cAdvisor working set，数值不能直接横向比较。*CPU 计数器插值为 2.024 核，实际处于配置的 2 核限额附近；详见采样说明。完整报告包含版本摘要、CFS 限流和测量口径：[基准报告](docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md)。
+
 ## 发行包与许可证
 
 [发行包指南](distribution/README.md)说明 JVM 与 Native Image 的压缩包结构及精确候选产物的校验方式。[中文部署与使用指南](docs/guide/zh-CN/README.md)已提供，操作指南另有英文、繁体中文、日文和韩文版本；管理控制台 UI 目前只支持简体中文和英文。

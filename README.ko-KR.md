@@ -43,6 +43,21 @@ java -jar core/target/clever-core-0.3.42.jar
 
 기여자 및 에이전트 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요. 릴리스 후보는 **정확한 커밋 및 실제 패키징된 바이너리**를 기준으로 검증되어야 하며, 단위 테스트 통과만으로 GA를 선언할 수 없습니다.
 
+## MCP 게이트웨이 벤치마크: 2 CPU / 4 GiB (2026-11-25)
+
+같은 Spring AI demo 업스트림과 HTTP/1.1 클라이언트 4개를 사용해 Clever, AISIX, IBM Context Forge를 비교했습니다. Clever와 AISIX는 각각 `call`과 `list`를 50만 회 완료했습니다. Context Forge는 성능이 지나치게 낮아 `tools/call`을 업스트림 성공 약 39,500회 후 조기 중단했습니다. 별도로 `tools/list`는 15,000회 워밍업 후 5초 대기하고 10,000회를 측정했습니다. 중단된 `call`은 클라이언트의 지연 및 오류 최종 요약이 없습니다.
+
+| 제품 / 버전 | 메서드 | 요청 수 | QPS | 클라이언트 평균 RT / P99 | 평균 CPU | 평균 메모리 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Clever `0.3.42` (`f2756fa`) | `tools/call` | 500,000 / 오류 0건 | 2,022.7 | 1.977 / 5.776 ms | 1.572코어 (78.6%) | 604 MiB |
+| Clever `0.3.42` (`f2756fa`) | `tools/list` | 500,000 / 오류 0건 | 4,451.5 | 0.898 / 2.595 ms | 1.342코어 (67.1%) | 698 MiB |
+| AISIX `1.11.0` | `tools/call` | 500,000 / 오류 0건 | 1,795.7 | 2.227 / 4.595 ms | 1.034코어 (51.7%) | 17.32 MiB |
+| AISIX `1.11.0` | `tools/list` | 500,000 / 오류 0건 | 1,724.1 | 2.320 / 5.386 ms | 1.031코어 (51.6%) | 17.09 MiB |
+| IBM Context Forge `v1.1.1` | `tools/call` (부분 측정) | 업스트림 성공 약 39,541회 / 목표 500,000회; 오류 수 확인 불가 | 약 48.8 | 확인 불가 | 1.820코어 (91.0%) | 817.7 MiB |
+| IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 오류 0건 | 78.878 | 50.699 / 98.203 ms | 2.024코어 (101.2%*) | 781.5 MiB |
+
+이 결과는 진단용이며 조건을 완전히 맞춘 용량 비교는 아닙니다. 노출된 Tool 수와 인증 방식이 다릅니다. Context Forge는 Gunicorn worker 2개와 SQLite를 사용했으며, 이번 부하 테스트 설정에서는 라우트 수준 속도 제한을 해제했습니다. 메모리는 Clever의 `memory.current`와 AISIX/Context Forge의 cAdvisor working set으로 측정해 직접 비교할 수 없습니다. *CPU 카운터 보간값은 2.024코어로, 설정된 2코어 한도에 거의 도달한 값입니다. 측정 방식은 [상세 보고서](docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md)를 참고하세요. 버전 식별자와 CFS 스로틀링 세부 내용도 보고서에 있습니다.
+
 ## 배포 패키지와 라이선스
 
 [배포 패키지 가이드](distribution/README.md)에 JVM 및 Native Image 아카이브 구조와 정확한 릴리스 후보의 검증 방법이 설명되어 있습니다. [한국어 운영 가이드](docs/guide/ko-KR/README.md)를 이용할 수 있으며, 운영 가이드는 영어, 중국어 간체/번체, 일본어로도 제공됩니다. 관리 콘솔 UI는 중국어 간체와 영어만 지원합니다.
