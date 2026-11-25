@@ -73,6 +73,8 @@ public final class CatalogApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/catalog/CatalogApi.java:75", e);
             return ApiSecurity.error(401, e.getMessage());
         }
         if (!principal.authenticated()) return ApiSecurity.error(401, "Authentication required");
@@ -137,10 +139,16 @@ public final class CatalogApi {
             if (created.teamId() != null) response.put("team_id", created.teamId());
             return GatewayResponse.json(200, response.toString());
         } catch (RegistrationForbiddenException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/catalog/CatalogApi.java:141", e);
             return ApiSecurity.error(403, e.getMessage());
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/catalog/CatalogApi.java:145", e);
             return ApiSecurity.error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/catalog/CatalogApi.java:149", e);
             return ApiSecurity.error(502, "Catalog registration failed");
         }
     }
@@ -389,6 +397,8 @@ public final class CatalogApi {
                 throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
             return n;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/catalog/CatalogApi.java:399", e);
             throw new IllegalArgumentException(name + " must be an integer");
         }
     }

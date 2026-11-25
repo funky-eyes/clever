@@ -119,6 +119,8 @@ public final class McpAppsPolicy {
             if (ui == null) return true;
             return toolVisibility(ui).contains(audience);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/McpAppsPolicy.java:121", invalid);
             // Persisted/federated metadata may predate current validation. Data-plane visibility must fail closed
             // rather than surfacing malformed extension metadata as a list/call 500.
             return false;
@@ -237,6 +239,8 @@ public final class McpAppsPolicy {
         try {
             uri = URI.create(parsedValue);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/McpAppsPolicy.java:241", e);
             throw new IllegalArgumentException("invalid MCP Apps CSP source", e);
         }
 
@@ -254,6 +258,8 @@ public final class McpAppsPolicy {
             // different network meaning after this validation step.
             ResourceUriCanonicalizer.canonicalHost(uri.getHost());
         } catch (IllegalArgumentException invalidHost) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/McpAppsPolicy.java:260", invalidHost);
             throw new IllegalArgumentException("invalid MCP Apps CSP source authority", invalidHost);
         }
         if (uri.getPort() > 65_535) {
@@ -296,6 +302,8 @@ public final class McpAppsPolicy {
                     && ((uri.getHost() != null && !uri.getHost().isBlank())
                             || (uri.getPath() != null && !uri.getPath().isBlank()));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/McpAppsPolicy.java:304", e);
             return false;
         }
     }

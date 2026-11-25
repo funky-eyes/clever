@@ -154,42 +154,7 @@ candidate evidence alongside deployable tarballs to preserve reproducibility
 and traceability. The 0.3.41 historical JVM-only candidate does not
 automatically acquire Native GA evidence through this change.
 
-Before publication, independently regenerate the release-only **third-party
-dependency inventory** with `scripts/build_third_party_inventory.py` and the
-resolved Maven runtime JSON tree. After a candidate passes the complete RC
-gates, `scripts/preserve_third_party_audit.sh` stores the tree, inventory and
-checksum manifest as a **separate, exact-SHA GitHub Draft Release**, named
-`candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
-Its five downloadable files (resolved Maven graph, npm/Maven inventory,
-shaded JVM binary-resource evidence, Maven Shade resource-overlap evidence,
-and SHA-256 manifest) are validated. The checksum manifest must enumerate the
-four data files exactly once with no additional paths; missing, duplicated or
-noncanonical entries fail before audit tag creation. All five files are then
-validated again after download
-against local checksums **and cross-report identity checks** (candidate
-version, exact SHA, shaded JAR digest and frozen dependency-inventory digest),
-and remain separate from the JVM-only four or JVM+AOT six deployable candidate
-assets. A checksum-valid but internally contradictory audit fails before any
-audit-only Draft tag is created. The additional evidence fingerprints
-embedded license-like resources, JNI libraries, Maven POM properties and all
-packaged frontend assets (JS/CSS/HTML/images/fonts), each with a per-resource
-SHA-256. Auditing uses bounded streaming extraction, not eager unpacking of the
-whole shaded JAR.
-The Shade report scopes warnings to the single completed `clever-core`
-Shade execution (not other Maven reactor modules), identifies conflicting
-source JARs and visibly collided resource paths (e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files),
-then checks whether each listed path survives in the exact shaded JAR.
-Surviving LICENSE/NOTICE-like resources receive a SHA-256; missing paths are
-explicitly counted for legal review. `- N more...` omitted paths remain
-unknown, and no surviving file can be attributed to a particular source JAR
-by name alone. These findings do not authorize redistribution or establish
-legal compliance.
-No GitHub Actions artifact storage is consumed. The SHA-bound audit Draft must
-be independently verified and retained under the reviewer's records policy;
-GitHub Draft Releases are mutable, and there is no automatic 30-day expiry.
-See [GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for reproduction and
-reviewer scope. This is metadata inventory, **not** a license/NOTICE audit
-verdict and **not** a waiver of authorized approval.
+The separate exact-SHA audit Draft contains five files: the resolved Maven tree, dependency inventory, shaded-JAR resource evidence, Shade-overlap evidence and a manifest covering the four data files exactly once. The publisher verifies canonical filenames, checksums and cross-report candidate SHA, version, dependency-input and JAR digests before creation and after download. Audit evidence remains separate from the six deployable assets. The Shade report covers one completed `clever-core` execution, checks visible collision survivors against the actual JAR and flags truncated paths as unknown; it does not establish license compliance or identify the original owner of a surviving resource. Drafts are mutable and require independent verification and retention. For the full procedure and reviewer obligations, use the [GA legal release gate](GA_RELEASE_LEGAL_GATE.md).
 
 ## 5. Promote
 
@@ -215,8 +180,9 @@ in the exact canonical source tree and **both** deployment archives. Before
 publication, independently re-download the six Draft assets, verify
 `release-checksums.sha256`, run `scripts/verify_release_legal.py` with
 `--release-grade --expected-archive-count 2` to compare the archives with the
-canonical source bytes, and retain the JSON evidence. Independent digest pins
-are optional; third-party redistribution requirements remain separate. See
+canonical source bytes, and retain the JSON evidence. When independent review digests are configured, both LICENSE and NOTICE pins
+must match; the documented workflow implementation gap must be closed before
+relying on that gate. Third-party redistribution requirements remain separate. See
 [GA legal release gate](GA_RELEASE_LEGAL_GATE.md).
 A green unpublished Draft does not establish public GA readiness or satisfy
 third-party redistribution requirements. Adding LICENSE/NOTICE

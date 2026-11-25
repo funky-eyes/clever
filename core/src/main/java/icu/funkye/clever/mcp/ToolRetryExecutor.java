@@ -42,6 +42,8 @@ public final class ToolRetryExecutor {
                 try {
                     sleeper.sleep(directive.delayMillis());
                 } catch (InterruptedException interrupted) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/mcp/ToolRetryExecutor.java:44", interrupted);
                     Thread.currentThread().interrupt();
                     throw interrupted;
                 }

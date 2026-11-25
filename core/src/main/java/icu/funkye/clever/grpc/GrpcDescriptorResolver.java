@@ -24,6 +24,8 @@ final class GrpcDescriptorResolver {
         try {
             bytes = Base64.getDecoder().decode(encoded);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDescriptorResolver.java:26", e);
             throw new GrpcReflectionException("gRPC descriptor snapshot is invalid", e);
         }
         if (bytes.length > MAX_DESCRIPTOR_BYTES)
@@ -32,6 +34,8 @@ final class GrpcDescriptorResolver {
         try {
             set = FileDescriptorSet.parseFrom(bytes);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDescriptorResolver.java:36", e);
             throw new GrpcReflectionException("gRPC descriptor snapshot is invalid", e);
         }
 
@@ -87,6 +91,8 @@ final class GrpcDescriptorResolver {
             built.put(name, file);
             return file;
         } catch (Descriptors.DescriptorValidationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDescriptorResolver.java:93", e);
             throw new GrpcReflectionException("protobuf descriptor snapshot failed validation", e);
         }
     }

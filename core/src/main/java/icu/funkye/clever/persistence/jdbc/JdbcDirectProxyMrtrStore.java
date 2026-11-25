@@ -169,9 +169,15 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
                 c.commit();
                 return Optional.of(value);
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcDirectProxyMrtrStore.java:171",
+                        failure);
                 try {
                     c.rollback();
                 } catch (Exception rollbackError) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcDirectProxyMrtrStore.java:177",
+                            rollbackError);
                     failure.addSuppressed(rollbackError);
                 }
                 throw failure;
@@ -215,9 +221,15 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
                 c.commit();
                 return removed;
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcDirectProxyMrtrStore.java:223",
+                        failure);
                 try {
                     c.rollback();
                 } catch (Exception rollbackError) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcDirectProxyMrtrStore.java:229",
+                            rollbackError);
                     failure.addSuppressed(rollbackError);
                 }
                 throw failure;

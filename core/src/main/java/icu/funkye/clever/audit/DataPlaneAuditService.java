@@ -136,6 +136,8 @@ public final class DataPlaneAuditService implements AutoCloseable {
             queue.offer(record);
             java.util.concurrent.locks.LockSupport.unpark(worker);
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:138", failure);
             pending.decrementAndGet();
             audit.dataPlaneDropped();
         }
@@ -171,6 +173,8 @@ public final class DataPlaneAuditService implements AutoCloseable {
         try {
             worker.join(5_000);
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:175", interrupted);
             Thread.currentThread().interrupt();
         }
         if (worker.isAlive()) {
@@ -223,6 +227,8 @@ public final class DataPlaneAuditService implements AutoCloseable {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return "sha256:" + HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:229", e);
             throw new IllegalStateException("SHA-256 is unavailable", e);
         }
     }

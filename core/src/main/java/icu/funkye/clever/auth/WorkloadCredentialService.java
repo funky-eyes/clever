@@ -59,6 +59,8 @@ public final class WorkloadCredentialService {
         try {
             expiresAt = Math.addExact(nowEpochSecond, ttl.toSeconds());
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:61", e);
             throw new IllegalArgumentException("credential lifetime overflow", e);
         }
         if (expiresAt <= nowEpochSecond) throw new IllegalArgumentException("credential ttl is too small");
@@ -81,6 +83,8 @@ public final class WorkloadCredentialService {
         try {
             record = credentials.find(parsed.id()).orElse(null);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:85", e);
             throw new AuthenticationStoreUnavailableException("Workload credential catalog unavailable");
         }
         if (record == null
@@ -94,8 +98,12 @@ public final class WorkloadCredentialService {
                 throw new AuthenticationException("Invalid workload credential");
             return workload;
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:100", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:104", e);
             throw new AuthenticationStoreUnavailableException("Workload identity catalog unavailable");
         }
     }
@@ -131,6 +139,8 @@ public final class WorkloadCredentialService {
             }
             return new ParsedToken(id, secret);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:141", e);
             throw new AuthenticationException("Invalid workload credential");
         }
     }
@@ -140,6 +150,8 @@ public final class WorkloadCredentialService {
             byte[] expected = HexFormat.of().parseHex(expectedHex);
             return expected.length == presentedHash.length && MessageDigest.isEqual(expected, presentedHash);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:152", e);
             return false;
         }
     }
@@ -152,6 +164,8 @@ public final class WorkloadCredentialService {
         try {
             return MessageDigest.getInstance("SHA-256").digest(value);
         } catch (NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:166", e);
             throw new IllegalStateException("SHA-256 is required by the Java platform", e);
         }
     }

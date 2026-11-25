@@ -333,10 +333,16 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 principal = initialView.principal();
             }
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java:335", e);
             return unauthorized(e.getMessage());
         } catch (SnapshotUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java:339", e);
             return error(503, "MCP snapshot unavailable");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java:343", e);
             if (snapshotAccess == null) throw e;
             return error(503, "MCP snapshot unavailable");
         }

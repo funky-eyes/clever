@@ -399,6 +399,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             plugins.beforeMcp(method, notification, request.principal(), serverScopeId(), "app");
         } catch (PluginExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:401", failure);
             throw pluginFailure(failure);
         }
     }
@@ -412,6 +414,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             input = plugins.beforeResource(uri, JSON.createObjectNode(), request.principal(), serverScopeId(), "app");
         } catch (PluginExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:416", failure);
             throw pluginFailure(failure);
         }
         if (!input.uri().equals(uri)) {
@@ -1014,6 +1018,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     activeTeamId,
                     initialPluginPolicy);
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1020", e);
             throw pluginFailure(e);
         }
 
@@ -1039,6 +1045,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                         initialPluginPolicy,
                                         view);
                             } catch (Exception failure) {
+                                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1047",
+                                        failure);
                                 throw previousToolAttemptWithheld(!federated.isEmpty(), false);
                             }
                         }
@@ -1060,6 +1069,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                             previousAttemptCompleted[0] = true;
                             return attempt;
                         } catch (Exception failure) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1071",
+                                    failure);
                             if (snapshotAccess != null && previousAttemptCompleted[0]) {
                                 // A previous result was observed; the current attempt may already have sent bytes.
                                 throw previousToolAttemptWithheld(!federated.isEmpty(), true);
@@ -1094,6 +1106,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                     retriesPerformed,
                                     currentPluginPolicy(request, initialPluginPolicy, view));
                         } catch (Exception failure) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1108",
+                                    failure);
                             if (snapshotAccess != null) throw completedToolResultWithheld(!federated.isEmpty());
                             if (failure instanceof PluginExecutionException pluginFailure)
                                 throw pluginFailure(pluginFailure);
@@ -1101,6 +1116,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         }
                     });
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1118", failure);
             if (snapshotAccess != null && previousAttemptCompleted[0]) {
                 if (failure instanceof McpServiceException mcp
                         && mcp.data() != null
@@ -1117,6 +1134,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             try {
                 result = tasks.bindToolResultIfTask(federated.getFirst(), result, request, serverScopeId());
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1136", failure);
                 if (snapshotAccess != null) throw taskBindingOutcomeUnknown();
                 throw failure;
             }
@@ -1160,9 +1179,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
             return finalResult;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1181", failure);
             try {
                 tasks.discardBoundTaskIfPresent(result, request);
             } catch (Exception cleanupFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1186", cleanupFailure);
                 failure.addSuppressed(cleanupFailure);
             }
             if (failure instanceof Exception && snapshotAccess != null) {
@@ -1286,12 +1309,20 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                                 initialPluginPolicy,
                                                 initialView)));
             } catch (GrpcInvocationException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1311", failure);
                 return grpcToolFailure(failure.statusCode());
             } catch (IllegalArgumentException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1315", failure);
                 throw new McpServiceException(-32602, "Invalid gRPC tool arguments");
             } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1319", unavailable);
                 throw unavailable;
             } catch (IllegalStateException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1323", failure);
                 throw new McpServiceException(-32603, "gRPC tool metadata is unavailable");
             }
         }
@@ -1322,6 +1353,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         audienceName,
                         agentPolicy);
             } catch (PluginExecutionException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1355", e);
                 throw pluginFailure(e);
             }
             ObjectNode effectiveArguments = (ObjectNode) arguments.deepCopy();
@@ -1738,6 +1771,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     audience,
                     policy);
         } catch (Exception unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1773", unavailable);
             // Agent post hooks are observational: never overturn a completed response
             // or run the hook with a stale policy after expiry or a mode change.
             LOG.warn(
@@ -1778,6 +1813,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             try {
                 policy.requireProductionSafeExecution();
             } catch (IllegalStateException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1815", unavailable);
                 throw new McpServiceException(-32003, "Plugin policy changed during invocation");
             }
         }
@@ -1851,6 +1888,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             input = plugins.beforeResource(uri, metadata, principal, serverScopeId(), "model", policy);
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1890", e);
             throw pluginFailure(e);
         }
         validateResourcePluginMetadata(originalMetadata, input.metadata());
@@ -1879,6 +1918,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                             || !input.metadata().equals(originalMetadata)
                             || !java.util.Objects.equals(originalResult, finalResult));
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1920", e);
             throw pluginFailure(e);
         }
     }
@@ -1930,6 +1971,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), audience);
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1973", e);
             throw pluginFailure(e);
         }
 
@@ -1970,6 +2013,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return privateCacheIfTransformed(
                     finalResult, requestTransformed || resultTransformed || "app".equals(audience));
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2015", e);
             throw pluginFailure(e);
         }
     }
@@ -2012,6 +2057,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             arguments = plugins.beforePrompt(name, arguments, request.principal(), serverScopeId(), "model");
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2059", e);
             throw pluginFailure(e);
         }
         validatePromptInvocationArguments(
@@ -2029,6 +2076,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             return plugins.afterPrompt(name, arguments, result, request.principal(), serverScopeId(), "model");
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2078", e);
             throw pluginFailure(e);
         }
     }
@@ -2082,6 +2131,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             arguments = plugins.beforePrompt(name, arguments, principal, serverScopeId(), "model", policy);
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2133", e);
             throw pluginFailure(e);
         }
         validatePromptInvocationArguments(
@@ -2101,6 +2152,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             snapshotServer(view, view.principal());
             return finalResult;
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2154", e);
             throw pluginFailure(e);
         }
     }
@@ -2146,6 +2199,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             explicit = resolveResource(uri, request);
         } catch (McpServiceException missing) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2201", missing);
             if (missing.code() != -32602) throw missing;
         }
 
@@ -2171,6 +2226,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             try {
                 mcpApps.validateToolExtensionMetadata(extensionMetadata);
             } catch (IllegalArgumentException malformed) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2228", malformed);
                 continue;
             }
             JsonNode ui = extensionMetadata.get(McpAppsPolicy.EXTENSION_ID);
@@ -2634,6 +2691,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         .decode(ByteBuffer.wrap(response.body()))
                         .toString();
             } catch (CharacterCodingException malformed) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2693", malformed);
                 throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
             }
         } else {
@@ -2643,6 +2702,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             parsed = raw.isBlank() ? JSON.nullNode() : STRICT_A2A_JSON.readValue(raw);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2704", e);
             parsed = JSON.getNodeFactory().textNode(raw);
         }
         // An HTTP 2xx response is not proof of a successful A2A JSON-RPC exchange.

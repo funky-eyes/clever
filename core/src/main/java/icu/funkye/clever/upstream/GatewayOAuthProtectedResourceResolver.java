@@ -145,6 +145,9 @@ final class GatewayOAuthProtectedResourceResolver {
                     try {
                         beforeDispatch.check();
                     } catch (Exception failure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:147",
+                                failure);
                         rejected[0] = failure;
                         throw failure;
                     }
@@ -156,6 +159,9 @@ final class GatewayOAuthProtectedResourceResolver {
                         () -> cache.put(key, new CachedMetadata(metadata, safeAdd(now, cacheTtl.toSeconds()))));
                 return metadata;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:161",
+                        e);
                 if (e instanceof InterruptedException interrupted) throw interrupted;
                 if (e == rejected[0]) throw e;
                 if (firstFailure == null) firstFailure = e;
@@ -175,6 +181,8 @@ final class GatewayOAuthProtectedResourceResolver {
         try {
             target = targetPolicy.validate(metadataUri.toString());
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:183", e);
             throw new McpServiceException(-32001, "OAuth resource metadata target is not allowed");
         }
         HttpResponse<byte[]> response;
@@ -185,6 +193,9 @@ final class GatewayOAuthProtectedResourceResolver {
                     try {
                         beforeDispatch.check();
                     } catch (Exception failure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:195",
+                                failure);
                         rejected[0] = failure;
                         throw failure;
                     }
@@ -192,6 +203,8 @@ final class GatewayOAuthProtectedResourceResolver {
         try {
             response = getWithRetries(target, checked);
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:205", e);
             if (e == rejected[0]) throw e;
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
                 throw new McpServiceException(
@@ -275,6 +288,8 @@ final class GatewayOAuthProtectedResourceResolver {
             }
             return uri;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:290", e);
             throw new McpServiceException(-32001, "Gateway URL is not a valid OAuth resource identifier");
         }
     }
@@ -294,6 +309,8 @@ final class GatewayOAuthProtectedResourceResolver {
             if (pathSpecific.equals(root)) return List.of(root);
             return List.of(pathSpecific, root);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:311", e);
             throw new McpServiceException(-32001, "Unable to construct OAuth Protected Resource Metadata URL");
         }
     }
@@ -370,6 +387,8 @@ final class GatewayOAuthProtectedResourceResolver {
             }
             return uri;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:389", e);
             throw new McpServiceException(-32001, message);
         }
     }
@@ -380,6 +399,8 @@ final class GatewayOAuthProtectedResourceResolver {
             if (parsed == null || !parsed.isObject()) throw new IllegalArgumentException();
             return parsed;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:401", e);
             throw new McpServiceException(-32001, "OAuth Protected Resource Metadata returned invalid JSON");
         }
     }
@@ -426,6 +447,8 @@ final class GatewayOAuthProtectedResourceResolver {
         try {
             return Math.addExact(left, right);
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:449", e);
             return Long.MAX_VALUE;
         }
     }

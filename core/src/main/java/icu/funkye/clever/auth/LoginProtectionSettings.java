@@ -40,6 +40,8 @@ public record LoginProtectionSettings(int maxFailedAttempts, Duration lockout, D
         try {
             return Integer.parseInt(raw);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LoginProtectionSettings.java:42", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }
@@ -50,6 +52,8 @@ public record LoginProtectionSettings(int maxFailedAttempts, Duration lockout, D
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LoginProtectionSettings.java:54", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }

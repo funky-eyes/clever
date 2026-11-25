@@ -1,70 +1,41 @@
 # ContextForge v1.0.8 replacement baseline
 
-Clever targets behavioral coverage of IBM MCP Context Forge `v1.0.8` while deliberately using a Java/GraalVM-native data plane and a JDBC-first persistence model. Feature parity is measured by externally observable gateway behavior and security invariants, not by copying ContextForge's Python/Redis implementation choices.
+**Historical comparison, not current feature status or release certification.** This document retains the v1.0.8 engineering checkpoint used by the later [v1.0.11 audit](CONTEXTFORGE_V1_0_11_PARITY.md). Check the current implementation and `docs/COMPATIBILITY.md` for present behavior. Feature parity means externally observable behavior and security, not copying ContextForge's Python or Redis implementation.
 
-## Non-negotiable Clever architecture constraints
+## Architecture constraints
 
-- **MCP protocol:** downstream MCP supports only `2026-07-28`. Legacy MCP protocol negotiation and compatibility paths are intentionally excluded.
-- **Persistence:** durable gateway/control-plane and explicit long-running extension state use JDBC. MySQL is a first-class production target.
-- **No Redis runtime dependency:** caches, leases, OAuth exchange coordination, tasks and future AppBridge state must not require Redis.
-- **Protocol-neutral core:** MCP, A2A, gRPC and REST/OpenAPI adapters converge on shared catalog, authorization, routing, task and observability primitives instead of pairwise protocol-specific copies.
-- **Native image:** every dynamic Java feature (reflection, service loading, resources, proxies or runtime discovery) is tracked by the native-image inventory and must pass exact Native validation before a milestone is promoted.
+The checkpoint required downstream MCP `2026-07-28` only, durable JDBC state without a Redis runtime dependency, and shared catalog, authorization, routing, Task and observability primitives for MCP, A2A, gRPC and REST/OpenAPI. Dynamic Java features require reviewed Native Image metadata and exact binary validation. Task and AppBridge security state are distinct from legacy MCP transport sessions. REST/OpenAPI Tools, A2A, and gRPC unary/streaming were architectural directions, not a blanket claim that every streaming operation is exposed as an MCP Tool; see `docs/ARCHITECTURE.md`.
 
-## Carried forward from ContextForge v1.0.7
+The previous v1.0.7 checkpoint listed registry/federation, Virtual Servers, import/export, API-token scope, OAuth and token exchange, team operations, outbound SSRF protections, A2A authorization, root policy, metrics, tracing, audit and the admin UI. These are historical coverage claims; verify the individual contract rather than assuming full parity.
 
-Clever already carries the major v1.0.7 gateway baseline: root URI deny-by-default policy; API token scope enforcement; `/v1/search` and `/v1/catalog`; team membership operations; OAuth protected-resource behavior and RFC 8693 token exchange; gateway tool/prompt/resource counts; upstream header publication; A2A authorization; outbound REST SSRF controls; race-safe RBAC bootstrap; opaque data-plane subjects; configuration import/export; tool/resource/prompt/server/gateway registries; virtual servers and federation; OpenAPI-to-tool import; REST adapters; metrics, tracing, audit and the admin UI.
+## v1.0.8 delta at the checkpoint
 
-The JDBC layer includes MySQL-oriented dialect/migration behavior, refreshable registries, OAuth token-exchange coordination, audit persistence, task state and gRPC stream task state. Redis is not part of the Clever runtime contract.
-
-## ContextForge v1.0.8 delta matrix
-
-| Capability | Clever status | Notes |
+| Capability | Recorded status | Scope and qualification at the checkpoint |
 | --- | --- | --- |
-| Plugin discovery `/v1/plugins` | **Implemented foundation** | `plugins.read`, search/mode/hook/tag filters, priority ordering, config redaction and Java `ServiceLoader` SPI. Native dynamic-feature inventory explicitly tracks service loading. |
-| Plugin execution hook pipeline | **Implemented** | `PluginPipeline` executes bounded deterministic MCP, Tool, Prompt, Resource, Agent and HTTP hooks with enforce/permissive behavior, deadlines, binding-aware configuration and low-cardinality failure handling. |
-| Runtime/external MCP plugins | **Implemented** | `ExternalMcpPlugin` invokes configured remote MCP plugins through the governed upstream client, strips protected credentials/session headers and keeps dynamic JAR loading out of the Native Image contract. |
-| MCP Apps / AppBridge | **Implemented** | JDBC-backed short-lived bridge sessions, strict `ui://` resource policy, audience/association reauthorization, explicit RPC lifecycle validation and data-plane audit are implemented and covered by E2E tests. |
-| Non-admin catalog register endpoint | **Implemented** | `POST /v1/catalog/{id}/register` requires explicit `servers.create` + `gateways.create`, does not use admin bypass, and reuses existing Gateway visibility/team/owner and discovery paths. |
-| Centralized layer-1 visibility filtering | **Partial** | Existing token/team filtering exists across catalog surfaces; v1.0.8 parity requires consolidating all entity visibility through one policy path. |
-| Sandboxed jq filter execution | **Implemented** | `JqFilterSandbox` uses a bounded worker process protocol with startup/execution deadlines and input/output limits; Native mode launches the same executable in internal worker mode rather than shelling out to jq. |
-| Login CSRF cookie binding | **Not applicable by architecture** | Clever interactive login returns a no-store JSON Bearer session token and does not authenticate management requests with cookies. Session APIs require `Authorization: Bearer`, so ContextForge's cookie-CSRF binding is not part of Clever's trust boundary. |
-| Vault plugin including A2A credentials | **Pending on plugin runtime** | Credential storage must remain JDBC/external-secret compatible and must not introduce Redis. |
-| Auth-encryption secret migration tooling | **Implemented** | `JdbcSecretReencryptionService` provides CAS-fenced batch re-encryption, integrity verification and keyring/current-key write fences; `SecretMaintenanceApi` exposes RBAC-protected, audited rotation operations. |
+| Plugin discovery | Implemented foundation | `/v1/plugins`, `plugins.read`, filters, priority, config redaction and Java `ServiceLoader`; Native inventory tracks service loading. |
+| Plugin hooks and remote MCP plugins | Implemented | Bounded, ordered MCP, Tool, Prompt, Resource, Agent and HTTP hooks with enforce/permissive, deadlines and bindings; remote plugin calls use governed upstream transport and strip protected credentials/session headers. |
+| MCP Apps / AppBridge | Implemented | JDBC short-lived sessions, `ui://` policy, audience/association reauthorization, RPC lifecycle validation and data-plane audit; historical E2E coverage is not current release evidence. |
+| Catalog registration | Implemented | `POST /v1/catalog/{id}/register` requires `servers.create` and `gateways.create` and reuses visibility and discovery checks without admin bypass. |
+| Centralized visibility | Partial | Team/token filtering existed, but consolidation across entity families was not established. |
+| Sandboxed jq | Implemented | Bounded worker protocol, deadlines and input/output limits; Native uses its own internal worker mode. Exact runtime needs validation. |
+| Login CSRF cookie binding | Not applicable to the recorded architecture | Interactive login returned a no-store JSON Bearer token; management session authentication required `Authorization`, not a session cookie. |
+| Vault plugin / A2A credentials | Pending on plugin runtime | The checkpoint required JDBC/external-secret compatibility and no Redis dependency. |
+| Secret re-encryption | Implemented | CAS-fenced batches, integrity and keyring/current-key fences, with RBAC-protected audited maintenance operations. |
 
-## MCP 2026-07-28 data plane
+## Observability, file types and promotion
 
-`McpGatewayHandler.PROTOCOL_VERSION` is fixed to `2026-07-28`; its request validator is constructed with that single value, and `server/discover` advertises only that version. The gateway does not preserve old-version fallback logic.
+The historical baseline described bounded-cardinality HTTP/MCP/upstream/A2A/Task/subscription, JDBC, executor, Netty and JVM metrics, JDBC audit, W3C trace context and bounded OTLP/HTTP export. Entity identifiers, credentials, SQL text and binds must not be metric labels. Consult `docs/OPERATIONS.md` and `docs/GATEWAY_METRICS.md` for the maintained contract.
 
-Long-running operations are represented by explicit durable task state rather than an implicit Redis-backed MCP session. This remains compatible with future extensions such as AppBridge: bridge sessions are an application security object with their own TTL and bindings, not a reintroduction of legacy MCP transport sessions.
+`FileTypeAllowlistPlugin` defaults to optional evidence: reject explicitly disallowed extension/MIME values, while missing evidence is allowed; reject malformed or conflicting MIME aliases. `CLEVER_RESOURCE_FILETYPE_STRICT` defaults to `false`; setting it to `true` requires each configured extension and MIME dimension to be present and allowed on the final content; compound suffixes such as `.tar.gz` match whole suffixes. This does not bypass URI or outbound target checks. The maintained summary is in `docs/COMPATIBILITY.md`.
 
-## AI gateway protocol direction
+A JVM test alone does not establish Native parity. Release acceptance for affected dynamic behavior requires the applicable static metadata/inventory checks and exact-candidate Native runtime evidence; follow `docs/NATIVE_IMAGE.md` and the [JVM](jvm-ga.md) / [Native](release-candidate.md) release runbooks for the actual current gate.
 
-Clever is not limited to MCP proxying. The target architecture is a protocol-neutral AI gateway in which:
+## Full checkpoint
 
-1. REST/OpenAPI operations can be exposed as callable tools.
-2. gRPC unary and streaming services can participate in the same catalog/task model.
-3. A2A agents can be registered, authorized and invoked through shared policy.
-4. MCP tools/resources/prompts/tasks remain the canonical MCP surface at protocol version `2026-07-28`.
-5. Cross-protocol exposure is implemented through adapters over shared internal descriptors and execution contracts, so A2A↔MCP↔REST/gRPC conversion does not bypass authorization, SSRF controls, audit, tracing or task durability.
+The complete original matrix and narrative remain in the repository history:
 
-## Observability and audit baseline
-
-Clever exposes low-cardinality Prometheus metrics for registered HTTP routes, logical MCP requests, actual upstream MCP attempts, A2A, tasks, subscriptions, the virtual-thread executor, audit persistence, JDBC latency/pools, Netty and JVM/process state. Runtime entity identifiers, SQL text/bind values and credentials are excluded from labels.
-
-The JDBC audit trail supports RBAC-protected queries, bounded export, archive acknowledgement, recursive secret redaction and management-plane mutation coverage. W3C Trace Context and an asynchronous OTLP/HTTP JSON exporter provide request and outbound-attempt traces without embedding credentials, bodies or target URLs in default attributes.
-
-## Resource file-type compatibility mode
-
-`FileTypeAllowlistPlugin` keeps ContextForge's optional-evidence behavior by default: a configured extension or MIME allowlist rejects an explicitly present disallowed value, while a missing extension or MIME value is not rejected solely because the evidence is absent. Clever still rejects malformed or conflicting `mimeType` / `mime_type` aliases because accepting contradictory representations would make authorization parser-dependent.
-
-Enterprise deployments that require positive evidence for every configured file-type dimension can opt into fail-closed enforcement:
-
-```text
-CLEVER_RESOURCE_FILETYPE_STRICT=true
+```sh
+git show aa9865d776da24fc07ad0a773a978a11744b775c:docs/CONTEXTFORGE_V1_0_8_BASELINE.md
 ```
 
-The default is `false` for ContextForge compatibility. In strict mode, every configured extension and MIME dimension must be present and allowed on the final `ResourceContent` returned to the client. Compound extensions such as `.tar.gz` are matched as complete configured suffixes rather than being reduced to the final `.gz` component.
-
-## Promotion rule
-
-A parity item is not considered complete merely because its JVM tests pass. Changes that affect transport, serialization, service loading, reflection, resources or other reachability-sensitive behavior must pass the static native metadata checks, the dynamic-feature inventory, a full JVM suite, an exact GraalVM Native Image build and the startup smoke test on the exact product SHA.
+A distributed archive may not contain Git history; retrieve it from a full repository clone. Historical wording does not establish a current behavior or an accepted release.

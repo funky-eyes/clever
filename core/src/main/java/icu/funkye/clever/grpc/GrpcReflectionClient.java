@@ -69,6 +69,8 @@ public final class GrpcReflectionClient {
                     try {
                         file = FileDescriptorProto.parseFrom(encoded);
                     } catch (Exception e) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java:71", e);
                         throw new GrpcReflectionException("gRPC reflection returned an invalid descriptor", e);
                     }
                     FileDescriptorProto previous = files.putIfAbsent(file.getName(), file);
@@ -102,8 +104,12 @@ public final class GrpcReflectionClient {
                     descriptorSet,
                     System.currentTimeMillis());
         } catch (GrpcReflectionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java:106", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java:110", e);
             throw new GrpcReflectionException("gRPC reflection transport failed", e);
         }
     }
@@ -147,11 +153,17 @@ public final class GrpcReflectionClient {
                 throw new GrpcReflectionException("gRPC reflection server rejected the request");
             return response;
         } catch (TimeoutException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java:155", e);
             throw new GrpcReflectionException("gRPC reflection timed out", e);
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java:159", e);
             Thread.currentThread().interrupt();
             throw new GrpcReflectionException("gRPC reflection interrupted", e);
         } catch (ExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java:164", e);
             throw new GrpcReflectionException("gRPC reflection RPC failed", e.getCause());
         }
     }

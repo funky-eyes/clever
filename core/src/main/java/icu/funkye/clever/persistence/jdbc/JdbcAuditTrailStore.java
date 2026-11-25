@@ -262,6 +262,9 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                         insertReceipt.executeUpdate();
                         acknowledged++;
                     } catch (SQLException duplicateOrFailure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:264",
+                                duplicateOrFailure);
                         connection.rollback(savepoint);
                         ExistingReceipt raced = findReceipt(connection, receipt.destination(), receipt.auditId());
                         if (raced == null) throw duplicateOrFailure;
@@ -271,15 +274,23 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                         try {
                             connection.releaseSavepoint(savepoint);
                         } catch (SQLException ignored) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:276",
+                                    ignored);
                         }
                     }
                 }
                 connection.commit();
                 return new AuditArchiveReceiptWriteResult(acknowledged, existing);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:285", e);
                 try {
                     connection.rollback();
                 } catch (Exception rollbackFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:290",
+                            rollbackFailure);
                     e.addSuppressed(rollbackFailure);
                 }
                 throw e;
@@ -333,9 +344,14 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                 connection.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:346", e);
                 try {
                     connection.rollback();
                 } catch (Exception rollbackFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:351",
+                            rollbackFailure);
                     e.addSuppressed(rollbackFailure);
                 }
                 throw e;
@@ -406,9 +422,14 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                 connection.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:424", e);
                 try {
                     connection.rollback();
                 } catch (Exception rollbackFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java:429",
+                            rollbackFailure);
                     e.addSuppressed(rollbackFailure);
                 }
                 throw e;

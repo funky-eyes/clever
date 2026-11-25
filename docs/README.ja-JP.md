@@ -12,7 +12,7 @@
 
 | 知りたい内容 | 正本ドキュメント |
 | --- | --- |
-| 現在のソース基準、実装済み／未実装の範囲、検証対象の境界 | [CURRENT_STATE.md](CURRENT_STATE.md) |
+| 過去のソース評価（2026-11-15）と検証範囲 | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | コンポーネントとプロトコルのアーキテクチャ | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 本番設定と設定例 | [CONFIGURATION.md](CONFIGURATION.md) |
 | OAuth、OIDC、アウトバウンド通信の信頼ポリシー | [OAUTH_SECURITY.md](OAUTH_SECURITY.md) |
@@ -35,6 +35,10 @@
 - [アーキテクチャ概要とレビュー](architecture/OVERVIEW.md) / [JVM 優先のメインライン計画](development/MAINLINE.md).
 - [配布物とランチャー](../distribution/README.md), [日本語運用ガイド](guide/ja-JP/README.md), [サードパーティのリリース整合性](GA_RELEASE_LEGAL_GATE.md).
 - [JVM 負荷検証の根拠](JVM_LOAD_EVIDENCE.md) / [日付付き ContextForge v1.0.11 監査](CONTEXTFORGE_V1_0_11_PARITY.md).
+- [MCP の過去の診断](archive/mcp-diagnostics-2026-11-21.md) — 2026-11-21 の調査要約と完全なレポートの取得方法。
+- 設計：[MCP データプレーン](MCP_DATA_PLANE_DESIGN_REVIEW.md)、[単一ディスパッチ](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md)、[プロバイダー間関連付けの保護](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)、[HTTP マルチプロトコルのレビュー](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md)。
+- 性能：[ベースラインと GA 基準](MCP_PERFORMANCE_BASELINE_2026-11-20.md)、[2 CPU / 2 GiB 計画](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md)、[2026-11-24 の測定と分析](benchmarks/2026-11-24-http1-api-token-2c2g/README.md)。ベンチマークディレクトリには生データとスクリプトがあるため、先にレポートを参照してください。
+- 運用と対象範囲：[メトリクス](GATEWAY_METRICS.md)、[スナップショットのシャドーモード](snapshot-shadow.md)、[コンソール受け入れ](CONSOLE_PARITY_STATUS.md)、[外部 Bearer プロファイル案](architecture/external-bearer-auth-profiles.md)。
 
 ## 文書の保守基準
 

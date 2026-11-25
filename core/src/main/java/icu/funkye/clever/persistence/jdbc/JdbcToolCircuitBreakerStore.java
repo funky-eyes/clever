@@ -62,6 +62,9 @@ public final class JdbcToolCircuitBreakerStore implements ToolCircuitBreakerStor
                     connection.setAutoCommit(old);
                     return new Permit(true, State.CLOSED, 0L);
                 } catch (Exception failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcToolCircuitBreakerStore.java:64",
+                            failure);
                     connection.rollback();
                     connection.setAutoCommit(old);
                     throw failure;
@@ -134,6 +137,9 @@ public final class JdbcToolCircuitBreakerStore implements ToolCircuitBreakerStor
                     connection.setAutoCommit(old);
                     return result;
                 } catch (Exception failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcToolCircuitBreakerStore.java:139",
+                            failure);
                     connection.rollback();
                     connection.setAutoCommit(old);
                     throw failure;
@@ -179,6 +185,9 @@ public final class JdbcToolCircuitBreakerStore implements ToolCircuitBreakerStor
             try {
                 insert.executeUpdate();
             } catch (SQLException race) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcToolCircuitBreakerStore.java:187",
+                        race);
                 if (read(connection, scope) == null) throw race;
             }
         }

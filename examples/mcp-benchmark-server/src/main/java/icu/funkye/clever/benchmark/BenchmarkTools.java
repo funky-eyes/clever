@@ -72,6 +72,9 @@ public class BenchmarkTools {
                 try {
                     Thread.sleep(delayMillis);
                 } catch (InterruptedException interrupted) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "examples/mcp-benchmark-server/src/main/java/icu/funkye/clever/benchmark/BenchmarkTools.java:60",
+                            interrupted);
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("Benchmark tool was interrupted", interrupted);
                 }

@@ -56,6 +56,8 @@ public final class GatewayRegistryService {
             refresh(created.id(), null);
             return store.getGateway(created.id()).orElseThrow();
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java:58", e);
             // Roll back only the exact row created by this call. A concurrent administrator may have updated the
             // Gateway while discovery was in flight; never let a failed stale refresh delete that newer mutation.
             store.deleteGatewayIfVersion(created.id(), created.version());
@@ -372,6 +374,8 @@ public final class GatewayRegistryService {
         try {
             return Set.copyOf(action.get());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java:376", e);
             // The catalog mutation is already committed. Association-impact lookup is notification-only and
             // must not turn a successful refresh into a false failure response.
             LOG.warn("Registry refresh committed but {} Server impact capture failed", kind, e);
@@ -383,6 +387,8 @@ public final class GatewayRegistryService {
         try {
             action.run();
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java:389", e);
             // Registry snapshot is already committed. A notification-journal outage must not turn a
             // successful refresh into a false failure that invites callers to roll back good data.
             LOG.warn("Registry refresh committed but {} list_changed publication failed", kind, e);

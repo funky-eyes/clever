@@ -101,4 +101,4 @@ The Local Tool outbound transport resolves hostnames with the JDK's system resol
 
 ## Console and release build
 
-The console uses React 19.2.8, Ant Design 6.7.1, Vite 8.2.2, TypeScript 7.0.2 and an npm lockfile; Maven uses `npm ci`. The console's independent package version must **not** be bumped just to match the Maven reactor. Use [JVM GA](jvm-ga.md) and [Native GA](release-candidate.md) for exact-candidate release gates.
+The console uses React 19.2.8, Ant Design 6.6.5, Vite 8.2.2, TypeScript 7.0.2 and an npm lockfile; Maven uses `npm ci`. The console's independent package version must **not** be bumped just to match the Maven reactor. Use [JVM GA](jvm-ga.md) and [Native GA](release-candidate.md) for exact-candidate release gates.

@@ -218,6 +218,8 @@ public final class A2AExecutor {
             try {
                 response = BoundedHttpClient.send(client, builder.build(), timeout, maxResponseBytes);
             } catch (IOException failed) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:220", failed);
                 if (BoundedHttpClient.isResponseLimitFailure(failed)) {
                     throw new IllegalStateException("A2A response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES", failed);
                 }
@@ -244,6 +246,8 @@ public final class A2AExecutor {
             span.setHttpStatus(response.statusCode(), true);
             return new GatewayResponse(response.statusCode(), responseHeaders, bytes);
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:248", failure);
             span.markError();
             metrics.observeA2A(metricMethod, 0, "upstream_error", started);
             throw failure;
@@ -333,6 +337,8 @@ public final class A2AExecutor {
         try {
             builder.header(name, value);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:339", invalid);
             throw new IllegalArgumentException(
                     authentication ? "A2A authentication header is invalid" : "A2A passthrough header is invalid");
         }
@@ -347,10 +353,14 @@ public final class A2AExecutor {
         try {
             applyConfiguredAuth(HttpRequest.newBuilder(), agent);
         } catch (IllegalStateException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:355", invalid);
             // Malformed user-supplied management settings are HTTP 400, not a
             // resource-state conflict (409).
             throw new IllegalArgumentException(invalid.getMessage(), invalid);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:361", invalid);
             String message = invalid.getMessage();
             if (message != null && (message.startsWith("A2A ") || message.startsWith("Unsupported A2A "))) {
                 throw invalid;
@@ -446,6 +456,8 @@ public final class A2AExecutor {
         try {
             return Integer.parseInt(v.split("\\.")[0]) >= 1;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:458", e);
             return v.startsWith("1");
         }
     }

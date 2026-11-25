@@ -57,6 +57,8 @@ public record McpAppsSettings(
         try {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/McpAppsSettings.java:59", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }

@@ -114,6 +114,8 @@ public final class DirectProxyMcpDispatcher {
         try {
             return request != null && GatewayDirectProxySelector.selectorId(request) != null;
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:116", invalid);
             throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
         }
     }
@@ -201,6 +203,8 @@ public final class DirectProxyMcpDispatcher {
                     target.metadata().teamId(),
                     policy);
         } catch (PluginExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:205", failure);
             throw RegistryMcpGatewayService.pluginFailure(failure);
         }
         RegistryMcpGatewayService.validateGeneratedToolArguments(definition, arguments, "Direct-proxy");
@@ -258,6 +262,8 @@ public final class DirectProxyMcpDispatcher {
                 try {
                     bound = tasks.bindDirectGatewayToolTask(target.gateway(), name, result, params, trustedHeaders);
                 } catch (Exception | Error bindFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:264", bindFailure);
                     // A remote task exists but local persistence failed. The
                     // user must never receive its unbound upstream taskId.
                     cancelUnboundTaskBestEffort(target, trustedHeaders, result);
@@ -281,9 +287,13 @@ public final class DirectProxyMcpDispatcher {
                     check(target, trustedHeaders, "tools.execute");
                     return finalResult;
                 } catch (Exception | Error failed) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:289", failed);
                     try {
                         tasks.discardBoundTaskIfPresent(bound);
                     } catch (Exception ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:294", ignored);
                         // Never mask the authorization failure with cleanup details.
                     }
                     cancelUnboundTaskBestEffort(target, trustedHeaders, result);
@@ -336,6 +346,8 @@ public final class DirectProxyMcpDispatcher {
             check(target, trustedHeaders, "tools.execute");
             return finalResult;
         } catch (PluginExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:348", failure);
             throw RegistryMcpGatewayService.pluginFailure(failure);
         }
     }
@@ -354,6 +366,8 @@ public final class DirectProxyMcpDispatcher {
             try {
                 check.check();
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:368", failure);
                 if (failure instanceof SnapshotUnavailableException
                         || failure instanceof AuthenticationException
                         || (failure instanceof McpServiceException mcp && mcp.code() == -32003)) {
@@ -365,6 +379,8 @@ public final class DirectProxyMcpDispatcher {
         try {
             return attempt.invoke(tracked);
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:381", failure);
             if (failure == fenceRejection.get()) throw failure;
             // Upstream error details may include the consumed private requestState.
             throw new McpServiceException(-32001, "Direct-proxy interactive upstream attempt failed");
@@ -391,6 +407,8 @@ public final class DirectProxyMcpDispatcher {
                     () -> check(target, request, "tools.execute"),
                     governanceFastPath(target, request));
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMcpDispatcher.java:409", ignored);
             // Cleanup must never reveal secrets, task IDs or credentials.
         }
     }

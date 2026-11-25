@@ -73,6 +73,8 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.READ, "status", true, response.status(), null, null);
             return response;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:75", e);
             GatewayResponse response = ApiSecurity.error(500, "Secret rotation status failed");
             audit(request, AuditAction.READ, "status", false, response.status(), e, null);
             return response;
@@ -100,10 +102,14 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.UPDATE, "reencrypt", true, response.status(), null, context);
             return response;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:104", e);
             GatewayResponse response = ApiSecurity.error(400, e.getMessage());
             audit(request, AuditAction.UPDATE, "reencrypt", false, response.status(), e, context);
             return response;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:110", e);
             GatewayResponse response = ApiSecurity.error(
                     409,
                     "Secret re-encryption could not complete; inspect rotation status and integrity before retrying");
@@ -125,10 +131,14 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.READ, "verify", true, response.status(), null, context);
             return response;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:133", e);
             GatewayResponse response = ApiSecurity.error(400, e.getMessage());
             audit(request, AuditAction.READ, "verify", false, response.status(), e, context);
             return response;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:139", e);
             GatewayResponse response = ApiSecurity.error(409, "Secret integrity verification failed");
             audit(request, AuditAction.READ, "verify", false, response.status(), e, context);
             return response;
@@ -166,6 +176,8 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.UPDATE, "fence-" + mode, true, response.status(), null, context);
             return response;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:178", e);
             // A current-only fence requested before stale=0 is an operational precondition conflict, not malformed
             // input.
             int status = currentOnly ? 409 : 400;
@@ -177,6 +189,8 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.UPDATE, "fence-" + mode, false, response.status(), e, context);
             return response;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:191", e);
             GatewayResponse response = ApiSecurity.error(
                     409, "Secret write-fence transition failed; inspect rotation status and integrity before retrying");
             audit(request, AuditAction.UPDATE, "fence-" + mode, false, response.status(), e, context);
@@ -217,6 +231,8 @@ public final class SecretMaintenanceApi {
                 throw new IllegalArgumentException("max_rows_per_column must be between 1 and " + MAX_ROWS_PER_COLUMN);
             return value;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretMaintenanceApi.java:233", e);
             throw new IllegalArgumentException("max_rows_per_column must be an integer");
         }
     }

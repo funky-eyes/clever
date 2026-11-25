@@ -69,6 +69,8 @@ final class DirectProxyCatalogBudget {
         try {
             JSON.writeValue(sink, tool);
         } catch (RuntimeException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyCatalogBudget.java:71", failed);
             if (sink.exceeded()) throw limit("size");
             throw new McpServiceException(-32603, "Invalid direct-proxy Tool descriptor");
         }

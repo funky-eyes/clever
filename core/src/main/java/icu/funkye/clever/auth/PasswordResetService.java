@@ -107,6 +107,8 @@ public final class PasswordResetService {
                 try {
                     notifier.send(user.email(), user.displayName(), rawToken, Instant.ofEpochMilli(expires));
                 } catch (Exception deliveryFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/auth/PasswordResetService.java:109", deliveryFailure);
                     // Never leak recipient/token/provider detail into logs or the public response.
                     LOG.warn(
                             "Password reset notification delivery failed; causeType={}",
@@ -164,6 +166,8 @@ public final class PasswordResetService {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
         } catch (java.security.NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetService.java:168", e);
             throw new IllegalStateException(e);
         }
     }

@@ -587,6 +587,8 @@ public final class SearchApi {
                 throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
             return v;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/search/SearchApi.java:589", e);
             throw new IllegalArgumentException(name + " must be an integer");
         }
     }

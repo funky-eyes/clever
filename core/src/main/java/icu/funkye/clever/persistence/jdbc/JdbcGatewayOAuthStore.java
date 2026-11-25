@@ -76,6 +76,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 if (updateToken(c, token) == 0) insertToken(c, token);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:78", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -114,6 +116,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:118", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -175,6 +179,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:181", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -258,6 +264,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:266", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -296,6 +304,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:306", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -354,6 +364,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 insertState(c, state);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:366", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -393,6 +405,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return Optional.of(state);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:407", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -482,6 +496,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             insertRegisteredClient(c, client);
             return;
         } catch (SQLException insertFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:498",
+                    insertFailure);
             try (Connection c = dataSource.getConnection()) {
                 if (updateRegisteredClient(c, client) > 0) return;
             }
@@ -520,6 +537,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:539", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -553,6 +572,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return deleted > 0;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:574", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -591,6 +612,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.executeUpdate();
             return true;
         } catch (SQLException insertFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:614",
+                    insertFailure);
             if (registrationLeaseExists(gatewayId, issuerHash)) return false;
             throw insertFailure;
         }
@@ -678,6 +702,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.executeUpdate();
             return true;
         } catch (SQLException insertFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:704",
+                    insertFailure);
             if (exchangeLeaseExists(gatewayId, userId, audienceHash, exchangeKeyHash)) return false;
             throw insertFailure;
         }
@@ -715,6 +742,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:744", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -780,6 +809,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:811", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -813,6 +844,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:846", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -842,6 +875,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:877", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -1182,6 +1217,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(issuer.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:1219", e);
             throw new IllegalStateException(e);
         }
     }

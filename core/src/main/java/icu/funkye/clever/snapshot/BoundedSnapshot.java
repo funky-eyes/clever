@@ -205,6 +205,8 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                 // Retry only after checking the candidate's age and the close sentinel again.
             }
         } catch (Exception | StackOverflowError ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/snapshot/BoundedSnapshot.java:207", ignored);
             // Preserve the previous value only until its original deadline; the next run retries.
             if (!closed.get()) recordFailure();
         } finally {

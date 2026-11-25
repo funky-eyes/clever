@@ -110,6 +110,8 @@ public final class RateLimitJdbcModule implements JdbcStoreModule, JdbcMigration
         try (Statement statement = connection.createStatement()) {
             statement.execute(ddl);
         } catch (java.sql.SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/RateLimitJdbcModule.java:112", e);
             // Another replica may create the portable index between metadata lookup and DDL.
             if (!indexExists(connection, table, index)) throw e;
         }

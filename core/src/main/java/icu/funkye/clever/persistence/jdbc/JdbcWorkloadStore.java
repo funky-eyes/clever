@@ -52,6 +52,8 @@ public final class JdbcWorkloadStore implements WorkloadStore {
                 replaceServerReferences(c, record.id(), record.serverIds());
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcWorkloadStore.java:54", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -123,6 +125,8 @@ public final class JdbcWorkloadStore implements WorkloadStore {
                 replaceServerReferences(c, record.id(), record.serverIds());
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcWorkloadStore.java:127", e);
                 c.rollback();
                 throw e;
             } finally {

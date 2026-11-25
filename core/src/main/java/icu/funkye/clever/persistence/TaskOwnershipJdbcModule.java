@@ -45,6 +45,8 @@ public final class TaskOwnershipJdbcModule implements JdbcMigrationModule {
         try (Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/TaskOwnershipJdbcModule.java:47", e);
             if (!columnExists(connection, table, column)) throw e;
         }
     }

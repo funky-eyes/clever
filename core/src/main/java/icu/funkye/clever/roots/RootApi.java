@@ -57,6 +57,8 @@ public final class RootApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/roots/RootApi.java:59", e);
                 return ApiSecurity.unauthorized(e.getMessage());
             }
             // Roots can expose filesystem/network trust boundaries. Until a dedicated roots.* matrix exists,
@@ -72,15 +74,23 @@ public final class RootApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (RootService.RootNotFoundException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/roots/RootApi.java:76", e);
                 response = ApiSecurity.error(404, "Root not found");
             } catch (RootValidationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/roots/RootApi.java:80", e);
                 ObjectNode body = JSON.createObjectNode();
                 body.put("detail", "Root URI rejected by policy");
                 body.put("reason_code", e.reasonCode());
                 response = GatewayResponse.json(400, body.toString());
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/roots/RootApi.java:87", e);
                 response = ApiSecurity.error(400, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/roots/RootApi.java:91", e);
                 response = ApiSecurity.error(500, "Root operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, auditAction, "root", "platform_admin", response);

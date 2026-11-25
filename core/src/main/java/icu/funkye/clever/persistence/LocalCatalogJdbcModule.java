@@ -139,6 +139,8 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
         try (Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl);
         } catch (java.sql.SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/LocalCatalogJdbcModule.java:141", e);
             // MySQL DDL auto-commits. If another replica won the migration race, re-check metadata before failing.
             if (!columnExists(connection, table, column)) throw e;
         }

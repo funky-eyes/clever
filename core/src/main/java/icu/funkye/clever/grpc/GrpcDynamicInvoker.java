@@ -61,6 +61,8 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
         try {
             opened = channels.open(service, maxMessageBytes(service));
         } catch (GrpcReflectionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java:63", e);
             throw new GrpcInvocationException("INTERNAL", "gRPC channel setup failed", e);
         }
         try (opened) {
@@ -73,6 +75,8 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
                         prepared.request());
                 return JSON.readTree(JsonFormat.printer().print(response));
             } catch (StatusRuntimeException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java:77", e);
                 String code = e.getStatus().getCode().name();
                 throw new GrpcInvocationException(code, "gRPC upstream returned " + code, e);
             }
@@ -99,6 +103,8 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
         try {
             opened = channels.open(service, maxMessageBytes(service));
         } catch (GrpcReflectionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java:105", e);
             throw new GrpcInvocationException("INTERNAL", "gRPC channel setup failed", e);
         }
         ClientCall<DynamicMessage, DynamicMessage> call = opened.calls()
@@ -116,6 +122,8 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
                     try {
                         listener.onNext(JSON.readTree(JsonFormat.printer().print(value)));
                     } catch (Throwable failure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java:124", failure);
                         if (terminal.compareAndSet(false, true)) {
                             call.cancel("Clever rejected an invalid gRPC stream response", failure);
                             try {
@@ -149,6 +157,8 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
                 }
             });
         } catch (Throwable failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java:159", failure);
             terminal.set(true);
             call.cancel("Clever failed to start gRPC server stream", failure);
             closeChannel.run();
@@ -187,6 +197,8 @@ public final class GrpcDynamicInvoker implements GrpcUnaryInvoker, GrpcServerStr
         try {
             JsonFormat.parser().merge(json, request);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java:199", e);
             throw new IllegalArgumentException("Invalid gRPC tool arguments", e);
         }
         return new PreparedCall(resolved, request.build());

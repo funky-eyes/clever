@@ -150,9 +150,13 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         try {
             loaded = load(key, cell).get();
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:152", interrupted);
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (ExecutionException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:157", failed);
             Throwable cause = failed.getCause();
             if (cause instanceof Exception
                     && usableDuringStoreFailure != null
@@ -275,6 +279,9 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                         publishLoad(cell, created, loaded.orElse(null), false);
                         created.complete(loaded);
                     } catch (Throwable failure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:281",
+                                failure);
                         if (failure instanceof Exception) markLoadUnavailable(cell, created);
                         created.completeExceptionally(failure);
                     } finally {
@@ -283,6 +290,8 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                     }
                 });
             } catch (RuntimeException | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:292", failure);
                 created.completeExceptionally(failure);
                 finishLoad(key, cell, created);
             }
@@ -329,6 +338,9 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                         if (cells.size() > maxEntries) Thread.sleep(100);
                     }
                 } catch (InterruptedException interrupted) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:340",
+                            interrupted);
                     Thread.currentThread().interrupt();
                 } finally {
                     trimming.set(false);
@@ -336,6 +348,8 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                 }
             });
         } catch (RuntimeException | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:350", failure);
             trimming.set(false);
         }
     }

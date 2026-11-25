@@ -56,6 +56,8 @@ public final class ConfigurationApi {
         try {
             importId = java.util.UUID.fromString(raw).toString();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:58", e);
             return ApiSecurity.error(400, "Invalid import id");
         }
         var status = imports.status(request.principal(), importId);
@@ -118,9 +120,13 @@ public final class ConfigurationApi {
             int status = "failed".equals(result.status()) ? 400 : 200;
             return GatewayResponse.json(status, result.toJson().toString());
         } catch (ConfigurationExportService.ExportSecretUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:122", e);
             audit(request, AuditAction.IMPORT, null, false, e.getMessage(), auditContext);
             return ApiSecurity.error(503, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:127", e);
             audit(request, AuditAction.IMPORT, null, false, e.getMessage(), auditContext);
             throw e;
         }
@@ -175,9 +181,13 @@ public final class ConfigurationApi {
             audit(request, AuditAction.EXPORT, "selective", true, null, auditContext);
             return GatewayResponse.json(200, result.toString());
         } catch (ConfigurationExportService.ExportSecretUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:183", e);
             audit(request, AuditAction.EXPORT, "selective", false, e.getMessage(), auditContext);
             return ApiSecurity.error(503, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:188", e);
             audit(request, AuditAction.EXPORT, "selective", false, e.getMessage(), auditContext);
             throw e;
         }
@@ -205,9 +215,13 @@ public final class ConfigurationApi {
             audit(request, AuditAction.EXPORT, "full", true, null, auditContext);
             return GatewayResponse.json(200, result.toString());
         } catch (ConfigurationExportService.ExportSecretUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:217", e);
             audit(request, AuditAction.EXPORT, "full", false, e.getMessage(), auditContext);
             return ApiSecurity.error(503, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationApi.java:222", e);
             audit(request, AuditAction.EXPORT, "full", false, e.getMessage(), auditContext);
             throw e;
         }

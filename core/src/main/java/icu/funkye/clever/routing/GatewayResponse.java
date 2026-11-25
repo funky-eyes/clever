@@ -132,6 +132,8 @@ public final class GatewayResponse {
             }
             return of(200, contentType(relative), in.readAllBytes());
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/routing/GatewayResponse.java:134", e);
             return text(500, "asset read failure");
         }
     }

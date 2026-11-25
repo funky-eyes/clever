@@ -102,6 +102,9 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
             int deleted = runOnce();
             if (deleted > 0) LOG.debug("Deleted {} expired notification journal rows", deleted);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationJournalRetentionService.java:104",
+                    e);
             LOG.warn("Notification journal retention failed; the next scheduled run will retry", e);
         }
     }
@@ -114,6 +117,9 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
                 LOG.warn("Notification journal retention worker did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationJournalRetentionService.java:119",
+                    e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for notification journal retention worker to stop");
         }

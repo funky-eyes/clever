@@ -93,6 +93,8 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE clever_workload ADD COLUMN servers_json TEXT");
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/WorkloadJdbcModule.java:95", e);
                 if (!columnExists(connection, "clever_workload", "servers_json")) throw e;
             }
         }
@@ -135,6 +137,8 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
                 try {
                     serverIds = JSON.readValue(rows.getString(2), STRING_SET);
                 } catch (Exception e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/WorkloadJdbcModule.java:139", e);
                     throw new SQLException("Invalid servers_json for Workload " + workloadId, e);
                 }
                 if (serverIds == null || serverIds.isEmpty()) continue;
@@ -165,6 +169,8 @@ public final class WorkloadJdbcModule implements JdbcStoreModule, JdbcMigrationM
         try (Statement statement = connection.createStatement()) {
             statement.execute("CREATE INDEX " + index + " ON clever_workload_server(server_id)");
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/WorkloadJdbcModule.java:171", e);
             if (!indexExists(connection, "clever_workload_server", index)) throw e;
         }
     }

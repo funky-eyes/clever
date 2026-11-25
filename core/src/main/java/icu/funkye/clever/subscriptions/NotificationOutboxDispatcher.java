@@ -74,6 +74,9 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                 try {
                     result = journal.dispatchPendingBatch(settings.batchSize());
                 } catch (Exception e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/subscriptions/NotificationOutboxDispatcher.java:76",
+                            e);
                     metrics.observeNotificationOutboxDispatchFailure(startedNanos);
                     throw e;
                 }
@@ -114,6 +117,8 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             metrics.notificationOutboxDispatchBudgetExhausted(total, processedTotal);
             return total;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationOutboxDispatcher.java:119", e);
             metrics.notificationOutboxDispatchRunFailed();
             throw e;
         }
@@ -134,6 +139,8 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                 LOG.debug("Dispatched {} notification outbox events", dispatched);
             }
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationOutboxDispatcher.java:141", e);
             metrics.notificationOutboxDispatchFailed();
             // Outbox rows are durable. Any failed transaction remains pending for the next scheduled attempt.
             LOG.warn("Notification outbox dispatch failed; the next scheduled run will retry", e);
@@ -178,6 +185,8 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                     observedAt);
             metrics.observeNotificationOutboxStatusSample("success", sampleStartedNanos);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationOutboxDispatcher.java:187", e);
             metrics.observeNotificationOutboxStatusSample("failure", sampleStartedNanos);
             metrics.notificationOutboxStatusSampleFailed();
             // Keep the last good gauges and preserve the sampling cadence so a failing DB is not hammered by every
@@ -194,6 +203,8 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                 LOG.warn("Notification outbox dispatcher did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationOutboxDispatcher.java:205", e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for notification outbox dispatcher to stop");
         }

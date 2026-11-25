@@ -56,9 +56,13 @@ final class HmacQuicTokenHandler implements QuicTokenHandler {
             try {
                 secret = Base64.getDecoder().decode(configuredSecret);
             } catch (IllegalArgumentException standardFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/HmacQuicTokenHandler.java:58", standardFailure);
                 try {
                     secret = Base64.getUrlDecoder().decode(configuredSecret);
                 } catch (IllegalArgumentException urlFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/server/HmacQuicTokenHandler.java:63", urlFailure);
                     throw new IllegalArgumentException("CLEVER_QUIC_TOKEN_SECRET must be Base64/Base64URL", urlFailure);
                 }
             }
@@ -120,6 +124,8 @@ final class HmacQuicTokenHandler implements QuicTokenHandler {
             mac.update(connectionId);
             return mac.doFinal();
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/server/HmacQuicTokenHandler.java:126", e);
             throw new IllegalStateException("HMAC-SHA-256 unavailable", e);
         }
     }

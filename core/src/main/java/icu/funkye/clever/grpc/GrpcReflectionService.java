@@ -15,9 +15,13 @@ public final class GrpcReflectionService {
             GrpcDiscoverySnapshot snapshot = client.discover(service);
             return save(snapshot);
         } catch (GrpcReflectionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionService.java:17", failure);
             try {
                 save(GrpcDiscoverySnapshot.unreachable(service.id(), service.version(), System.currentTimeMillis()));
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionService.java:22", ignored);
             }
             throw failure;
         }
@@ -34,6 +38,8 @@ public final class GrpcReflectionService {
         try {
             refresh(service);
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionService.java:40", ignored);
         }
     }
 }

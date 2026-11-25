@@ -124,6 +124,8 @@ public final class Router {
                 metrics.observeHttp(method, routeTemplate, status, started);
                 return response;
             } catch (AuthenticationStoreUnavailableException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/routing/Router.java:126", unavailable);
                 span.markError();
                 span.setHttpStatus(503, false);
                 metrics.observeHttp(method, routeTemplate, 503, started);
@@ -133,6 +135,8 @@ public final class Router {
                         .toString();
                 return GatewayResponse.json(503, body).withNoStore();
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/routing/Router.java:137", failure);
                 span.markError();
                 span.setHttpStatus(500, false);
                 metrics.observeHttp(method, routeTemplate, 500, started);

@@ -22,11 +22,16 @@ release-byte verifier checks both root files **and**, for an AND-declared
 source tree, the two complete texts. It rejects missing or changed
 terms but cannot resolve copyright ownership or third-party licensing.
 JVM and Native RC workflows invoke
-`scripts/verify_release_legal.py --release-grade` without any approval
-environment variables. The verifier requires each archived LICENSE/NOTICE
-to match the checked-out source byte-for-byte and emits SHA-256 digests for
-source and archives. Both candidate workflows preserve Draft assets until
-the release maintainer separately authorizes publication after functional,
+`scripts/verify_release_legal.py --release-grade`. The verifier requires each
+archived LICENSE/NOTICE to match the checked-out source byte-for-byte and emits
+SHA-256 digests for source and archives. Repository release policy additionally
+requires both `CLEVER_APPROVED_LICENSE_SHA256` and
+`CLEVER_APPROVED_NOTICE_SHA256` when review digests are configured, and matching
+archive bytes. **Implementation gap:** the inspected workflows do not pass
+these variables to the verifier; source-byte parity alone does not enforce the
+configured independent pins. Close and verify that gap on the exact candidate
+before relying on configured pins. Both workflows preserve unpublished Draft
+assets until the release maintainer authorizes publication after functional,
 dependency and artifact checks.
 
 Example for a JVM-only release candidate:
@@ -40,8 +45,10 @@ python3 scripts/verify_release_legal.py --root . --release-grade \
 The dual-runtime candidate uses `--expected-archive-count 2` with both
 JVM and AOT archives. For an additional independent byte pin, operators
 may supply both `--approved-license-sha256` and
-`--approved-notice-sha256`; these are **optional digest pins** and do
-not create a human approval requirement.
+`--approved-notice-sha256`. They provide independent byte pins, not proof of
+licensing authority or compliance. The CLI options are optional, but repository
+release policy requires both configured review pins to match. The workflow
+gap above remains open until the exact candidate enforces them.
 
 The verifier rejects missing/placeholder/non-regular legal files, incorrect
 archive counts, unsafe or duplicate archive entries, and mismatching bytes.

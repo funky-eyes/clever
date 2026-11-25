@@ -70,6 +70,8 @@ public final class SecretsDetection implements CleverPlugin {
             Config.parse(config);
             return List.of();
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/SecretsDetection.java:72", invalid);
             return List.of(invalid.getMessage());
         }
     }

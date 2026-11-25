@@ -109,6 +109,8 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (java.sql.SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/AuthJdbcModule.java:111", e);
             // Concurrent startup or MySQL crash-replay may observe an index created by an earlier attempt.
             if (!indexExists(connection, table, index)) throw e;
         }

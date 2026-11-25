@@ -241,9 +241,15 @@ public final class JdbcCompositeSnapshotLoader {
                 connection.commit();
                 return result;
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcCompositeSnapshotLoader.java:243",
+                        failure);
                 try {
                     connection.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcCompositeSnapshotLoader.java:249",
+                            rollback);
                     failure.addSuppressed(rollback);
                 }
                 throw failure;

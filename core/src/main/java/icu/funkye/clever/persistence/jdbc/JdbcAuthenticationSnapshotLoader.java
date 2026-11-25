@@ -73,9 +73,15 @@ public final class JdbcAuthenticationSnapshotLoader {
                 c.commit();
                 return result;
             } catch (Exception | Error e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:75",
+                        e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:81",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;

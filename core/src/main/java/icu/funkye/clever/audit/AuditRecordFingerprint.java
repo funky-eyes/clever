@@ -18,6 +18,8 @@ public final class AuditRecordFingerprint {
         try {
             digest = MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditRecordFingerprint.java:20", e);
             throw new IllegalStateException("SHA-256 is unavailable", e);
         }
         string(digest, VERSION);

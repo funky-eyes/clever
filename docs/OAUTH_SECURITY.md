@@ -13,7 +13,7 @@ This document summarizes the checked-in architecture, **not a security certifica
 
 | Mode | Core behavior / boundary |
 | --- | --- |
-| `client_credentials` | Server-to-server scoped token, bounded endpoint response and retries |
+| `client_credentials` | Server-to-server scoped token and bounded endpoint responses; a rejected token is invalidated for future calls, not replayed for the same MCP request |
 | `authorization_code` | Per-user PKCE S256, single-use durable state, issuer-bound access/refresh tokens, refresh leases |
 | `token-exchange` | RFC 8693 / on-behalf-of; verified inbound user token or stored user OAuth token as subject; only exchanged Bearer token reaches upstream |
 

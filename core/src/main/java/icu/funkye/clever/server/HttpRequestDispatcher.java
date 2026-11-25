@@ -202,6 +202,9 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                         try {
                             ctx.executor().execute(() -> flushPending(ctx));
                         } catch (RejectedExecutionException ignored) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java:204",
+                                    ignored);
                             ctx.close();
                         }
                     }
@@ -304,6 +307,8 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
             else ctx.executor().execute(action);
             return true;
         } catch (RejectedExecutionException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java:309", ignored);
             // Channel/event-loop shutdown raced the business completion. There is nothing left to write.
             return false;
         }
@@ -339,6 +344,8 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                             });
                 });
             } catch (RejectedExecutionException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java:346", e);
                 completion.completeExceptionally(e);
             }
             await(completion);
@@ -353,9 +360,13 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
             try {
                 future.get();
             } catch (InterruptedException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java:362", e);
                 Thread.currentThread().interrupt();
                 throw e;
             } catch (ExecutionException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java:367", e);
                 Throwable cause = e.getCause();
                 if (cause instanceof Exception exception) throw exception;
                 if (cause instanceof Error error) throw error;

@@ -56,6 +56,8 @@ public final class ConfigurationImportService {
             try {
                 return valueOf((value == null ? "update" : value).trim().toUpperCase(Locale.ROOT));
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:58", e);
                 throw new IllegalArgumentException("conflict_strategy must be skip, update, rename, or fail");
             }
         }
@@ -415,6 +417,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:419", e);
                 errors.add("Gateway validation failed: " + safeMessage(e));
             }
         }
@@ -493,6 +497,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:499", e);
                 errors.add("Server validation failed: " + safeMessage(e));
             }
         }
@@ -520,6 +526,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:528", e);
                 errors.add("Root validation failed: " + safeMessage(e));
             }
         }
@@ -664,6 +672,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:674", e);
                 errors.add("Local Tool validation failed: " + safeMessage(e));
             }
         }
@@ -701,6 +711,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:713", e);
                 errors.add("Local Resource validation failed: " + safeMessage(e));
             }
         }
@@ -741,6 +753,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:755", e);
                 errors.add("Local Prompt validation failed: " + safeMessage(e));
             }
         }
@@ -801,6 +815,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:817", e);
                 errors.add("A2A Agent validation failed: " + safeMessage(e));
             }
         }
@@ -861,6 +877,8 @@ public final class ConfigurationImportService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:879", e);
                 errors.add("gRPC Service validation failed: " + safeMessage(e));
             }
         }
@@ -964,6 +982,8 @@ public final class ConfigurationImportService {
                 if (applied.renamedFrom != null)
                     warnings.add("Renamed Gateway " + applied.renamedFrom + " to " + applied.gateway.name());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:984", e);
                 failed++;
                 errors.add("Gateway apply failed for " + sourceName + ": " + safeMessage(e));
             }
@@ -992,6 +1012,8 @@ public final class ConfigurationImportService {
                 else if (applied.action() == ApplyAction.CREATED) created++;
                 else updated++;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1014", e);
                 failed++;
                 errors.add("Local Tool apply failed for " + sourceName + ": " + safeMessage(e));
             }
@@ -1020,6 +1042,8 @@ public final class ConfigurationImportService {
                 else if (applied.action() == ApplyAction.CREATED) created++;
                 else updated++;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1044", e);
                 failed++;
                 errors.add("Local Resource apply failed for " + sourceUri + ": " + safeMessage(e));
             }
@@ -1048,6 +1072,8 @@ public final class ConfigurationImportService {
                 else if (applied.action() == ApplyAction.CREATED) created++;
                 else updated++;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1074", e);
                 failed++;
                 errors.add("Local Prompt apply failed for " + sourceName + ": " + safeMessage(e));
             }
@@ -1076,6 +1102,8 @@ public final class ConfigurationImportService {
                 else if (applied.action() == ApplyAction.CREATED) created++;
                 else updated++;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1104", e);
                 failed++;
                 errors.add("A2A Agent apply failed for " + sourceName + ": " + safeMessage(e));
             }
@@ -1104,6 +1132,8 @@ public final class ConfigurationImportService {
                 else if (applied.action() == ApplyAction.CREATED) created++;
                 else updated++;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1134", e);
                 failed++;
                 errors.add("gRPC Service apply failed for " + sourceName + ": " + safeMessage(e));
             }
@@ -1149,6 +1179,8 @@ public final class ConfigurationImportService {
                 if (applied.renamedFrom != null)
                     warnings.add("Renamed Server " + applied.renamedFrom + " to " + applied.server.name());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1181", e);
                 failed++;
                 errors.add("Server apply failed for " + sourceName + ": " + safeMessage(e));
             }
@@ -1176,6 +1208,8 @@ public final class ConfigurationImportService {
                 else if (action == ApplyAction.CREATED) created++;
                 else updated++;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1210", e);
                 failed++;
                 errors.add("Root apply failed for " + uri + ": " + safeMessage(e));
             }
@@ -1335,6 +1369,8 @@ public final class ConfigurationImportService {
             }
             return new GatewayApply(refreshed, ApplyAction.UPDATED, renamedFrom);
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:1371", failure);
             rollbackGateway(existing);
             throw failure;
         }
@@ -2346,6 +2382,9 @@ public final class ConfigurationImportService {
                 String id = java.util.UUID.fromString(raw).toString();
                 if (grpcServices.get(id).isEmpty()) return id;
             } catch (IllegalArgumentException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2384",
+                        ignored);
             }
         }
         return java.util.UUID.randomUUID().toString();
@@ -2366,6 +2405,9 @@ public final class ConfigurationImportService {
                 String id = java.util.UUID.fromString(raw).toString();
                 if (a2aAgents.get(id).isEmpty()) return id;
             } catch (IllegalArgumentException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2407",
+                        ignored);
             }
         }
         return java.util.UUID.randomUUID().toString();
@@ -2398,6 +2440,9 @@ public final class ConfigurationImportService {
                         };
                 if (absent) return id;
             } catch (IllegalArgumentException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2442",
+                        ignored);
             }
         }
         return java.util.UUID.randomUUID().toString();
@@ -2557,6 +2602,8 @@ public final class ConfigurationImportService {
                 throw new IllegalArgumentException(field + " must be an absolute http/https URL");
             }
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2604", e);
             if (e.getMessage() != null && e.getMessage().startsWith(field + " must")) throw e;
             throw new IllegalArgumentException(field + " must be an absolute http/https URL");
         }
@@ -2633,6 +2680,9 @@ public final class ConfigurationImportService {
                 String id = java.util.UUID.fromString(raw).toString();
                 if (servers.get(id).isEmpty()) return id;
             } catch (IllegalArgumentException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2682",
+                        ignored);
             }
         }
         return java.util.UUID.randomUUID().toString();
@@ -2645,6 +2695,9 @@ public final class ConfigurationImportService {
                 String id = java.util.UUID.fromString(raw).toString();
                 if (lookup.get(id).isEmpty()) return id;
             } catch (IllegalArgumentException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2697",
+                        ignored);
             }
         }
         return java.util.UUID.randomUUID().toString();
@@ -2765,6 +2818,8 @@ public final class ConfigurationImportService {
         try {
             persistApplyStatus(principal, strategy, result, startedAt, completed);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2820", e);
             if (warnings != null) warnings.add("Import status persistence failed: " + safeMessage(e));
         }
     }
@@ -2798,6 +2853,8 @@ public final class ConfigurationImportService {
         try {
             changes.localToolChanged(tool);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2855", e);
             warnings.add("Local Tool change committed but list_changed publication failed for " + tool.name() + ": "
                     + safeMessage(e));
         }
@@ -2808,6 +2865,8 @@ public final class ConfigurationImportService {
         try {
             changes.localResourceChanged(resource);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2867", e);
             warnings.add("Local Resource change committed but list_changed publication failed for " + resource.uri()
                     + ": " + safeMessage(e));
         }
@@ -2818,6 +2877,8 @@ public final class ConfigurationImportService {
         try {
             changes.localPromptChanged(prompt);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2879", e);
             warnings.add("Local Prompt change committed but list_changed publication failed for " + prompt.name() + ": "
                     + safeMessage(e));
         }
@@ -2828,6 +2889,8 @@ public final class ConfigurationImportService {
         try {
             changes.a2aAgentChanged(agent);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2891", e);
             warnings.add("A2A Agent change committed but tools/list_changed publication failed for " + agent.name()
                     + ": " + safeMessage(e));
         }
@@ -2838,6 +2901,8 @@ public final class ConfigurationImportService {
         try {
             changes.grpcServiceChanged(service);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2903", e);
             warnings.add("gRPC Service change committed but tools/list_changed publication failed for " + service.name()
                     + ": " + safeMessage(e));
         }
@@ -2860,6 +2925,8 @@ public final class ConfigurationImportService {
         try {
             changes.publishGatewayImpact(gateway, impact);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2927", e);
             warnings.add("Gateway change committed but list_changed publication failed for " + gateway.name() + ": "
                     + safeMessage(e));
         }
@@ -2880,6 +2947,8 @@ public final class ConfigurationImportService {
                 changes.serverResourcesChanged(after);
             if (scopeChanged || !before.promptIds().equals(after.promptIds())) changes.serverPromptsChanged(after);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:2949", e);
             warnings.add("Server change committed but list_changed publication failed for " + after.name() + ": "
                     + safeMessage(e));
         }
@@ -2985,6 +3054,9 @@ public final class ConfigurationImportService {
                         roots.validate(
                                 item.path("uri").asText(), item.path("name").asText());
                     } catch (Exception e) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:3056",
+                                e);
                         addError(errors, "Entity " + index + " in 'roots' failed root URI policy: " + safeMessage(e));
                     }
                 }
@@ -3051,6 +3123,9 @@ public final class ConfigurationImportService {
                         try {
                             validateA2AItem(item, null);
                         } catch (Exception e) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:3125",
+                                    e);
                             addError(errors, "A2A extension item " + i + " is invalid: " + safeMessage(e));
                         }
                     }
@@ -3084,6 +3159,9 @@ public final class ConfigurationImportService {
                         try {
                             validateGrpcItem(item, null);
                         } catch (Exception e) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:3161",
+                                    e);
                             addError(errors, "gRPC extension item " + i + " is invalid: " + safeMessage(e));
                         }
                     }
@@ -3226,6 +3304,9 @@ public final class ConfigurationImportService {
                 try {
                     Base64.getDecoder().decode(text);
                 } catch (IllegalArgumentException e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:3306",
+                            e);
                     throw new IllegalArgumentException("binary grpc_metadata values must be base64: " + key);
                 }
             } else {
@@ -3505,6 +3586,8 @@ public final class ConfigurationImportService {
             try {
                 identifier = importIdentifier(type, item);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java:3588", e);
                 // Preserve malformed selected items for normal validation rather than silently hiding them.
                 selected.add(item);
                 continue;

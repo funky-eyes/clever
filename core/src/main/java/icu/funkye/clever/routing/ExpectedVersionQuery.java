@@ -15,6 +15,8 @@ public final class ExpectedVersionQuery {
         try {
             return OptionalLong.of(Long.parseLong(values.getFirst()));
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/routing/ExpectedVersionQuery.java:17", e);
             throw new IllegalArgumentException("expected_version must be a single non-negative integer");
         }
     }

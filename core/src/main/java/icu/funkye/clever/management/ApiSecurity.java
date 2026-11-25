@@ -25,16 +25,24 @@ public final class ApiSecurity {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ApiSecurity.java:27", e);
                 return unauthorized(e.getMessage());
             }
             if (!principal.authenticated()) return unauthorized("Authentication required");
             try {
                 return delegate.handle(request.withPrincipal(principal));
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ApiSecurity.java:35", e);
                 return error(400, e.getMessage());
             } catch (SecurityException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ApiSecurity.java:39", e);
                 return error(403, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ApiSecurity.java:43", e);
                 return error(500, "Request failed");
             }
         };

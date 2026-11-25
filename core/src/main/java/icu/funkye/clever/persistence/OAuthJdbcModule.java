@@ -236,6 +236,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (java.sql.SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/OAuthJdbcModule.java:238", e);
             if (columnNullable(connection, table, column)) throw e;
         }
     }
@@ -246,6 +248,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                 statement.execute(
                         "CREATE INDEX clever_oauth_exchange_expiry_idx ON clever_oauth_exchange_token(expires_at)");
             } catch (java.sql.SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/OAuthJdbcModule.java:250", e);
                 if (!indexExists(connection, "clever_oauth_exchange_token", "clever_oauth_exchange_expiry_idx"))
                     throw e;
             }
@@ -259,6 +263,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
             try (Statement statement = connection.createStatement()) {
                 statement.execute("CREATE INDEX clever_oauth_state_expiry_idx ON clever_oauth_state(expires_at)");
             } catch (java.sql.SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/OAuthJdbcModule.java:265", e);
                 // Another replica may have created the index after our metadata check.
                 if (!indexExists(connection, "clever_oauth_state", "clever_oauth_state_expiry_idx")) throw e;
             }

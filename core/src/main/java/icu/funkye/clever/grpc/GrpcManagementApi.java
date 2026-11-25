@@ -118,6 +118,8 @@ public final class GrpcManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:120", e);
                 return unauthorized(e.getMessage());
             }
             if (!principal.authenticated()) return unauthorized("Authentication required");
@@ -131,12 +133,20 @@ public final class GrpcManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:135", e);
                 response = error(400, e.getMessage());
             } catch (IllegalStateException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:139", e);
                 response = error(409, e.getMessage());
             } catch (SecurityException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:143", e);
                 response = error(403, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:147", e);
                 response = error(500, "gRPC management operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, action, resourceType, permission, response);
@@ -291,6 +301,8 @@ public final class GrpcManagementApi {
             if (!store.supportsTransactionalNotifications()) publishToolChange(service);
             return GatewayResponse.json(200, discoveryJson(service, snapshot).toString());
         } catch (GrpcReflectionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:303", e);
             // refresh() persists an unreachable snapshot best-effort, which can remove previously exposed MCP tools.
             if (!store.supportsTransactionalNotifications()) publishToolChange(service);
             return error(502, "gRPC reflection failed");
@@ -451,6 +463,8 @@ public final class GrpcManagementApi {
         try {
             changes.grpcServiceChanged(service);
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:465", ignored);
             // Never turn a successful catalog mutation/reflection state change into a management-plane failure.
         }
     }
@@ -512,6 +526,8 @@ public final class GrpcManagementApi {
                 try {
                     Base64.getDecoder().decode(text);
                 } catch (IllegalArgumentException e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:528", e);
                     throw new IllegalArgumentException("binary grpc_metadata values must be base64: " + key);
                 }
             } else {
@@ -577,8 +593,12 @@ public final class GrpcManagementApi {
             if (node == null || !node.isObject()) throw new IllegalArgumentException("JSON object body required");
             return (ObjectNode) node;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:595", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java:599", e);
             throw new IllegalArgumentException("Invalid JSON body", e);
         }
     }

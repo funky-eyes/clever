@@ -41,6 +41,8 @@ public record TaskCleanupSettings(Duration interval, int batchSize, int maxBatch
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskCleanupSettings.java:43", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }

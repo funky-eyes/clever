@@ -46,6 +46,8 @@ final class LatencySummary {
             long nanos = (long) (Math.min(seconds, 3600d) * 1_000_000_000d);
             window.recorder.recordValue(Math.max(LOWEST_NANOS, nanos));
         } catch (RuntimeException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/LatencySummary.java:48", ignored);
             // Metrics must not change the outcome of a network or business operation.
         }
     }

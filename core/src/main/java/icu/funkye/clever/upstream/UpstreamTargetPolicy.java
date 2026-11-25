@@ -50,6 +50,8 @@ public final class UpstreamTargetPolicy {
         try {
             addresses = InetAddress.getAllByName(unbracket(value));
         } catch (UnknownHostException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java:52", e);
             throw new IllegalArgumentException("Upstream host could not be resolved", e);
         }
         if (addresses.length == 0) throw new IllegalArgumentException("Upstream host resolved to no addresses");
@@ -86,6 +88,8 @@ public final class UpstreamTargetPolicy {
         try {
             uri = URI.create(value);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java:90", e);
             throw new IllegalArgumentException("MCP gateway URL is invalid", e);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
@@ -109,6 +113,8 @@ public final class UpstreamTargetPolicy {
         try {
             addresses = InetAddress.getAllByName(unbracket(host));
         } catch (UnknownHostException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java:115", e);
             throw new IllegalArgumentException("MCP gateway host could not be resolved", e);
         }
         if (addresses.length == 0) throw new IllegalArgumentException("MCP gateway host resolved to no addresses");

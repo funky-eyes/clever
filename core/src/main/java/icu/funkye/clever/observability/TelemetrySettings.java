@@ -151,6 +151,8 @@ public record TelemetrySettings(
         try {
             return URI.create(value.trim());
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetrySettings.java:153", e);
             throw new IllegalArgumentException("Invalid OTel traces endpoint", e);
         }
     }
@@ -186,6 +188,8 @@ public record TelemetrySettings(
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetrySettings.java:190", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }
@@ -200,6 +204,8 @@ public record TelemetrySettings(
         try {
             return Double.parseDouble(value);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetrySettings.java:206", e);
             throw new IllegalArgumentException(name + " must be a number", e);
         }
     }
@@ -238,6 +244,8 @@ public record TelemetrySettings(
                 value = URLDecoder.decode(
                         part.substring(equals + 1).trim().replace("+", "%2B"), StandardCharsets.UTF_8);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/TelemetrySettings.java:246", e);
                 throw new IllegalArgumentException("Invalid percent-encoding in OTLP exporter header", e);
             }
             if (value.length() > 4096 || containsControl(value)) {

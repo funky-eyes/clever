@@ -142,8 +142,12 @@ public final class LocalJwtService {
             return new TokenClaims(
                     subject, jti, tokenUse, permissions, teams, teamsClaimPresent, admin, issuedAt, expiresAt);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LocalJwtService.java:144", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LocalJwtService.java:148", e);
             throw new AuthenticationException("Malformed JWT");
         }
     }
@@ -153,6 +157,8 @@ public final class LocalJwtService {
             String signingInput = encode(JSON.writeValueAsBytes(header)) + "." + encode(JSON.writeValueAsBytes(claims));
             return signingInput + "." + encode(hmac(signingInput.getBytes(StandardCharsets.US_ASCII)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LocalJwtService.java:159", e);
             throw new IllegalStateException("Unable to issue JWT", e);
         }
     }

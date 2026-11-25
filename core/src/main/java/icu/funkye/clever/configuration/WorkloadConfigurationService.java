@@ -43,6 +43,8 @@ public final class WorkloadConfigurationService {
             try {
                 return valueOf((value == null || value.isBlank() ? "update" : value.trim()).toUpperCase(Locale.ROOT));
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/WorkloadConfigurationService.java:45", e);
                 throw new IllegalArgumentException("conflict_strategy must be skip, update, rename, or fail");
             }
         }
@@ -152,6 +154,8 @@ public final class WorkloadConfigurationService {
                     }
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/WorkloadConfigurationService.java:156", e);
                 errors.add("Workload validation failed: " + safeMessage(e));
             }
         }
@@ -222,6 +226,8 @@ public final class WorkloadConfigurationService {
                     updated++;
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/WorkloadConfigurationService.java:228", e);
                 failed++;
                 errors.add("Workload apply failed for " + candidate.name() + ": " + safeMessage(e));
             }
@@ -281,6 +287,8 @@ public final class WorkloadConfigurationService {
             kind = WorkloadKind.valueOf(
                     requiredText(item, "kind", 32).toUpperCase(Locale.ROOT).replace('-', '_'));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/WorkloadConfigurationService.java:289", e);
             throw new IllegalArgumentException("kind must be agent, application, or service_account");
         }
         Set<String> permissions = stringSet(item.get("permissions"), "permissions", 256);
@@ -326,6 +334,9 @@ public final class WorkloadConfigurationService {
                 String id = UUID.fromString(requested).toString();
                 if (workloads.get(id).isEmpty()) return id;
             } catch (IllegalArgumentException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/configuration/WorkloadConfigurationService.java:336",
+                        ignored);
             }
         }
         return UUID.randomUUID().toString();

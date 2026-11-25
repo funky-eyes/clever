@@ -56,6 +56,8 @@ public final class RuntimeSettings {
             try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
                 properties.load(reader);
             } catch (IOException | IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/config/RuntimeSettings.java:58", e);
                 throw new IllegalArgumentException("Cannot read Clever properties file");
             }
             for (String name : properties.stringPropertyNames()) {

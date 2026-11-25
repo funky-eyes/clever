@@ -53,6 +53,9 @@ public final class GatewayOAuthExchangeCleanupService implements AutoCloseable {
                 store.deleteExpiredExchangeTokens(epochSeconds.getAsLong());
             }
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthExchangeCleanupService.java:55",
+                    ignored);
             // Do not log credentials or database details; the next scheduled run retries.
             LOG.warn("OAuth exchange cache cleanup failed; the next scheduled run will retry");
         }
@@ -66,6 +69,9 @@ public final class GatewayOAuthExchangeCleanupService implements AutoCloseable {
                 LOG.warn("OAuth exchange cleanup worker did not stop within 5 seconds");
             }
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthExchangeCleanupService.java:71",
+                    interrupted);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while stopping OAuth exchange cleanup worker");
         }

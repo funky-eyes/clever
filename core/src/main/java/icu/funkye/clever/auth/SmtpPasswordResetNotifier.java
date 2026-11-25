@@ -72,11 +72,15 @@ public final class SmtpPasswordResetNotifier implements PasswordResetNotifier {
             try {
                 session.command("QUIT", 221);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/SmtpPasswordResetNotifier.java:74", ignored);
             }
         } finally {
             try {
                 socket.close();
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/SmtpPasswordResetNotifier.java:81", ignored);
             }
         }
     }
@@ -129,6 +133,8 @@ public final class SmtpPasswordResetNotifier implements PasswordResetNotifier {
             try {
                 code = Integer.parseInt(line.substring(0, 3));
             } catch (NumberFormatException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/SmtpPasswordResetNotifier.java:135", e);
                 throw new java.io.IOException("Invalid SMTP response", e);
             }
             while (line.length() > 3 && line.charAt(3) == '-') {

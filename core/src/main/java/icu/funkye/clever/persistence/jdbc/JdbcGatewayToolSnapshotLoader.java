@@ -59,9 +59,15 @@ public final class JdbcGatewayToolSnapshotLoader {
                 connection.commit();
                 return result;
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayToolSnapshotLoader.java:61",
+                        failure);
                 try {
                     connection.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayToolSnapshotLoader.java:67",
+                            rollback);
                     failure.addSuppressed(rollback);
                 }
                 throw failure;

@@ -235,6 +235,8 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
                 connection.commit();
                 return new BatchResult(selected.size(), reencrypted, conflicts);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/JdbcSecretReencryptionService.java:237", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -303,6 +305,9 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
                         statement.execute("ALTER TABLE " + spec.table() + " ADD CONSTRAINT " + desired + " CHECK ("
                                 + expression + ")");
                     } catch (java.sql.SQLException addFailure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/security/JdbcSecretReencryptionService.java:307",
+                                addFailure);
                         // A concurrent maintenance caller may have installed the identical desired fence after our
                         // metadata snapshot. Treat that race as idempotent only when the exact managed constraint
                         // is now visible; never suppress a validation or syntax failure.
@@ -361,6 +366,8 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
             String hex = java.util.HexFormat.of().formatHex(digest);
             return hex.substring(0, hexChars);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/JdbcSecretReencryptionService.java:368", e);
             throw new IllegalStateException("Unable to fingerprint secret fence", e);
         }
     }
@@ -422,6 +429,9 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
         try (Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE " + table + operation + constraint);
         } catch (java.sql.SQLException dropFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/JdbcSecretReencryptionService.java:431",
+                    dropFailure);
             // Another caller may have removed the same superseded fence after our snapshot. Suppress only that
             // converged state; all other DDL failures remain visible to the operator.
             if (managedConstraintExists(connection, spec, constraint)) throw dropFailure;

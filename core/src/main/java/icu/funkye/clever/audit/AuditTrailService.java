@@ -103,6 +103,8 @@ public final class AuditTrailService {
                     contextJson));
             metrics.auditWriteSucceeded();
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditTrailService.java:105", e);
             metrics.auditWriteFailed();
             LOG.warn(
                     "Audit trail persistence failed for action={} resourceType={}: {}",
@@ -175,6 +177,8 @@ public final class AuditTrailService {
                     r.contextJson()));
             metrics.auditWriteSucceeded();
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditTrailService.java:179", failure);
             metrics.auditWriteFailed();
             LOG.warn(
                     "Data-plane audit persistence failed: {}",
@@ -296,6 +300,8 @@ public final class AuditTrailService {
         try {
             return identities.findUserById(subject).map(user -> user.email()).orElse(null);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditTrailService.java:302", e);
             LOG.debug("Unable to resolve audit subject email for {}: {}", subject, e.toString());
             return null;
         }

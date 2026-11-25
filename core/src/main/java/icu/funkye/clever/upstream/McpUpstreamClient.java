@@ -635,6 +635,8 @@ public final class McpUpstreamClient implements AutoCloseable {
             try {
                 perUserCredentials = perUserCredentialProvider.resolve(gateway, upstreamPrincipal);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:637", ignored);
                 // Context Forge #5651 semantics: Vault lookup failure must not make an otherwise valid static
                 // gateway credential unavailable. Never log request-scoped credential material.
                 perUserCredentials = Map.of();
@@ -708,6 +710,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                     try {
                         exchangeInvalidated = oauthTokenProvider.invalidateTokenExchange(oauthCredential);
                     } catch (Exception invalidationFailure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:712",
+                                invalidationFailure);
                         if ("tools/call".equals(method)) {
                             finishResponseObservation(response, true);
                             if (invalidationFailure instanceof InterruptedException)
@@ -746,6 +751,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 },
                                 finalFence);
                     } catch (Exception retryFailure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:753",
+                                retryFailure);
                         if ("tools/call".equals(method) && !secondAttemptStarted.get()) {
                             if (retryFailure instanceof InterruptedException)
                                 Thread.currentThread().interrupt();
@@ -761,6 +769,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                     try {
                         oauthTokenProvider.invalidateTokenExchange(oauthCredential);
                     } catch (Exception invalidationFailure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:771",
+                                invalidationFailure);
                         if ("tools/call".equals(method)) {
                             if (invalidationFailure instanceof InterruptedException)
                                 Thread.currentThread().interrupt();
@@ -801,6 +812,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 },
                                 finalFence);
                     } catch (Exception retryFailure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:814",
+                                retryFailure);
                         if ("tools/call".equals(method) && !secondAttemptStarted.get()) {
                             if (retryFailure instanceof InterruptedException)
                                 Thread.currentThread().interrupt();
@@ -815,6 +829,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                             oauthTokenProvider.discardRejectedUserToken(
                                     gateway, upstreamPrincipal, oauthCredential.accessToken());
                         } catch (Exception invalidationFailure) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:831",
+                                    invalidationFailure);
                             if ("tools/call".equals(method)) {
                                 if (invalidationFailure instanceof InterruptedException)
                                     Thread.currentThread().interrupt();
@@ -849,6 +866,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                         validateResultShape(method, requestParams, result);
                     }
                 } catch (McpServiceException protocolFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:868",
+                            protocolFailure);
                     finishResponseObservation(response, false);
                     if ("tools/call".equals(method)) throw invalidToolResponse(protocolFailure);
                     throw protocolFailure;
@@ -868,6 +888,8 @@ public final class McpUpstreamClient implements AutoCloseable {
                 }
                 return result;
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:890", failure);
                 McpServiceException uncertain = circuit.failIfOpen(failure);
                 if (uncertain != null
                         && !(failure instanceof Error)
@@ -908,6 +930,8 @@ public final class McpUpstreamClient implements AutoCloseable {
                 governance.localView(gatewayId);
                 return;
             } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:932", unavailable);
                 if (System.nanoTime() - started >= timeout) throw unavailable;
                 Thread.sleep(10);
             }
@@ -986,6 +1010,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                         try {
                             finalFence.check();
                         } catch (Exception | Error denied) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1012",
+                                    denied);
                             fenceFailure.set(denied);
                             throw denied;
                         } finally {
@@ -1004,6 +1031,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                             try {
                                 finalFence.check();
                             } catch (Exception | Error denied) {
+                                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1033",
+                                        denied);
                                 fenceFailure.set(denied);
                                 throw denied;
                             } finally {
@@ -1022,6 +1052,8 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 PlatformRuntimeMetrics.UpstreamKind.MCP, roundTripStarted, fenceNanos.get());
                 }
             } catch (IOException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1054", failure);
                 if (fenceFailure.get() != null) throw failure;
                 boolean tooLarge = transport == null
                         ? BoundedHttpClient.isResponseLimitFailure(failure)
@@ -1033,11 +1065,15 @@ public final class McpUpstreamClient implements AutoCloseable {
                 }
                 throw failure;
             } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1067", interrupted);
                 Thread.currentThread().interrupt();
                 if (fenceFailure.get() == null && "tools/call".equals(method) && dispatched.get())
                     throw transportOutcomeUnknown(false, false);
                 throw interrupted;
             } catch (RuntimeException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1074", failure);
                 if (fenceFailure.get() == null && "tools/call".equals(method) && dispatched.get())
                     throw transportOutcomeUnknown(false, false);
                 throw failure;
@@ -1046,6 +1082,8 @@ public final class McpUpstreamClient implements AutoCloseable {
             return new UpstreamResponse(
                     status, responseHeaders, responseBody, method, started, span, new AtomicBoolean());
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1084", failure);
             if (fenceFailure.get() != null) {
                 span.close();
                 throw failure;
@@ -1149,8 +1187,12 @@ public final class McpUpstreamClient implements AutoCloseable {
                         -32603, "Upstream returned unsupported or malformed Content-Type " + contentType);
             }
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1189", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1193", e);
             throw new McpServiceException(-32603, "Upstream returned invalid MCP response");
         }
         if (envelope == null
@@ -1324,6 +1366,8 @@ public final class McpUpstreamClient implements AutoCloseable {
                     // retroactively writing it would add JDBC to the data plane and settle an
                     // attempt that never acquired a permit under that policy.
                 } catch (Exception failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1368", failure);
                     // The remote tool may already have side effects. Never expose policy,
                     // credential, or JDBC exception details, and never suggest a safe retry.
                     throw dispatchedOutcomeUnknown(responseReceived);
@@ -1338,6 +1382,8 @@ public final class McpUpstreamClient implements AutoCloseable {
             try {
                 settle(false);
             } catch (Exception governanceFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1384", governanceFailure);
                 if (fastPath != null && dispatched) return dispatchedOutcomeUnknown(responseReceived);
                 // Transport uncertainty is a sanitized public result; attaching a
                 // storage exception can expose JDBC addresses or credentials.

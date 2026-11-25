@@ -145,6 +145,8 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
         try {
             return Double.parseDouble(raw.trim());
         } catch (NumberFormatException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/URLReputationPlugin.java:147", invalid);
             throw new IllegalArgumentException(name + " must be numeric");
         }
     }
@@ -172,8 +174,12 @@ public final class URLReputationPlugin implements ResourcePolicyBoundary {
             }
             return List.copyOf(values);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/URLReputationPlugin.java:176", invalid);
             throw invalid;
         } catch (Exception invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/URLReputationPlugin.java:180", invalid);
             throw new IllegalArgumentException(name + " is invalid JSON");
         }
     }

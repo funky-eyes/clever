@@ -327,6 +327,8 @@ final class GatewayOAuthClientResolver {
             try {
                 store.releaseRegistrationLease(gateway.id(), issuer, leaseId);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:329", ignored);
                 // Lease expiry is the crash/recovery path; do not hide a successful registration.
             }
         }
@@ -398,6 +400,8 @@ final class GatewayOAuthClientResolver {
         try {
             response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:402", e);
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
                 throw new McpServiceException(-32001, "OAuth response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
             }
@@ -492,6 +496,9 @@ final class GatewayOAuthClientResolver {
                     try {
                         beforeDispatch.check();
                     } catch (Exception failure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:498",
+                                failure);
                         rejected[0] = failure;
                         throw failure;
                     }
@@ -503,6 +510,8 @@ final class GatewayOAuthClientResolver {
                         issuer, new CachedMetadata(metadata, Math.addExact(now, metadataCacheTtl.toSeconds()))));
                 return metadata;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:512", e);
                 if (e instanceof InterruptedException interrupted) throw interrupted;
                 if (e == rejected[0]) throw e;
                 if (oauthFailure == null) oauthFailure = e;
@@ -524,6 +533,9 @@ final class GatewayOAuthClientResolver {
                     try {
                         beforeDispatch.check();
                     } catch (Exception failure) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:535",
+                                failure);
                         rejected[0] = failure;
                         throw failure;
                     }
@@ -531,6 +543,8 @@ final class GatewayOAuthClientResolver {
         try {
             response = getWithRetries(target, checked);
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:545", e);
             if (e == rejected[0]) throw e;
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
                 throw new McpServiceException(-32001, "OAuth response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
@@ -696,6 +710,8 @@ final class GatewayOAuthClientResolver {
             }
             return uri.toString();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:712", e);
             throw new McpServiceException(
                     -32001,
                     "OAuth client_metadata_url must be an HTTPS URL with a non-root path and no userinfo, fragment, or dot segments");
@@ -752,6 +768,8 @@ final class GatewayOAuthClientResolver {
         try {
             return targetPolicy.validate(value).toString();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:770", e);
             throw new McpServiceException(-32001, "OAuth metadata contains an unsafe " + field);
         }
     }
@@ -764,6 +782,8 @@ final class GatewayOAuthClientResolver {
         try {
             return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), wellKnownPath, null, null);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:784", e);
             throw new McpServiceException(-32001, "Unable to construct OAuth metadata discovery URL");
         }
     }
@@ -784,6 +804,8 @@ final class GatewayOAuthClientResolver {
         try {
             return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), wellKnownPath, null, null);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:806", e);
             throw new McpServiceException(-32001, "Unable to construct OIDC metadata discovery URL");
         }
     }
@@ -803,6 +825,8 @@ final class GatewayOAuthClientResolver {
                     null,
                     null);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:827", e);
             throw new McpServiceException(-32001, "Unable to construct OIDC metadata discovery URL");
         }
     }
@@ -819,6 +843,8 @@ final class GatewayOAuthClientResolver {
             }
             return uri.toString();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:845", e);
             throw new McpServiceException(
                     -32001, "OAuth redirect_uri must be an absolute HTTP(S) URI without userinfo or fragment");
         }
@@ -846,6 +872,8 @@ final class GatewayOAuthClientResolver {
             // Preserve already encoded issuer path octets; the component URI constructor would double-encode '%'.
             return URI.create(authority + path).toString();
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:874", e);
             throw new McpServiceException(
                     -32001, "OAuth issuer must be an absolute HTTP(S) URI without query, userinfo, or fragment");
         }
@@ -945,6 +973,8 @@ final class GatewayOAuthClientResolver {
             try {
                 result = Long.parseLong(value.asText());
             } catch (NumberFormatException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:975", e);
                 throw new McpServiceException(-32001, "OAuth " + field + " is invalid");
             }
         } else throw new McpServiceException(-32001, "OAuth " + field + " must be a non-negative integer");
@@ -958,6 +988,8 @@ final class GatewayOAuthClientResolver {
             if (parsed == null || !parsed.isObject()) throw new IllegalArgumentException();
             return parsed;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:990", e);
             throw new McpServiceException(-32001, message);
         }
     }
@@ -996,6 +1028,8 @@ final class GatewayOAuthClientResolver {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(issuer.getBytes(StandardCharsets.UTF_8));
             return java.util.HexFormat.of().formatHex(digest);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:1030", e);
             throw new IllegalStateException(e);
         }
     }

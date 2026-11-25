@@ -621,6 +621,8 @@ public final class McpResultSemantics {
                 throw new McpServiceException(-32603, context + " " + field + " must be an absolute URI");
             }
         } catch (java.net.URISyntaxException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:623", e);
             throw new McpServiceException(-32603, context + " " + field + " must be a valid URI");
         }
     }
@@ -658,6 +660,8 @@ public final class McpResultSemantics {
         try {
             Instant.parse(value.asText());
         } catch (DateTimeParseException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:662", e);
             throw new McpServiceException(-32603, "Task " + field + " must be an ISO-8601 instant");
         }
     }
@@ -875,6 +879,8 @@ public final class McpResultSemantics {
                 try {
                     validateContentBlock(block, "sampling/createMessage");
                 } catch (McpServiceException e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:881", e);
                     throw inputRequestError(taskContext, e.getMessage());
                 }
             }
@@ -899,6 +905,8 @@ public final class McpResultSemantics {
                 try {
                     validateContentBlocks(content, "sampling/createMessage tool_result");
                 } catch (McpServiceException e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:907", e);
                     throw inputRequestError(taskContext, e.getMessage());
                 }
                 JsonNode isError = block.get("isError");
@@ -981,6 +989,8 @@ public final class McpResultSemantics {
             validateIcons(tool, "sampling/createMessage tool");
             validateOptionalMeta(tool);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:991", e);
             throw inputRequestError(taskContext, e.getMessage());
         }
         if (!McpHeaderCodec.validToolDefinition(tool)) {
@@ -1011,6 +1021,8 @@ public final class McpResultSemantics {
                     throw inputRequestError(taskContext, "elicitation/create url mode requires an absolute URI");
                 }
             } catch (java.net.URISyntaxException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:1023", e);
                 throw inputRequestError(taskContext, "elicitation/create url mode requires a valid URI");
             }
             return;
@@ -1485,6 +1497,8 @@ public final class McpResultSemantics {
             }
             return true;
         } catch (McpServiceException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:1499", invalid);
             return false;
         }
     }
@@ -1498,6 +1512,8 @@ public final class McpResultSemantics {
         try {
             return new URI(value).isAbsolute();
         } catch (java.net.URISyntaxException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpResultSemantics.java:1514", invalid);
             return false;
         }
     }

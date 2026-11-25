@@ -323,6 +323,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             else ctx.executor().execute(action);
             return true;
         } catch (RejectedExecutionException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java:325", ignored);
             // Event-loop shutdown raced the business completion.
             return false;
         }
@@ -361,6 +363,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                             });
                 });
             } catch (RejectedExecutionException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java:365", e);
                 completion.completeExceptionally(e);
             }
             await(completion);
@@ -375,9 +379,13 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             try {
                 future.get();
             } catch (InterruptedException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java:381", e);
                 Thread.currentThread().interrupt();
                 throw e;
             } catch (ExecutionException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java:386", e);
                 Throwable cause = e.getCause();
                 if (cause instanceof Exception exception) throw exception;
                 if (cause instanceof Error error) throw error;

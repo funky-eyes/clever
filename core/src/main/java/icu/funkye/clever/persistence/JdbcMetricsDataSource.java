@@ -62,9 +62,13 @@ final class JdbcMetricsDataSource implements DataSource {
             metrics.observeJdbcConnectionAcquire("success", started);
             return wrapConnection(connection);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:64", e);
             metrics.observeJdbcConnectionAcquire("error", started);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:69", e);
             metrics.observeJdbcConnectionAcquire("error", started);
             if (e instanceof RuntimeException runtime) throw runtime;
             throw new SQLException("Unable to acquire JDBC connection", e);
@@ -190,6 +194,8 @@ final class JdbcMetricsDataSource implements DataSource {
                 }
                 return result;
             } catch (InvocationTargetException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:196", e);
                 throw e.getCause();
             }
         }
@@ -257,6 +263,8 @@ final class JdbcMetricsDataSource implements DataSource {
                 metrics.observeJdbcStatement(operation, "success", started);
                 return result;
             } catch (Throwable t) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:265", t);
                 metrics.observeJdbcStatement(operation, "error", started);
                 throw t;
             }
@@ -272,6 +280,8 @@ final class JdbcMetricsDataSource implements DataSource {
             try {
                 return method.invoke(delegate, args);
             } catch (InvocationTargetException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:282", e);
                 throw e.getCause();
             }
         }

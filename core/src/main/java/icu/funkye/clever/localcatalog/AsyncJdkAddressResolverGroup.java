@@ -75,6 +75,9 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
                 if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
                 result.trySuccess(new InetSocketAddress(addresses[0], address.getPort()));
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:77",
+                        failure);
                 result.tryFailure(failure);
             }
         });
@@ -91,6 +94,9 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
                         .map(value -> new InetSocketAddress(value, address.getPort()))
                         .toList());
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:96",
+                        failure);
                 result.tryFailure(failure);
             }
         });
@@ -116,6 +122,9 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
             // Completion can race with submission and its listener can run first.
             if (result.isDone() && !result.isSuccess()) pending.cancel(true);
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:124",
+                    rejected);
             result.tryFailure(new java.net.UnknownHostException("DNS resolver is closed"));
         }
     }

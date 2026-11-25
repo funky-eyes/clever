@@ -175,9 +175,13 @@ public final class AuditedMcpGatewayService implements McpGatewayService {
             audit.success(request, serverId, method, target);
             return result;
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditedMcpGatewayService.java:177", failure);
             audit.failure(request, serverId, method, target, failure);
             throw failure;
         } catch (Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditedMcpGatewayService.java:182", failure);
             audit.failure(request, serverId, method, target, failure);
             throw failure;
         }

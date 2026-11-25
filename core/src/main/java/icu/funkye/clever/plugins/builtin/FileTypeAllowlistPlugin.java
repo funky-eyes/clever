@@ -135,6 +135,8 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
             String name = path.substring(slash + 1);
             return name.isBlank() ? "" : name;
         } catch (IllegalArgumentException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/FileTypeAllowlistPlugin.java:137", ignored);
             return "";
         }
     }

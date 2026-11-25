@@ -100,6 +100,8 @@ public final class RateLimiterPlugin implements CleverPlugin {
         try {
             RateLimitAlgorithm.parse(text(config, "algorithm", "token_bucket"));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/RateLimiterPlugin.java:102", e);
             errors.add(e.getMessage());
         }
         String backend = text(config, "backend", "memory").toLowerCase(Locale.ROOT);
@@ -145,6 +147,8 @@ public final class RateLimiterPlugin implements CleverPlugin {
                         burst,
                         algorithm);
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/builtin/RateLimiterPlugin.java:149", failure);
                 // Do not surface backend exception details to callers.
                 if (failClosed) return PluginDecision.deny("Rate limiter backend unavailable");
                 continue;
@@ -203,6 +207,8 @@ public final class RateLimiterPlugin implements CleverPlugin {
                 errors.add(field + " must not exceed " + MAX_RATE);
             }
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/RateLimiterPlugin.java:209", e);
             errors.add(field + " is invalid");
         }
     }

@@ -59,6 +59,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
                 connection.commit();
                 return new LoginFailure(nextCount, lockedUntil);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLoginProtectionStore.java:61", e);
                 rollbackQuietly(connection);
                 throw e;
             }
@@ -88,6 +90,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
                 connection.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLoginProtectionStore.java:92", e);
                 rollbackQuietly(connection);
                 throw e;
             }
@@ -143,6 +147,8 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
         try {
             connection.rollback();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLoginProtectionStore.java:149", ignored);
         }
     }
 

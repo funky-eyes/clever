@@ -123,6 +123,8 @@ public final class JdbcSchemaMigrator {
                     }
                 }
             } catch (SQLException | RuntimeException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:125", e);
                 // A timeout or network error can leave acquisition uncertain.
                 // Request physical termination and evict built-in pooled sessions.
                 discard(connection, source, e);
@@ -145,6 +147,8 @@ public final class JdbcSchemaMigrator {
                     }
                 }
             } catch (SQLException | RuntimeException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:149", e);
                 discard(connection, source, e);
                 throw e;
             }
@@ -158,12 +162,17 @@ public final class JdbcSchemaMigrator {
                     pool.evictConnection(connection);
                     return;
                 } catch (RuntimeException evictionFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:164",
+                            evictionFailure);
                     failure.addSuppressed(evictionFailure);
                 }
             }
             try {
                 connection.abort(Runnable::run);
             } catch (SQLException | RuntimeException abortFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:173", abortFailure);
                 failure.addSuppressed(abortFailure);
             }
         }
@@ -478,6 +487,8 @@ public final class JdbcSchemaMigrator {
                 recordLegacyCoreMigration(connection, migration.version(), migration.description());
             connection.commit();
         } catch (SQLException | RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:489", e);
             connection.rollback();
             throw e;
         } finally {
@@ -582,6 +593,8 @@ public final class JdbcSchemaMigrator {
             try {
                 ps.executeUpdate();
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:595", e);
                 // In an explicit PostgreSQL transaction a constraint violation poisons the transaction until rollback.
                 // In auto-commit mode the failed statement is already isolated and no savepoint is legal/required.
                 if (savepoint != null) connection.rollback(savepoint);
@@ -1365,6 +1378,8 @@ public final class JdbcSchemaMigrator {
         try {
             execute(connection, sql);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:1380", e);
             if (!foreignKeyExists(connection, table, column, referencedTable)) throw e;
         }
     }
@@ -1391,6 +1406,8 @@ public final class JdbcSchemaMigrator {
         try {
             execute(connection, sql);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:1408", e);
             if (!columnExists(connection, table, column)) throw e;
         }
     }
@@ -1403,6 +1420,8 @@ public final class JdbcSchemaMigrator {
         try {
             execute(connection, sql);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java:1422", e);
             if (!indexExists(connection, table, index)) throw e;
         }
     }

@@ -151,6 +151,8 @@ public final class RegistryChangePublisher {
             try {
                 toolsChanged(gateway, impact.toolServerIds());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/subscriptions/RegistryChangePublisher.java:153", e);
                 failure = appendFailure(failure, e);
             }
         }
@@ -158,6 +160,8 @@ public final class RegistryChangePublisher {
             try {
                 resourcesChanged(gateway, impact.resourceServerIds());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/subscriptions/RegistryChangePublisher.java:162", e);
                 failure = appendFailure(failure, e);
             }
         }
@@ -165,6 +169,8 @@ public final class RegistryChangePublisher {
             try {
                 promptsChanged(gateway, impact.promptServerIds());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/subscriptions/RegistryChangePublisher.java:171", e);
                 failure = appendFailure(failure, e);
             }
         }
@@ -182,16 +188,22 @@ public final class RegistryChangePublisher {
         try {
             toolsChanged(gateway, Set.of());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/RegistryChangePublisher.java:190", e);
             failure = appendFailure(failure, e);
         }
         try {
             resourcesChanged(gateway, Set.of());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/RegistryChangePublisher.java:197", e);
             failure = appendFailure(failure, e);
         }
         try {
             promptsChanged(gateway, Set.of());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/RegistryChangePublisher.java:204", e);
             failure = appendFailure(failure, e);
         }
         if (failure != null) throw failure;

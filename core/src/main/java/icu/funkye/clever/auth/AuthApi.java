@@ -127,6 +127,8 @@ public final class AuthApi {
             try {
                 issued = sessions.issue(jwt, user.id(), null, user.version(), nowSeconds, expires);
             } catch (AuthenticationException staleCredential) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:129", staleCredential);
                 // A concurrent password change/reset won the user-version fence after PBKDF2 completed.
                 return invalidCredentials(startedNanos, request);
             }
@@ -138,8 +140,12 @@ public final class AuthApi {
             return new GatewayResponse(
                     200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:142", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:146", e);
             return error(500, "Authentication service unavailable");
         } finally {
             if (password != null) Arrays.fill(password, '\0');
@@ -151,8 +157,12 @@ public final class AuthApi {
             sessions.revokeActive(sessionClaims(request));
             return noContent();
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:159", e);
             return unauthorized("Invalid session");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:163", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -164,8 +174,12 @@ public final class AuthApi {
             sessions.revokeAllForUser(active.userId());
             return noContent();
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:176", e);
             return unauthorized("Invalid session");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:180", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -188,8 +202,12 @@ public final class AuthApi {
             return new GatewayResponse(
                     200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:204", e);
             return unauthorized("Invalid session");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:208", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -205,10 +223,16 @@ public final class AuthApi {
             sessions.revokeForUser(sessionId, active.userId());
             return noContent();
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:225", e);
             return unauthorized("Invalid session");
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:229", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:233", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -269,6 +293,8 @@ public final class AuthApi {
             try {
                 decoded = Base64.getDecoder().decode(authorization.substring(6).trim());
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:295", e);
                 throw new IllegalArgumentException("Malformed Basic credentials");
             }
             String pair = new String(decoded, StandardCharsets.UTF_8);

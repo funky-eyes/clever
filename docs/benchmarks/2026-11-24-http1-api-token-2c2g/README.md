@@ -2,6 +2,9 @@
 
 This records an initial closed-loop measurement, not gateway saturation capacity or GA acceptance. One gateway and one real Spring AI MCP upstream each had Kubernetes requests and limits of **2 CPU / 2 GiB**, on different shared k3s nodes; the load generator ran on a third shared node. Each MCP operation had a separate 2,000-request warmup followed by **500,000 measured requests**, concurrency 16, four client processes and persistent per-worker HTTP/1.1 connections. The client validated the JSON-RPC envelope and ID, and each `tools/call` required a successful `immediate` result containing `ok`. The credential was an actual API token issued to a test human account, with `tools.read` and `tools.execute` permissions. The bootstrap token was used only for setup and metrics.
 
+
+Related diagnostics: [concurrency](concurrency-investigation/README.md), [CPU and GC](gc-investigation/README.md), and [async-profiler/JIT](gc-investigation/async-profiler/README.md). Later sequential A/B reports cover [Tool access projection](../2026-11-24-tool-snapshot-ab/README.md), [pre-dispatch copies](../2026-11-24-tool-predispatch-copy/README.md), and [argument copies](../2026-11-24-tool-arguments-copy/README.md); their candidates and conditions differ. The [2026-11-25 2 CPU / 4 GiB comparison](../2026-11-25-mcp-gateway-2c4g-comparison/README.md) has separate conditions and a partially stopped Context Forge call run. Read each report's scope before comparing numbers; its associated data and scripts are evidence, not a substitute for the report.
+
 ## Results
 
 | Method | Successful / errors | Successful RPS | Client mean | P50 | P95 | P99 | P99.9 |

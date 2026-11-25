@@ -18,6 +18,8 @@ public final class ResourceUriCanonicalizer {
         try {
             parsed = URI.create(value);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:20", invalid);
             throw new IllegalArgumentException("resource URI is invalid");
         }
         String scheme = parsed.getScheme();
@@ -73,6 +75,8 @@ public final class ResourceUriCanonicalizer {
         try {
             return InetAddress.getByName(host).getAddress().length == 16;
         } catch (UnknownHostException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:77", ignored);
             return false;
         }
     }
@@ -118,6 +122,8 @@ public final class ResourceUriCanonicalizer {
                     return ipv4(new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]});
                 return literal.getHostAddress().toLowerCase(Locale.ROOT);
             } catch (UnknownHostException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:124", invalid);
                 throw new IllegalArgumentException("resource URI host is invalid");
             }
         }
@@ -130,6 +136,8 @@ public final class ResourceUriCanonicalizer {
         try {
             ascii = IDN.toASCII(normalized, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:138", invalid);
             throw new IllegalArgumentException("resource URI host is invalid");
         }
         if (containsNonAscii(normalized)) {
@@ -204,6 +212,8 @@ public final class ResourceUriCanonicalizer {
             if (Integer.parseInt(port) > 65_535)
                 throw new IllegalArgumentException("HTTP resource URI port is invalid");
         } catch (NumberFormatException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:214", invalid);
             throw new IllegalArgumentException("HTTP resource URI port is invalid");
         }
     }
@@ -259,6 +269,8 @@ public final class ResourceUriCanonicalizer {
             try {
                 values[i] = Integer.parseInt(token);
             } catch (NumberFormatException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:271", invalid);
                 return null;
             }
             if (values[i] > 255) return null;
@@ -322,6 +334,8 @@ public final class ResourceUriCanonicalizer {
         try {
             return Long.parseLong(digits, radix);
         } catch (NumberFormatException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/ResourceUriCanonicalizer.java:336", invalid);
             return null;
         }
     }

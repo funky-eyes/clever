@@ -12,7 +12,7 @@ This is the **single navigation entry point** for active project documentation. 
 
 | Need | Authoritative document |
 | --- | --- |
-| Current source baseline, implemented vs pending, verification boundaries | [CURRENT_STATE.md](CURRENT_STATE.md) |
+| Historical source assessment (2026-11-15) and verification boundaries | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | Component and protocol architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Production configuration and examples | [CONFIGURATION.md](CONFIGURATION.md) |
 | OAuth, OIDC, outbound network trust | [OAUTH_SECURITY.md](OAUTH_SECURITY.md) |
@@ -35,6 +35,10 @@ This is the **single navigation entry point** for active project documentation. 
 - [Architecture overview and review](architecture/OVERVIEW.md) and [JVM-first mainline plan](development/MAINLINE.md).
 - [Distribution and launcher](../distribution/README.md), [five-language operator guides](guide/README.md), and [third-party release integrity](GA_RELEASE_LEGAL_GATE.md).
 - [JVM load evidence](JVM_LOAD_EVIDENCE.md) and [dated ContextForge v1.0.11 audit](CONTEXTFORGE_V1_0_11_PARITY.md).
+- [Historical MCP diagnostics](archive/mcp-diagnostics-2026-11-21.md) — consolidated 2026-11-21 investigations and links to full reports.
+- Engineering decisions: [MCP data plane](MCP_DATA_PLANE_DESIGN_REVIEW.md), [single-dispatch transport](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md), [cross-provider association fence](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md), and [HTTP multiprotocol review](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md).
+- Performance: [benchmark baseline and GA criteria](MCP_PERFORMANCE_BASELINE_2026-11-20.md), [2 CPU / 2 GiB plan](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md), and [2026-11-24 results and profiling](benchmarks/2026-11-24-http1-api-token-2c2g/README.md). Benchmark directories contain raw evidence and scripts; read their reports first.
+- Detailed operation and scope: [metrics](GATEWAY_METRICS.md), [snapshot shadow mode](snapshot-shadow.md), [console acceptance](CONSOLE_PARITY_STATUS.md), and [external bearer profile proposal](architecture/external-bearer-auth-profiles.md).
 
 ## Documentation maintenance standard
 

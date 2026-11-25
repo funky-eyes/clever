@@ -79,6 +79,8 @@ public final class GatewayOAuthApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:81", e);
             return unauthorized(e.getMessage());
         }
         if (!principal.authenticated()) return unauthorized("Authentication required");
@@ -104,8 +106,12 @@ public final class GatewayOAuthApi {
             }
             return noStoreRedirect(start.authorizationUri().toString());
         } catch (McpServiceException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:108", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:112", e);
             return error(500, "Unable to start OAuth authorization");
         }
     }
@@ -124,10 +130,14 @@ public final class GatewayOAuthApi {
                             "x-content-type-options", "nosniff"),
                     document.toString().getBytes(StandardCharsets.UTF_8));
         } catch (McpServiceException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:132", e);
             // The endpoint is intentionally unauthenticated because the Authorization Server fetches it.
             // Avoid revealing whether a private Gateway exists when it is not configured for self-hosted CIMD.
             return error(404, "OAuth client metadata not found");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:138", e);
             return error(500, "Unable to build OAuth client metadata");
         }
     }
@@ -138,8 +148,12 @@ public final class GatewayOAuthApi {
         try {
             state = oauth.consumeAuthorizationState(rawState);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:150", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:154", e);
             return error(500, "OAuth state store unavailable");
         }
 
@@ -149,6 +163,8 @@ public final class GatewayOAuthApi {
             // parameters until the response issuer has been checked against the issuer recorded with PKCE state.
             oauth.validateAuthorizationResponseIssuer(state, responseIssuer);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:165", e);
             return error(400, e.getMessage());
         }
 
@@ -175,8 +191,12 @@ public final class GatewayOAuthApi {
                             "content-security-policy", "default-src 'none'; base-uri 'none'; form-action 'none'"),
                     html.getBytes(StandardCharsets.UTF_8));
         } catch (McpServiceException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:193", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:197", e);
             return error(502, "OAuth token exchange failed");
         }
     }
@@ -202,8 +222,12 @@ public final class GatewayOAuthApi {
             body.put("authorize_url", "/oauth/authorize/" + gateway.id());
             return noStoreJson(200, body);
         } catch (McpServiceException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:224", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:228", e);
             return error(500, "Unable to read OAuth authorization status");
         }
     }
@@ -248,6 +272,8 @@ public final class GatewayOAuthApi {
                 }
             }
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:274", e);
             if (e.code() == -32004) {
                 ObjectNode body = JSON.createObjectNode();
                 body.put("detail", "A valid caller credential is required to refresh this Gateway catalog");
@@ -257,8 +283,12 @@ public final class GatewayOAuthApi {
                 response = error(502, "Unable to refresh the Gateway catalog through upstream OAuth");
             }
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:285", e);
             response = error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:289", e);
             response = error(502, "Unable to fetch the Gateway catalog");
         }
         ManagementAuditSupport.record(
@@ -301,6 +331,8 @@ public final class GatewayOAuthApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:333", e);
             return unauthorized(e.getMessage());
         }
         if (!principal.authenticated()) return unauthorized("Authentication required");
@@ -330,8 +362,12 @@ public final class GatewayOAuthApi {
                 response = removed ? GatewayResponse.empty(204) : error(404, "OAuth authorization not found");
             }
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:364", e);
             response = error(503, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:368", e);
             response = error(500, "Unable to revoke OAuth authorization");
         }
         ManagementAuditSupport.record(
@@ -349,6 +385,8 @@ public final class GatewayOAuthApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:387", e);
             return unauthorized(e.getMessage());
         }
         GatewayResponse denied = registeredClientAdminDenied(principal, "admin.oauth_clients:read");
@@ -357,6 +395,8 @@ public final class GatewayOAuthApi {
         try {
             return noStoreJson(200, registeredClientsJson(oauthStore.listRegisteredClients()));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:397", e);
             return error(500, "Unable to list registered OAuth clients");
         }
     }
@@ -366,6 +406,8 @@ public final class GatewayOAuthApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:408", e);
             return unauthorized(e.getMessage());
         }
         GatewayResponse denied = registeredClientAdminDenied(principal, "admin.oauth_clients:read");
@@ -378,8 +420,12 @@ public final class GatewayOAuthApi {
             // newest record deterministically while the list endpoint remains available for full cleanup.
             return noStoreJson(200, registeredClientJson(clients.getFirst()));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:422", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:426", e);
             return error(500, "Unable to read registered OAuth client");
         }
     }
@@ -389,6 +435,8 @@ public final class GatewayOAuthApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:437", e);
             return unauthorized(e.getMessage());
         }
         GatewayRequest authenticated = request.withPrincipal(principal);
@@ -435,6 +483,8 @@ public final class GatewayOAuthApi {
                         }
                     }
                 } catch (Exception e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:485", e);
                     response = error(500, "Unable to delete registered OAuth client");
                 }
             }
@@ -503,6 +553,8 @@ public final class GatewayOAuthApi {
                     || "bootstrap".equals(principal.subject())) return null;
             return principal;
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:555", e);
             return null;
         }
     }
@@ -513,6 +565,8 @@ public final class GatewayOAuthApi {
             if (!principal.authenticated()) return unauthorized("Authentication required");
             return error(403, "A user session or OIDC identity is required to " + action);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java:567", e);
             return unauthorized(e.getMessage());
         }
     }

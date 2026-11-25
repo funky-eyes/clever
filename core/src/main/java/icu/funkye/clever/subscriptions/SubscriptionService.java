@@ -124,6 +124,8 @@ public final class SubscriptionService implements AutoCloseable {
             cursor = journal.latestSequence();
             metrics.observeSubscriptionCursorSnapshot(cursorSnapshotStartedNanos, true);
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:126", failure);
             metrics.observeSubscriptionCursorSnapshot(cursorSnapshotStartedNanos, false);
             throw failure;
         }
@@ -175,6 +177,8 @@ public final class SubscriptionService implements AutoCloseable {
                     },
                     release);
         } catch (Throwable t) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:179", t);
             release.run();
             throw t;
         }
@@ -238,6 +242,9 @@ public final class SubscriptionService implements AutoCloseable {
                             activeTaskIds.remove(event.entityId());
                         }
                     } catch (McpServiceException invalidEvent) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:244",
+                                invalidEvent);
                         // Durable journal rows are not trusted protocol output. A malformed/stale Task event must not
                         // poison the stream or cross the task identity boundary. A per-subscriber capability mismatch
                         // is different: this stream's capabilities are immutable, so the Task can never become
@@ -281,6 +288,8 @@ public final class SubscriptionService implements AutoCloseable {
         try {
             directGatewayId = GatewayDirectProxySelector.selectorId(request);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:290", invalid);
             throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
         }
         boolean tools = requestedBoolean(notifications, "toolsListChanged") && supportsTools(server);
@@ -381,6 +390,8 @@ public final class SubscriptionService implements AutoCloseable {
                 // lease, so a separate pre-lease tasks.get would only duplicate the JDBC lookup.
                 taskProxy.requireAuthorized(params, request, serverId);
             } catch (McpServiceException invalidTask) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:392", invalidTask);
                 if (invalidTask.code() == -32602) {
                     taskIds.remove(taskId);
                     continue;
@@ -467,6 +478,8 @@ public final class SubscriptionService implements AutoCloseable {
                 tasks.completePoll(taskId, leaseOwner, nextPollAt, scheduleAt);
                 metrics.observeTask("poll", "success", pollStarted);
             } catch (Exception | Error pollFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:480", pollFailure);
                 metrics.observeTask("poll", taskPollOutcome(pollFailure), pollStarted);
                 long failedAt = System.currentTimeMillis();
                 long retryDelay = leased.pollIntervalMs() == null
@@ -482,6 +495,9 @@ public final class SubscriptionService implements AutoCloseable {
                         tasks.failPoll(taskId, leaseOwner, saturatingAdd(failedAt, retryDelay), failedAt);
                     }
                 } catch (Exception releaseFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:497",
+                            releaseFailure);
                     pollFailure.addSuppressed(releaseFailure);
                 }
 
@@ -542,6 +558,8 @@ public final class SubscriptionService implements AutoCloseable {
         try {
             current = auth.authenticate(request);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:560", e);
             throw new IOException("subscription authentication expired", e);
         }
         if (authRequired && !current.authenticated()) throw new IOException("subscription authentication expired");
@@ -607,6 +625,8 @@ public final class SubscriptionService implements AutoCloseable {
         try {
             binding = taskProxy.requireAuthorized(taskParams(event.entityId(), requestMeta), request, serverId);
         } catch (McpServiceException denied) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java:627", denied);
             if (denied.code() == -32602) return false;
             throw denied;
         }

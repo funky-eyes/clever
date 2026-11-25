@@ -183,6 +183,8 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
         try {
             parsed = ResourceUriCanonicalizer.parse(rawUri);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java:185", invalid);
             return "Resource URI is invalid";
         }
         if (!config.allowedProtocols().isEmpty() && !config.allowedProtocols().contains(parsed.scheme())) {
@@ -215,6 +217,8 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
             try {
                 Pattern.compile(pattern, Pattern.CASE_INSENSITIVE);
             } catch (PatternSyntaxException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java:219", invalid);
                 throw new IllegalArgumentException("invalid resource content filter regex");
             }
         }
@@ -294,6 +298,8 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java:300", invalid);
             throw new IllegalArgumentException(name + " must be an integer");
         }
     }
@@ -332,8 +338,12 @@ public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
             }
             return List.copyOf(result);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java:340", invalid);
             throw invalid;
         } catch (Exception invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java:344", invalid);
             throw new IllegalArgumentException(name + " is invalid JSON");
         }
     }

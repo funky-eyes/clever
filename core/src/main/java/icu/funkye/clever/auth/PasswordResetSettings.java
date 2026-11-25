@@ -151,6 +151,8 @@ public record PasswordResetSettings(
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetSettings.java:153", e);
             throw new IllegalArgumentException(primary + " must be an integer", e);
         }
     }

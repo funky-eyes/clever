@@ -36,6 +36,8 @@ public record DirectProxyMrtrBinding(
         try {
             parsed = UUID.fromString(id);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMrtrBinding.java:38", invalid);
             throw new IllegalArgumentException("MRTR local continuation must use a random UUIDv4");
         }
         if (parsed.version() != 4 || !parsed.toString().equals(id)) {

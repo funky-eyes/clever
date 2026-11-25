@@ -145,6 +145,8 @@ public final class GatewayGovernanceApi {
                     store.saveCircuitBreakerPolicy(desired, nullableLong(body, "version"));
             return GatewayResponse.json(200, circuitJson(saved).toString());
         } catch (ConcurrentModificationException conflict) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/governance/GatewayGovernanceApi.java:147", conflict);
             return ApiSecurity.error(409, conflict.getMessage());
         }
     }
@@ -157,6 +159,8 @@ public final class GatewayGovernanceApi {
                     ? GatewayResponse.json(200, "{\"deleted\":true}")
                     : ApiSecurity.error(404, "Circuit-breaker policy not found");
         } catch (ConcurrentModificationException conflict) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/governance/GatewayGovernanceApi.java:161", conflict);
             return ApiSecurity.error(409, conflict.getMessage());
         }
     }
@@ -192,6 +196,8 @@ public final class GatewayGovernanceApi {
             GatewayGovernanceStore.HeaderPolicy saved = store.saveHeaderPolicy(desired, nullableLong(body, "version"));
             return GatewayResponse.json(200, headerJson(saved).toString());
         } catch (ConcurrentModificationException conflict) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/governance/GatewayGovernanceApi.java:198", conflict);
             return ApiSecurity.error(409, conflict.getMessage());
         }
     }
@@ -204,6 +210,8 @@ public final class GatewayGovernanceApi {
                     ? GatewayResponse.json(200, "{\"deleted\":true}")
                     : ApiSecurity.error(404, "Header policy not found");
         } catch (ConcurrentModificationException conflict) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/governance/GatewayGovernanceApi.java:212", conflict);
             return ApiSecurity.error(409, conflict.getMessage());
         }
     }
@@ -309,6 +317,8 @@ public final class GatewayGovernanceApi {
         try {
             return Long.parseLong(value);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/governance/GatewayGovernanceApi.java:319", e);
             throw new IllegalArgumentException("version must be an integer");
         }
     }

@@ -115,6 +115,8 @@ public final class ServerManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:117", e);
                 return unauthorized(e.getMessage());
             }
             if (!principal.authenticated()) return unauthorized("Authentication required");
@@ -128,10 +130,16 @@ public final class ServerManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (OptimisticLockException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:132", e);
                 response = error(409, e.getMessage());
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:136", e);
                 response = error(400, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:140", e);
                 response = error(502, "Server management operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
@@ -303,6 +311,8 @@ public final class ServerManagementApi {
         try {
             session = auth.requireLocalAdminSession(request);
         } catch (AuthenticationException denied) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:313", denied);
             return error(403, "An unrestricted local platform administrator session is required");
         }
         ServerRecord server = store.get(request.pathParam("id")).orElse(null);
@@ -342,6 +352,8 @@ public final class ServerManagementApi {
                             .put("version", updated)
                             .toString());
         } catch (UnsupportedOperationException unsupported) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:354", unsupported);
             return error(503, "Transactional association changes unavailable");
         }
     }
@@ -364,6 +376,8 @@ public final class ServerManagementApi {
         try {
             change.publish();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:378", ignored);
             // The Server mutation is already committed; journal failure must not manufacture a false 5xx.
         }
     }
@@ -625,6 +639,8 @@ public final class ServerManagementApi {
             if (value < 0) throw new IllegalArgumentException("limit must be >= 0");
             return value;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:641", e);
             throw new IllegalArgumentException("limit must be an integer");
         }
     }
@@ -647,6 +663,8 @@ public final class ServerManagementApi {
             if (!value.startsWith("v1:") || value.length() <= 3) throw new IllegalArgumentException("Invalid cursor");
             return value.substring(3);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:665", e);
             throw new IllegalArgumentException("Invalid cursor");
         }
     }
@@ -655,6 +673,8 @@ public final class ServerManagementApi {
         try {
             return UUID.fromString(value).toString();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java:675", e);
             throw new IllegalArgumentException(field + " must contain UUID values");
         }
     }

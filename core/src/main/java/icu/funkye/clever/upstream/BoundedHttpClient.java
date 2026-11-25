@@ -33,13 +33,19 @@ public final class BoundedHttpClient {
         try {
             return future.get(deadline.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException timeout) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:35", timeout);
             future.cancel(true);
             throw new HttpTimeoutException("HTTP response body exceeded request deadline");
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:40", interrupted);
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (ExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:46", failure);
             Throwable cause = failure.getCause();
             if (cause instanceof IOException io) throw io;
             if (cause instanceof RuntimeException runtime) throw runtime;

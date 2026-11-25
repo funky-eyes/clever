@@ -145,14 +145,20 @@ public final class A2AAgentPluginBindingApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/A2AAgentPluginBindingApi.java:147", e);
                 return unauthorized(e.getMessage());
             }
             if (principal == null || !principal.authenticated()) return unauthorized("Authentication required");
             try {
                 return delegate.handle(request.withPrincipal(principal));
             } catch (SecurityException denied) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/A2AAgentPluginBindingApi.java:155", denied);
                 return error(403, denied.getMessage());
             } catch (IllegalArgumentException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/A2AAgentPluginBindingApi.java:159", invalid);
                 return error(400, invalid.getMessage());
             }
         };
@@ -209,6 +215,8 @@ public final class A2AAgentPluginBindingApi {
         try {
             node.set("config", JSON.readTree(binding.configJson()));
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/A2AAgentPluginBindingApi.java:217", ignored);
             node.set("config", JSON.createObjectNode());
         }
         node.put("on_error", binding.onError());

@@ -22,6 +22,8 @@ final class RequestTargetParser {
             if (path.isEmpty()) throw invalidTarget(null);
             return new Parsed(path, decoder.rawQuery());
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/server/RequestTargetParser.java:24", e);
             if ("invalid request target".equals(e.getMessage())) throw e;
             throw invalidTarget(e);
         }

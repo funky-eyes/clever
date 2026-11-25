@@ -195,6 +195,8 @@ public final class LocalToolPreviewApi {
         try {
             principal = auth.authenticate(request);
         } catch (AuthenticationException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:197", invalid);
             return unauthorized();
         }
         if (!principal.authenticated()) return unauthorized();
@@ -229,6 +231,9 @@ public final class LocalToolPreviewApi {
                     return error(400, "Direct gateway preview selection is unsupported");
                 }
             } catch (IllegalArgumentException malformedSelector) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:233",
+                        malformedSelector);
                 return error(400, "Invalid direct-proxy Gateway selector");
             }
             String name = request.pathParam("name");
@@ -307,14 +312,22 @@ public final class LocalToolPreviewApi {
                             200, "application/json; charset=utf-8", ToolPreviewOutputBudget.encodeResponse(response))
                     .withNoStore();
         } catch (ToolPreviewOutputBudget.Exceeded tooLarge) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:314", tooLarge);
             return error(413, "Tool preview exceeds output size or complexity limit");
         } catch (IllegalArgumentException | IOException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:318", invalid);
             return error(400, "Invalid Tool preview request");
         } catch (PluginExecutionException denied) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:322", denied);
             return denied.kind() == PluginExecutionException.Kind.DENIED
                     ? error(403, "Tool preview blocked by plugin policy")
                     : error(503, "Tool preview plugin policy unavailable");
         } catch (Exception unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:328", unavailable);
             return error(500, "Tool preview unavailable");
         }
     }
@@ -449,6 +462,8 @@ public final class LocalToolPreviewApi {
             ToolPreviewOutputBudget.check(args);
             return args.deepCopy();
         } catch (tools.jackson.core.JacksonException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolPreviewApi.java:464", invalid);
             throw new IOException("Invalid Tool preview JSON", invalid);
         }
     }

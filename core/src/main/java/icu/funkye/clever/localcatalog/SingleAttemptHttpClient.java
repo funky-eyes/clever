@@ -204,6 +204,9 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
                         try {
                             if (check != null) check.check();
                         } catch (Throwable denied) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/localcatalog/SingleAttemptHttpClient.java:206",
+                                    denied);
                             failure.set(denied);
                             throw new FenceDenied();
                         }
@@ -263,13 +266,19 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
         try {
             return future.get(deadline.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException timeout) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/SingleAttemptHttpClient.java:268", timeout);
             future.cancel(true);
             throw new HttpTimeoutException("HTTP response body exceeded request deadline");
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/SingleAttemptHttpClient.java:273", interrupted);
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (ExecutionException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/SingleAttemptHttpClient.java:279", failed);
             Throwable cause = failure.get() == null ? failed.getCause() : failure.get();
             if (cause instanceof Exception exception) throw exception;
             if (cause instanceof Error error) throw error;

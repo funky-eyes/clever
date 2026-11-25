@@ -151,6 +151,8 @@ public final class SafeRegexPolicy {
             if (max < min) return null;
             return new BraceQuantifier(min != max, max, closing);
         } catch (NumberFormatException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SafeRegexPolicy.java:153", invalid);
             return null;
         }
     }

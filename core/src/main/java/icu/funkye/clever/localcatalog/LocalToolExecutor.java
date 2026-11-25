@@ -288,12 +288,20 @@ public final class LocalToolExecutor implements AutoCloseable {
         try {
             selected = jqFilters.apply(parsed, tool.jsonPathFilter());
         } catch (JqFilterSandbox.BusyException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:290", e);
             throw new McpServiceException(-32001, "Local Tool response filter capacity is exhausted");
         } catch (JqFilterSandbox.TimeoutException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:294", e);
             throw new McpServiceException(-32001, "Local Tool response filter timed out");
         } catch (JqFilterSandbox.OutputLimitException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:298", e);
             throw new McpServiceException(-32001, "Local Tool response filter output exceeds its configured limit");
         } catch (JqFilterSandbox.JqExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:302", e);
             throw new McpServiceException(-32603, "Local Tool response filter failed");
         }
 
@@ -359,6 +367,8 @@ public final class LocalToolExecutor implements AutoCloseable {
                 try {
                     if (beforeDispatch != null) beforeDispatch.check();
                 } catch (Exception | Error failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:369", failure);
                     authorizationFailure.set(failure);
                     throw failure;
                 } finally {
@@ -372,6 +382,8 @@ public final class LocalToolExecutor implements AutoCloseable {
                     started);
             return response;
         } catch (IOException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:384", failure);
             if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
             logTransportFailure(failure);
@@ -380,6 +392,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
             throw failure;
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:394", failure);
             if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
             throw failure;
@@ -709,6 +723,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (fragment >= 0) raw = raw.substring(0, fragment);
             return URI.create(raw + (base.getRawQuery() == null ? "?" : "&") + query);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:725", e);
             throw new McpServiceException(-32602, "Tool arguments cannot be encoded as query parameters");
         }
     }
@@ -891,6 +907,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         try {
             return cookieNameUnchecked(value);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:909", e);
             throw new McpServiceException(-32602, "Invalid cookie parameter name");
         }
     }
@@ -956,6 +974,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
             return new TargetPlan(uri, remaining);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:976", e);
             throw new McpServiceException(-32602, "Tool URL/path_template is invalid");
         }
     }
@@ -968,6 +988,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             int port = uri.getPort();
             return uri.getScheme() + "://" + uri.getHost() + (port < 0 ? "" : ":" + port);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:990", e);
             throw new McpServiceException(-32602, "Cannot derive base_url from Tool url");
         }
     }
@@ -1134,6 +1156,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
             out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         } catch (java.io.IOException impossible) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1158", impossible);
             throw new IllegalStateException(impossible);
         }
         return new BodyPayload(out.toByteArray(), "multipart/form-data; boundary=" + boundary);
@@ -1213,6 +1237,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (rule.getScheme() != null && !rule.getScheme().equalsIgnoreCase(target.getScheme())) return false;
             return rule.getPort() < 0 || rule.getPort() == effectivePort(target);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1239", e);
             return false;
         }
     }
@@ -1228,6 +1254,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             try {
                 return JSON.readTree(body);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1256", ignored);
             }
         }
         return JSON.getNodeFactory().textNode(body);
@@ -1267,6 +1295,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             long value = Long.parseLong(raw.trim());
             return value < 0 ? -1L : value;
         } catch (NumberFormatException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1297", ignored);
             return -1L;
         }
     }

@@ -55,6 +55,8 @@ public final class PasswordHasher {
             byte[] actual = derive(password, salt, iterations);
             return actual.length == expected.length && MessageDigest.isEqual(actual, expected);
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordHasher.java:57", e);
             return false;
         }
     }
@@ -87,6 +89,8 @@ public final class PasswordHasher {
                     .generateSecret(spec)
                     .getEncoded();
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordHasher.java:91", e);
             throw new IllegalStateException("PBKDF2WithHmacSHA256 unavailable", e);
         } finally {
             spec.clearPassword();

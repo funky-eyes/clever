@@ -134,6 +134,8 @@ public final class JdbcServerStore implements ServerStore {
                 replaceAssociations(c, server);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:136", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -230,6 +232,8 @@ public final class JdbcServerStore implements ServerStore {
                 c.commit();
                 return after.version();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:234", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -305,6 +309,8 @@ public final class JdbcServerStore implements ServerStore {
                 if (notificationSecretCipher != null) enqueueServerInvalidations(c, previous, server);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:311", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -322,6 +328,8 @@ public final class JdbcServerStore implements ServerStore {
             try {
                 return ps.executeUpdate() == 1;
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:330", e);
                 if (isIntegrityConstraintViolation(e)) {
                     throw new OptimisticLockException("Server is still referenced and cannot be deleted");
                 }
@@ -339,6 +347,8 @@ public final class JdbcServerStore implements ServerStore {
             try {
                 return ps.executeUpdate() == 1;
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:349", e);
                 if (isIntegrityConstraintViolation(e)) {
                     throw new OptimisticLockException("Server is still referenced and cannot be deleted");
                 }
@@ -365,6 +375,8 @@ public final class JdbcServerStore implements ServerStore {
                 c.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:377", e);
                 c.rollback();
                 if (e instanceof SQLException sql && isIntegrityConstraintViolation(sql))
                     throw new OptimisticLockException("Server is still referenced and cannot be deleted");
@@ -388,6 +400,8 @@ public final class JdbcServerStore implements ServerStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java:402", e);
                 c.rollback();
                 throw e;
             }

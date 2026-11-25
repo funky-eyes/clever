@@ -279,6 +279,8 @@ final class ApplicationRoutes {
                                     && gateway.upstream().governanceService() != null
                                     && gateway.upstream().governanceService().localEnabled());
                 } catch (IllegalStateException unsupported) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:281", unsupported);
                     return false;
                 }
             };
@@ -293,6 +295,8 @@ final class ApplicationRoutes {
                                     && gateway.upstream().governanceService() != null
                                     && gateway.upstream().governanceService().localEnabled());
                 } catch (IllegalStateException unsupported) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:297", unsupported);
                     return false;
                 }
             };
@@ -306,6 +310,8 @@ final class ApplicationRoutes {
                 try {
                     id = GatewayDirectProxySelector.selectorId(request);
                 } catch (IllegalArgumentException invalid) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:312", invalid);
                     return false;
                 }
                 if (id == null) return false;
@@ -331,12 +337,18 @@ final class ApplicationRoutes {
                     return snapshotAccess.current(request).principal().credentialType()
                             == icu.funkye.clever.auth.CredentialType.OIDC;
                 } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:339", invalidOrPending);
                     // The established path verifies the token again and handles first-time provisioning
                     // and pending invitations in its existing transaction.
                     return false;
                 } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:345", unavailable);
                     throw unavailable;
                 } catch (Exception unavailable) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:349", unavailable);
                     throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                 }
             };
@@ -422,6 +434,8 @@ final class ApplicationRoutes {
                                     && gateway.upstream().governanceService() != null
                                     && gateway.upstream().governanceService().localEnabled());
                 } catch (IllegalStateException unsupported) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:436", unsupported);
                     return false;
                 }
             };
@@ -508,6 +522,8 @@ final class ApplicationRoutes {
             pluginCapabilities = JdbcPluginSnapshotStoreDomain.verify(core.stores(), domain.primary());
             governanceCapabilities = JdbcGovernanceSnapshotStoreDomain.verify(core.stores(), domain.primary());
         } catch (IllegalStateException unsupported) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:524", unsupported);
             if (settings.explicit()) throw unsupported;
             LOG.warn("Production MCP snapshot is unavailable for this storage backend; using established routes");
             return null;

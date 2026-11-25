@@ -67,6 +67,8 @@ public final class SQLSanitizer implements CleverPlugin {
             Config.parse(config);
             return List.of();
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/SQLSanitizer.java:69", invalid);
             return List.of(invalid.getMessage());
         }
     }
@@ -222,6 +224,8 @@ public final class SQLSanitizer implements CleverPlugin {
                 try {
                     patterns.add(Pattern.compile(raw, Pattern.CASE_INSENSITIVE));
                 } catch (PatternSyntaxException invalid) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/plugins/builtin/SQLSanitizer.java:226", invalid);
                     throw new IllegalArgumentException("invalid blocked_statements regex");
                 }
             }

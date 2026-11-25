@@ -59,6 +59,8 @@ public record RateLimitSettings(boolean enabled, int requests, Duration window, 
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/ratelimit/RateLimitSettings.java:61", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }
@@ -69,6 +71,8 @@ public record RateLimitSettings(boolean enabled, int requests, Duration window, 
         try {
             return Long.parseLong(raw.trim());
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/ratelimit/RateLimitSettings.java:73", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }

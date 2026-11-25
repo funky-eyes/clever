@@ -29,6 +29,8 @@ final class GrpcChannelFactory {
         try {
             validated = targetPolicy.resolveHostPort(target.host(), target.port());
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java:31", e);
             throw new GrpcReflectionException("gRPC target rejected by outbound policy", e);
         }
         if (requestedMaxInboundBytes <= 0 || requestedMaxInboundBytes > Integer.MAX_VALUE) {
@@ -61,12 +63,18 @@ final class GrpcChannelFactory {
             try {
                 return new OpenChannel(managed, attachMetadata(managed, service.grpcMetadata()));
             } catch (GrpcReflectionException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java:65", failure);
                 managed.shutdownNow();
                 throw failure;
             }
         } catch (GrpcReflectionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java:71", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java:75", e);
             throw new GrpcReflectionException("gRPC channel configuration failed", e);
         }
     }
@@ -89,6 +97,8 @@ final class GrpcChannelFactory {
                     metadata.put(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER), value);
                 }
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java:99", e);
                 throw new GrpcReflectionException("invalid gRPC metadata", e);
             }
         }
@@ -102,6 +112,8 @@ final class GrpcChannelFactory {
             try {
                 managed.awaitTermination(2, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java:114", e);
                 Thread.currentThread().interrupt();
             }
         }

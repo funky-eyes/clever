@@ -113,9 +113,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueueToolInvalidation(c, tool, associatedServerIds(c, "tool", tool.id()));
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:115", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:120",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -124,6 +129,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:131",
+                                ignored);
                     }
                 }
             }
@@ -140,9 +148,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 updateTool(c, tool, expectedVersion);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:150", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:155",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -151,6 +164,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:166",
+                                ignored);
                     }
                 }
             }
@@ -177,9 +193,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueueToolInvalidation(c, tool, serverIds);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:195", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:200",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -188,6 +209,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:211",
+                                ignored);
                     }
                 }
             }
@@ -254,9 +278,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return List.copyOf(committed);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:280", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:285",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -265,6 +294,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:296",
+                                ignored);
                     }
                 }
             }
@@ -343,9 +375,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:377", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:382",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -354,6 +391,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:393",
+                                ignored);
                     }
                 }
             }
@@ -423,9 +463,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueueResourceInvalidation(c, resource, associatedServerIds(c, "resource", resource.id()));
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:465", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:470",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -434,6 +479,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:481",
+                                ignored);
                     }
                 }
             }
@@ -504,9 +552,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:554", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:559",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -515,6 +568,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:570",
+                                ignored);
                     }
                 }
             }
@@ -559,9 +615,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:617", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:622",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -570,6 +631,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:633",
+                                ignored);
                     }
                 }
             }
@@ -639,9 +703,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueuePromptInvalidation(c, prompt, associatedServerIds(c, "prompt", prompt.id()));
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:705", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:710",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -650,6 +719,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:721",
+                                ignored);
                     }
                 }
             }
@@ -719,9 +791,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:793", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:798",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -730,6 +807,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:809",
+                                ignored);
                     }
                 }
             }
@@ -774,9 +854,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:856", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:861",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -785,6 +870,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:872",
+                                ignored);
                     }
                 }
             }
@@ -1075,9 +1163,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     return deleted;
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:1165", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:1170",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -1086,6 +1179,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     try {
                         c.setAutoCommit(true);
                     } catch (SQLException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCatalogStore.java:1181",
+                                ignored);
                     }
                 }
             }

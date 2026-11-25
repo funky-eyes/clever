@@ -36,6 +36,8 @@ public record JqFilterSettings(Duration timeout, int workers, int maxOutputBytes
         try {
             return Long.parseLong(raw.trim());
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSettings.java:38", e);
             throw new IllegalArgumentException(key + " must be an integer", e);
         }
     }

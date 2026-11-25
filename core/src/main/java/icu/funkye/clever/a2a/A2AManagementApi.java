@@ -146,6 +146,8 @@ public final class A2AManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:148", e);
                 return unauthorized(e.getMessage()).withNoStore();
             }
             if (!principal.authenticated())
@@ -160,12 +162,20 @@ public final class A2AManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:164", e);
                 response = error(400, e.getMessage());
             } catch (IllegalStateException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:168", e);
                 response = error(409, e.getMessage());
             } catch (SecurityException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:172", e);
                 response = error(403, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:176", e);
                 response = error(502, "A2A operation failed");
             }
             recordAudit(authenticated, auditAction, resourceType, permission, response, dataPlane);
@@ -395,6 +405,8 @@ public final class A2AManagementApi {
         try {
             return executor.invokeEnvelope(agent, body, request, () -> requireCurrentInvocation(agent, request));
         } catch (A2ARegistrationChangedException changed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:407", changed);
             return error(409, changed.getMessage());
         }
     }
@@ -410,13 +422,19 @@ public final class A2AManagementApi {
         try {
             body = parseJsonRpcBody(request.body());
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:424", e);
             return jsonRpcError(400, -32700, "Parse error", null);
         }
         try {
             return executor.invokeJsonRpc(agent, body, request, null, () -> requireCurrentInvocation(agent, request));
         } catch (A2ARegistrationChangedException changed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:431", changed);
             return jsonRpcError(409, -32003, changed.getMessage(), body == null ? null : body.get("id"));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:435", e);
             return jsonRpcError(400, -32600, e.getMessage(), body == null ? null : body.get("id"));
         }
     }
@@ -507,6 +525,8 @@ public final class A2AManagementApi {
         try {
             changes.a2aAgentChanged(agent);
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:527", ignored);
         }
     }
 
@@ -568,6 +588,8 @@ public final class A2AManagementApi {
         try {
             Integer.parseInt(dot < 0 ? numeric : numeric.substring(0, dot));
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:590", e);
             throw new IllegalArgumentException("protocol_version major number is too large", e);
         }
         for (String header : agent.passthroughHeaders()) {
@@ -643,6 +665,8 @@ public final class A2AManagementApi {
             if (parsed == null) throw new IOException("A2A JSON request body is empty");
             return parsed;
         } catch (tools.jackson.core.JacksonException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:667", invalid);
             throw new IOException("Invalid A2A JSON", invalid);
         }
     }
@@ -652,6 +676,8 @@ public final class A2AManagementApi {
         try {
             return parseJsonRpcBody(bytes);
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:678", e);
             throw new IllegalArgumentException("A2A invoke body must be valid JSON", e);
         }
     }
@@ -661,6 +687,8 @@ public final class A2AManagementApi {
         try {
             parsed = parseJsonRpcBody(bytes);
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:689", e);
             throw new IllegalArgumentException("A2A management body must be valid JSON", e);
         }
         if (!(parsed instanceof ObjectNode object)) {

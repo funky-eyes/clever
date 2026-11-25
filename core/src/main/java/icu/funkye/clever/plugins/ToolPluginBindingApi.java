@@ -180,6 +180,8 @@ public final class ToolPluginBindingApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:182", e);
                 return unauthorized(e.getMessage());
             }
             if (principal == null || !principal.authenticated()) return unauthorized("Authentication required");
@@ -187,8 +189,12 @@ public final class ToolPluginBindingApi {
             try {
                 return delegate.handle(authenticated);
             } catch (SecurityException denied) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:191", denied);
                 return error(403, denied.getMessage());
             } catch (IllegalArgumentException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:195", invalid);
                 return error(400, invalid.getMessage());
             }
         };
@@ -253,6 +259,8 @@ public final class ToolPluginBindingApi {
         try {
             node.set("config", JSON.readTree(binding.configJson()));
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:261", ignored);
             node.set("config", JSON.createObjectNode());
         }
         if (binding.bindingReferenceId() == null) node.putNull("binding_reference_id");

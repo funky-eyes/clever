@@ -265,9 +265,14 @@ public final class JdbcRegistryStore implements RegistryStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcRegistryStore.java:267", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcRegistryStore.java:272",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -350,9 +355,14 @@ public final class JdbcRegistryStore implements RegistryStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcRegistryStore.java:357", e);
                 try {
                     c.rollback();
                 } catch (SQLException rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcRegistryStore.java:362",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -512,6 +522,8 @@ public final class JdbcRegistryStore implements RegistryStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcRegistryStore.java:524", e);
                 c.rollback();
                 throw e;
             } finally {

@@ -42,6 +42,8 @@ final class HttpRequestDispatch {
                 try {
                     request = requestFactory.call();
                 } catch (IllegalArgumentException invalidTarget) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatch.java:44", invalidTarget);
                     return GatewayResponse.text(400, "invalid request target");
                 }
                 return dispatch(router, guard, request, scheme);

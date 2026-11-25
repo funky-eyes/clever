@@ -31,6 +31,8 @@ public final class ConfigurationExportCrypto {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(passphrase.getBytes(StandardCharsets.UTF_8));
             this.key = new SecretKeySpec(digest, "AES");
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportCrypto.java:33", e);
             throw new IllegalStateException("SHA-256 is unavailable", e);
         }
         this.random = random;
@@ -49,6 +51,8 @@ public final class ConfigurationExportCrypto {
             System.arraycopy(encrypted, 0, combined, nonce.length, encrypted.length);
             return Base64.getUrlEncoder().withoutPadding().encodeToString(combined);
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportCrypto.java:53", e);
             throw new IllegalStateException("Unable to encrypt configuration secret", e);
         }
     }
@@ -66,6 +70,8 @@ public final class ConfigurationExportCrypto {
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
             return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportCrypto.java:72", e);
             throw new IllegalArgumentException("Unable to decrypt configuration secret envelope", e);
         }
     }

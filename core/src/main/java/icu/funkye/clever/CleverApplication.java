@@ -62,6 +62,8 @@ public final class CleverApplication {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
             } catch (IllegalStateException shuttingDown) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/CleverApplication.java:64", shuttingDown);
                 // The hook is already running during JVM shutdown.
             }
         }

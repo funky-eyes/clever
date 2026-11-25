@@ -154,8 +154,12 @@ public final class OidcAuthenticator {
                     booleanClaim(claims, "email_verified"),
                     optionalText(claims, "name"));
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:156", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:160", e);
             throw new AuthenticationException("Malformed or unverifiable OIDC JWT");
         }
     }
@@ -183,6 +187,8 @@ public final class OidcAuthenticator {
                     if (latest != current) mine.complete(latest);
                     else mine.complete(refreshKeys());
                 } catch (Throwable failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:189", failure);
                     mine.completeExceptionally(failure);
                 } finally {
                     lastRefreshAttemptNanos.set(System.nanoTime());
@@ -193,9 +199,13 @@ public final class OidcAuthenticator {
             try {
                 ongoing.get();
             } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:201", interrupted);
                 Thread.currentThread().interrupt();
                 throw new AuthenticationException("OIDC signing key refresh interrupted");
             } catch (ExecutionException failed) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:206", failed);
                 Throwable cause = failed.getCause();
                 if (cause instanceof Error error) throw error;
                 if (found != null) {
@@ -218,6 +228,8 @@ public final class OidcAuthenticator {
                 discoveredAtMillis = System.currentTimeMillis();
                 return value;
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:230", e);
                 if (value != null) {
                     LOG.warn("OIDC discovery refresh failed; continuing with the previously discovered JWKS endpoint");
                     return value;
@@ -252,10 +264,16 @@ public final class OidcAuthenticator {
             keyCache = refreshed;
             return refreshed;
         } catch (DiscoveryRuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:266", e);
             throw e.cause;
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:270", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:274", e);
             throw new AuthenticationException("Unable to refresh OIDC signing keys");
         }
     }
@@ -292,18 +310,28 @@ public final class OidcAuthenticator {
             }
             return JSON.readTree(response.body());
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:312", e);
             throw e;
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:316", e);
             Thread.currentThread().interrupt();
             throw new AuthenticationException("OIDC metadata request interrupted");
         } catch (HttpTimeoutException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:321", e);
             throw new AuthenticationException("OIDC metadata request timed out");
         } catch (IOException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:325", e);
             if (BoundedHttpClient.isResponseLimitFailure(e)) {
                 throw new AuthenticationException("OIDC metadata response is too large");
             }
             throw new AuthenticationException("OIDC metadata endpoint unavailable");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:332", e);
             throw new AuthenticationException("OIDC metadata endpoint unavailable");
         }
     }
@@ -313,6 +341,8 @@ public final class OidcAuthenticator {
         try {
             uri = URI.create(value);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:343", e);
             throw new IllegalArgumentException("Invalid OIDC endpoint URI", e);
         }
         String scheme = uri.getScheme();

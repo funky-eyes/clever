@@ -87,6 +87,9 @@ public final class LocalToolOAuthTokenProvider {
                                 try {
                                     beforeDispatch.check();
                                 } catch (Exception e) {
+                                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                            "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolOAuthTokenProvider.java:89",
+                                            e);
                                     rejected[0] = e;
                                     throw e;
                                 }
@@ -120,6 +123,8 @@ public final class LocalToolOAuthTokenProvider {
             metrics.observeRestToolOauthTokenAcquisition("success", started);
             return accessToken;
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolOAuthTokenProvider.java:125", failure);
             if (failure != rejected[0]) metrics.observeRestToolOauthTokenAcquisition("error", started);
             throw failure;
         }
@@ -179,6 +184,8 @@ public final class LocalToolOAuthTokenProvider {
             try {
                 seconds = Long.parseLong(value.asText());
             } catch (NumberFormatException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolOAuthTokenProvider.java:186", e);
                 throw new McpServiceException(-32001, "OAuth expires_in is invalid");
             }
         } else throw new McpServiceException(-32001, "OAuth expires_in must be a non-negative integer");
@@ -187,6 +194,8 @@ public final class LocalToolOAuthTokenProvider {
         try {
             return Math.addExact(now, seconds);
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolOAuthTokenProvider.java:196", e);
             throw new McpServiceException(-32001, "OAuth expires_in overflow");
         }
     }
@@ -233,6 +242,8 @@ public final class LocalToolOAuthTokenProvider {
                     .digest(config.toString().getBytes(StandardCharsets.UTF_8));
             return java.util.HexFormat.of().formatHex(digest);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolOAuthTokenProvider.java:244", e);
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }

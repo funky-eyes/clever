@@ -161,6 +161,9 @@ public interface NotificationJournal {
                             Math.addExact(publishFencePrepareNanos, publishFenceJournalMutationNanos),
                             publishFenceFinalizeNanos);
                 } catch (ArithmeticException overflow) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/subscriptions/NotificationJournal.java:163",
+                            overflow);
                     throw new IllegalArgumentException("publish fence phase timings overflow", overflow);
                 }
                 if (phaseTotal != publishFenceHoldNanos) {

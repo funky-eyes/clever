@@ -85,6 +85,8 @@ public final class IdentityAdminApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java:87", e);
                 return unauthorized(e.getMessage()).withNoStore();
             }
             if (!principal.authenticated())
@@ -99,10 +101,16 @@ public final class IdentityAdminApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java:103", e);
                 response = error(400, e.getMessage());
             } catch (IdentityConflictException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java:107", e);
                 response = error(409, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java:111", e);
                 response = error(500, "Identity operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
@@ -185,6 +193,8 @@ public final class IdentityAdminApi {
         try {
             scope = RoleCatalog.Scope.valueOf(scopeText);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java:195", e);
             throw new IllegalArgumentException("scope must be global or team");
         }
         return new RoleAssignmentSeed(role, scope, nullableText(assignment, "scope_id"));

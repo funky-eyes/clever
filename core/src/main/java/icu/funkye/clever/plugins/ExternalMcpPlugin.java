@@ -63,6 +63,8 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         try {
             uri = java.net.URI.create(required(url, "external plugin url"));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ExternalMcpPlugin.java:65", e);
             throw new IllegalArgumentException("external plugin url is invalid", e);
         }
         if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
@@ -394,8 +396,12 @@ public final class ExternalMcpPlugin implements CleverPlugin {
             }
             return ExternalPluginCodec.decode(result, hook, unchanged);
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ExternalMcpPlugin.java:398", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ExternalMcpPlugin.java:402", e);
             throw new IllegalStateException("external MCP plugin invocation failed", e);
         }
     }

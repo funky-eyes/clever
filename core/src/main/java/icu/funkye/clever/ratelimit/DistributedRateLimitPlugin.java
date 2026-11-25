@@ -83,6 +83,8 @@ public final class DistributedRateLimitPlugin implements CleverPlugin {
                     settings.requests(),
                     RateLimitAlgorithm.TOKEN_BUCKET);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/ratelimit/DistributedRateLimitPlugin.java:85", e);
             throw new IllegalStateException("MCP rate-limit store unavailable", e);
         }
         if (result.allowed()) return PluginDecision.allow(null);

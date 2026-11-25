@@ -14,12 +14,16 @@ final class OAuthBackgroundWork {
             try {
                 result.complete(operation.call());
             } catch (Throwable failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/OAuthBackgroundWork.java:16", failure);
                 result.completeExceptionally(failure);
             }
         });
         try {
             return result.get();
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/OAuthBackgroundWork.java:24", interrupted);
             worker.interrupt();
             // A JDBC driver can ignore interruption. Do not return while a conditional mutation may still
             // commit: callers must invalidate caches and release leases after the operation actually settles.
@@ -28,14 +32,20 @@ final class OAuthBackgroundWork {
                     result.get();
                     break;
                 } catch (InterruptedException again) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/OAuthBackgroundWork.java:34", again);
                     worker.interrupt();
                 } catch (ExecutionException settled) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/OAuthBackgroundWork.java:38", settled);
                     break;
                 }
             }
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (ExecutionException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/OAuthBackgroundWork.java:46", failed);
             Throwable cause = failed.getCause();
             if (cause instanceof Exception exception) throw exception;
             if (cause instanceof Error error) throw error;

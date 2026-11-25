@@ -15,6 +15,8 @@ public final class StableKeyHash {
             return HexFormat.of()
                     .formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/StableKeyHash.java:17", e);
             throw new IllegalStateException("SHA-256 is required by the Java platform", e);
         }
     }

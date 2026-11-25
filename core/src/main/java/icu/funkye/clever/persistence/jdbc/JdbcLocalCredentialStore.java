@@ -86,9 +86,14 @@ public final class JdbcLocalCredentialStore implements LocalCredentialStore {
                 connection.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCredentialStore.java:88", e);
                 try {
                     connection.rollback();
                 } catch (Exception ignored) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCredentialStore.java:93",
+                            ignored);
                 }
                 throw e;
             }

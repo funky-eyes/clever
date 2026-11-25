@@ -91,6 +91,8 @@ public final class ManagementAuditSupport {
             }
             return new ResourceProjection(id, name);
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/ManagementAuditSupport.java:93", ignored);
             return ResourceProjection.EMPTY;
         }
     }

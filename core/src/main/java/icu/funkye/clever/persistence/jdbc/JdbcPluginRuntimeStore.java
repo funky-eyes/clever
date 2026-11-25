@@ -36,6 +36,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
                 connection.commit();
                 return snapshot;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPluginRuntimeStore.java:38", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -78,6 +80,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
                 connection.commit();
                 return snapshot;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPluginRuntimeStore.java:82", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -136,6 +140,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
             insert.setString(4, actor(actor));
             insert.executeUpdate();
         } catch (SQLException race) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPluginRuntimeStore.java:142", race);
             connection.rollback(savepoint);
             try (PreparedStatement update = connection.prepareStatement(
                     """
@@ -176,6 +182,8 @@ public final class JdbcPluginRuntimeStore implements PluginRuntimeStore {
             insert.setString(4, actor(actor));
             insert.executeUpdate();
         } catch (SQLException race) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPluginRuntimeStore.java:184", race);
             connection.rollback(savepoint);
             try (PreparedStatement update = connection.prepareStatement(
                     """

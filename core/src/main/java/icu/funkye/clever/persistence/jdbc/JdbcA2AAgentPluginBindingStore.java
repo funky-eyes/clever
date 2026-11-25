@@ -104,6 +104,9 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 connection.commit();
                 return saved;
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentPluginBindingStore.java:106",
+                        failure);
                 connection.rollback();
                 throw failure;
             } finally {
@@ -195,6 +198,9 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 connection.commit();
                 return Optional.of(current);
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentPluginBindingStore.java:200",
+                        failure);
                 connection.rollback();
                 throw failure;
             } finally {
@@ -227,6 +233,9 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 connection.commit();
                 return current;
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentPluginBindingStore.java:235",
+                        failure);
                 connection.rollback();
                 throw failure;
             } finally {
@@ -278,6 +287,9 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 connection.commit();
                 return Optional.of(disabled);
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentPluginBindingStore.java:289",
+                        failure);
                 connection.rollback();
                 throw failure;
             } finally {

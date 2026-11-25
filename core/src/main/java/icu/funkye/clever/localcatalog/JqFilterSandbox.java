@@ -86,17 +86,23 @@ public final class JqFilterSandbox implements AutoCloseable {
                 reusable = true;
                 return result;
             } catch (java.util.concurrent.TimeoutException timeout) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:88", timeout);
                 future.cancel(true);
                 live.remove(worker);
                 worker.destroy();
                 worker = null;
                 throw new TimeoutException("jq filter execution exceeded its deadline");
             } catch (java.util.concurrent.ExecutionException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:96", failure);
                 Throwable cause = failure.getCause();
                 if (cause instanceof OutputLimitException outputLimit) throw outputLimit;
                 if (cause instanceof JqExecutionException jqFailure) throw jqFailure;
                 throw new JqExecutionException("jq filter worker failed");
             } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:103", interrupted);
                 Thread.currentThread().interrupt();
                 live.remove(worker);
                 worker.destroy();
@@ -104,8 +110,12 @@ public final class JqFilterSandbox implements AutoCloseable {
                 throw new JqExecutionException("jq filter execution was interrupted");
             }
         } catch (TimeoutException | OutputLimitException | JqExecutionException known) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:112", known);
             throw known;
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:116", failure);
             if (worker != null) {
                 live.remove(worker);
                 worker.destroy();
@@ -210,16 +220,22 @@ public final class JqFilterSandbox implements AutoCloseable {
                 }
                 return worker;
             } catch (java.util.concurrent.TimeoutException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:222", failure);
                 ready.cancel(true);
                 live.remove(worker);
                 worker.destroy();
                 throw new JqExecutionException("jq filter worker failed to start: startup deadline exceeded");
             } catch (java.util.concurrent.ExecutionException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:229", failure);
                 ready.cancel(true);
                 live.remove(worker);
                 worker.destroy();
                 throw new JqExecutionException("jq filter worker failed to start: startup stream read failed");
             } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:236", interrupted);
                 ready.cancel(true);
                 live.remove(worker);
                 worker.destroy();
@@ -268,10 +284,14 @@ public final class JqFilterSandbox implements AutoCloseable {
             try {
                 output.close();
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:286", ignored);
             }
             try {
                 input.close();
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:292", ignored);
             }
             process.destroyForcibly();
         }
@@ -283,6 +303,8 @@ public final class JqFilterSandbox implements AutoCloseable {
                     try {
                         return Files.readSymbolicLink(proc).toString();
                     } catch (Exception e) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java:305", e);
                         throw new IllegalStateException("Cannot resolve native executable for jq worker", e);
                     }
                 });

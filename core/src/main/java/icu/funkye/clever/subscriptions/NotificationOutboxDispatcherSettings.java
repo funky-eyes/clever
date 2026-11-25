@@ -39,6 +39,9 @@ public record NotificationOutboxDispatcherSettings(
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/subscriptions/NotificationOutboxDispatcherSettings.java:41",
+                    e);
             throw new IllegalArgumentException(key + " must be an integer", e);
         }
     }

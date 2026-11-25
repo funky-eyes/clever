@@ -66,6 +66,8 @@ public final class OutputLengthGuardPlugin implements CleverPlugin {
             Config.parse(config);
             return List.of();
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/OutputLengthGuardPlugin.java:68", invalid);
             return List.of(invalid.getMessage());
         }
     }

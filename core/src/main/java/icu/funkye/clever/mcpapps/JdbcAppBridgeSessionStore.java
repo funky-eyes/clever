@@ -150,6 +150,8 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
                 connection.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcpapps/JdbcAppBridgeSessionStore.java:152", e);
                 connection.rollback();
                 throw e;
             } finally {

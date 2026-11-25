@@ -12,7 +12,7 @@
 
 | 필요한 정보 | 기준 문서 |
 | --- | --- |
-| 현재 소스 기준선, 구현/미구현 범위 및 검증 경계 | [CURRENT_STATE.md](CURRENT_STATE.md) |
+| 과거 소스 평가(2026-11-15) 및 검증 범위 | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | 구성 요소와 프로토콜 아키텍처 | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 운영 설정과 예제 | [CONFIGURATION.md](CONFIGURATION.md) |
 | OAuth, OIDC 및 아웃바운드 네트워크 신뢰 정책 | [OAUTH_SECURITY.md](OAUTH_SECURITY.md) |
@@ -35,6 +35,10 @@
 - [아키텍처 개요 및 검토](architecture/OVERVIEW.md) / [JVM 우선 메인라인 계획](development/MAINLINE.md).
 - [배포 패키지 및 런처](../distribution/README.md), [한국어 운영 가이드](guide/ko-KR/README.md), [서드파티 릴리스 무결성](GA_RELEASE_LEGAL_GATE.md).
 - [JVM 부하 검증 근거](JVM_LOAD_EVIDENCE.md) / [날짜가 명시된 ContextForge v1.0.11 감사](CONTEXTFORGE_V1_0_11_PARITY.md).
+- [MCP 과거 진단](archive/mcp-diagnostics-2026-11-21.md) — 2026-11-21 조사 요약과 전체 보고서 조회 방법.
+- 설계: [MCP 데이터 플레인](MCP_DATA_PLANE_DESIGN_REVIEW.md), [단일 디스패치](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md), [공급자 간 연결 보호](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md), [HTTP 다중 프로토콜 검토](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md).
+- 성능: [기준선과 GA 기준](MCP_PERFORMANCE_BASELINE_2026-11-20.md), [2 CPU / 2 GiB 계획](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md), [2026-11-24 측정과 프로파일링](benchmarks/2026-11-24-http1-api-token-2c2g/README.md). 벤치마크 디렉터리에는 원시 증거와 스크립트가 있으므로 보고서를 먼저 읽으세요.
+- 운영과 범위: [지표](GATEWAY_METRICS.md), [스냅샷 섀도 모드](snapshot-shadow.md), [콘솔 검증](CONSOLE_PARITY_STATUS.md), [외부 Bearer 프로파일 제안](architecture/external-bearer-auth-profiles.md).
 
 ## 문서 유지보수 기준
 

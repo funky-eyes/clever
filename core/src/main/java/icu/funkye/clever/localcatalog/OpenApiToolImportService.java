@@ -166,8 +166,12 @@ public final class OpenApiToolImportService {
             validateDocumentComplexity(parsed);
             return parsed;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:168", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:172", e);
             throw new IllegalArgumentException("OpenAPI document is not valid JSON/YAML", e);
         }
     }
@@ -787,6 +791,8 @@ public final class OpenApiToolImportService {
                     && left.getHost().equalsIgnoreCase(right.getHost())
                     && effectivePort(left) == effectivePort(right);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:793", invalid);
             return false;
         }
     }
@@ -800,6 +806,8 @@ public final class OpenApiToolImportService {
         try {
             return "https".equalsIgnoreCase(URI.create(raw).getScheme());
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:808", invalid);
             return false;
         }
     }
@@ -821,6 +829,8 @@ public final class OpenApiToolImportService {
                     || candidate.getRawFragment() != null) return null;
             return candidate.toASCIIString();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:831", ignored);
             return null;
         }
     }
@@ -978,6 +988,8 @@ public final class OpenApiToolImportService {
         try {
             return URI.create(value).isAbsolute();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:990", ignored);
             return false;
         }
     }
@@ -1206,6 +1218,8 @@ public final class OpenApiToolImportService {
         try {
             return root.at(pointer);
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:1220", ignored);
             return null;
         }
     }
@@ -1266,6 +1280,8 @@ public final class OpenApiToolImportService {
                 return null;
             return resolved.toASCIIString();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:1282", ignored);
             return null;
         }
     }
@@ -1294,6 +1310,8 @@ public final class OpenApiToolImportService {
                     || uri.getRawFragment() != null) throw new IllegalArgumentException();
             return stripTrailingSlash(raw);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:1312", e);
             throw new IllegalArgumentException(field + " must be an absolute http/https URL");
         }
     }
@@ -1304,6 +1322,8 @@ public final class OpenApiToolImportService {
             return uri.getHost() != null
                     && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:1324", e);
             return false;
         }
     }
@@ -1324,6 +1344,8 @@ public final class OpenApiToolImportService {
             if (uri.getHost() == null) return null;
             return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:1346", e);
             return null;
         }
     }
@@ -1648,6 +1670,9 @@ public final class OpenApiToolImportService {
                             || base.getRawFragment() != null) throw new IllegalArgumentException();
                     documentBaseUri = base.toASCIIString();
                 } catch (Exception invalid) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java:1672",
+                            invalid);
                     throw new IllegalArgumentException(
                             "document_base_url must be an absolute http/https URI without user-info or fragment");
                 }

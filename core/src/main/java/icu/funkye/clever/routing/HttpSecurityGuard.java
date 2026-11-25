@@ -158,6 +158,8 @@ public final class HttpSecurityGuard {
             if (authority == null || authority.isBlank() || authority.endsWith(":")) return false;
             return uri.getPort() <= 65_535;
         } catch (IllegalArgumentException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/routing/HttpSecurityGuard.java:160", ignored);
             return false;
         }
     }
@@ -180,6 +182,8 @@ public final class HttpSecurityGuard {
             int requestPort = requestHost.port() >= 0 ? requestHost.port() : defaultPort;
             return requestPort == originPort;
         } catch (IllegalArgumentException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/routing/HttpSecurityGuard.java:184", ignored);
             return false;
         }
     }
@@ -204,6 +208,8 @@ public final class HttpSecurityGuard {
             }
             return new HostPort(uri.getHost().toLowerCase(Locale.ROOT), uri.getPort());
         } catch (IllegalArgumentException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/routing/HttpSecurityGuard.java:210", ignored);
             return null;
         }
     }

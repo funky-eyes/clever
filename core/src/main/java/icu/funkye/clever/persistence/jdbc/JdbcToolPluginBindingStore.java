@@ -49,6 +49,8 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
                 connection.commit();
                 return List.copyOf(saved);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcToolPluginBindingStore.java:51", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -130,6 +132,8 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
                 connection.commit();
                 return Optional.of(current);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcToolPluginBindingStore.java:134", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -162,6 +166,8 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
                 connection.commit();
                 return List.copyOf(current);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcToolPluginBindingStore.java:168", e);
                 connection.rollback();
                 throw e;
             } finally {

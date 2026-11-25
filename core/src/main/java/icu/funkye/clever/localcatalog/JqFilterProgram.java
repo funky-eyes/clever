@@ -34,6 +34,8 @@ public final class JqFilterProgram {
         try {
             return JsonQuery.compile(program, Versions.JQ_1_6);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqFilterProgram.java:36", e);
             throw new IllegalArgumentException("jq filter is not a valid jq 1.6 program", e);
         }
     }

@@ -212,6 +212,8 @@ public final class GrpcMcpToolProvider {
             byte[] bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(bytes, 0, 6);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcMcpToolProvider.java:214", e);
             throw new IllegalStateException("SHA-256 is unavailable", e);
         }
     }

@@ -129,6 +129,8 @@ public final class ManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ManagementApi.java:131", e);
                 logManagementRejection(
                         "management.authenticate", permission, auditAction, resourceType, request.pathParam("id"), e);
                 return unauthorized(e.getMessage());
@@ -144,6 +146,8 @@ public final class ManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (OptimisticLockException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ManagementApi.java:148", e);
                 logManagementRejection(
                         managementOperation(permission, auditAction, resourceType),
                         permission,
@@ -153,6 +157,8 @@ public final class ManagementApi {
                         e);
                 response = error(409, e.getMessage());
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/management/ManagementApi.java:159", e);
                 logManagementRejection(
                         managementOperation(permission, auditAction, resourceType),
                         permission,
@@ -690,6 +696,8 @@ public final class ManagementApi {
             if (value < 0) throw new IllegalArgumentException("limit must be >= 0");
             return value;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/management/ManagementApi.java:698", e);
             throw new IllegalArgumentException("limit must be an integer", e);
         }
     }
@@ -717,6 +725,8 @@ public final class ManagementApi {
             if (!value.startsWith("v1:") || value.length() <= 3) throw new IllegalArgumentException("Invalid cursor");
             return value.substring(3);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/management/ManagementApi.java:727", e);
             throw new IllegalArgumentException("Invalid cursor", e);
         }
     }

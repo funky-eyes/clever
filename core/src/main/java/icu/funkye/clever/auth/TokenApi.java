@@ -59,6 +59,8 @@ public final class TokenApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:61", e);
                 return unauthorized(e.getMessage()).withNoStore();
             }
             if (!principal.authenticated())
@@ -80,8 +82,12 @@ public final class TokenApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:84", e);
                 response = error(400, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:88", e);
                 response = error(500, "Token operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
@@ -132,6 +138,8 @@ public final class TokenApi {
             expires = Math.addExact(now, seconds);
             if (expires > MAX_EXPIRY_EPOCH_SECONDS) throw new ArithmeticException();
         } catch (ArithmeticException overflow) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:140", overflow);
             throw new IllegalArgumentException("Token expiry exceeds the supported time range");
         }
         String jti = UUID.randomUUID().toString();
@@ -141,6 +149,8 @@ public final class TokenApi {
         try {
             store.create(record);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:151", e);
             if (e.getMessage() != null && e.getMessage().toLowerCase().contains("unique"))
                 return error(409, "A token with this name already exists");
             throw e;

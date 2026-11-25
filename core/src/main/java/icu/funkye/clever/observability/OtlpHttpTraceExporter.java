@@ -84,12 +84,17 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                     batch.clear();
                 }
             } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:86",
+                        interrupted);
                 if (!closed) {
                     // The exporter owns this daemon thread; an unrelated interrupt must not leave it permanently
                     // interrupted and spinning on subsequent blocking queue polls.
                     LOG.log(System.Logger.Level.WARNING, "OTLP trace exporter worker was interrupted unexpectedly");
                 }
             } catch (Throwable failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:95", failure);
                 metrics.telemetryExportFailed();
                 LOG.log(System.Logger.Level.WARNING, "OTLP trace exporter worker failure: {0}", safeMessage(failure));
                 batch.clear();
@@ -116,6 +121,9 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         try {
             payload = settings.gzip() ? gzip(uncompressed) : uncompressed;
         } catch (Exception compressionFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:123",
+                    compressionFailure);
             metrics.telemetryExportFailed();
             LOG.log(System.Logger.Level.WARNING, "OTLP trace compression failed: {0}", safeMessage(compressionFailure));
             return;
@@ -158,14 +166,21 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 sleepBeforeRetry(
                         attempt, response.headers().firstValue("retry-after").orElse(null));
             } catch (ResponseTooLargeException oversized) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:168", oversized);
                 metrics.telemetryExportFailed();
                 LOG.log(System.Logger.Level.WARNING, "OTLP trace response exceeded the configured size limit");
                 return;
             } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:174",
+                        interrupted);
                 Thread.currentThread().interrupt();
                 if (!closed) metrics.telemetryExportFailed();
                 return;
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:181", failure);
                 if (attempt == MAX_ATTEMPTS) {
                     metrics.telemetryExportFailed();
                     LOG.log(System.Logger.Level.WARNING, "OTLP trace export failed: {0}", safeMessage(failure));
@@ -174,6 +189,9 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 try {
                     sleepBeforeRetry(attempt, null);
                 } catch (InterruptedException interrupted) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:191",
+                            interrupted);
                     Thread.currentThread().interrupt();
                     metrics.telemetryExportFailed();
                     return;
@@ -327,6 +345,8 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
             long seconds = Long.parseLong(text);
             return seconds < 0 ? -1 : Math.min(30_000L, Math.multiplyExact(seconds, 1000L));
         } catch (ArithmeticException | NumberFormatException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:347", ignored);
             try {
                 long millis = Duration.between(
                                 java.time.Instant.now(),
@@ -335,6 +355,9 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                         .toMillis();
                 return Math.max(0L, Math.min(30_000L, millis));
             } catch (RuntimeException invalidDate) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:357",
+                        invalidDate);
                 return -1;
             }
         }
@@ -391,6 +414,8 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                     settings.exportTimeout().toMillis()
                             + settings.flushInterval().toMillis()));
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:416", interrupted);
             Thread.currentThread().interrupt();
         }
     }

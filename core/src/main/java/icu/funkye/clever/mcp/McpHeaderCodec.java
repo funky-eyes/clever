@@ -36,6 +36,8 @@ public final class McpHeaderCodec {
             headerBindings(tool.path("inputSchema"));
             return true;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:38", e);
             return false;
         }
     }
@@ -46,6 +48,8 @@ public final class McpHeaderCodec {
         try {
             bindings = headerBindings(tool.path("inputSchema"));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:50", e);
             throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
         }
         if (arguments == null || !arguments.isObject()) {
@@ -77,6 +81,8 @@ public final class McpHeaderCodec {
             try {
                 actual = decodeHeaderValue(rawActual);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:83", e);
                 throw new McpServiceException(
                         McpRequestValidator.HEADER_MISMATCH, "Malformed Mcp-Param-" + binding.headerName());
             }
@@ -102,6 +108,8 @@ public final class McpHeaderCodec {
         try {
             bindings = headerBindings(tool.path("inputSchema"));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:110", e);
             throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
         }
         if (arguments == null || !arguments.isObject()) {
@@ -140,6 +148,8 @@ public final class McpHeaderCodec {
         try {
             bindings = headerBindings(tool.path("inputSchema"));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:150", e);
             throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
         }
         if (arguments == null || !arguments.isObject()) {
@@ -186,6 +196,8 @@ public final class McpHeaderCodec {
             try {
                 bytes = Base64.getDecoder().decode(encoded);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:198", e);
                 throw new IllegalArgumentException("invalid Base64 sentinel", e);
             }
             // java.util.Base64.Decoder intentionally accepts omitted padding and non-zero discarded trailing bits.
@@ -201,6 +213,8 @@ public final class McpHeaderCodec {
                         .decode(ByteBuffer.wrap(bytes))
                         .toString();
             } catch (CharacterCodingException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:215", e);
                 throw new IllegalArgumentException("Base64 sentinel is not valid UTF-8", e);
             }
         }
@@ -366,6 +380,8 @@ public final class McpHeaderCodec {
                     // (for example, body 42 and header "42.0" are equivalent).
                     yield new BigDecimal(expected).compareTo(new BigDecimal(actual)) == 0;
                 } catch (NumberFormatException e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java:382", e);
                     yield false;
                 }
             }

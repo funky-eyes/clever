@@ -118,6 +118,8 @@ public final class TaskProxyService {
             metrics.observeTask("bind", "success", started);
             return rewritten;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:120", failure);
             metrics.observeTask("bind", taskOutcome(failure), started);
             throw failure;
         }
@@ -165,6 +167,8 @@ public final class TaskProxyService {
                                 registry, request, request.principal(), "tools.execute", false)
                         .orElse(null);
             } catch (IllegalArgumentException malformedSelector) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:169", malformedSelector);
                 throw new McpServiceException(-32602, "Invalid direct-proxy Task binding context");
             }
             if (authorizedGateway == null || !authorizedGateway.equals(GatewayPreviewMetadata.from(gateway))) {
@@ -214,6 +218,8 @@ public final class TaskProxyService {
             metrics.observeTask("bind", "success", started);
             return rewritten;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:220", failure);
             metrics.observeTask("bind", taskOutcome(failure), started);
             throw failure;
         }
@@ -297,6 +303,8 @@ public final class TaskProxyService {
                     requireGateway(binding.gatewayId()), "tasks/cancel", binding.upstreamTaskId(), params, request);
             requireCompleteAck(result, "tasks/cancel");
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:305", ignored);
             // The client will never receive this task handle after policy rejection. Cancellation is best-effort;
             // local routing state must still be deleted so a failed upstream cancel cannot resurrect the task.
         }
@@ -352,6 +360,8 @@ public final class TaskProxyService {
             metrics.observeTask("get", "success", started);
             return new TaskObservation(task, runtimeStateAccepted, upstreamUpdatedAt);
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:362", failure);
             metrics.observeTask("get", taskOutcome(failure, true), started);
             throw failure;
         }
@@ -399,6 +409,8 @@ public final class TaskProxyService {
             metrics.observeTask("update", "success", started);
             return result;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:411", failure);
             metrics.observeTask("update", taskOutcome(failure, true), started);
             throw failure;
         }
@@ -420,6 +432,8 @@ public final class TaskProxyService {
             metrics.observeTask("cancel", "success", started);
             return result;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:434", failure);
             metrics.observeTask("cancel", taskOutcome(failure, true), started);
             throw failure;
         }
@@ -469,6 +483,8 @@ public final class TaskProxyService {
             try {
                 selected = GatewayDirectProxySelector.selectorId(request);
             } catch (IllegalArgumentException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:485", invalid);
                 throw new McpServiceException(-32602, "Task not found");
             }
             // A workload can be narrowed to named Virtual Servers after it
@@ -656,6 +672,8 @@ public final class TaskProxyService {
             instant.toEpochMilli();
             return instant;
         } catch (DateTimeParseException | ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:674", e);
             throw new McpServiceException(-32603, "Upstream task timestamp is not representable as epoch milliseconds");
         }
     }
@@ -674,6 +692,8 @@ public final class TaskProxyService {
         try {
             return Math.addExact(createdAt, value);
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:694", e);
             throw new McpServiceException(-32603, "Upstream task ttlMs overflows timestamp range");
         }
     }
@@ -699,6 +719,8 @@ public final class TaskProxyService {
         try {
             return JSON.readTree(request.body()).path("params");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java:721", e);
             return JSON.createObjectNode();
         }
     }

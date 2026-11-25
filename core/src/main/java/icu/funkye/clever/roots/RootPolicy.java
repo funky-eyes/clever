@@ -60,6 +60,8 @@ public final class RootPolicy {
         try {
             uri = new URI(input);
         } catch (URISyntaxException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:62", e);
             throw new RootValidationException("scheme_not_allowed");
         }
         String scheme = uri.getScheme();
@@ -93,6 +95,8 @@ public final class RootPolicy {
             String base = new URI(scheme, null, host.toLowerCase(Locale.ROOT), port, null, null, null).toASCIIString();
             return base + asciiRawPath(path);
         } catch (URISyntaxException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:97", e);
             throw new RootValidationException("scheme_not_allowed");
         }
     }
@@ -113,6 +117,8 @@ public final class RootPolicy {
         try {
             decodedTwice = decodePercent(decoded);
         } catch (RootValidationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:119", e);
             throw new RootValidationException("file_path_unsafe_encoding");
         }
         if (!decodedTwice.equals(decoded)) reject("file_path_unsafe_encoding");
@@ -126,6 +132,8 @@ public final class RootPolicy {
             String raw = new URI(null, null, canonicalPath, null).toASCIIString();
             return "file://" + raw;
         } catch (URISyntaxException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:134", e);
             throw new RootValidationException("file_path_unsupported");
         }
     }
@@ -154,6 +162,8 @@ public final class RootPolicy {
         try {
             twice = decodePercent(decoded);
         } catch (RootValidationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:164", e);
             throw new IllegalArgumentException("Invalid file root prefix", e);
         }
         if (!twice.equals(decoded) || rawSegments(decoded).contains("..")) {
@@ -202,6 +212,8 @@ public final class RootPolicy {
                         .decode(ByteBuffer.wrap(bytes.toByteArray()));
                 out.append(chars);
             } catch (CharacterCodingException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:214", e);
                 throw new RootValidationException("file_path_unsafe_encoding");
             }
         }
@@ -239,6 +251,8 @@ public final class RootPolicy {
                 if (!segments.isEmpty()) return segments.getLast();
             }
         } catch (URISyntaxException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/roots/RootPolicy.java:253", ignored);
         }
         return uri;
     }

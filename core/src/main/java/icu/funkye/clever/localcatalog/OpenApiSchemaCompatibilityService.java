@@ -138,6 +138,9 @@ public final class OpenApiSchemaCompatibilityService {
         try {
             response = BoundedHttpClient.send(client, request, timeout, maxSpecBytes);
         } catch (IOException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiSchemaCompatibilityService.java:140",
+                    failed);
             if (BoundedHttpClient.isResponseLimitFailure(failed)) {
                 throw new IllegalArgumentException("OpenAPI spec response too large (>" + maxSpecBytes + " bytes)");
             }
@@ -164,6 +167,9 @@ public final class OpenApiSchemaCompatibilityService {
         try {
             return parser.parse(new String(body, StandardCharsets.UTF_8), contentType);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiSchemaCompatibilityService.java:169",
+                    invalid);
             throw new IllegalArgumentException("Response is not a valid OpenAPI JSON/YAML specification", invalid);
         }
     }
@@ -180,6 +186,8 @@ public final class OpenApiSchemaCompatibilityService {
             }
             return uri;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiSchemaCompatibilityService.java:188", e);
             throw new IllegalArgumentException(field + " must be an absolute http/https URL");
         }
     }
@@ -188,6 +196,8 @@ public final class OpenApiSchemaCompatibilityService {
         try {
             return new URI(tool.getScheme(), tool.getRawAuthority(), "/openapi.json", null, null);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiSchemaCompatibilityService.java:198", e);
             throw new IllegalArgumentException("Tool URL cannot be converted to an OpenAPI spec URL", e);
         }
     }
@@ -236,6 +246,9 @@ public final class OpenApiSchemaCompatibilityService {
             long value = Long.parseLong(raw.trim());
             return value < 0 ? -1L : value;
         } catch (NumberFormatException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiSchemaCompatibilityService.java:248",
+                    ignored);
             return -1L;
         }
     }

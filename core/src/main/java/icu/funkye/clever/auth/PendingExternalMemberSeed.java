@@ -36,6 +36,8 @@ public record PendingExternalMemberSeed(String issuer, String subject, String ve
         try {
             uri = URI.create(issuer);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PendingExternalMemberSeed.java:38", e);
             throw new IllegalArgumentException("issuer must be an absolute HTTPS URI", e);
         }
         if (!"https".equalsIgnoreCase(uri.getScheme())

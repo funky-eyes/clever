@@ -87,6 +87,8 @@ public final class ToolPreviewOutputBudget {
         try (JsonGenerator generator = JSON.tokenStreamFactory().createGenerator(output)) {
             JSON.writeTree(generator, value);
         } catch (tools.jackson.core.JacksonException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ToolPreviewOutputBudget.java:89", failed);
             if (output.exceeded) throw new Exceeded();
             throw new IOException(failed);
         }

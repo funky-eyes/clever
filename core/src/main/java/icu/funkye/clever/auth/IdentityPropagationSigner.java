@@ -153,6 +153,8 @@ public final class IdentityPropagationSigner {
             mac.init(new SecretKeySpec(secret, "HmacSHA256"));
             return B64.encodeToString(mac.doFinal(canonical.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/IdentityPropagationSigner.java:155", e);
             throw new IllegalStateException("Unable to sign identity propagation envelope", e);
         }
     }

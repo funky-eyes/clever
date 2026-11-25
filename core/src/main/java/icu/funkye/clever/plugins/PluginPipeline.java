@@ -392,6 +392,8 @@ public final class PluginPipeline implements AutoCloseable {
                 bindings = policy.resolveTools(Set.of(activeTeamId), toolName);
             }
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:394", failure);
             LOG.warn(
                     "Tool plugin binding resolution failed; causeType={}",
                     failure.getClass().getName());
@@ -437,6 +439,8 @@ public final class PluginPipeline implements AutoCloseable {
                 if (config == null || !config.isObject())
                     throw new IllegalArgumentException("binding config must be object");
             } catch (Exception invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:441", invalid);
                 LOG.warn("Bound tool plugin {} has invalid persisted config", installed.name());
                 if (binding.mode() == PluginMode.ENFORCE) {
                     throw new PluginExecutionException(
@@ -667,6 +671,8 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             McpResultSemantics.validateResourceContents(contents);
         } catch (icu.funkye.clever.mcp.McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:673", e);
             throw new IllegalArgumentException(e.getMessage(), e);
         }
     }
@@ -710,6 +716,8 @@ public final class PluginPipeline implements AutoCloseable {
             }
             return request.withHeaders(protectRequestHeaders(original, requestHeaders(current)));
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:718", failure);
             LOG.warn("HTTP pre-request plugin stage failed; preserving original request headers");
             return request;
         }
@@ -745,6 +753,8 @@ public final class PluginPipeline implements AutoCloseable {
             }
             return response.withHeaders(protectResponseHeaders(original, responseHeaders(current)));
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:755", failure);
             LOG.warn("HTTP post-request plugin stage failed; preserving original response headers");
             return response;
         }
@@ -953,6 +963,8 @@ public final class PluginPipeline implements AutoCloseable {
                 currentParameters = nextParameters.deepCopy();
                 currentHeaders = nextHeaders.deepCopy();
             } catch (PluginExecutionException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:965", failure);
                 if (!handleAgentBindingFailure(execution, failure, principal)) throw failure;
             }
         }
@@ -993,6 +1005,8 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             executions = agentExecutions(PluginHook.AGENT_POST_INVOKE, activeTeamId, agentName, policy);
         } catch (PluginExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1007", failure);
             LOG.warn("A2A post-invoke binding resolution failed; preserving agent result");
             return;
         }
@@ -1008,12 +1022,16 @@ public final class PluginPipeline implements AutoCloseable {
                                 ? runtime.plugin().onAgentPostInvoke(context, execution.config())
                                 : runtime.plugin().onAgentPostInvoke(context));
             } catch (PluginExecutionException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1024", failure);
                 if (execution.bound()
                         && "disable".equals(execution.onError())
                         && failure.kind() != PluginExecutionException.Kind.DENIED) {
                     try {
                         disableAgentBinding(execution, principal);
                     } catch (PluginExecutionException ignored) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1032", ignored);
                         LOG.warn("Unable to disable failed A2A post binding; preserving agent result");
                     }
                 }
@@ -1052,6 +1070,8 @@ public final class PluginPipeline implements AutoCloseable {
                 bindings = policy.resolveAgents(activeTeamId, agentName);
             }
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1072", failure);
             LOG.warn(
                     "A2A plugin binding resolution failed; causeType={}",
                     failure.getClass().getName());
@@ -1089,6 +1109,8 @@ public final class PluginPipeline implements AutoCloseable {
                 if (config == null || !config.isObject())
                     throw new IllegalArgumentException("binding config must be object");
             } catch (Exception invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1111", invalid);
                 if (binding.mode() == PluginMode.ENFORCE)
                     throw new PluginExecutionException(
                             PluginExecutionException.Kind.FAILURE, "Bound A2A plugin configuration is invalid");
@@ -1133,6 +1155,8 @@ public final class PluginPipeline implements AutoCloseable {
                 throw new IllegalStateException("binding disappeared");
             }
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1157", failure);
             LOG.warn(
                     "Failed to disable A2A plugin binding; causeType={}",
                     failure.getClass().getName());
@@ -1175,6 +1199,8 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             if (permits != null) acquired = permits.tryAcquire(permitBudget);
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1201", e);
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
         }
@@ -1186,6 +1212,8 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             executor.execute(future);
         } catch (RejectedExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1214", e);
             future.cancel(false);
             return handleFailure(runtime, PluginExecutionException.Kind.FAILURE, "Plugin policy unavailable", e);
         }
@@ -1197,11 +1225,17 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             return future.get(remaining, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1227", e);
             future.cancel(true);
             return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy timed out", e);
         } catch (ExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1232", e);
             return handleFailure(runtime, PluginExecutionException.Kind.FAILURE, "Plugin policy failed", e.getCause());
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1236", e);
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
@@ -1230,6 +1264,8 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             if (permits != null) acquired = permits.tryAcquire(permitBudget);
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1266", e);
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
         }
@@ -1238,6 +1274,8 @@ public final class PluginPipeline implements AutoCloseable {
         try {
             executor.execute(future);
         } catch (RejectedExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1276", e);
             future.cancel(false);
             return retryFailure(runtime, PluginExecutionException.Kind.FAILURE, e);
         }
@@ -1250,11 +1288,17 @@ public final class PluginPipeline implements AutoCloseable {
             ToolRetryDirective directive = future.get(remaining, TimeUnit.NANOSECONDS);
             return directive == null ? ToolRetryDirective.none() : directive;
         } catch (TimeoutException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1290", e);
             future.cancel(true);
             return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, e);
         } catch (ExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1295", e);
             return retryFailure(runtime, PluginExecutionException.Kind.FAILURE, e.getCause());
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1299", e);
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
@@ -1444,6 +1488,8 @@ public final class PluginPipeline implements AutoCloseable {
                 LOG.warn("Plugin executor did not terminate within 5 seconds; abandoning non-cooperative plugin tasks");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java:1490", e);
             Thread.currentThread().interrupt();
         }
     }

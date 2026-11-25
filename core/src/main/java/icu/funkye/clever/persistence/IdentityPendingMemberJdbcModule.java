@@ -51,6 +51,8 @@ public final class IdentityPendingMemberJdbcModule implements JdbcMigrationModul
         try (Statement statement = connection.createStatement()) {
             statement.execute("CREATE INDEX " + index + " ON " + table + "(" + String.join(",", columns) + ")");
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/IdentityPendingMemberJdbcModule.java:53", e);
             if (!indexExists(connection, table, index)) throw e;
         }
     }

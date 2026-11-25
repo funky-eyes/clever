@@ -97,9 +97,13 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
             audit.success(request, serverId, method, target);
             return result;
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditedAppBridgeScopedMcpService.java:99", failure);
             audit.failure(request, serverId, method, target, failure);
             throw failure;
         } catch (Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditedAppBridgeScopedMcpService.java:104", failure);
             audit.failure(request, serverId, method, target, failure);
             throw failure;
         }

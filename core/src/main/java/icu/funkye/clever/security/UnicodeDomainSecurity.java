@@ -21,6 +21,8 @@ public final class UnicodeDomainSecurity {
         try {
             unicode = Normalizer.normalize(IDN.toUnicode(asciiHost), Normalizer.Form.NFC);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/UnicodeDomainSecurity.java:23", invalid);
             return false;
         }
         if (unicode.isBlank() || unicode.length() > 253) return false;
@@ -40,6 +42,8 @@ public final class UnicodeDomainSecurity {
                 if (label.regionMatches(true, 0, "xn--", 0, 4) && decoded.equalsIgnoreCase(label)) return false;
                 roundTrip = IDN.toASCII(decoded, IDN.USE_STD3_ASCII_RULES);
             } catch (IllegalArgumentException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/UnicodeDomainSecurity.java:44", invalid);
                 return false;
             }
             if (!roundTrip.equalsIgnoreCase(label)) return false;

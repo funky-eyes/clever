@@ -338,6 +338,9 @@ final class JsonSchemaOutputValidator {
             try {
                 Pattern.compile(expression);
             } catch (PatternSyntaxException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JsonSchemaOutputValidator.java:340",
+                        invalid);
                 return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
             }
             if (!safeRegexSubset(expression)) {
@@ -526,6 +529,9 @@ final class JsonSchemaOutputValidator {
             try {
                 compiled = Pattern.compile(expression);
             } catch (PatternSyntaxException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JsonSchemaOutputValidator.java:531",
+                        invalid);
                 return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
             }
             if (!safeRegexSubset(expression)) {
@@ -666,6 +672,8 @@ final class JsonSchemaOutputValidator {
             return decimal.precision() <= MAX_NUMBER_PRECISION
                     && Math.abs((long) decimal.scale()) <= MAX_NUMBER_ABSOLUTE_SCALE;
         } catch (ArithmeticException | NumberFormatException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JsonSchemaOutputValidator.java:674", invalid);
             return false;
         }
     }

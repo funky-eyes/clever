@@ -164,6 +164,8 @@ public final class AuthService {
             try {
                 verified = new VerifiedLocalToken(this, raw, jwt.verify(raw));
             } catch (AuthenticationException invalidLocal) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:166", invalidLocal);
                 if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw invalidLocal;
                 return new McpAuthentication(snapshot.authenticateOidc(oidc.verify(raw)), null);
             }
@@ -235,6 +237,8 @@ public final class AuthService {
         try {
             claims = jwt.verify(raw);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:239", e);
             localJwtError = e;
         }
         if (claims == null) {
@@ -254,8 +258,12 @@ public final class AuthService {
                 // No external roles/groups/admin claims are consulted here. JDBC is the sole authorization authority.
                 return identities.resolveOidcPrincipal(user.id()).withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:260", e);
                 throw e;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:264", e);
                 throw new AuthenticationStoreUnavailableException("OIDC identity store unavailable");
             }
         }
@@ -270,8 +278,12 @@ public final class AuthService {
                         .orElseThrow(() -> new AuthenticationException("Authenticated user no longer exists"));
                 return principal.withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:280", e);
                 throw e;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:284", e);
                 throw new AuthenticationStoreUnavailableException("Session catalog or identity store unavailable");
             }
         }
@@ -282,8 +294,12 @@ public final class AuthService {
         try {
             record = tokenStore.find(claims.jti()).orElseThrow(() -> new AuthenticationException("Unknown API token"));
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:296", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:300", e);
             throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
         }
         long now = Instant.now().getEpochSecond();
@@ -305,8 +321,12 @@ public final class AuthService {
             Principal owner = identities.resolveSessionPrincipal(record.subject(), record.teams(), true);
             ApiTokenValidation.requireHumanDelegation(record, owner);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:323", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:327", e);
             throw new AuthenticationStoreUnavailableException("API token identity authorization unavailable");
         }
     }
@@ -329,6 +349,8 @@ public final class AuthService {
                     && header.isObject()
                     && "HS256".equals(header.path("alg").asText());
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:351", ignored);
             return false;
         }
     }

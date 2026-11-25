@@ -143,6 +143,8 @@ public final class LocalCatalogManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:145", e);
                 return unauthorized(e.getMessage());
             }
             if (!principal.authenticated()) return unauthorized("Authentication required");
@@ -156,12 +158,20 @@ public final class LocalCatalogManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (SecurityException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:160", e);
                 response = error(403, e.getMessage());
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:164", e);
                 response = error(400, e.getMessage());
             } catch (IllegalStateException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:168", e);
                 response = error(409, e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:172", e);
                 response = error(502, "Local catalog operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
@@ -428,6 +438,8 @@ public final class LocalCatalogManagementApi {
         try {
             parsedBody = openApi.parse(request.bodyUtf8(), request.header("content-type"));
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:440", invalid);
             return compatibilitySchemaError(400, invalid.getMessage());
         }
         if (!(parsedBody instanceof ObjectNode body)) return compatibilitySchemaError(400, "JSON object body required");
@@ -456,17 +468,30 @@ public final class LocalCatalogManagementApi {
             response.put("spec_url", result.specUrl());
             return GatewayResponse.json(200, response.toString());
         } catch (OpenApiSchemaCompatibilityService.OperationNotFoundException missing) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:470", missing);
             return compatibilitySchemaError(404, missing.getMessage());
         } catch (OpenApiSchemaCompatibilityService.SpecFetchException upstream) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:474", upstream);
             return compatibilitySchemaError(502, upstream.getMessage());
         } catch (java.io.IOException upstream) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:478", upstream);
             return compatibilitySchemaError(502, "Failed to fetch OpenAPI spec from the provided URL");
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:482",
+                    interrupted);
             Thread.currentThread().interrupt();
             return compatibilitySchemaError(502, "Failed to fetch OpenAPI spec from the provided URL");
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:488", invalid);
             return compatibilitySchemaError(400, "Security validation failed: " + invalid.getMessage());
         } catch (Exception unexpected) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:492", unexpected);
             return compatibilitySchemaError(500, "An unexpected error occurred while processing the OpenAPI spec");
         }
     }
@@ -483,10 +508,17 @@ public final class LocalCatalogManagementApi {
         try {
             parsed = parseOpenApiRequest(request);
         } catch (OpenApiSchemaCompatibilityService.SpecFetchException upstream) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:510", upstream);
             return error(502, upstream.getMessage());
         } catch (java.io.IOException upstream) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:514", upstream);
             return error(502, "Failed to fetch OpenAPI spec from the provided URL");
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:518",
+                    interrupted);
             Thread.currentThread().interrupt();
             return error(502, "Failed to fetch OpenAPI spec from the provided URL");
         }
@@ -1262,6 +1294,8 @@ public final class LocalCatalogManagementApi {
         try {
             McpResultSemantics.validateToolDescriptor(descriptor);
         } catch (McpServiceException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1296", invalid);
             throw new IllegalArgumentException("Invalid MCP Tool definition: " + invalid.getMessage(), invalid);
         }
 
@@ -1347,6 +1381,8 @@ public final class LocalCatalogManagementApi {
         try {
             McpResultSemantics.validateResourceDescriptor(descriptor);
         } catch (McpServiceException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1383", invalid);
             throw new IllegalArgumentException("Invalid MCP Resource definition: " + invalid.getMessage(), invalid);
         }
     }
@@ -1360,6 +1396,8 @@ public final class LocalCatalogManagementApi {
         try {
             McpResultSemantics.validatePromptDescriptor(descriptor);
         } catch (McpServiceException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1398", invalid);
             throw new IllegalArgumentException("Invalid MCP Prompt definition: " + invalid.getMessage(), invalid);
         }
     }
@@ -1480,6 +1518,9 @@ public final class LocalCatalogManagementApi {
             try {
                 changes.localToolChanged(value);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1520",
+                        ignored);
             }
     }
 
@@ -1488,6 +1529,9 @@ public final class LocalCatalogManagementApi {
             try {
                 changes.localResourceChanged(value);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1531",
+                        ignored);
             }
     }
 
@@ -1496,6 +1540,9 @@ public final class LocalCatalogManagementApi {
             try {
                 changes.localPromptChanged(value);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1542",
+                        ignored);
             }
     }
 
@@ -1734,6 +1781,8 @@ public final class LocalCatalogManagementApi {
                 throw new IllegalArgumentException(field + " must be an absolute http/https URL");
             }
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java:1783", e);
             if (e.getMessage() != null && e.getMessage().startsWith(field + " must")) throw e;
             throw new IllegalArgumentException(field + " must be an absolute http/https URL");
         }

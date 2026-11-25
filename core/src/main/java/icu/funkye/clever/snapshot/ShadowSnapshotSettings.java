@@ -31,6 +31,8 @@ public record ShadowSnapshotSettings(boolean enabled, Duration maxStaleness, Dur
             try {
                 millis = Long.parseLong(rawAge);
             } catch (NumberFormatException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/snapshot/ShadowSnapshotSettings.java:33", e);
                 throw new IllegalArgumentException(MAX_STALENESS + " must be positive milliseconds");
             }
         }

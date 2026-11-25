@@ -59,6 +59,8 @@ public final class JqWorkerMain {
             try {
                 length = in.readInt();
             } catch (EOFException eof) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:61", eof);
                 return;
             }
             if (length <= 0 || length > MAX_FRAME_BYTES) return;
@@ -96,6 +98,8 @@ public final class JqWorkerMain {
                 try {
                     encoded = JSON.writeValueAsBytes(value);
                 } catch (Exception e) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:100", e);
                     throw new WorkerFailure("execution");
                 }
                 bytes[0] += encoded.length + (result.isEmpty() ? 0 : 1);
@@ -108,10 +112,16 @@ public final class JqWorkerMain {
             if (encoded.length > maxOutput + 128) return error("output_limit");
             return encoded;
         } catch (WorkerFailure failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:114", failure);
             return error(failure.code);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:118", invalid);
             return error("invalid");
         } catch (Throwable failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:122", failure);
             return error("execution");
         }
     }
@@ -124,6 +134,8 @@ public final class JqWorkerMain {
                     .toString()
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         } catch (Throwable ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java:136", ignored);
             return "{\"ok\":false,\"error\":\"execution\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         }
     }

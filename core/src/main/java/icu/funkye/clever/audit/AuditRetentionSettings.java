@@ -84,6 +84,8 @@ public record AuditRetentionSettings(
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditRetentionSettings.java:86", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }

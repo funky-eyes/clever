@@ -83,6 +83,8 @@ final class McpRequestValidator {
                     .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                     .readValue(request.body());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java:85", e);
             throw new McpProtocolException(400, -32700, "Invalid JSON");
         }
         if (rpc == null || !rpc.isObject() || !"2.0".equals(text(rpc, "jsonrpc"))) {
@@ -197,6 +199,8 @@ final class McpRequestValidator {
             try {
                 headerName = McpHeaderCodec.decodeHeaderValue(rawHeaderName);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java:201", e);
                 throw new McpProtocolException(400, HEADER_MISMATCH, "Malformed Mcp-Name header", id);
             }
             if (bodyName == null || headerName == null || !bodyName.equals(headerName)) {
@@ -248,6 +252,8 @@ final class McpRequestValidator {
                 throw new McpProtocolException(400, -32602, displayName + " must be an absolute URI", id);
             }
         } catch (java.net.URISyntaxException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java:254", e);
             throw new McpProtocolException(400, -32602, displayName + " must be a valid URI", id);
         }
     }
@@ -332,6 +338,8 @@ final class McpRequestValidator {
         try {
             TaskCapability.require(params);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java:340", e);
             throw new McpProtocolException(400, e.code(), e.getMessage(), id, e.data());
         }
     }
@@ -341,6 +349,8 @@ final class McpRequestValidator {
         try {
             McpResultSemantics.validateRetryParams(method, params);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java:351", e);
             throw new McpProtocolException(400, e.code(), e.getMessage(), id, e.data());
         }
     }
@@ -389,6 +399,8 @@ final class McpRequestValidator {
             try {
                 McpResultSemantics.validateImplementation(clientInfo, "_meta.io.modelcontextprotocol/clientInfo");
             } catch (McpServiceException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java:401", e);
                 throw new McpProtocolException(400, -32602, e.getMessage(), id);
             }
         }

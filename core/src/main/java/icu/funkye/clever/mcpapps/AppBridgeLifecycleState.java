@@ -20,6 +20,8 @@ public enum AppBridgeLifecycleState {
         try {
             return valueOf(value.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeLifecycleState.java:22", invalid);
             throw new IllegalArgumentException("Unknown AppBridge lifecycle state: " + value, invalid);
         }
     }

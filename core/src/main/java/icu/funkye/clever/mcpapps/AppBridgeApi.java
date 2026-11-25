@@ -101,6 +101,8 @@ public final class AppBridgeApi {
             hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
             workloadId = AppBridgeSessionService.requireOptionalWorkloadId(currentWorkloadId(principal));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:103", e);
             return ApiSecurity.error(400, e.getMessage());
         }
 
@@ -122,10 +124,14 @@ public final class AppBridgeApi {
         try {
             descriptors = matchingResourceDescriptors(scoped.listResources(request), resourceUri);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:126", e);
             int status = creationStatus(e.code());
             String message = status >= 500 ? "AppBridge resource discovery failed" : safeMessage(e);
             return ApiSecurity.error(status, message);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:132", e);
             return ApiSecurity.error(500, "AppBridge resource discovery failed");
         }
         if (descriptors.size() > 1) return ApiSecurity.error(409, "Ambiguous UI resource");
@@ -135,6 +141,8 @@ public final class AppBridgeApi {
                 policy.validateUiResource(
                         resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:143", e);
                 return ApiSecurity.error(400, e.getMessage());
             }
         }
@@ -145,10 +153,14 @@ public final class AppBridgeApi {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
             readValidatedAppResource(scoped, resourceUri, params, request);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:155", e);
             int status = creationStatus(e.code());
             String message = status >= 500 ? "AppBridge resource execution failed" : safeMessage(e);
             return ApiSecurity.error(status, message);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:161", e);
             // Invalid/malicious read content is a provider/runtime contract failure and must not be misclassified as
             // caller input. The authoritative APP read has already crossed current Server and entity authorization.
             return ApiSecurity.error(500, "AppBridge resource execution failed");
@@ -159,6 +171,8 @@ public final class AppBridgeApi {
             session = sessions.create(
                     principalSubject, workloadId, hostSessionId, server.id(), resourceUri, clock.getAsLong());
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:173", e);
             // Defense in depth for non-request bindings that changed after the adapter-level validation above.
             return ApiSecurity.error(400, e.getMessage());
         }
@@ -176,6 +190,8 @@ public final class AppBridgeApi {
         try {
             body = parseObject(request);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:192", e);
             return rpcError(null, -32600, e.getMessage());
         }
         JsonNode id = body.get("id");
@@ -209,6 +225,8 @@ public final class AppBridgeApi {
             try {
                 validateInitializeParams(params);
             } catch (McpServiceException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:227", e);
                 return rpcError(id, e.code(), safeMessage(e));
             }
         }
@@ -243,14 +261,20 @@ public final class AppBridgeApi {
             appSessionId = AppBridgeSessionService.requireBridgeSessionId(request.pathParam("id"));
             workloadId = AppBridgeSessionService.requireOptionalWorkloadId(currentWorkloadId(principal));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:263", e);
             return notification ? emptyNotificationResponse() : ApiSecurity.error(400, e.getMessage());
         }
         Optional<AppBridgeSession> resolved;
         try {
             resolved = sessions.resolve(appSessionId, principalSubject, workloadId, hostSessionId, clock.getAsLong());
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:271", e);
             return notification ? emptyNotificationResponse() : ApiSecurity.error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:275", e);
             if (notification) return emptyNotificationResponse();
             throw e;
         }
@@ -268,6 +292,8 @@ public final class AppBridgeApi {
             }
             scoped = scopedServices.forServer(access.server());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:294", e);
             if (notification) return emptyNotificationResponse();
             throw e;
         }
@@ -277,9 +303,13 @@ public final class AppBridgeApi {
         try {
             scoped.beforeAppRequest(method, notification, request);
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:305", e);
             if (notification) return emptyNotificationResponse();
             return rpcError(id, e.code(), safeMessage(e));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:310", e);
             if (notification) return emptyNotificationResponse();
             return rpcError(id, -32603, "AppBridge policy evaluation failed");
         }
@@ -374,9 +404,13 @@ public final class AppBridgeApi {
                 default -> throw new IllegalStateException("validated AppBridge method escaped dispatch");
             };
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:406", e);
             if (notification) return emptyNotificationResponse();
             return rpcError(id, e.code(), safeMessage(e));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:411", e);
             if (notification) return emptyNotificationResponse();
             return rpcError(id, -32603, "AppBridge execution failed");
         }
@@ -397,6 +431,8 @@ public final class AppBridgeApi {
             policy.validateUiResource(
                     uri, textOrNull(content, "mimeType"), extensionMetadata.isEmpty() ? null : extensionMetadata);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:433", invalid);
             throw new McpServiceException(-32603, "AppBridge UI resource response is invalid");
         }
         return result;
@@ -492,10 +528,14 @@ public final class AppBridgeApi {
             scoped.beforeAppRequest(method, false, request);
             return null;
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:530", e);
             int status = creationStatus(e.code());
             String message = status >= 500 ? "AppBridge policy evaluation failed" : safeMessage(e);
             return ApiSecurity.error(status, message);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:536", e);
             return ApiSecurity.error(500, "AppBridge policy evaluation failed");
         }
     }
@@ -544,6 +584,8 @@ public final class AppBridgeApi {
             scoped.validateAppResourceAccess(session.resourceUri(), request);
             return null;
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:586", e);
             // Loss of entity visibility/association is indistinguishable from an invalid session. Do not expose
             // whether the resource still exists outside the caller's current principal/server scope.
             if (e.code() == -32003 || e.code() == -32601 || e.code() == -32602) {
@@ -551,9 +593,13 @@ public final class AppBridgeApi {
             }
             return ApiSecurity.error(500, "AppBridge session validation failed");
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:595", e);
             // A descriptor that is no longer a valid MCP Apps UI resource invalidates the session fail-closed.
             return ApiSecurity.error(404, "AppBridge session not found");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:600", e);
             return ApiSecurity.error(500, "AppBridge session validation failed");
         }
     }
@@ -670,6 +716,8 @@ public final class AppBridgeApi {
             if (parsed == null || !parsed.isObject()) throw new IllegalArgumentException("JSON object body required");
             return (ObjectNode) parsed;
         } catch (tools.jackson.core.JacksonException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java:718", e);
             throw new IllegalArgumentException("Invalid JSON body", e);
         }
     }

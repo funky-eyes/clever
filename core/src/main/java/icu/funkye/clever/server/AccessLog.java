@@ -32,6 +32,8 @@ final class AccessLog {
                     success ? "complete" : "write_failed",
                     Math.max(0, durationNanos) / 1_000_000.0);
         } catch (RuntimeException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/server/AccessLog.java:34", ignored);
             metrics.accessLogDropped();
         }
     }

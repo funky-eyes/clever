@@ -67,6 +67,8 @@ public final class CircuitBreakerPlugin implements CleverPlugin {
             Config.parse(config, null);
             return List.of();
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/CircuitBreakerPlugin.java:69", invalid);
             return List.of(invalid.getMessage());
         }
     }
@@ -83,8 +85,12 @@ public final class CircuitBreakerPlugin implements CleverPlugin {
                                 : "Circuit open");
             return PluginDecision.allow(context.arguments());
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/CircuitBreakerPlugin.java:87", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/CircuitBreakerPlugin.java:91", e);
             throw new IllegalStateException("circuit breaker store unavailable", e);
         }
     }
@@ -97,8 +103,12 @@ public final class CircuitBreakerPlugin implements CleverPlugin {
         try {
             store.record(scope(context), cfg.policy(), System.currentTimeMillis(), success);
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/CircuitBreakerPlugin.java:105", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/CircuitBreakerPlugin.java:109", e);
             throw new IllegalStateException("circuit breaker store unavailable", e);
         }
         return PluginDecision.allow(context.result());

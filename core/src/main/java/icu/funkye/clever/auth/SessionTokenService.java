@@ -60,6 +60,8 @@ public final class SessionTokenService {
         try {
             store.deleteExpiredBefore(epochSeconds.getAsLong(), PRUNE_BATCH);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/SessionTokenService.java:62", e);
             LOG.warn(
                     "Session-token expiry cleanup failed after issuance; causeType={}",
                     e.getClass().getName());

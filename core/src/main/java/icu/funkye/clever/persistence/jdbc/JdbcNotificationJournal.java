@@ -115,9 +115,15 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 c.commit();
                 return Optional.of(true);
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:117",
+                        failure);
                 try {
                     c.rollback();
                 } catch (Exception rollbackError) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:123",
+                            rollbackError);
                     failure.addSuppressed(rollbackError);
                 }
                 throw failure;
@@ -139,6 +145,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 c.commit();
                 return sequence;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:147", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -307,6 +315,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                             commitDoneNanos - journalMutationDoneNanos);
                 }
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:317", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -374,6 +384,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 try {
                     entries.add(new OutboxEntry(id, prepareOutboxDraft(rs)));
                 } catch (Exception invalid) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:386",
+                            invalid);
                     failures.add(new OutboxFailure(id, attempts, summarizeFailure(invalid)));
                 }
             }
@@ -600,6 +613,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 c.commit();
                 return sequence;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:615", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -652,6 +667,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 c.commit();
                 return sequences.size();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcNotificationJournal.java:669", e);
                 c.rollback();
                 throw e;
             } finally {

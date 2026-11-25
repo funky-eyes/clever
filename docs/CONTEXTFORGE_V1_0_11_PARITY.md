@@ -120,7 +120,7 @@ before counting it as a verified gate.
 The MCP header codec scans registered (including federated/upstream) Tool input
 schemas to locate `x-mcp-header` bindings. This traversal is untrusted
 input, even when a Tool has no header annotations. The bounded parser now
-rejects schemas deeper than 96 visited nodes, wider than 20,000 visited nodes,
+rejects schemas deeper than 96 levels, requiring more than 20,000 visited nodes,
 or declaring more than 128 mirrored header bindings. The same fail-closed
 limits apply during Tool definition validation and before MCP/AppBridge Tool
 invocation. Existing valid nested header annotations remain supported.

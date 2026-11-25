@@ -68,6 +68,8 @@ public final class AppBridgeSessionCleanupService implements AutoCloseable {
             int deleted = runOnce();
             if (deleted > 0) LOG.info("Deleted {} expired MCP Apps AppBridge sessions", deleted);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeSessionCleanupService.java:70", e);
             LOG.warn("MCP Apps session cleanup failed; the next scheduled run will retry", e);
         }
     }
@@ -81,6 +83,8 @@ public final class AppBridgeSessionCleanupService implements AutoCloseable {
                 LOG.warn("MCP Apps cleanup worker did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeSessionCleanupService.java:85", e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for the MCP Apps cleanup worker to stop");
         }

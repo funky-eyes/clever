@@ -60,6 +60,8 @@ public final class JdbcStorageBackend implements StorageBackend {
             for (JdbcStoreModule module : storeModules()) module.register(builder, context);
             this.stores = builder.build();
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcStorageBackend.java:62", e);
             dataSource.close();
             throw e;
         }

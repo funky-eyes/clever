@@ -31,6 +31,8 @@ public final class StaticUrlReputationPolicy {
         try {
             parsed = ResourceUriCanonicalizer.parse(rawUrl);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/StaticUrlReputationPolicy.java:33", invalid);
             return Decision.blocked(Category.MALFORMED_URL);
         }
         if (parsed.host().isEmpty()) return Decision.blocked(Category.MALFORMED_DOMAIN);
@@ -97,6 +99,8 @@ public final class StaticUrlReputationPolicy {
             try {
                 result.add(Pattern.compile(expression));
             } catch (PatternSyntaxException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/StaticUrlReputationPolicy.java:101", invalid);
                 throw new IllegalArgumentException("invalid URL reputation regex");
             }
         }

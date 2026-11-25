@@ -49,6 +49,8 @@ public record PasswordPolicySettings(
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordPolicySettings.java:51", e);
             throw new IllegalArgumentException(name + " must be an integer", e);
         }
     }

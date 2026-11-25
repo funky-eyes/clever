@@ -60,6 +60,8 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
                 insert(c, record);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcWorkloadCredentialStore.java:62", e);
                 c.rollback();
                 throw e;
             } finally {

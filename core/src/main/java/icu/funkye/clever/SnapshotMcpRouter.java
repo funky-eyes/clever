@@ -125,6 +125,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
         try {
             snapshot = useSnapshot(request);
         } catch (SnapshotUnavailableException unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:127", unavailable);
             return cached.handle(request);
         }
         if (!snapshot) return legacy.handle(request);
@@ -137,6 +139,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
                     || "notifications/cancelled".equals(method);
             safe = (bindingIndependent ? bindingIndependentPolicySafe : policySafe).getAsBoolean();
         } catch (SnapshotUnavailableException unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:141", unavailable);
             // The snapshot-aware handler returns 503; never downgrade stale state to JDBC.
             return cached.handle(request);
         }
@@ -183,6 +187,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
             jwt.verify(token);
             return true;
         } catch (AuthenticationException invalidOrExternal) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:189", invalidOrExternal);
             // External OIDC authentication still uses its original verification and provisioning path.
             return false;
         }

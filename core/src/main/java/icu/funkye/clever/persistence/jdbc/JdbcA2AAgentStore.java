@@ -92,9 +92,14 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
                 enqueueAgentInvalidation(c, agent, associatedServerIds(c, agent.id()));
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentStore.java:94", e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentStore.java:99",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -181,9 +186,14 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentStore.java:188", e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentStore.java:193",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -240,9 +250,14 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentStore.java:252", e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentStore.java:257",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;

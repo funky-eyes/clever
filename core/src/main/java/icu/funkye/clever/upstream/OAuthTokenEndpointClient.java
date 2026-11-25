@@ -138,6 +138,9 @@ public final class OAuthTokenEndpointClient {
                     responseBody = readBounded(stream, maxResponseBytes);
                 }
             } catch (IOException transientFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java:140",
+                        transientFailure);
                 if (BoundedHttpClient.isResponseLimitFailure(transientFailure)) {
                     throw new McpServiceException(
                             -32001, "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
@@ -190,6 +193,8 @@ public final class OAuthTokenEndpointClient {
             JsonNode parsed = JSON.readTree(body);
             return parsed == null ? JSON.createObjectNode() : parsed;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java:195", e);
             throw new McpServiceException(-32001, "OAuth token endpoint returned an invalid token response");
         }
     }
@@ -198,6 +203,8 @@ public final class OAuthTokenEndpointClient {
         try {
             return parseTokenResponse(response, body);
         } catch (McpServiceException malformed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java:205", malformed);
             // The HTTP status is authoritative for OAuth failures. Reverse proxies frequently emit HTML/plain text
             // on 4xx/5xx; an unparsable error body must not hide a retryable 429/5xx or the final HTTP status.
             return JSON.createObjectNode();

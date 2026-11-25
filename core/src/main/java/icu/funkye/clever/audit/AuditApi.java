@@ -118,6 +118,8 @@ public final class AuditApi {
             audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export", true, null, auditContext);
             return GatewayResponse.json(200, response.toString());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:120", e);
             auditContext.put("error_type", e.getClass().getSimpleName());
             audit.log(
                     request,
@@ -202,6 +204,8 @@ public final class AuditApi {
             response.put("total", result.total());
             return GatewayResponse.json(200, response.toString());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:206", e);
             auditContext.put("error_type", e.getClass().getSimpleName());
             audit.log(
                     request,
@@ -263,6 +267,8 @@ public final class AuditApi {
                 JsonNode context = JSON.readTree(record.contextJson());
                 node.set("context", context == null ? JSON.nullNode() : context);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:269", ignored);
                 node.put("context_parse_error", true);
             }
         }
@@ -299,6 +305,8 @@ public final class AuditApi {
         try {
             return AuditAction.valueOf(trimmed.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:307", e);
             throw new IllegalArgumentException(
                     "action must be one of create,read,update,delete,execute,access,export,import");
         }
@@ -320,6 +328,8 @@ public final class AuditApi {
             if (parsed < 0) throw new IllegalArgumentException(name + " must be non-negative epoch milliseconds");
             return parsed;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:330", e);
             throw new IllegalArgumentException(name + " must be epoch milliseconds");
         }
     }
@@ -333,6 +343,8 @@ public final class AuditApi {
                 throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
             return parsed;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:345", e);
             throw new IllegalArgumentException(name + " must be an integer");
         }
     }

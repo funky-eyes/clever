@@ -70,8 +70,12 @@ public final class ExternalMcpPluginSettings {
             }
             return List.copyOf(out);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ExternalMcpPluginSettings.java:72", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ExternalMcpPluginSettings.java:76", e);
             throw new IllegalArgumentException("Invalid CLEVER_EXTERNAL_MCP_PLUGINS_JSON", e);
         }
     }

@@ -51,6 +51,8 @@ public record GrpcTarget(String host, int port) {
         try {
             port = Integer.parseInt(portText);
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/grpc/GrpcTarget.java:53", e);
             throw new IllegalArgumentException("gRPC target port is invalid", e);
         }
         return new GrpcTarget(host, port);

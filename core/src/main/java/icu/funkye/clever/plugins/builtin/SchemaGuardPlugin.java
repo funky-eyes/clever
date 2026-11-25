@@ -70,6 +70,8 @@ public final class SchemaGuardPlugin implements CleverPlugin {
             validateSchemas("result_schemas", parsed.resultSchemas(), errors);
             return List.copyOf(errors);
         } catch (IllegalArgumentException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/builtin/SchemaGuardPlugin.java:72", invalid);
             return List.of(invalid.getMessage());
         }
     }

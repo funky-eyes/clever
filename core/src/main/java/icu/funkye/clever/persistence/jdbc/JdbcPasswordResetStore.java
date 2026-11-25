@@ -51,6 +51,9 @@ public final class JdbcPasswordResetStore implements PasswordResetStore {
                         rate = new Rate(now, 1);
                         firstSlot = true;
                     } catch (SQLException e) {
+                        icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPasswordResetStore.java:53",
+                                e);
                         if (!integrity(e)) throw e;
                         c.rollback(sp);
                         rate = lockRate(c, identifierHash);
@@ -122,9 +125,14 @@ public final class JdbcPasswordResetStore implements PasswordResetStore {
                 c.commit();
                 return new IssueResult(true, tokenIssued, 0);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPasswordResetStore.java:127", e);
                 try {
                     c.rollback();
                 } catch (Exception ignored) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPasswordResetStore.java:132",
+                            ignored);
                 }
                 throw e;
             }
@@ -244,9 +252,14 @@ public final class JdbcPasswordResetStore implements PasswordResetStore {
                 c.commit();
                 return Completion.COMPLETED;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPasswordResetStore.java:254", e);
                 try {
                     c.rollback();
                 } catch (Exception ignored) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcPasswordResetStore.java:259",
+                            ignored);
                 }
                 throw e;
             }

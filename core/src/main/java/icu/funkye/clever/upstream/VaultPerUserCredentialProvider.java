@@ -67,6 +67,8 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
             response = BoundedHttpClient.send(
                     client, request.build(), settings.requestTimeout(), settings.maxResponseBytes());
         } catch (IOException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/VaultPerUserCredentialProvider.java:69", failure);
             if (BoundedHttpClient.isResponseLimitFailure(failure)) {
                 throw new IllegalStateException("Vault response exceeds configured maximum");
             }

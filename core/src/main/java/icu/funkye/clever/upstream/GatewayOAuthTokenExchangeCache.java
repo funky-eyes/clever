@@ -73,12 +73,17 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
         try {
             existing = OAuthBackgroundWork.call(() -> inFlight.putIfAbsent(key, mine));
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:75",
+                    interrupted);
             mine.completeExceptionally(
                     new McpServiceException(-32001, "OAuth token exchange was interrupted; retry the request"));
             removeFlightBestEffort(key, mine);
             closeGuard(retained);
             throw interrupted;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:84", failure);
             closeGuard(retained);
             throw failure;
         }
@@ -110,11 +115,17 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
                     inFlight.remove(key, mine);
                     mine.complete(value);
                 } catch (InterruptedException interrupted) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:117",
+                            interrupted);
                     Thread.currentThread().interrupt();
                     inFlight.remove(key, mine);
                     mine.completeExceptionally(
                             new McpServiceException(-32001, "OAuth token exchange was interrupted; retry the request"));
                 } catch (Throwable failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:125",
+                            failure);
                     inFlight.remove(key, mine);
                     mine.completeExceptionally(failure);
                 } finally {
@@ -122,6 +133,8 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
                 }
             });
         } catch (RuntimeException | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:135", failure);
             removeFlightBestEffort(key, mine);
             closeGuard(retained);
             mine.completeExceptionally(failure);
@@ -134,6 +147,8 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
         try {
             guard.close();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:149", ignored);
             // Production guard release is non-throwing and must not mask the exchange outcome.
         }
     }
@@ -142,8 +157,13 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
         try {
             OAuthBackgroundWork.call(() -> inFlight.remove(key, mine));
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:159",
+                    interrupted);
             Thread.currentThread().interrupt();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:164", ignored);
             // A failed worker must not leave waiters attached to a completed flight forever.
             inFlight.remove(key, mine);
         }
@@ -257,9 +277,13 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
         try {
             return future.get();
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:279", e);
             Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:284", e);
             return rethrow(e.getCause());
         }
     }
@@ -282,6 +306,8 @@ final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cach
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(digest.digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:308", e);
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }

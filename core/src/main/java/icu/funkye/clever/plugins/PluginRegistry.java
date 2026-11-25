@@ -318,6 +318,8 @@ public final class PluginRegistry {
         try {
             return runtimeStore.snapshot();
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/PluginRegistry.java:320", failure);
             LOG.warn(
                     "Plugin runtime override store unavailable; using configured plugin state; causeType={}",
                     failure.getClass().getName());

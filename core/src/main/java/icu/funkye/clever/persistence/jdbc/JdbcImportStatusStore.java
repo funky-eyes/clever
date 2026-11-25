@@ -71,6 +71,8 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcImportStatusStore.java:73", e);
                 c.rollback();
                 throw e;
             } finally {

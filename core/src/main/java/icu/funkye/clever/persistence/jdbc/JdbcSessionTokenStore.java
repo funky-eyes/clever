@@ -65,9 +65,14 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
                 connection.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcSessionTokenStore.java:67", e);
                 try {
                     connection.rollback();
                 } catch (Exception ignored) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcSessionTokenStore.java:72",
+                            ignored);
                 }
                 throw e;
             }
@@ -180,9 +185,14 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
                 connection.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcSessionTokenStore.java:187", e);
                 try {
                     connection.rollback();
                 } catch (Exception ignored) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcSessionTokenStore.java:192",
+                            ignored);
                 }
                 throw e;
             }

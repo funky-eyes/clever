@@ -22,9 +22,11 @@ export CLEVER_DB_PASSWORD='set-via-secret-manager'
 ```
 
 PostgreSQL JDBC is already inside the Clever shaded JVM JAR; `libs/`
-may stay empty, and the JVM launcher then keeps `java -jar`. Actual
-PostgreSQL readiness, TLS/database permissions, migrations, backup/restore
-and load/soak must still be verified against a frozen release candidate.
+may stay empty, and the JVM launcher then keeps `java -jar`. PostgreSQL 16 and
+MySQL 8.4 are exercised by the [Storage Matrix](../.github/workflows/storage-matrix.yml).
+This is automated acceptance coverage, not certification of every deployment.
+Actual readiness, TLS/database permissions, migrations, backup/restore, upgrade
+path and load/soak must be verified against the frozen release candidate.
 
 ## MySQL (optional compatible backend)
 
@@ -76,10 +78,6 @@ multi-node HA. These locks coordinate only Clever versions that implement this
 protocol. Before a mixed-version rollout, complete any schema migrations with
 one upgraded instance before starting other instances; do not assume an older
 binary will participate in the lock or can safely read a newer schema.
-
-## PostgreSQL
-
-PostgreSQL 16 is exercised by the current [Storage Matrix](../.github/workflows/storage-matrix.yml) together with MySQL 8.4. This is **automated acceptance coverage**, not certification of every PostgreSQL deployment or workload; verify the exact candidate and upgrade path before declaring production readiness.
 
 ## Development H2
 

@@ -1594,6 +1594,8 @@ public final class PlatformRuntimeMetrics {
         try {
             return supplier.get();
         } catch (RuntimeException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/PlatformRuntimeMetrics.java:1596", ignored);
             return null;
         }
     }
@@ -1611,6 +1613,8 @@ public final class PlatformRuntimeMetrics {
             safe.sort(Comparator.comparing(NettyEventLoopSnapshot::group));
             return List.copyOf(safe);
         } catch (RuntimeException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/PlatformRuntimeMetrics.java:1615", ignored);
             return List.of();
         }
     }

@@ -59,6 +59,8 @@ public final class AppBridgeSessionService {
         try {
             expiresAt = Math.addExact(now, ttlMillis);
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeSessionService.java:61", e);
             throw new IllegalArgumentException("AppBridge session expiry overflow", e);
         }
         return store.create(new AppBridgeSession(

@@ -440,6 +440,8 @@ public record CleverConfig(
             while (normalized.endsWith("/")) normalized = normalized.substring(0, normalized.length() - 1);
             return normalized;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/config/CleverConfig.java:442", e);
             throw new IllegalArgumentException(
                     "oauthClientMetadataBaseUrl must be an absolute HTTPS URL without query, userinfo, or fragment");
         }

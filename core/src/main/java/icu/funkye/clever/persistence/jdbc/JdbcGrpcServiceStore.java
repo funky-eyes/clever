@@ -90,9 +90,14 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                 enqueueServiceInvalidation(c, service, associatedServerIds(c, service.id()));
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:92", e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:97",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -181,9 +186,14 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:188", e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:193",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -246,9 +256,14 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:258", e);
                 try {
                     c.rollback();
                 } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:263",
+                            rollback);
                     e.addSuppressed(rollback);
                 }
                 throw e;
@@ -345,6 +360,8 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                 }
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java:362", e);
                 c.rollback();
                 throw e;
             } finally {

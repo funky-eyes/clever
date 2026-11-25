@@ -61,10 +61,16 @@ public final class PasswordResetApi {
                             .toString()
                             .getBytes(StandardCharsets.UTF_8));
         } catch (PasswordResetService.DisabledException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:63", e);
             return error(403, "Password reset is disabled");
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:67", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:71", e);
             return error(500, "Password reset service unavailable");
         }
     }
@@ -90,8 +96,12 @@ public final class PasswordResetApi {
                 case USED, STALE, INVALID -> error(400, "Password reset token is invalid or has already been used");
             };
         } catch (PasswordResetService.DisabledException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:98", e);
             return error(403, "Password reset is disabled");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:102", e);
             return error(500, "Password reset service unavailable");
         }
     }
@@ -125,10 +135,16 @@ public final class PasswordResetApi {
                 case USED, STALE, INVALID -> error(400, "Password reset token is invalid or has already been used");
             };
         } catch (PasswordResetService.DisabledException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:137", e);
             return error(403, "Password reset is disabled");
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:141", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetApi.java:145", e);
             return error(500, "Password reset service unavailable");
         } finally {
             if (replacement != null) Arrays.fill(replacement, '\0');

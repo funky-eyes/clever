@@ -100,6 +100,8 @@ public final class JdbcIdentityStore implements IdentityStore {
                 ps.setLong(10, 0);
                 ps.executeUpdate();
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:102", e);
                 if (!isIntegrityViolation(e)) throw e;
                 connection.rollback(savepoint);
                 UserRecord raced = findByLogin(connection, normalizedUser).orElseThrow(() -> e);
@@ -232,6 +234,8 @@ public final class JdbcIdentityStore implements IdentityStore {
                 consumePendingExternalMembers(connection, userId, pending);
                 return requireUser(connection, userId);
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:236", e);
                 if (!isIntegrityViolation(e)) throw e;
                 connection.rollback(provision);
                 Optional<String> raced = findExternalUserId(connection, issuer, subject);
@@ -249,6 +253,8 @@ public final class JdbcIdentityStore implements IdentityStore {
                     consumePendingExternalMembers(connection, userId, pending);
                     return requireUser(connection, userId);
                 } catch (SQLException second) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:255", second);
                     if (!isIntegrityViolation(second)) throw second;
                     connection.rollback(retry);
                     Optional<String> secondRace = findExternalUserId(connection, issuer, subject);
@@ -599,6 +605,8 @@ public final class JdbcIdentityStore implements IdentityStore {
                 ps.setLong(8, now);
                 ps.executeUpdate();
             } catch (SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:607", e);
                 if (!isIntegrityViolation(e)) throw e;
                 connection.rollback(savepoint);
                 return findPendingExternalTeamMember(connection, teamId, member).orElseThrow(() -> e);
@@ -710,6 +718,8 @@ public final class JdbcIdentityStore implements IdentityStore {
             ps.setLong(3, System.currentTimeMillis());
             ps.executeUpdate();
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:720", e);
             if (!isIntegrityViolation(e)) throw e;
             connection.rollback(savepoint);
             if (!isMember(connection, teamId, userId)) throw e;
@@ -875,6 +885,8 @@ public final class JdbcIdentityStore implements IdentityStore {
         try {
             return rs.getString(column);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:887", e);
             throw new IllegalStateException(e);
         }
     }
@@ -883,6 +895,8 @@ public final class JdbcIdentityStore implements IdentityStore {
         try {
             return rs.getLong(column);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:897", e);
             throw new IllegalStateException(e);
         }
     }
@@ -926,6 +940,8 @@ public final class JdbcIdentityStore implements IdentityStore {
             ps.setLong(4, 0);
             ps.executeUpdate();
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:942", e);
             if (!isIntegrityViolation(e)) throw e;
             connection.rollback(savepoint);
         }
@@ -953,6 +969,8 @@ public final class JdbcIdentityStore implements IdentityStore {
             ps.setString(2, permission);
             ps.executeUpdate();
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:971", e);
             if (!isIntegrityViolation(e)) throw e;
             connection.rollback(savepoint);
         }
@@ -972,6 +990,8 @@ public final class JdbcIdentityStore implements IdentityStore {
             ps.setLong(6, System.currentTimeMillis());
             ps.executeUpdate();
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:992", e);
             if (!isIntegrityViolation(e)) throw e;
             connection.rollback(savepoint);
         }
@@ -1046,6 +1066,8 @@ public final class JdbcIdentityStore implements IdentityStore {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             return java.util.HexFormat.of().formatHex(hash, 0, 8);
         } catch (java.security.NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:1068", e);
             throw new IllegalStateException(e);
         }
     }
@@ -1249,6 +1271,8 @@ public final class JdbcIdentityStore implements IdentityStore {
                 connection.commit();
                 return result;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:1273", e);
                 connection.rollback();
                 throw e;
             } finally {

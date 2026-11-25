@@ -70,6 +70,8 @@ public final class DirectProxyMrtrCleanupService implements AutoCloseable {
             int removed = runOnce();
             if (removed != 0) LOG.info("Removed {} expired encrypted MRTR continuations", removed);
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMrtrCleanupService.java:72", failure);
             LOG.warn("Encrypted MRTR cleanup failed; next scheduled run will retry", failure);
         }
     }
@@ -82,6 +84,8 @@ public final class DirectProxyMrtrCleanupService implements AutoCloseable {
                 LOG.warn("Encrypted MRTR cleanup worker did not stop within five seconds");
             }
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/DirectProxyMrtrCleanupService.java:86", interrupted);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while stopping encrypted MRTR cleanup worker");
         }

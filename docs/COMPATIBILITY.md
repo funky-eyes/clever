@@ -5,7 +5,7 @@ Clever aims to replace common gateway operations of IBM MCP ContextForge with a 
 ## Intentional architectural differences
 
 - Downstream MCP supports **`2026-07-28` only**, not all historical negotiation/session variants.
-- JDBC (including MySQL as a primary target) owns durable control plane, OAuth coordination, Tasks and AppBridge state; Redis is not required.
+- JDBC owns the durable control plane, supported OAuth coordination, Tasks and AppBridge state; PostgreSQL is the packaged default and MySQL is an optional JVM backend. Token-exchange caching is replica-local; Redis is not required.
 - A shared catalog, scope and authorization boundary feeds MCP, REST/OpenAPI Tools, gRPC and A2A.
 - Native Image must satisfy explicit reachability and exact binary acceptance; source-level parity is insufficient.
 

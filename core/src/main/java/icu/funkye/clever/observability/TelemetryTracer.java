@@ -148,6 +148,8 @@ public final class TelemetryTracer implements AutoCloseable {
                     scope.links == null ? List.of() : scope.links,
                     scope.error));
         } catch (RuntimeException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java:150", ignored);
             // Export is deliberately best-effort and must never affect a business request.
         }
     }
@@ -215,6 +217,8 @@ public final class TelemetryTracer implements AutoCloseable {
         try {
             exporter.close();
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java:219", ignored);
         }
     }
 

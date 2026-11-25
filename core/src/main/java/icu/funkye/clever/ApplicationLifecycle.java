@@ -40,6 +40,8 @@ final class ApplicationLifecycle implements AutoCloseable {
             try {
                 resource.close();
             } catch (Throwable failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/ApplicationLifecycle.java:42", failure);
                 rejection.addSuppressed(failure);
             }
             throw rejection;
@@ -58,6 +60,8 @@ final class ApplicationLifecycle implements AutoCloseable {
             try {
                 resource.close();
             } catch (Throwable error) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/ApplicationLifecycle.java:62", error);
                 if (failure == null) failure = error;
                 else if (failure != error) failure.addSuppressed(error);
             }

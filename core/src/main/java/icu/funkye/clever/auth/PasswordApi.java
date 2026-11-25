@@ -159,12 +159,20 @@ public final class PasswordApi {
             if (!changed) return error(409, "Credential changed concurrently; authenticate again");
             return new GatewayResponse(204, Map.of("cache-control", "no-store", "pragma", "no-cache"), new byte[0]);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordApi.java:161", e);
             return unauthorized("Invalid session");
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordApi.java:165", e);
             return error(400, e.getMessage());
         } catch (AuthenticationStoreUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordApi.java:169", e);
             return error(503, "Authentication store temporarily unavailable");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordApi.java:173", e);
             return error(500, "Credential service unavailable");
         } finally {
             if (current != null) Arrays.fill(current, '\0');

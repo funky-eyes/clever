@@ -87,11 +87,17 @@ public final class WorkloadManagementApi {
             try {
                 principal = auth.authenticate(request);
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:89", e);
                 return error(401, "authentication_failed", e.getMessage()).withNoStore();
             } catch (AuthenticationStoreUnavailableException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:93", unavailable);
                 return error(503, "authentication_store_unavailable", unavailable.getMessage())
                         .withNoStore();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:98", e);
                 return error(500, "workload_management_failed", "Workload management operation failed")
                         .withNoStore();
             }
@@ -108,12 +114,20 @@ public final class WorkloadManagementApi {
             try {
                 response = delegate.handle(authenticated);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:116", e);
                 response = error(400, "invalid_request", e.getMessage());
             } catch (IllegalStateException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:120", e);
                 response = error(409, "conflict", e.getMessage());
             } catch (SecurityException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:124", e);
                 response = error(403, "permission_denied", e.getMessage());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:128", e);
                 response = error(500, "workload_management_failed", "Workload management operation failed");
             }
             ManagementAuditSupport.record(audit, authenticated, action, resourceType, permission, response);
@@ -332,8 +346,12 @@ public final class WorkloadManagementApi {
             if (!(parsed instanceof ObjectNode object)) throw new IllegalArgumentException("JSON object body required");
             return object;
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:348", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:352", e);
             throw new IllegalArgumentException("Invalid JSON request body");
         }
     }
@@ -343,6 +361,8 @@ public final class WorkloadManagementApi {
         try {
             return WorkloadKind.valueOf(value.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadManagementApi.java:363", e);
             throw new IllegalArgumentException("kind must be agent, application, or service_account");
         }
     }

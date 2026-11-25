@@ -41,6 +41,8 @@ final class OAuthCacheMaintenance {
             try {
                 cache.evictExpired();
             } catch (RuntimeException ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/OAuthCacheMaintenance.java:43", ignored);
                 LoggerFactory.getLogger(OAuthCacheMaintenance.class)
                         .warn("OAuth cache cleanup failed; the next scheduled run will retry");
             }

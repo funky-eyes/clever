@@ -71,6 +71,8 @@ public final class TaskCleanupService implements AutoCloseable {
             metrics.observeTaskCleanup(true, total, started);
             return total;
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskCleanupService.java:73", failure);
             metrics.observeTaskCleanup(false, total, started);
             throw failure;
         }
@@ -81,6 +83,8 @@ public final class TaskCleanupService implements AutoCloseable {
             int deleted = runOnce();
             if (deleted > 0) LOG.info("Deleted {} expired Task bindings", deleted);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskCleanupService.java:85", e);
             LOG.warn("Task cleanup failed; the next scheduled run will retry", e);
         }
     }
@@ -93,6 +97,8 @@ public final class TaskCleanupService implements AutoCloseable {
                 LOG.warn("Task cleanup worker did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskCleanupService.java:99", e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for Task cleanup worker to stop");
         }

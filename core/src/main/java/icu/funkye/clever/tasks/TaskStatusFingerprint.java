@@ -22,6 +22,8 @@ public final class TaskStatusFingerprint {
             appendCanonical(digest, task, true);
             return prefix + HexFormat.of().formatHex(digest.digest());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskStatusFingerprint.java:24", e);
             throw new IllegalStateException("Unable to fingerprint task state", e);
         }
     }

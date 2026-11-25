@@ -141,6 +141,8 @@ public final class SecretCipher {
             try {
                 return decryptPayload(key.key(), payload);
             } catch (IllegalStateException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:143", e);
                 last = e;
             }
         }
@@ -159,6 +161,8 @@ public final class SecretCipher {
             System.arraycopy(encrypted, 0, envelope, nonce.length, encrypted.length);
             return Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:163", e);
             throw new IllegalStateException("Unable to encrypt secret", e);
         }
     }
@@ -175,6 +179,8 @@ public final class SecretCipher {
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
             return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:181", e);
             throw new IllegalStateException("Unable to decrypt secret", e);
         }
     }
@@ -186,6 +192,8 @@ public final class SecretCipher {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
             id = java.util.HexFormat.of().formatHex(digest, 0, 6);
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:194", e);
             throw new IllegalStateException("Unable to fingerprint encryption key", e);
         }
         return new KeyEntry(id, new SecretKeySpec(bytes, "AES"));
@@ -196,9 +204,13 @@ public final class SecretCipher {
         try {
             bytes = Base64.getDecoder().decode(configured);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:206", e);
             try {
                 bytes = Base64.getUrlDecoder().decode(configured);
             } catch (IllegalArgumentException bad) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:211", bad);
                 throw new IllegalArgumentException(label + " contains invalid Base64", bad);
             }
         }

@@ -80,6 +80,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 connection.commit();
                 return saved;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:82", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -116,6 +118,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 connection.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:120", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -164,6 +168,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 connection.commit();
                 return saved;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:170", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -194,6 +200,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 connection.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:202", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -244,6 +252,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 connection.commit();
                 return permit;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:254", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -270,6 +280,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 writeState(connection, next);
                 connection.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:282", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -300,6 +312,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 writeState(connection, new State(gatewayId, CircuitState.CLOSED, 0, 0, 0, 0L, now));
                 connection.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:314", e);
                 connection.rollback();
                 throw e;
             } finally {
@@ -524,6 +538,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
             insertState(connection, created);
             return created;
         } catch (SQLException race) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayGovernanceStore.java:540", race);
             connection.rollback(savepoint);
             state = readState(connection, gatewayId, true);
             if (state != null) return state;

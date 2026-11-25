@@ -74,6 +74,8 @@ public final class AuditRetentionService implements AutoCloseable {
             int deleted = runOnce();
             if (deleted > 0) LOG.info("Deleted {} expired audit records", deleted);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java:76", e);
             LOG.warn("Audit retention cleanup failed; the next scheduled run will retry", e);
         }
     }
@@ -87,6 +89,8 @@ public final class AuditRetentionService implements AutoCloseable {
                 LOG.warn("Audit retention worker did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java:91", e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for the audit retention worker to stop");
         }

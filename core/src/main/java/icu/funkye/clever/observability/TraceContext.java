@@ -62,6 +62,8 @@ public record TraceContext(String traceId, String spanId, byte traceFlags, Strin
         try {
             return new TraceContext(traceId, spanId, (byte) flags, tracestate);
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TraceContext.java:64", e);
             return null;
         }
     }

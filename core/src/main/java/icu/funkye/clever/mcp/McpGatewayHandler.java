@@ -53,6 +53,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             McpEnvelope envelope = new McpRequestValidator(JSON, PROTOCOL_VERSION).validate(request);
             return envelope.notification() && "notifications/cancelled".equals(envelope.method());
         } catch (McpProtocolException invalid) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:55", invalid);
             return false;
         }
     }
@@ -132,13 +134,19 @@ public final class McpGatewayHandler implements GatewayHandler {
                     principal = initialView.principal();
                 }
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:136", e);
                 if (snapshotAccess != null && e.isOidcSnapshotTransition()) {
                     return observed("other", "internal_error", started, snapshotUnavailable());
                 }
                 return observed("other", "client_error", started, unauthorized(e.getMessage()));
             } catch (SnapshotUnavailableException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:143", e);
                 return observed("other", "internal_error", started, snapshotUnavailable());
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:147", e);
                 if (snapshotAccess == null && e instanceof RuntimeException runtime) throw runtime;
                 return observed("other", "internal_error", started, snapshotUnavailable());
             }
@@ -161,6 +169,8 @@ public final class McpGatewayHandler implements GatewayHandler {
         try {
             envelope = validator.validate(request);
         } catch (McpProtocolException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:171", e);
             ObjectNode error = rpcError(e.id(), e.rpcCode(), e.getMessage());
             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
             return observed("other", "client_error", started, GatewayResponse.json(e.httpStatus(), error.toString()));
@@ -175,6 +185,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             try {
                 policy.requireProductionSafeMcpMethod(method);
             } catch (IllegalStateException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:187", unavailable);
                 // The router may have inspected an older generation. Never resolve
                 // active bindings against a later collation-unproven snapshot.
                 return observed(method, "internal_error", started, snapshotUnavailable());
@@ -189,6 +201,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                     "model",
                     initialView == null ? null : initialView.snapshot().pluginPolicy());
         } catch (PluginExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:203", e);
             String outcome = e.kind() == PluginExecutionException.Kind.DENIED ? "client_error" : "internal_error";
             if (envelope.notification()) {
                 if (!notificationViewIsCurrent(request, initialView))
@@ -257,11 +271,15 @@ public final class McpGatewayHandler implements GatewayHandler {
                         started,
                         subscriptions.listen(envelope.id(), envelope.params(), request, serverId));
             } catch (McpServiceException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:273", e);
                 ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
                 if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
                 int httpStatus = isMissingRequiredCapability(e) ? 400 : 200;
                 return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:280", e);
                 logUnexpectedFailure(method, e);
                 return observed(
                         method,
@@ -383,8 +401,12 @@ public final class McpGatewayHandler implements GatewayHandler {
                     : "success";
             return observed(method, outcome, started, GatewayResponse.json(200, response.toString()));
         } catch (SnapshotUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:403", e);
             return observed(method, "internal_error", started, snapshotUnavailable());
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:407", e);
             if (snapshotAccess != null && e.isOidcSnapshotTransition()) {
                 if ("tools/call".equals(method)) {
                     ObjectNode error = rpcError(
@@ -401,12 +423,16 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
             return observed(method, "client_error", started, unauthorized(e.getMessage()));
         } catch (McpServiceException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:425", e);
             ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
             int httpStatus =
                     (e.code() == McpRequestValidator.HEADER_MISMATCH || isMissingRequiredCapability(e)) ? 400 : 200;
             return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
         } catch (UnsupportedOperationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:433", e);
             return observed(
                     method,
                     "client_error",
@@ -414,6 +440,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                     GatewayResponse.json(
                             404, rpcError(envelope.id(), -32601, e.getMessage()).toString()));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:442", e);
             logUnexpectedFailure(method, e);
             return observed(
                     method,
@@ -494,6 +522,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             return initialView.snapshot() == current.snapshot()
                     && initialView.principal().equals(current.principal());
         } catch (Exception unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:524", unavailable);
             return false;
         }
     }

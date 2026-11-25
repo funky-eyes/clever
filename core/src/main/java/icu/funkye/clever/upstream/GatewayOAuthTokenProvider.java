@@ -296,6 +296,8 @@ public final class GatewayOAuthTokenProvider {
                 default -> throw new McpServiceException(-32001, "Unsupported Gateway OAuth grant_type");
             };
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:298", failure);
             guard.close();
             throw failure;
         }
@@ -764,6 +766,8 @@ public final class GatewayOAuthTokenProvider {
             metrics.exchangeSucceeded();
             return value;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:768", e);
             if (!guard.rejected(e)) metrics.exchangeFailed();
             throw e;
         }
@@ -789,6 +793,8 @@ public final class GatewayOAuthTokenProvider {
                     seconds = new java.math.BigInteger(text.substring(firstNonzero));
             }
         } catch (NumberFormatException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:795", ignored);
             // AISIX treats a malformed expires_in as an unspecified lifetime.
         }
         if (seconds == null || seconds.signum() < 0 || seconds.bitLength() > 64) {
@@ -869,6 +875,8 @@ public final class GatewayOAuthTokenProvider {
             try {
                 Base64.getUrlDecoder().decode(part);
             } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:877", e);
                 return false;
             }
         }
@@ -905,6 +913,8 @@ public final class GatewayOAuthTokenProvider {
             URI uri = URI.create(value);
             if (!uri.isAbsolute() || uri.getScheme() == null) throw new IllegalArgumentException();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:915", e);
             throw new McpServiceException(-32001, "OAuth " + field + " must be an absolute URI");
         }
     }
@@ -983,17 +993,26 @@ public final class GatewayOAuthTokenProvider {
                             userRefreshes.remove(key, candidate);
                             candidate.complete(refreshed);
                         } catch (Throwable failure) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:995",
+                                    failure);
                             userRefreshes.remove(key, candidate);
                             candidate.completeExceptionally(failure);
                         } finally {
                             try {
                                 workerGuard.close();
                             } catch (Exception ignored) {
+                                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1004",
+                                        ignored);
                                 // This guard release does not throw.
                             }
                         }
                     });
                 } catch (RuntimeException | Error failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1012",
+                            failure);
                     userRefreshes.remove(key, candidate);
                     workerOwnsGuard.set(false);
                     workerGuard.close();
@@ -1003,18 +1022,26 @@ public final class GatewayOAuthTokenProvider {
                 return candidate;
             });
         } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1024", failure);
             if (!workerOwnsGuard.get()) workerGuard.close();
             throw failure;
         }
         try {
             return result.get(requestTimeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1032", interrupted);
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (java.util.concurrent.TimeoutException timedOut) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1037", timedOut);
             if (rejected == null && notExpired(initial, Instant.now().getEpochSecond())) return initial.accessToken();
             throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
         } catch (java.util.concurrent.ExecutionException failed) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1042", failed);
             Throwable cause = failed.getCause();
             if (cause instanceof Exception exception) throw exception;
             if (cause instanceof Error error) throw error;
@@ -1039,8 +1066,12 @@ public final class GatewayOAuthTokenProvider {
             leaseOwned = tryAcquireRefreshLease(
                     gateway.id(), userId, leaseId, Instant.now().getEpochSecond());
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1068", interrupted);
             throw interrupted;
         } catch (Exception storeFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1072", storeFailure);
             if (rejected == null && notExpired(current, Instant.now().getEpochSecond())) return current.accessToken();
             throw storeFailure;
         }
@@ -1049,8 +1080,14 @@ public final class GatewayOAuthTokenProvider {
             try {
                 peerResult = awaitPeerRefresh(gateway, userId, expectedIssuer, current, rejected);
             } catch (McpServiceException | InterruptedException rejectedOrInterrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1082",
+                        rejectedOrInterrupted);
                 throw rejectedOrInterrupted;
             } catch (Exception storageFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1087",
+                        storageFailure);
                 if (rejected == null && notExpired(current, Instant.now().getEpochSecond()))
                     return current.accessToken();
                 throw storageFailure;
@@ -1103,8 +1140,13 @@ public final class GatewayOAuthTokenProvider {
             try {
                 response = tokenRequest(gateway, config, fields, guard, refreshTimeout);
             } catch (OAuthFenceDenied denied) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1142", denied);
                 throw denied.failure;
             } catch (java.io.IOException transportFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1146",
+                        transportFailure);
                 if (rejected == null && notExpired(current, Instant.now().getEpochSecond()))
                     return current.accessToken();
                 throw transportFailure;
@@ -1151,6 +1193,8 @@ public final class GatewayOAuthTokenProvider {
         try {
             leaseUntil = Math.addExact(now, 60L);
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1195", e);
             leaseUntil = Long.MAX_VALUE;
         }
         long deadline = leaseUntil;
@@ -1200,6 +1244,8 @@ public final class GatewayOAuthTokenProvider {
                 return null;
             });
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1246", ignored);
             // Lease expiry is the crash/recovery path. Do not mask the primary OAuth result with cleanup failure.
         }
     }
@@ -1261,6 +1307,9 @@ public final class GatewayOAuthTokenProvider {
                             try {
                                 guard.check();
                             } catch (Exception denied) {
+                                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1309",
+                                        denied);
                                 throw new OAuthFenceDenied(denied);
                             }
                         };
@@ -1307,6 +1356,8 @@ public final class GatewayOAuthTokenProvider {
                 for (GatewayOAuthCredentialCache.Lease lease : leases.get()) lease.check();
                 for (McpUpstreamClient.PreDispatchAuthorizationCheck added : checks.get()) added.check();
             } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1358", failure);
                 rejection = failure;
                 throw failure;
             }
@@ -1316,6 +1367,8 @@ public final class GatewayOAuthTokenProvider {
             try {
                 leases.updateAndGet(current -> appended(current, lease));
             } catch (RuntimeException | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1369", failure);
                 lease.close();
                 throw failure;
             }
@@ -1408,6 +1461,8 @@ public final class GatewayOAuthTokenProvider {
             try {
                 seconds = Long.parseLong(value.asText());
             } catch (NumberFormatException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1463", e);
                 throw new McpServiceException(-32001, "OAuth expires_in is invalid");
             }
         } else {
@@ -1419,6 +1474,8 @@ public final class GatewayOAuthTokenProvider {
         try {
             return Math.addExact(now, seconds);
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1476", e);
             throw new McpServiceException(-32001, "OAuth expires_in overflow");
         }
     }
@@ -1557,6 +1614,8 @@ public final class GatewayOAuthTokenProvider {
         try {
             return URI.create(value);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1616", e);
             throw new McpServiceException(-32001, "Unable to construct OAuth authorization URL");
         }
     }
@@ -1573,6 +1632,8 @@ public final class GatewayOAuthTokenProvider {
             }
             return uri.toString();
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1634", e);
             throw new McpServiceException(
                     -32001, "OAuth redirect_uri must be an absolute HTTP(S) URI without userinfo or fragment");
         }
@@ -1672,6 +1733,8 @@ public final class GatewayOAuthTokenProvider {
         try {
             return MessageDigest.getInstance("SHA-256").digest(bytes);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1735", e);
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
