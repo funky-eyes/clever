@@ -277,33 +277,48 @@ public final class GatewayRegistryService {
 
     /** Runs a read-only raw HTTP connectivity probe. */
     public GatewayDiagnosticService.ConnectivityResult testConnectivity(
-            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound, String method,
-            JsonNode body, Map<String, String> diagnosticHeaders) {
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            Map<String, String> diagnosticHeaders) {
         return diagnostics.testConnectivity(gateway, inbound, method, body, diagnosticHeaders);
     }
 
     public GatewayDiagnosticService.ConnectivityResult testConnectivity(
-            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound, String method,
-            JsonNode body, String contentType, Map<String, String> diagnosticHeaders) {
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            String contentType,
+            Map<String, String> diagnosticHeaders) {
         return diagnostics.testConnectivity(gateway, inbound, method, body, contentType, diagnosticHeaders);
     }
 
     public GatewayDiagnosticService.ConnectivityResult testConnectivity(
-            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound, String method,
-            JsonNode body, String contentType, Map<String, String> diagnosticHeaders, String targetUrl) {
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            String contentType,
+            Map<String, String> diagnosticHeaders,
+            String targetUrl) {
         return diagnostics.testConnectivity(gateway, inbound, method, body, contentType, diagnosticHeaders, targetUrl);
     }
 
     /** Runs a read-only MCP handshake probe without mutating the registry or gateway health state. */
     public GatewayDiagnosticService.HandshakeResult testHandshake(
-            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound,
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
             Map<String, String> diagnosticHeaders) {
         return diagnostics.testHandshake(gateway, inbound, diagnosticHeaders);
     }
 
     public GatewayDiagnosticService.HandshakeResult testHandshake(
-            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound,
-            Map<String, String> diagnosticHeaders, String targetUrl) {
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            Map<String, String> diagnosticHeaders,
+            String targetUrl) {
         return diagnostics.testHandshake(gateway, inbound, diagnosticHeaders, targetUrl);
     }
 

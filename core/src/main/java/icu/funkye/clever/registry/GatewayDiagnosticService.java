@@ -1,12 +1,13 @@
 package icu.funkye.clever.registry;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketException;
@@ -34,8 +35,12 @@ public final class GatewayDiagnosticService {
     }
 
     /** ContextForge-compatible raw HTTP connectivity diagnostic. */
-    public ConnectivityResult testConnectivity(GatewayRecord gateway, GatewayRequest inbound, String method,
-                                               JsonNode body, Map<String, String> diagnosticHeaders) {
+    public ConnectivityResult testConnectivity(
+            GatewayRecord gateway,
+            GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            Map<String, String> diagnosticHeaders) {
         return testConnectivity(gateway, inbound, method, body, "application/json", diagnosticHeaders, null);
     }
 
@@ -64,8 +69,13 @@ public final class GatewayDiagnosticService {
         long started = System.nanoTime();
         try {
             McpUpstreamClient.ConnectivityResult response = upstream.connectivityProbe(
-                    gateway, method, body, contentType, credentialRequest,
-                    diagnosticHeaders == null ? Map.of() : diagnosticHeaders, targetUrl);
+                    gateway,
+                    method,
+                    body,
+                    contentType,
+                    credentialRequest,
+                    diagnosticHeaders == null ? Map.of() : diagnosticHeaders,
+                    targetUrl);
             JsonNode resultBody = responseBody(response.body());
             if (response.statusCode() >= 300 && response.statusCode() < 400) {
                 ObjectNode redirected = resultBody != null && resultBody.isObject()
@@ -76,21 +86,21 @@ public final class GatewayDiagnosticService {
             }
             return new ConnectivityResult(response.statusCode(), resultBody, response.latencyMs());
         } catch (IllegalArgumentException e) {
-            return new ConnectivityResult(400, errorBody("Gateway test target or request is not allowed"),
-                    elapsedMillis(started));
+            return new ConnectivityResult(
+                    400, errorBody("Gateway test target or request is not allowed"), elapsedMillis(started));
         } catch (Exception e) {
-            return new ConnectivityResult(502, errorBody("Could not reach the gateway test target"),
-                    elapsedMillis(started));
+            return new ConnectivityResult(
+                    502, errorBody("Could not reach the gateway test target"), elapsedMillis(started));
         }
     }
 
-    public HandshakeResult testHandshake(GatewayRecord gateway, GatewayRequest inbound,
-                                         Map<String, String> diagnosticHeaders) {
+    public HandshakeResult testHandshake(
+            GatewayRecord gateway, GatewayRequest inbound, Map<String, String> diagnosticHeaders) {
         return testHandshake(gateway, inbound, diagnosticHeaders, null);
     }
 
-    public HandshakeResult testHandshake(GatewayRecord gateway, GatewayRequest inbound,
-                                         Map<String, String> diagnosticHeaders, String targetUrl) {
+    public HandshakeResult testHandshake(
+            GatewayRecord gateway, GatewayRequest inbound, Map<String, String> diagnosticHeaders, String targetUrl) {
         if (upstream == null) {
             throw new IllegalStateException("MCP diagnostics require an upstream client");
         }
@@ -101,11 +111,20 @@ public final class GatewayDiagnosticService {
         long started = System.nanoTime();
         String credentialSource = credentialSource(gateway, diagnosticHeaders);
         try {
-            McpUpstreamClient.ProbeResult discovery = upstream.probe(gateway, "server/discover",
-                    JSON.createObjectNode(), credentialRequest, MODERN_PROTOCOL_VERSION, true, null, diagnosticHeaders, targetUrl);
+            McpUpstreamClient.ProbeResult discovery = upstream.probe(
+                    gateway,
+                    "server/discover",
+                    JSON.createObjectNode(),
+                    credentialRequest,
+                    MODERN_PROTOCOL_VERSION,
+                    true,
+                    null,
+                    diagnosticHeaders,
+                    targetUrl);
             JsonNode result = discovery.result();
             if (validDiscovery(result)) {
-                return modernSuccess(gateway, credentialRequest, diagnosticHeaders, targetUrl, result, started, credentialSource);
+                return modernSuccess(
+                        gateway, credentialRequest, diagnosticHeaders, targetUrl, result, started, credentialSource);
             }
         } catch (McpServiceException e) {
             if (e.code() == -32004) {
@@ -125,18 +144,35 @@ public final class GatewayDiagnosticService {
             ObjectNode clientInfo = params.putObject("clientInfo");
             clientInfo.put("name", "clever");
             clientInfo.put("version", "0.3.0-SNAPSHOT");
-            McpUpstreamClient.ProbeResult initialized = upstream.probe(gateway, "initialize", params, credentialRequest,
-                    LEGACY_PROTOCOL_VERSION, false, null, diagnosticHeaders, targetUrl);
+            McpUpstreamClient.ProbeResult initialized = upstream.probe(
+                    gateway,
+                    "initialize",
+                    params,
+                    credentialRequest,
+                    LEGACY_PROTOCOL_VERSION,
+                    false,
+                    null,
+                    diagnosticHeaders,
+                    targetUrl);
             JsonNode result = initialized.result();
             if (!validInitialize(result)) {
                 return failure(started, credentialSource, "invalid_response", invalidCopy());
             }
             JsonNode serverInfo = result.path("serverInfo");
-            return new HandshakeResult(true, elapsedMillis(started), "initialize",
+            return new HandshakeResult(
+                    true,
+                    elapsedMillis(started),
+                    "initialize",
                     text(result, "protocolVersion", LEGACY_PROTOCOL_VERSION),
-                    text(serverInfo, "name", null), text(serverInfo, "version", null),
-                    objectOrNull(result.get("capabilities")), Map.of(), false, credentialSource,
-                    null, null, preview(result));
+                    text(serverInfo, "name", null),
+                    text(serverInfo, "version", null),
+                    objectOrNull(result.get("capabilities")),
+                    Map.of(),
+                    false,
+                    credentialSource,
+                    null,
+                    null,
+                    preview(result));
         } catch (McpServiceException e) {
             if (e.code() == -32004) return failure(started, credentialSource, "auth", authCopy());
             if (transportLike(e)) return failure(started, credentialSource, "transport", transportCopy());
@@ -145,7 +181,9 @@ public final class GatewayDiagnosticService {
             }
             return failure(started, credentialSource, "invalid_response", invalidCopy());
         } catch (Exception e) {
-            return failure(started, credentialSource,
+            return failure(
+                    started,
+                    credentialSource,
                     transportLike(e) ? "transport" : "invalid_response",
                     transportLike(e) ? transportCopy() : invalidCopy());
         }
@@ -156,7 +194,8 @@ public final class GatewayDiagnosticService {
         return testPostAuthorization(gateway, inbound, null);
     }
 
-    public PostAuthorizationResult testPostAuthorization(GatewayRecord gateway, GatewayRequest inbound, String targetUrl) {
+    public PostAuthorizationResult testPostAuthorization(
+            GatewayRecord gateway, GatewayRequest inbound, String targetUrl) {
         if (upstream == null) throw new IllegalStateException("MCP diagnostics require an upstream client");
         GatewayRequest credentialRequest = credentialOnlyRequest(inbound);
         long started = System.nanoTime();
@@ -176,15 +215,25 @@ public final class GatewayDiagnosticService {
             String negotiationPath = "server_discover";
             try {
                 JsonNode discovery = upstream.probeWithStoredAuthorization(
-                        gateway, "server/discover", JSON.createObjectNode(), credentialRequest,
-                        MODERN_PROTOCOL_VERSION, true, remaining(started), targetUrl).result();
+                                gateway,
+                                "server/discover",
+                                JSON.createObjectNode(),
+                                credentialRequest,
+                                MODERN_PROTOCOL_VERSION,
+                                true,
+                                remaining(started),
+                                targetUrl)
+                        .result();
                 if (!validDiscovery(discovery)) throw new McpServiceException(-32603, "Invalid MCP discovery result");
                 capabilities = objectOrNull(discovery.get("capabilities"));
                 serverInfo = discovery.path("_meta").path("io.modelcontextprotocol/serverInfo");
                 if (!serverInfo.isObject()) serverInfo = discovery.get("serverInfo");
             } catch (McpServiceException modernFailure) {
-                if (modernFailure.code() != -32601 && modernFailure.code() != -32602 && modernFailure.code() != -32603) {
-                    return postFailure(started, stages, "negotiation", postErrorCode(modernFailure, "mcp_handshake_failed"));
+                if (modernFailure.code() != -32601
+                        && modernFailure.code() != -32602
+                        && modernFailure.code() != -32603) {
+                    return postFailure(
+                            started, stages, "negotiation", postErrorCode(modernFailure, "mcp_handshake_failed"));
                 }
                 ObjectNode params = JSON.createObjectNode();
                 params.put("protocolVersion", LEGACY_PROTOCOL_VERSION);
@@ -193,8 +242,15 @@ public final class GatewayDiagnosticService {
                 clientInfo.put("name", "clever");
                 clientInfo.put("version", "0.3.0-SNAPSHOT");
                 JsonNode initialized = upstream.probeWithStoredAuthorization(
-                        gateway, "initialize", params, credentialRequest,
-                        LEGACY_PROTOCOL_VERSION, false, remaining(started), targetUrl).result();
+                                gateway,
+                                "initialize",
+                                params,
+                                credentialRequest,
+                                LEGACY_PROTOCOL_VERSION,
+                                false,
+                                remaining(started),
+                                targetUrl)
+                        .result();
                 if (!validInitialize(initialized)) {
                     return postFailure(started, stages, "negotiation", "mcp_handshake_failed");
                 }
@@ -211,8 +267,15 @@ public final class GatewayDiagnosticService {
 
             stage = "tools_list";
             JsonNode listed = upstream.probeWithStoredAuthorization(
-                    gateway, "tools/list", JSON.createObjectNode(), credentialRequest,
-                    protocolVersion, "server_discover".equals(negotiationPath), remaining(started), targetUrl).result();
+                            gateway,
+                            "tools/list",
+                            JSON.createObjectNode(),
+                            credentialRequest,
+                            protocolVersion,
+                            "server_discover".equals(negotiationPath),
+                            remaining(started),
+                            targetUrl)
+                    .result();
             JsonNode tools = listed.get("tools");
             if (tools == null || !tools.isArray()) {
                 return postFailure(started, stages, "tools_list", "tools_list_failed");
@@ -232,17 +295,22 @@ public final class GatewayDiagnosticService {
                     null,
                     false);
         } catch (McpServiceException failure) {
-            return postFailure(started, stages, stage, postErrorCode(failure,
-                    "token".equals(stage)
-                            ? "authorization_missing"
-                            : "tools_list".equals(stage) ? "tools_list_failed" : "mcp_handshake_failed"));
+            return postFailure(
+                    started,
+                    stages,
+                    stage,
+                    postErrorCode(
+                            failure,
+                            "token".equals(stage)
+                                    ? "authorization_missing"
+                                    : "tools_list".equals(stage) ? "tools_list_failed" : "mcp_handshake_failed"));
         } catch (HttpTimeoutException timeout) {
             return postFailure(started, stages, stage, "timeout");
         } catch (IllegalArgumentException blocked) {
             return postFailure(started, stages, stage, "blocked");
         } catch (Exception failure) {
-            return postFailure(started, stages, stage,
-                    transportLike(failure) ? "mcp_handshake_failed" : "validation_failed");
+            return postFailure(
+                    started, stages, stage, transportLike(failure) ? "mcp_handshake_failed" : "validation_failed");
         }
     }
 
@@ -254,7 +322,8 @@ public final class GatewayDiagnosticService {
 
     private static String postErrorCode(McpServiceException failure, String fallback) {
         if (failure.code() == -32004) {
-            String message = failure.getMessage() == null ? "" : failure.getMessage().toLowerCase(java.util.Locale.ROOT);
+            String message =
+                    failure.getMessage() == null ? "" : failure.getMessage().toLowerCase(java.util.Locale.ROOT);
             if (message.contains("expired")) return "token_expired";
             if (message.contains("http 403")) return "insufficient_scope";
             return "invalid_token";
@@ -275,39 +344,91 @@ public final class GatewayDiagnosticService {
                 || "token_expired".equals(errorCode)
                 || "invalid_token".equals(errorCode);
         return new PostAuthorizationResult(
-                false, elapsedMillis(started), null, null, null, null, null, Map.of(),
-                Map.copyOf(stages), stage, errorCode, reauthorize);
+                false,
+                elapsedMillis(started),
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(),
+                Map.copyOf(stages),
+                stage,
+                errorCode,
+                reauthorize);
     }
 
-    private HandshakeResult modernSuccess(GatewayRecord gateway, GatewayRequest inbound,
-                                          Map<String, String> diagnosticHeaders, String targetUrl, JsonNode discovery,
-                                          long started, String credentialSource) {
+    private HandshakeResult modernSuccess(
+            GatewayRecord gateway,
+            GatewayRequest inbound,
+            Map<String, String> diagnosticHeaders,
+            String targetUrl,
+            JsonNode discovery,
+            long started,
+            String credentialSource) {
         JsonNode capabilities = objectOrNull(discovery.get("capabilities"));
         Map<String, Integer> counts = new LinkedHashMap<>();
         boolean partial = false;
         if (capabilities != null) {
-            partial |= count(gateway, inbound, diagnosticHeaders, targetUrl, capabilities, "tools", "tools/list", counts);
-            partial |= count(gateway, inbound, diagnosticHeaders, targetUrl, capabilities, "resources", "resources/list", counts);
-            partial |= count(gateway, inbound, diagnosticHeaders, targetUrl, capabilities, "prompts", "prompts/list", counts);
+            partial |=
+                    count(gateway, inbound, diagnosticHeaders, targetUrl, capabilities, "tools", "tools/list", counts);
+            partial |= count(
+                    gateway,
+                    inbound,
+                    diagnosticHeaders,
+                    targetUrl,
+                    capabilities,
+                    "resources",
+                    "resources/list",
+                    counts);
+            partial |= count(
+                    gateway, inbound, diagnosticHeaders, targetUrl, capabilities, "prompts", "prompts/list", counts);
         }
         JsonNode meta = discovery.path("_meta");
         JsonNode serverInfo = meta.path("io.modelcontextprotocol/serverInfo");
         if (!serverInfo.isObject()) serverInfo = discovery.path("serverInfo");
-        return new HandshakeResult(true, elapsedMillis(started), "server_discover", MODERN_PROTOCOL_VERSION,
-                text(serverInfo, "name", null), text(serverInfo, "version", null), capabilities,
-                Map.copyOf(counts), partial, credentialSource, null, null, preview(discovery));
+        return new HandshakeResult(
+                true,
+                elapsedMillis(started),
+                "server_discover",
+                MODERN_PROTOCOL_VERSION,
+                text(serverInfo, "name", null),
+                text(serverInfo, "version", null),
+                capabilities,
+                Map.copyOf(counts),
+                partial,
+                credentialSource,
+                null,
+                null,
+                preview(discovery));
     }
 
-    private boolean count(GatewayRecord gateway, GatewayRequest inbound, Map<String, String> headers,
-                          String targetUrl, JsonNode capabilities, String component, String method,
-                          Map<String, Integer> counts) {
+    private boolean count(
+            GatewayRecord gateway,
+            GatewayRequest inbound,
+            Map<String, String> headers,
+            String targetUrl,
+            JsonNode capabilities,
+            String component,
+            String method,
+            Map<String, Integer> counts) {
         if (!capabilities.has(component)) return false;
         try {
-            JsonNode listed = upstream.probe(gateway, method, JSON.createObjectNode(), inbound,
-                    MODERN_PROTOCOL_VERSION, true, null, headers, targetUrl).result();
+            JsonNode listed = upstream.probe(
+                            gateway,
+                            method,
+                            JSON.createObjectNode(),
+                            inbound,
+                            MODERN_PROTOCOL_VERSION,
+                            true,
+                            null,
+                            headers,
+                            targetUrl)
+                    .result();
             JsonNode values = listed.get(component);
             if (values != null && values.isArray()) counts.put(component, values.size());
-            return listed.path("nextCursor").isTextual() && !listed.path("nextCursor").asText().isBlank();
+            return listed.path("nextCursor").isTextual()
+                    && !listed.path("nextCursor").asText().isBlank();
         } catch (Exception ignored) {
             // Component listing is best-effort, matching ContextForge's diagnostic semantics.
             return false;
@@ -315,11 +436,19 @@ public final class GatewayDiagnosticService {
     }
 
     private static GatewayRequest credentialOnlyRequest(GatewayRequest inbound) {
-        if (inbound == null || inbound.principal() == null || !inbound.principal().authenticated()) return inbound;
+        if (inbound == null
+                || inbound.principal() == null
+                || !inbound.principal().authenticated()) return inbound;
         Principal principal = inbound.principal();
         Principal credentialOnly = new Principal(
-                principal.subject(), principal.credentialType(), principal.permissions(), principal.teamPermissions(),
-                principal.teams(), principal.adminBypass(), null, null);
+                principal.subject(),
+                principal.credentialType(),
+                principal.permissions(),
+                principal.teamPermissions(),
+                principal.teams(),
+                principal.adminBypass(),
+                null,
+                null);
         return inbound.withPrincipal(credentialOnly);
     }
 
@@ -327,7 +456,8 @@ public final class GatewayDiagnosticService {
         try {
             JsonNode parsed = JSON.readTree(raw == null ? "" : raw);
             if (parsed != null) return parsed;
-        } catch (Exception ignored) { }
+        } catch (Exception ignored) {
+        }
         ObjectNode wrapped = JSON.createObjectNode();
         wrapped.put("details", raw == null ? "" : raw);
         return wrapped;
@@ -340,12 +470,15 @@ public final class GatewayDiagnosticService {
     }
 
     private static boolean validDiscovery(JsonNode value) {
-        return value != null && value.isObject()
-                && ((value.path("capabilities").isObject()) || value.path("supportedVersions").isArray());
+        return value != null
+                && value.isObject()
+                && ((value.path("capabilities").isObject())
+                        || value.path("supportedVersions").isArray());
     }
 
     private static boolean validInitialize(JsonNode value) {
-        return value != null && value.isObject()
+        return value != null
+                && value.isObject()
                 && value.path("protocolVersion").isTextual()
                 && value.path("serverInfo").isObject();
     }
@@ -353,8 +486,10 @@ public final class GatewayDiagnosticService {
     private static boolean transportLike(Throwable failure) {
         Throwable current = failure;
         while (current != null) {
-            if (current instanceof ConnectException || current instanceof UnknownHostException
-                    || current instanceof HttpTimeoutException || current instanceof SocketException
+            if (current instanceof ConnectException
+                    || current instanceof UnknownHostException
+                    || current instanceof HttpTimeoutException
+                    || current instanceof SocketException
                     || current instanceof IOException) return true;
             current = current.getCause();
         }
@@ -375,8 +510,20 @@ public final class GatewayDiagnosticService {
     }
 
     private static HandshakeResult failure(long started, String credentialSource, String failureClass, String error) {
-        return new HandshakeResult(false, elapsedMillis(started), null, null, null, null,
-                null, Map.of(), false, credentialSource, failureClass, error, null);
+        return new HandshakeResult(
+                false,
+                elapsedMillis(started),
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(),
+                false,
+                credentialSource,
+                failureClass,
+                error,
+                null);
     }
 
     private static int elapsedMillis(long started) {
@@ -415,7 +562,7 @@ public final class GatewayDiagnosticService {
         return "The server's response is not valid MCP. The URL may point at a service that does not speak MCP.";
     }
 
-    public record ConnectivityResult(int statusCode, JsonNode body, int latencyMs) { }
+    public record ConnectivityResult(int statusCode, JsonNode body, int latencyMs) {}
 
     public record HandshakeResult(
             boolean success,
@@ -430,7 +577,7 @@ public final class GatewayDiagnosticService {
             String credentialSource,
             String failureClass,
             String error,
-            String rawPreview) { }
+            String rawPreview) {}
 
     public record PostAuthorizationResult(
             boolean success,
@@ -444,5 +591,5 @@ public final class GatewayDiagnosticService {
             Map<String, String> stages,
             String failedStage,
             String errorCode,
-            boolean reauthorizationRequired) { }
+            boolean reauthorizationRequired) {}
 }

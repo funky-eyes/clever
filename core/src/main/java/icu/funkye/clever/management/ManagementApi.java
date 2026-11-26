@@ -15,8 +15,8 @@ import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.mcp.McpServiceException;
-import icu.funkye.clever.registry.GatewayDiagnosticService;
 import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
+import icu.funkye.clever.registry.GatewayDiagnosticService;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
@@ -32,7 +32,6 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
-import java.net.URI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -41,6 +40,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -118,7 +118,8 @@ public final class ManagementApi {
         router.post(
                 "/v1/mcp-servers/test",
                 secure("gateways.read", AuditAction.EXECUTE, "gateway-diagnostic", this::testGatewayConnectivity));
-        router.post("/v1/mcp-servers/test-handshake",
+        router.post(
+                "/v1/mcp-servers/test-handshake",
                 secure("gateways.read", AuditAction.EXECUTE, "gateway-diagnostic", this::testGatewayHandshake));
         router.get("/tools", secure("tools.read", this::listTools));
         router.get("/resources", secure("resources.read", this::listResources));
@@ -504,29 +505,52 @@ public final class ManagementApi {
             throw new IllegalArgumentException("gateway_id is required when credential_mode is candidate_only");
         }
         if ("post_authorization".equals(validationMode)) {
-            if (gatewayId == null) throw new IllegalArgumentException("gateway_id is required for post_authorization validation");
+            if (gatewayId == null)
+                throw new IllegalArgumentException("gateway_id is required for post_authorization validation");
             if (!"stored_with_override".equals(credentialMode) || !headers.isEmpty()) {
-                throw new IllegalArgumentException("post_authorization validation requires stored credentials and does not accept header overrides");
+                throw new IllegalArgumentException(
+                        "post_authorization validation requires stored credentials and does not accept header overrides");
             }
             GatewayRecord exact = diagnosticGateway(request.principal(), baseUrl, targetUrl, teamId, gatewayId, true);
             if (exact == null || !sameDiagnosticBaseUrl(targetUrl, exact.url())) {
                 return postAuthorizationJson(postAuthorizationFailure("gateway", "gateway_unavailable", false));
             }
-            if (!can(request.principal(), "gateways.update", exact)) return error(403, "Missing permission for Gateway scope");
+            if (!can(request.principal(), "gateways.update", exact))
+                return error(403, "Missing permission for Gateway scope");
             JsonNode oauthConfig = exact.oauthConfig();
             if (!"oauth".equalsIgnoreCase(exact.authType())
                     || oauthConfig == null
-                    || !"authorization_code".equalsIgnoreCase(oauthConfig.path("grant_type").asText("client_credentials"))) {
+                    || !"authorization_code"
+                            .equalsIgnoreCase(oauthConfig.path("grant_type").asText("client_credentials"))) {
                 return postAuthorizationJson(postAuthorizationFailure("gateway", "unsupported_auth", false));
             }
             return postAuthorizationJson(registry.testPostAuthorization(exact, request, targetUrl));
         }
         GatewayRecord gateway = diagnosticGateway(
-                request.principal(), baseUrl, targetUrl, teamId, gatewayId, "stored_with_override".equals(credentialMode));
+                request.principal(),
+                baseUrl,
+                targetUrl,
+                teamId,
+                gatewayId,
+                "stored_with_override".equals(credentialMode));
         if (gateway == null) {
-            return GatewayResponse.json(200, handshakeJson(new GatewayDiagnosticService.HandshakeResult(
-                    false, 0, null, null, null, null, null, Map.of(), false,
-                    "none", "transport", "The requested MCP gateway is unavailable for this handshake.", null)).toString());
+            return GatewayResponse.json(
+                    200,
+                    handshakeJson(new GatewayDiagnosticService.HandshakeResult(
+                                    false,
+                                    0,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    Map.of(),
+                                    false,
+                                    "none",
+                                    "transport",
+                                    "The requested MCP gateway is unavailable for this handshake.",
+                                    null))
+                            .toString());
         }
         if (requiresStoredCredentialAuthority(gateway)
                 && ((path != null && !path.isBlank()) || !headers.isEmpty())
@@ -560,15 +584,15 @@ public final class ManagementApi {
         if (contentTypeNode != null && !contentTypeNode.isNull() && !contentTypeNode.isTextual()) {
             throw new IllegalArgumentException("content_type must be a string");
         }
-        String contentType = contentTypeNode == null || contentTypeNode.isNull()
-                ? "application/json"
-                : contentTypeNode.asText();
-        GatewayDiagnosticService.ConnectivityResult result = registry.testConnectivity(
-                gateway, request, method, requestBody, contentType, headers, targetUrl);
+        String contentType =
+                contentTypeNode == null || contentTypeNode.isNull() ? "application/json" : contentTypeNode.asText();
+        GatewayDiagnosticService.ConnectivityResult result =
+                registry.testConnectivity(gateway, request, method, requestBody, contentType, headers, targetUrl);
         ObjectNode response = JSON.createObjectNode();
         response.put("status_code", result.statusCode());
         response.put("latency_ms", result.latencyMs());
-        if (result.body() == null) response.putNull("body"); else response.set("body", result.body());
+        if (result.body() == null) response.putNull("body");
+        else response.set("body", result.body());
         return GatewayResponse.json(200, response.toString());
     }
 
@@ -579,7 +603,11 @@ public final class ManagementApi {
     }
 
     private GatewayRecord diagnosticGateway(
-            Principal principal, String baseUrl, String targetUrl, String teamId, String gatewayId,
+            Principal principal,
+            String baseUrl,
+            String targetUrl,
+            String teamId,
+            String gatewayId,
             boolean includeStoredCredentials)
             throws Exception {
         GatewayRecord matched = null;
@@ -595,17 +623,46 @@ public final class ManagementApi {
         long now = System.currentTimeMillis();
         if (matched == null) {
             if (gatewayId != null) return null;
-            return new GatewayRecord("diagnostic-" + UUID.randomUUID(), "diagnostic", targetUrl,
-                    "STREAMABLEHTTP", "open", null, true, Visibility.PRIVATE, null, principal.subject(),
-                    Map.of(), List.of(), now, now, 0, 0, 0, 0);
+            return new GatewayRecord(
+                    "diagnostic-" + UUID.randomUUID(),
+                    "diagnostic",
+                    targetUrl,
+                    "STREAMABLEHTTP",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PRIVATE,
+                    null,
+                    principal.subject(),
+                    Map.of(),
+                    List.of(),
+                    now,
+                    now,
+                    0,
+                    0,
+                    0,
+                    0);
         }
         String effectiveUrl = matched.url();
-        return new GatewayRecord(matched.id(), matched.name(), effectiveUrl, matched.transport(),
+        return new GatewayRecord(
+                matched.id(),
+                matched.name(),
+                effectiveUrl,
+                matched.transport(),
                 includeStoredCredentials ? matched.authType() : "open",
                 includeStoredCredentials ? matched.oauthConfig() : null,
-                true, matched.visibility(), matched.teamId(), matched.ownerId(),
-                includeStoredCredentials ? matched.addHeaders() : Map.of(), matched.removeHeaders(), matched.createdAt(), now, matched.version(),
-                matched.toolCount(), matched.promptCount(), matched.resourceCount());
+                true,
+                matched.visibility(),
+                matched.teamId(),
+                matched.ownerId(),
+                includeStoredCredentials ? matched.addHeaders() : Map.of(),
+                matched.removeHeaders(),
+                matched.createdAt(),
+                now,
+                matched.version(),
+                matched.toolCount(),
+                matched.promptCount(),
+                matched.resourceCount());
     }
 
     private static boolean sameDiagnosticBaseUrl(String requested, String registered) {
@@ -631,8 +688,11 @@ public final class ManagementApi {
 
     private static String appendPath(String baseUrl, String suffix) {
         URI base;
-        try { base = URI.create(baseUrl); }
-        catch (IllegalArgumentException e) { throw new IllegalArgumentException("base_url must be a valid HTTP URL"); }
+        try {
+            base = URI.create(baseUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("base_url must be a valid HTTP URL");
+        }
         String scheme = base.getScheme();
         if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) || base.getHost() == null) {
             throw new IllegalArgumentException("base_url must be a valid HTTP URL");
@@ -643,8 +703,15 @@ public final class ManagementApi {
         String basePath = base.getPath() == null ? "" : base.getPath();
         String joined = basePath.replaceAll("/+$", "") + "/" + suffix.replaceFirst("^/+", "");
         try {
-            return new URI(base.getScheme(), null, base.getHost(), base.getPort(), joined,
-                    base.getQuery(), base.getFragment()).toString();
+            return new URI(
+                            base.getScheme(),
+                            null,
+                            base.getHost(),
+                            base.getPort(),
+                            joined,
+                            base.getQuery(),
+                            base.getFragment())
+                    .toString();
         } catch (Exception e) {
             throw new IllegalArgumentException("path is invalid");
         }
@@ -654,7 +721,8 @@ public final class ManagementApi {
         if (path == null) return;
         for (int i = 0; i < path.length(); i++) {
             char value = path.charAt(i);
-            if (value < 0x20 || value == 0x7f) throw new IllegalArgumentException("Path must not contain control characters");
+            if (value < 0x20 || value == 0x7f)
+                throw new IllegalArgumentException("Path must not contain control characters");
         }
     }
 
@@ -662,7 +730,7 @@ public final class ManagementApi {
         if (value == null || value.isNull()) return Map.of();
         if (!value.isObject()) throw new IllegalArgumentException("headers must be an object");
         java.util.LinkedHashMap<String, String> result = new java.util.LinkedHashMap<>();
-        value.fields().forEachRemaining(entry -> {
+        value.properties().iterator().forEachRemaining(entry -> {
             if (entry.getKey().isBlank() || !entry.getValue().isTextual()) {
                 throw new IllegalArgumentException("headers keys and values must be strings");
             }
@@ -689,8 +757,7 @@ public final class ManagementApi {
         return selected;
     }
 
-    private static GatewayResponse postAuthorizationJson(
-            GatewayDiagnosticService.PostAuthorizationResult result) {
+    private static GatewayResponse postAuthorizationJson(GatewayDiagnosticService.PostAuthorizationResult result) {
         ObjectNode body = JSON.createObjectNode();
         body.put("success", result.success());
         body.put("latency_ms", result.latencyMs());
@@ -743,7 +810,8 @@ public final class ManagementApi {
         putNullable(body, "protocol_version", result.protocolVersion());
         putNullable(body, "server_name", result.serverName());
         putNullable(body, "server_version", result.serverVersion());
-        if (result.capabilities() == null) body.putNull("capabilities"); else body.set("capabilities", result.capabilities());
+        if (result.capabilities() == null) body.putNull("capabilities");
+        else body.set("capabilities", result.capabilities());
         if (result.componentCounts() == null || result.componentCounts().isEmpty()) body.putNull("component_counts");
         else {
             ObjectNode counts = body.putObject("component_counts");
@@ -762,7 +830,8 @@ public final class ManagementApi {
     }
 
     private static void putNullable(ObjectNode node, String field, String value) {
-        if (value == null) node.putNull(field); else node.put(field, value);
+        if (value == null) node.putNull(field);
+        else node.put(field, value);
     }
 
     private static ObjectNode refreshResultJson(GatewayRegistryService.RefreshResult result) {

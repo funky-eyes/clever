@@ -514,8 +514,16 @@ public final class McpUpstreamClient implements AutoCloseable {
             String sessionId,
             Map<String, String> diagnosticHeaders)
             throws Exception {
-        return probe(gateway, method, params, inbound, protocolVersion, includeRequestMeta,
-                sessionId, diagnosticHeaders, null);
+        return probe(
+                gateway,
+                method,
+                params,
+                inbound,
+                protocolVersion,
+                includeRequestMeta,
+                sessionId,
+                diagnosticHeaders,
+                null);
     }
 
     public ProbeResult probe(
@@ -544,8 +552,14 @@ public final class McpUpstreamClient implements AutoCloseable {
                 true,
                 null,
                 false,
-                new DiagnosticOptions(protocolVersion, includeRequestMeta, sessionId,
-                        diagnosticHeaders == null ? Map.of() : diagnosticHeaders, null, null, diagnosticTargetUrl),
+                new DiagnosticOptions(
+                        protocolVersion,
+                        includeRequestMeta,
+                        sessionId,
+                        diagnosticHeaders == null ? Map.of() : diagnosticHeaders,
+                        null,
+                        null,
+                        diagnosticTargetUrl),
                 session);
         return new ProbeResult(result, session.get());
     }
@@ -560,8 +574,8 @@ public final class McpUpstreamClient implements AutoCloseable {
             boolean includeRequestMeta,
             Duration timeout)
             throws Exception {
-        return probeWithStoredAuthorization(gateway, method, params, inbound, protocolVersion,
-                includeRequestMeta, timeout, null);
+        return probeWithStoredAuthorization(
+                gateway, method, params, inbound, protocolVersion, includeRequestMeta, timeout, null);
     }
 
     public ProbeResult probeWithStoredAuthorization(
@@ -577,8 +591,8 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (protocolVersion == null || protocolVersion.isBlank()) {
             throw new IllegalArgumentException("MCP probe protocolVersion is required");
         }
-        GatewayOAuthTokenProvider.ResolvedAccessToken stored =
-                oauthTokenProvider.readStoredAuthorizationCodeToken(gateway, inbound == null ? null : inbound.principal());
+        GatewayOAuthTokenProvider.ResolvedAccessToken stored = oauthTokenProvider.readStoredAuthorizationCodeToken(
+                gateway, inbound == null ? null : inbound.principal());
         AtomicReference<String> session = new AtomicReference<>();
         try (stored) {
             JsonNode result = invokeInternal(
@@ -592,8 +606,8 @@ public final class McpUpstreamClient implements AutoCloseable {
                     false,
                     null,
                     false,
-                    new DiagnosticOptions(protocolVersion, includeRequestMeta, null, Map.of(), stored, timeout,
-                            diagnosticTargetUrl),
+                    new DiagnosticOptions(
+                            protocolVersion, includeRequestMeta, null, Map.of(), stored, timeout, diagnosticTargetUrl),
                     session);
             return new ProbeResult(result, session.get());
         }
@@ -601,8 +615,9 @@ public final class McpUpstreamClient implements AutoCloseable {
 
     /** Checks stored authorization without dispatching and without triggering refresh or persistence. */
     public void validateStoredAuthorizationToken(GatewayRecord gateway, GatewayRequest inbound) throws Exception {
-        try (GatewayOAuthTokenProvider.ResolvedAccessToken ignored = oauthTokenProvider
-                .readStoredAuthorizationCodeToken(gateway, inbound == null ? null : inbound.principal())) {
+        try (GatewayOAuthTokenProvider.ResolvedAccessToken ignored =
+                oauthTokenProvider.readStoredAuthorizationCodeToken(
+                        gateway, inbound == null ? null : inbound.principal())) {
             // Reading and pinning the current token is the token-validation stage; no upstream request is sent here.
         }
     }
@@ -642,9 +657,8 @@ public final class McpUpstreamClient implements AutoCloseable {
         String httpMethod = normalizeConnectivityMethod(method);
         String requestContentType = contentType == null || contentType.isBlank() ? "application/json" : contentType;
         requestContentType = McpHeaderCodec.encodeHeaderValue(requestContentType);
-        Principal upstreamPrincipal = inbound == null || inbound.principal() == null
-                ? Principal.anonymous()
-                : inbound.principal();
+        Principal upstreamPrincipal =
+                inbound == null || inbound.principal() == null ? Principal.anonymous() : inbound.principal();
         Map<String, String> explicitHeaders = diagnosticHeaders == null ? Map.of() : diagnosticHeaders;
         Set<String> removed = governance == null
                 ? lowerSet(gateway.removeHeaders())
@@ -652,7 +666,9 @@ public final class McpUpstreamClient implements AutoCloseable {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                 .timeout(requestTimeout)
                 .version(HttpClient.Version.HTTP_2)
-                .header("accept", "GET".equals(httpMethod) ? "text/event-stream" : "application/json, text/event-stream");
+                .header(
+                        "accept",
+                        "GET".equals(httpMethod) ? "text/event-stream" : "application/json, text/event-stream");
         if (requestBody != null && !requestBody.isNull() && !"GET".equals(httpMethod) && !"HEAD".equals(httpMethod)) {
             builder.header("content-type", requestContentType);
         }
@@ -670,7 +686,8 @@ public final class McpUpstreamClient implements AutoCloseable {
         GatewayCredentialResolver.apply(builder, gateway, perUserCredentials);
         for (Map.Entry<String, String> entry : gateway.addHeaders().entrySet()) {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
-            if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)
+            if (removed.contains(lower)
+                    || PROTECTED_HEADERS.contains(lower)
                     || IdentityPropagationCodec.reservedHeader(lower)) continue;
             builder.header(entry.getKey(), entry.getValue());
         }
@@ -678,7 +695,8 @@ public final class McpUpstreamClient implements AutoCloseable {
         try {
             if (oauth && explicitAuthorization == null) {
                 String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
-                oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+                oauthCredential =
+                        oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
                 builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
             }
             applyConnectivityHeaders(builder, explicitHeaders, removed);
@@ -688,27 +706,29 @@ public final class McpUpstreamClient implements AutoCloseable {
             if ("GET".equals(httpMethod)) {
                 request = builder.GET().build();
             } else if ("HEAD".equals(httpMethod)) {
-                request = builder.method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+                request = builder.method("HEAD", HttpRequest.BodyPublishers.noBody())
+                        .build();
             } else if (requestBody == null || requestBody.isNull()) {
-                request = builder.method(httpMethod, HttpRequest.BodyPublishers.noBody()).build();
+                request = builder.method(httpMethod, HttpRequest.BodyPublishers.noBody())
+                        .build();
             } else {
                 String payload = requestBody.isTextual() ? requestBody.asText() : JSON.writeValueAsString(requestBody);
                 request = builder.method(
-                        httpMethod, HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8)).build();
+                                httpMethod, HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                        .build();
             }
             HttpResponse<byte[]> response;
             try {
                 response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             } catch (IOException failure) {
                 if (BoundedHttpClient.isResponseLimitFailure(failure)) {
-                    throw new McpServiceException(-32001,
-                            "Gateway test response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+                    throw new McpServiceException(
+                            -32001, "Gateway test response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
                 }
                 throw failure;
             }
             String body = new String(response.body(), StandardCharsets.UTF_8);
-            int latencyMs = (int) Math.min(Integer.MAX_VALUE,
-                    Math.max(0L, (System.nanoTime() - started) / 1_000_000L));
+            int latencyMs = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (System.nanoTime() - started) / 1_000_000L));
             return new ConnectivityResult(response.statusCode(), body, latencyMs);
         } finally {
             if (oauthCredential != null) oauthCredential.close();
@@ -752,8 +772,18 @@ public final class McpUpstreamClient implements AutoCloseable {
             boolean ownedParams)
             throws Exception {
         return invokeInternal(
-                gateway, method, name, params, inbound, identityTeamId, authorizationCheck,
-                allowExchange401Retry, fastPath, ownedParams, null, null);
+                gateway,
+                method,
+                name,
+                params,
+                inbound,
+                identityTeamId,
+                authorizationCheck,
+                allowExchange401Retry,
+                fastPath,
+                ownedParams,
+                null,
+                null);
     }
 
     private JsonNode invokeInternal(
@@ -792,12 +822,13 @@ public final class McpUpstreamClient implements AutoCloseable {
         ObjectNode requestParams = ownedParams
                 ? (ObjectNode) params
                 : params != null && params.isObject() ? ((ObjectNode) params).deepCopy() : JSON.createObjectNode();
-        String protocolVersion = diagnosticOptions == null
-                ? McpGatewayHandler.PROTOCOL_VERSION
-                : diagnosticOptions.protocolVersion();
+        String protocolVersion =
+                diagnosticOptions == null ? McpGatewayHandler.PROTOCOL_VERSION : diagnosticOptions.protocolVersion();
         Duration dispatchTimeout = diagnosticOptions == null || diagnosticOptions.timeout() == null
                 ? requestTimeout
-                : requestTimeout.compareTo(diagnosticOptions.timeout()) <= 0 ? requestTimeout : diagnosticOptions.timeout();
+                : requestTimeout.compareTo(diagnosticOptions.timeout()) <= 0
+                        ? requestTimeout
+                        : diagnosticOptions.timeout();
         if (dispatchTimeout.isZero() || dispatchTimeout.isNegative()) {
             throw new IllegalArgumentException("MCP probe deadline must be positive");
         }
@@ -832,7 +863,8 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (name != null && !name.isBlank()) {
             builder.header("Mcp-Name", McpHeaderCodec.encodeHeaderValue(name));
         }
-        if (diagnosticOptions != null && diagnosticOptions.sessionId() != null
+        if (diagnosticOptions != null
+                && diagnosticOptions.sessionId() != null
                 && !diagnosticOptions.sessionId().isBlank()) {
             builder.header("Mcp-Session-Id", McpHeaderCodec.encodeHeaderValue(diagnosticOptions.sessionId()));
         }
@@ -919,9 +951,8 @@ public final class McpUpstreamClient implements AutoCloseable {
 
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
         GatewayOAuthTokenProvider.ResolvedAccessToken oauthCredential = null;
-        String diagnosticAuthorization = diagnosticOptions == null
-                ? null
-                : headerIgnoreCase(diagnosticOptions.headers(), "authorization");
+        String diagnosticAuthorization =
+                diagnosticOptions == null ? null : headerIgnoreCase(diagnosticOptions.headers(), "authorization");
         boolean readOnlyStoredOAuth = diagnosticOptions != null && diagnosticOptions.storedCredential() != null;
         try {
             if (diagnosticOptions != null && diagnosticOptions.storedCredential() != null) {
@@ -961,7 +992,13 @@ public final class McpUpstreamClient implements AutoCloseable {
                 if (authorizationCheck != null) authorizationCheck.check();
                 if (fastPath != null) fastPath.checkBeforeDispatch();
                 UpstreamResponse response = sendGoverned(
-                        gateway.id(), builder, outboundBody, method, circuit::markDispatch, finalFence, dispatchTimeout);
+                        gateway.id(),
+                        builder,
+                        outboundBody,
+                        method,
+                        circuit::markDispatch,
+                        finalFence,
+                        dispatchTimeout);
                 circuit.markResponseReceived();
                 if (oauth && diagnosticAuthorization == null && !readOnlyStoredOAuth && response.statusCode() == 401) {
                     // AISIX clears a rejected client-credentials token without replaying this request.
@@ -971,7 +1008,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                 boolean exchangeInvalidated = false;
                 if (!readOnlyStoredOAuth
                         && diagnosticAuthorization == null
-                        && allowExchange401Retry && oauth && response.statusCode() == 401) {
+                        && allowExchange401Retry
+                        && oauth
+                        && response.statusCode() == 401) {
                     try {
                         exchangeInvalidated = oauthTokenProvider.invalidateTokenExchange(oauthCredential);
                     } catch (Exception invalidationFailure) {
@@ -1028,8 +1067,10 @@ public final class McpUpstreamClient implements AutoCloseable {
                     }
                     circuit.markResponseReceived();
                 }
-                if (!readOnlyStoredOAuth && diagnosticAuthorization == null
-                        && tokenExchangeRetried && response.statusCode() == 401) {
+                if (!readOnlyStoredOAuth
+                        && diagnosticAuthorization == null
+                        && tokenExchangeRetried
+                        && response.statusCode() == 401) {
                     finishResponseObservation(response, true);
                     oauthTokenProvider.metrics().upstream401Failure();
                     try {
@@ -1111,8 +1152,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 -32001, "Upstream Gateway rejected a refreshed user OAuth token with HTTP 401");
                     }
                 }
-                if (oauth && diagnosticAuthorization == null && !readOnlyStoredOAuth
-                        && response.statusCode() == 401) {
+                if (oauth && diagnosticAuthorization == null && !readOnlyStoredOAuth && response.statusCode() == 401) {
                     finishResponseObservation(response, true);
                     // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not
                     // be
@@ -1126,12 +1166,10 @@ public final class McpUpstreamClient implements AutoCloseable {
                             authorizationCheck);
                 }
 
-                if (diagnosticOptions != null
-                        && (response.statusCode() == 401 || response.statusCode() == 403)) {
+                if (diagnosticOptions != null && (response.statusCode() == 401 || response.statusCode() == 403)) {
                     finishResponseObservation(response, true);
                     throw new McpServiceException(
-                            -32004,
-                            "Upstream Gateway rejected credentials with HTTP " + response.statusCode());
+                            -32004, "Upstream Gateway rejected credentials with HTTP " + response.statusCode());
                 }
 
                 JsonNode envelope;
@@ -1158,7 +1196,8 @@ public final class McpUpstreamClient implements AutoCloseable {
                 finishResponseObservation(response, true);
                 circuit.settle(circuitSuccessStatus(response.statusCode()));
                 if (sessionIdOut != null) {
-                    sessionIdOut.set(response.headers().firstValue("mcp-session-id").orElse(null));
+                    sessionIdOut.set(
+                            response.headers().firstValue("mcp-session-id").orElse(null));
                 }
 
                 JsonNode error = envelope.path("error");
@@ -1643,9 +1682,10 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (value.isTextual()) return JSON.valueToTree(value.asText().replace(credential, "[REDACTED]"));
         if (value.isObject()) {
             ObjectNode sanitized = JSON.createObjectNode();
-            value.properties().forEach(entry -> sanitized.set(
-                    entry.getKey().replace(credential, "[REDACTED]"),
-                    redactDiagnosticCredential(entry.getValue(), credential)));
+            value.properties()
+                    .forEach(entry -> sanitized.set(
+                            entry.getKey().replace(credential, "[REDACTED]"),
+                            redactDiagnosticCredential(entry.getValue(), credential)));
             return sanitized;
         }
         if (value.isArray()) {

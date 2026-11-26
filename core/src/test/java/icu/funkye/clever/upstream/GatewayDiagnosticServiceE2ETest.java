@@ -1,10 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
@@ -20,6 +15,11 @@ import icu.funkye.clever.registry.GatewayDiagnosticService;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +30,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class GatewayDiagnosticServiceE2ETest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -38,8 +39,8 @@ class GatewayDiagnosticServiceE2ETest {
     @Test
     void modernDiscoveryReturnsContextForgeShapedCapabilitiesAndCounts() throws Exception {
         try (ProbeServer server = ProbeServer.modern()) {
-            GatewayDiagnosticService.HandshakeResult result = service().testHandshake(
-                    gateway(server.url()), null, Map.of());
+            GatewayDiagnosticService.HandshakeResult result =
+                    service().testHandshake(gateway(server.url()), null, Map.of());
 
             assertThat(result.success()).isTrue();
             assertThat(result.negotiationPath()).isEqualTo("server_discover");
@@ -59,8 +60,8 @@ class GatewayDiagnosticServiceE2ETest {
     @Test
     void methodNotFoundFallsBackToLegacyInitializeWithoutRelaxingProductionProtocol() throws Exception {
         try (ProbeServer server = ProbeServer.legacy()) {
-            GatewayDiagnosticService.HandshakeResult result = service().testHandshake(
-                    gateway(server.url()), null, Map.of());
+            GatewayDiagnosticService.HandshakeResult result =
+                    service().testHandshake(gateway(server.url()), null, Map.of());
 
             assertThat(result.success()).isTrue();
             assertThat(result.negotiationPath()).isEqualTo("initialize");
@@ -76,8 +77,8 @@ class GatewayDiagnosticServiceE2ETest {
     @Test
     void rejectedCredentialsAreClassifiedAsAuthAndDoNotFallback() throws Exception {
         try (ProbeServer server = ProbeServer.unauthorized()) {
-            GatewayDiagnosticService.HandshakeResult result = service().testHandshake(
-                    gateway(server.url()), null, Map.of("Authorization", "Bearer rejected"));
+            GatewayDiagnosticService.HandshakeResult result =
+                    service().testHandshake(gateway(server.url()), null, Map.of("Authorization", "Bearer rejected"));
 
             assertThat(result.success()).isFalse();
             assertThat(result.failureClass()).isEqualTo("auth");
@@ -120,28 +121,55 @@ class GatewayDiagnosticServiceE2ETest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             AtomicReference<Principal> credentialPrincipal = new AtomicReference<>();
             PerUserCredentialProvider perUser = (gateway, principal) -> {
                 credentialPrincipal.set(principal);
                 return Map.of("Authorization", "Bearer per-user-secret");
             };
             McpUpstreamClient upstream = new McpUpstreamClient(
-                    http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth,
-                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), perUser,
+                    http,
+                    Duration.ofSeconds(2),
+                    1024 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
+                    perUser,
                     new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.BOTH));
             GatewayDiagnosticService diagnostics = new GatewayDiagnosticService(upstream);
             GatewayRecord gateway = new GatewayRecord(
-                    "g1", "probe", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
-                    "STREAMABLEHTTP", GatewayCredentialResolver.STATIC_BEARER, null,
-                    true, Visibility.TEAM, "finance", null, Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+                    "g1",
+                    "probe",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "STREAMABLEHTTP",
+                    GatewayCredentialResolver.STATIC_BEARER,
+                    null,
+                    true,
+                    Visibility.TEAM,
+                    "finance",
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0);
             Principal principal = new Principal(
-                    "user-1", CredentialType.SESSION, Set.of("gateways.read"), Map.of(), Set.of("finance"), false,
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of("gateways.read"),
+                    Map.of(),
+                    Set.of("finance"),
+                    false,
                     new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
                     new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
-            GatewayRequest inbound = new GatewayRequest("POST", "/v1/mcp-servers/test-handshake", null,
-                    Map.of(), new byte[0], null).withPrincipal(principal);
+            GatewayRequest inbound = new GatewayRequest(
+                            "POST", "/v1/mcp-servers/test-handshake", null, Map.of(), new byte[0], null)
+                    .withPrincipal(principal);
 
             GatewayDiagnosticService.HandshakeResult result = diagnostics.testHandshake(gateway, inbound, Map.of());
 
@@ -154,28 +182,52 @@ class GatewayDiagnosticServiceE2ETest {
             assertThat(credentialPrincipal.get().workloadIdentity()).isNull();
             assertThat(authorization.get()).isEqualTo("Bearer per-user-secret");
             assertThat(userHeader.get()).isNull();
-            assertThat(requestBody.get().path("params").path("_meta").has(IdentityPropagationCodec.META_KEY)).isFalse();
+            assertThat(requestBody.get().path("params").path("_meta").has(IdentityPropagationCodec.META_KEY))
+                    .isFalse();
         } finally {
             server.stop(0);
         }
     }
 
     private static GatewayDiagnosticService service() {
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        return new GatewayDiagnosticService(new McpUpstreamClient(
-                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth));
+        GatewayOAuthTokenProvider oauth =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        return new GatewayDiagnosticService(
+                new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth));
     }
 
     private static GatewayRecord gateway(String url) {
-        return new GatewayRecord("probe-gateway", "probe", url, "STREAMABLEHTTP", "open", null,
-                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+        return new GatewayRecord(
+                "probe-gateway",
+                "probe",
+                url,
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                0,
+                0,
+                0,
+                0);
     }
 
     private static final class ProbeServer implements AutoCloseable {
-        private enum Mode { MODERN, LEGACY, UNAUTHORIZED }
+        private enum Mode {
+            MODERN,
+            LEGACY,
+            UNAUTHORIZED
+        }
 
         private final HttpServer server;
         private final Mode mode;
@@ -191,15 +243,37 @@ class GatewayDiagnosticServiceE2ETest {
             server.start();
         }
 
-        static ProbeServer modern() throws Exception { return new ProbeServer(Mode.MODERN); }
-        static ProbeServer legacy() throws Exception { return new ProbeServer(Mode.LEGACY); }
-        static ProbeServer unauthorized() throws Exception { return new ProbeServer(Mode.UNAUTHORIZED); }
+        static ProbeServer modern() throws Exception {
+            return new ProbeServer(Mode.MODERN);
+        }
 
-        String url() { return "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp"; }
-        List<String> methods() { return List.copyOf(methods); }
-        List<String> protocols() { return List.copyOf(protocols); }
-        boolean initializeParamsValid() { return initializeParamsValid.get(); }
-        String authorization() { return authorization.get(); }
+        static ProbeServer legacy() throws Exception {
+            return new ProbeServer(Mode.LEGACY);
+        }
+
+        static ProbeServer unauthorized() throws Exception {
+            return new ProbeServer(Mode.UNAUTHORIZED);
+        }
+
+        String url() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp";
+        }
+
+        List<String> methods() {
+            return List.copyOf(methods);
+        }
+
+        List<String> protocols() {
+            return List.copyOf(protocols);
+        }
+
+        boolean initializeParamsValid() {
+            return initializeParamsValid.get();
+        }
+
+        String authorization() {
+            return authorization.get();
+        }
 
         private void handle(HttpExchange exchange) {
             try {
@@ -232,7 +306,10 @@ class GatewayDiagnosticServiceE2ETest {
                 exchange.sendResponseHeaders(200, payload.length);
                 exchange.getResponseBody().write(payload);
             } catch (Exception failure) {
-                try { exchange.sendResponseHeaders(500, -1); } catch (Exception ignored) { }
+                try {
+                    exchange.sendResponseHeaders(500, -1);
+                } catch (Exception ignored) {
+                }
             } finally {
                 exchange.close();
             }
@@ -253,8 +330,16 @@ class GatewayDiagnosticServiceE2ETest {
                 return result;
             }
             if ("tools/list".equals(method)) {
-                result.putArray("tools").addObject().put("name", "a").putObject("inputSchema").put("type", "object");
-                result.withArray("tools").addObject().put("name", "b").putObject("inputSchema").put("type", "object");
+                result.putArray("tools")
+                        .addObject()
+                        .put("name", "a")
+                        .putObject("inputSchema")
+                        .put("type", "object");
+                result.withArray("tools")
+                        .addObject()
+                        .put("name", "b")
+                        .putObject("inputSchema")
+                        .put("type", "object");
                 result.put("nextCursor", "next-page");
                 return result;
             }
@@ -263,9 +348,11 @@ class GatewayDiagnosticServiceE2ETest {
                 return result;
             }
             if ("initialize".equals(method)) {
-                initializeParamsValid.set("2025-11-25".equals(params.path("protocolVersion").asText())
+                initializeParamsValid.set("2025-11-25"
+                                .equals(params.path("protocolVersion").asText())
                         && params.path("capabilities").isObject()
-                        && "clever".equals(params.path("clientInfo").path("name").asText()));
+                        && "clever"
+                                .equals(params.path("clientInfo").path("name").asText()));
                 result.put("protocolVersion", "2025-11-25");
                 result.putObject("capabilities").putObject("tools");
                 ObjectNode info = result.putObject("serverInfo");
@@ -276,6 +363,9 @@ class GatewayDiagnosticServiceE2ETest {
             throw new IllegalArgumentException("Unexpected method " + method);
         }
 
-        @Override public void close() { server.stop(0); }
+        @Override
+        public void close() {
+            server.stop(0);
+        }
     }
 }

@@ -1,10 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
@@ -20,6 +15,11 @@ import icu.funkye.clever.registry.GatewayDiagnosticService;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -28,7 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class GatewayConnectivityDiagnosticE2ETest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -63,7 +64,11 @@ class GatewayConnectivityDiagnosticE2ETest {
             respondJson(exchange, 200, "{\"ok\":true}");
         })) {
             GatewayDiagnosticService.ConnectivityResult result = service(client(Set.of("127.0.0.1")))
-                    .testConnectivity(openGateway(server.url()), null, "GET", null,
+                    .testConnectivity(
+                            openGateway(server.url()),
+                            null,
+                            "GET",
+                            null,
                             Map.of("Accept", "application/custom", "Host", "evil.example"));
 
             assertThat(result.statusCode()).isEqualTo(200);
@@ -88,8 +93,8 @@ class GatewayConnectivityDiagnosticE2ETest {
         })) {
             ObjectNode requestBody = JSON.createObjectNode().put("key", "value");
             GatewayDiagnosticService.ConnectivityResult result = service(client(Set.of("127.0.0.1")))
-                    .testConnectivity(openGateway(server.url()), null, "POST", requestBody,
-                            Map.of("X-Custom-Header", "value"));
+                    .testConnectivity(
+                            openGateway(server.url()), null, "POST", requestBody, Map.of("X-Custom-Header", "value"));
 
             assertThat(result.statusCode()).isEqualTo(404);
             assertThat(result.body().path("error").asText()).isEqualTo("not found");
@@ -131,31 +136,58 @@ class GatewayConnectivityDiagnosticE2ETest {
         })) {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             AtomicReference<Principal> credentialPrincipal = new AtomicReference<>();
             PerUserCredentialProvider perUser = (gateway, principal) -> {
                 credentialPrincipal.set(principal);
                 return Map.of("Authorization", "Bearer per-user-secret");
             };
             McpUpstreamClient upstream = new McpUpstreamClient(
-                    http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth,
-                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), perUser,
+                    http,
+                    Duration.ofSeconds(2),
+                    1024 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
+                    perUser,
                     new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.BOTH));
             GatewayDiagnosticService diagnostics = new GatewayDiagnosticService(upstream);
             GatewayRecord gateway = new GatewayRecord(
-                    "g1", "probe", server.url(), "STREAMABLEHTTP", GatewayCredentialResolver.STATIC_BEARER, null,
-                    true, Visibility.TEAM, "finance", null, Map.of("Authorization", "Bearer stored-fallback"),
-                    List.of(), 1, 1, 0, 0, 0, 0);
+                    "g1",
+                    "probe",
+                    server.url(),
+                    "STREAMABLEHTTP",
+                    GatewayCredentialResolver.STATIC_BEARER,
+                    null,
+                    true,
+                    Visibility.TEAM,
+                    "finance",
+                    null,
+                    Map.of("Authorization", "Bearer stored-fallback"),
+                    List.of(),
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0);
             Principal principal = new Principal(
-                    "user-1", CredentialType.SESSION, Set.of("gateways.read"), Map.of(), Set.of("finance"), false,
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of("gateways.read"),
+                    Map.of(),
+                    Set.of("finance"),
+                    false,
                     new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
                     new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
-            GatewayRequest inbound = new GatewayRequest("POST", "/v1/mcp-servers/test", null,
-                    Map.of(), new byte[0], null).withPrincipal(principal);
+            GatewayRequest inbound = new GatewayRequest(
+                            "POST", "/v1/mcp-servers/test", null, Map.of(), new byte[0], null)
+                    .withPrincipal(principal);
 
-            GatewayDiagnosticService.ConnectivityResult result = diagnostics.testConnectivity(
-                    gateway, inbound, "GET", null, Map.of());
+            GatewayDiagnosticService.ConnectivityResult result =
+                    diagnostics.testConnectivity(gateway, inbound, "GET", null, Map.of());
 
             assertThat(result.statusCode()).isEqualTo(200);
             assertThat(credentialPrincipal.get()).isNotNull();
@@ -175,14 +207,31 @@ class GatewayConnectivityDiagnosticE2ETest {
     private static McpUpstreamClient client(Set<String> allowedPrivateHosts) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(allowedPrivateHosts, false);
-        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
         return new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth);
     }
 
     private static GatewayRecord openGateway(String url) {
-        return new GatewayRecord("probe-gateway", "probe", url, "STREAMABLEHTTP", "open", null,
-                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+        return new GatewayRecord(
+                "probe-gateway",
+                "probe",
+                url,
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                0,
+                0,
+                0,
+                0);
     }
 
     private static void respondJson(HttpExchange exchange, int status, String payload) throws Exception {
@@ -212,16 +261,27 @@ class GatewayConnectivityDiagnosticE2ETest {
         TestServer(Handler handler) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/mcp", exchange -> {
-                try { handler.handle(exchange); }
-                catch (Exception failure) {
-                    try { exchange.sendResponseHeaders(500, -1); } catch (Exception ignored) { }
-                } finally { exchange.close(); }
+                try {
+                    handler.handle(exchange);
+                } catch (Exception failure) {
+                    try {
+                        exchange.sendResponseHeaders(500, -1);
+                    } catch (Exception ignored) {
+                    }
+                } finally {
+                    exchange.close();
+                }
             });
             server.start();
         }
 
-        String url() { return "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp"; }
+        String url() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp";
+        }
 
-        @Override public void close() { server.stop(0); }
+        @Override
+        public void close() {
+            server.stop(0);
+        }
     }
 }
