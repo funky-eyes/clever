@@ -606,6 +606,45 @@ public final class GatewayOAuthTokenProvider {
         return new AuthorizationStatus(true, expired, refreshable, token.expiresAt(), token.scopes());
     }
 
+    /**
+     * Pins the caller's current, gateway-bound authorization-code token without refreshing or writing it.
+     * Used only by post-authorization diagnostics, which must observe stored consent as-is.
+     */
+    ResolvedAccessToken readStoredAuthorizationCodeToken(GatewayRecord gateway, Principal principal) throws Exception {
+        requireStore();
+        JsonNode config = oauthConfig(gateway);
+        requireAuthorizationCode(config);
+        if (principal == null
+                || !principal.authenticated()
+                || principal.subject() == null
+                || principal.subject().isBlank()
+                || userTokenCache == null) {
+            throw new McpServiceException(-32004, "A stored OAuth authorization is required");
+        }
+        String userId = principal.subject();
+        String expectedEndpoint = endpointBinding(gateway);
+        GatewayOAuthToken current = store.findToken(gateway.id(), userId).orElse(null);
+        long now = Instant.now().getEpochSecond();
+        if (current == null || !expectedEndpoint.equals(current.endpointBinding())) {
+            throw new McpServiceException(-32004, "A stored OAuth authorization is required for this Gateway");
+        }
+        if (current.accessToken() == null || current.accessToken().isBlank() || !notExpired(current, now)) {
+            throw new McpServiceException(-32004, "The stored OAuth authorization token is expired or invalid");
+        }
+        var pinned = userTokenCache
+                .findAndPin(
+                        gateway.id(),
+                        userId,
+                        token -> expectedEndpoint.equals(token.endpointBinding())
+                                && current.accessToken().equals(token.accessToken())
+                                && notExpired(token, Instant.now().getEpochSecond()))
+                .orElseThrow(() ->
+                        new McpServiceException(-32004, "The stored OAuth authorization changed during validation"));
+        DispatchGuard guard = new DispatchGuard(null);
+        guard.add(pinned.lease());
+        return new ResolvedAccessToken(current.accessToken(), null, guard);
+    }
+
     private ClientCredentialsToken clientCredentials(GatewayRecord gateway, JsonNode config, DispatchGuard guard)
             throws Exception {
         // Include the whole effective configuration and destination because Clever can derive a resource

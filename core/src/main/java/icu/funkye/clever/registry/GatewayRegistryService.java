@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -27,6 +28,7 @@ public final class GatewayRegistryService {
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final RegistryChangePublisher changes;
+    private final GatewayDiagnosticService diagnostics;
 
     public GatewayRegistryService(RegistryStore store, McpUpstreamClient upstream) {
         this(store, upstream, null);
@@ -36,6 +38,7 @@ public final class GatewayRegistryService {
         this.store = store;
         this.upstream = upstream;
         this.changes = changes;
+        this.diagnostics = new GatewayDiagnosticService(upstream);
     }
 
     public GatewayRecord createAndRefresh(GatewayRecord gateway) throws Exception {
@@ -270,6 +273,64 @@ public final class GatewayRegistryService {
     /** Validates static egress/configuration boundaries without requiring an end-user credential. */
     public void validateConfiguration(GatewayRecord gateway) throws Exception {
         if (upstream != null) upstream.validateConfiguration(gateway);
+    }
+
+    /** Runs a read-only raw HTTP connectivity probe. */
+    public GatewayDiagnosticService.ConnectivityResult testConnectivity(
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            Map<String, String> diagnosticHeaders) {
+        return diagnostics.testConnectivity(gateway, inbound, method, body, diagnosticHeaders);
+    }
+
+    public GatewayDiagnosticService.ConnectivityResult testConnectivity(
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            String contentType,
+            Map<String, String> diagnosticHeaders) {
+        return diagnostics.testConnectivity(gateway, inbound, method, body, contentType, diagnosticHeaders);
+    }
+
+    public GatewayDiagnosticService.ConnectivityResult testConnectivity(
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            String method,
+            JsonNode body,
+            String contentType,
+            Map<String, String> diagnosticHeaders,
+            String targetUrl) {
+        return diagnostics.testConnectivity(gateway, inbound, method, body, contentType, diagnosticHeaders, targetUrl);
+    }
+
+    /** Runs a read-only MCP handshake probe without mutating the registry or gateway health state. */
+    public GatewayDiagnosticService.HandshakeResult testHandshake(
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            Map<String, String> diagnosticHeaders) {
+        return diagnostics.testHandshake(gateway, inbound, diagnosticHeaders);
+    }
+
+    public GatewayDiagnosticService.HandshakeResult testHandshake(
+            GatewayRecord gateway,
+            icu.funkye.clever.routing.GatewayRequest inbound,
+            Map<String, String> diagnosticHeaders,
+            String targetUrl) {
+        return diagnostics.testHandshake(gateway, inbound, diagnosticHeaders, targetUrl);
+    }
+
+    /** Validates a caller's existing OAuth authorization without changing stored tokens or Gateway state. */
+    public GatewayDiagnosticService.PostAuthorizationResult testPostAuthorization(
+            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound) {
+        return diagnostics.testPostAuthorization(gateway, inbound);
+    }
+
+    public GatewayDiagnosticService.PostAuthorizationResult testPostAuthorization(
+            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound, String targetUrl) {
+        return diagnostics.testPostAuthorization(gateway, inbound, targetUrl);
     }
 
     private static boolean requiresCallerScopedAuthentication(GatewayRecord gateway) {

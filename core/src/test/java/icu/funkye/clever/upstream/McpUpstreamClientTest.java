@@ -582,6 +582,30 @@ class McpUpstreamClientTest {
                 TelemetryTracer.disabled());
     }
 
+    @Test
+    void productionInvokeStillRequiresModernResultType() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                byte[] response =
+                        "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"tools\":[]}}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try (McpUpstreamClient client = clientForLoopback()) {
+            assertThatThrownBy(() -> client.invoke(gateway(server), "tools/list"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("resultType");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static GatewayRecord gateway(HttpServer server) {
         return new GatewayRecord(
                 "g1",
