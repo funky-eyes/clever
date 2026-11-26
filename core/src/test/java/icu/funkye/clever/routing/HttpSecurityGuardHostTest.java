@@ -44,7 +44,11 @@ class HttpSecurityGuardHostTest {
         GatewayResponse network = guard.validate(request, "http");
         assertThat(network).isNotNull();
         assertThat(network.status()).isEqualTo(400);
-        assertThat(new String(network.body(), StandardCharsets.UTF_8)).isEqualTo("Host header required");
+        assertThat(network.headers()).containsEntry("content-type", "application/problem+json; charset=utf-8");
+        assertThat(new String(network.body(), StandardCharsets.UTF_8))
+                .contains("\"type\":\"about:blank\"")
+                .contains("\"code\":\"host_required\"")
+                .contains("\"detail\":\"Host header required\"");
 
         assertThat(guard.validate(request)).isNull();
     }

@@ -9,6 +9,7 @@ import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,37 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SharedRequestDispatchTest {
+    @Test
+    void routeAndHandlerFallbacksUseProblemJson() throws Exception {
+        var router = new Router();
+        router.get("/null", request -> null);
+        try (var executor = new BusinessExecutor()) {
+            var missing = HttpRequestDispatch.submit(
+                            executor,
+                            PlatformRuntimeMetrics.disabled(),
+                            PlatformRuntimeMetrics.Protocol.HTTP1,
+                            router,
+                            new HttpSecurityGuard(CleverConfig.fromSystem()),
+                            () -> new GatewayRequest(
+                                    "GET", "/missing", null, Map.of("host", List.of("localhost")), new byte[0], null),
+                            "http")
+                    .get(5, TimeUnit.SECONDS);
+            var nullResponse = HttpRequestDispatch.submit(
+                            executor,
+                            PlatformRuntimeMetrics.disabled(),
+                            PlatformRuntimeMetrics.Protocol.HTTP1,
+                            router,
+                            new HttpSecurityGuard(CleverConfig.fromSystem()),
+                            () -> new GatewayRequest(
+                                    "GET", "/null", null, Map.of("host", List.of("localhost")), new byte[0], null),
+                            "http")
+                    .get(5, TimeUnit.SECONDS);
+
+            assertProblem(missing, 404, "route_not_found");
+            assertProblem(nullResponse, 500, "internal_server_error");
+        }
+    }
+
     @Test
     void dispatchPublishesTheSameRequestsUpstreamWaitBeforeCompleting() throws Exception {
         var metrics = new PlatformRuntimeMetrics();
@@ -93,5 +125,14 @@ class SharedRequestDispatchTest {
                 release.countDown();
             }
         }
+    }
+
+    private static void assertProblem(GatewayResponse response, int status, String code) {
+        assertThat(response.status()).isEqualTo(status);
+        assertThat(response.headers()).containsEntry("content-type", "application/problem+json; charset=utf-8");
+        assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                .contains("\"type\":\"about:blank\"")
+                .contains("\"status\":" + status)
+                .contains("\"code\":\"" + code + "\"");
     }
 }

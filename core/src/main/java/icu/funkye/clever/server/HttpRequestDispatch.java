@@ -44,7 +44,8 @@ final class HttpRequestDispatch {
                 } catch (IllegalArgumentException invalidTarget) {
                     icu.funkye.clever.logging.CaughtExceptionLogger.error(
                             "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatch.java:44", invalidTarget);
-                    return GatewayResponse.text(400, "invalid request target");
+                    return GatewayResponse.problem(
+                            400, "invalid_request_target", "Bad Request", "Invalid request target");
                 }
                 return dispatch(router, guard, request, scheme);
             } finally {
@@ -62,9 +63,14 @@ final class HttpRequestDispatch {
         rejected = guard.validate(request, scheme);
         if (rejected != null) return router.afterHttp(request, rejected);
         RouteMatch route = router.lookup(request.method(), request.path());
-        if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
+        if (route == null) {
+            return router.afterHttp(
+                    request, GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched"));
+        }
         GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
-        if (response == null) response = GatewayResponse.text(500, "internal server error");
+        if (response == null) {
+            response = GatewayResponse.problem(500, "internal_server_error", "Internal Server Error", "Request failed");
+        }
         return router.afterHttp(request, response);
     }
 }

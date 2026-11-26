@@ -10,6 +10,8 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class HttpRequestDispatcherSchemeTest {
@@ -100,6 +102,10 @@ class HttpRequestDispatcherSchemeTest {
             assertThat(response).isNotNull();
             try {
                 assertThat(response.status()).isEqualTo(HttpResponseStatus.METHOD_NOT_ALLOWED);
+                assertThat(response.headers().get("content-type")).isEqualTo("application/problem+json; charset=utf-8");
+                assertThat(response.content().toString(StandardCharsets.UTF_8))
+                        .contains("\"code\":\"method_not_allowed\"")
+                        .contains("\"status\":405");
             } finally {
                 response.release();
             }

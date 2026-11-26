@@ -2,6 +2,7 @@ package icu.funkye.clever.routing;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -33,6 +34,26 @@ class GatewayResponseTest {
                 .containsEntry("cache-control", "no-store")
                 .containsEntry("pragma", "no-cache");
         assertThat(original.headers()).doesNotContainKey("cache-control");
+    }
+
+    @Test
+    void problemResponseUsesProblemJsonAndEscapesJsonStrings() {
+        GatewayResponse response =
+                GatewayResponse.problem(400, "bad_input", "Bad \"Request\"", "line one\\path\nline two\t" + (char) 1);
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.headers()).containsEntry("content-type", "application/problem+json; charset=utf-8");
+        assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                .isEqualTo("{\"type\":\"about:blank\",\"title\":\"Bad \\\"Request\\\"\",\"status\":400,"
+                        + "\"code\":\"bad_input\",\"detail\":\"line one\\\\path\\nline two\\t\\u0001\"}");
+    }
+
+    @Test
+    void problemResponseCanOmitOptionalDetail() {
+        GatewayResponse response = GatewayResponse.problem(404, "missing", "Not Found", null);
+
+        assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                .isEqualTo("{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404,\"code\":\"missing\"}");
     }
 
     @Test
