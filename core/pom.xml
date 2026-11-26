@@ -6,7 +6,7 @@
   <parent>
     <groupId>icu.funkye.clever</groupId>
     <artifactId>clever-parent</artifactId>
-    <version>0.3.0-SNAPSHOT</version>
+    <version>${revision}</version>
   </parent>
 
   <artifactId>clever-core</artifactId>
@@ -25,6 +25,19 @@
   </dependencyManagement>
 
   <dependencies>
+    <dependency><groupId>com.bucket4j</groupId><artifactId>bucket4j_jdk17-core</artifactId></dependency>
+    <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><version>1.17.1</version></dependency>
+    <dependency><groupId>org.hdrhistogram</groupId><artifactId>HdrHistogram</artifactId><version>2.2.2</version></dependency>
+    <dependency>
+      <groupId>io.projectreactor.netty</groupId>
+      <artifactId>reactor-netty-http</artifactId>
+      <version>1.3.7</version>
+      <exclusions>
+        <!-- Clever selects platform native transports through its existing profiles. -->
+        <exclusion><groupId>io.netty</groupId><artifactId>netty-resolver-dns-native-macos</artifactId></exclusion>
+        <exclusion><groupId>io.netty</groupId><artifactId>netty-transport-native-epoll</artifactId></exclusion>
+      </exclusions>
+    </dependency>
     <dependency><groupId>io.netty</groupId><artifactId>netty-common</artifactId></dependency>
     <dependency><groupId>io.netty</groupId><artifactId>netty-buffer</artifactId></dependency>
     <dependency><groupId>io.netty</groupId><artifactId>netty-transport</artifactId></dependency>
@@ -35,8 +48,8 @@
     <dependency><groupId>io.netty</groupId><artifactId>netty-transport-classes-epoll</artifactId></dependency>
     <dependency><groupId>io.netty</groupId><artifactId>netty-transport-classes-io_uring</artifactId></dependency>
     <dependency><groupId>io.netty</groupId><artifactId>netty-codec-classes-quic</artifactId></dependency>
-    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
-    <dependency><groupId>com.fasterxml.jackson.dataformat</groupId><artifactId>jackson-dataformat-yaml</artifactId></dependency>
+    <dependency><groupId>tools.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
+    <dependency><groupId>tools.jackson.dataformat</groupId><artifactId>jackson-dataformat-yaml</artifactId></dependency>
     <dependency><groupId>net.thisptr</groupId><artifactId>jackson-jq</artifactId></dependency>
     <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></dependency>
     <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>
@@ -63,9 +76,21 @@
   </dependencies>
 
   <build>
+    <!-- The legacy name may contain an operator's local credentials. Never copy it
+         from the source tree, or package a stale copy left in target/classes. -->
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+        <excludes><exclude>clever.properties</exclude></excludes>
+      </resource>
+    </resources>
     <plugins>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId></plugin>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId></plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId>
+        <configuration><excludes><exclude>clever.properties</exclude></excludes></configuration>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>
@@ -97,7 +122,102 @@
             <goals><goal>shade</goal></goals>
             <configuration>
               <createDependencyReducedPom>false</createDependencyReducedPom>
+              <!-- MySQL Connector/J is GPLv2 with a conditional FOSS exception.
+                   Keep MySQL JDBC API/testing, but NEVER redistribute its binary
+                   inside Clever's cumulatively licensed JVM shaded artifact.
+                   Operators supply their own Connector/J on the JVM classpath. -->
+              <artifactSet>
+                <excludes>
+                  <exclude>com.mysql:mysql-connector-j</exclude>
+                </excludes>
+              </artifactSet>
               <transformers>
+                <!-- Keep project-owned legal bytes in the standalone shaded JAR,
+                     without clobbering identically named dependency resources. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSE</resource>
+                  <file>${project.basedir}/../LICENSE</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/NOTICE</resource>
+                  <file>${project.basedir}/../NOTICE</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/Apache-2.0.txt</resource>
+                  <file>${project.basedir}/../LICENSES/Apache-2.0.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/Anti-996-1.0.txt</resource>
+                  <file>${project.basedir}/../LICENSES/Anti-996-1.0.txt</file>
+                </transformer>
+                <!-- This binary-redistribution notice is independent of Clever's
+                     Apache-2.0 AND Anti-996 grant. Never overwrite upstream META-INF/LICENSE. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/postgresql-42.7.13.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/postgresql-42.7.13.txt</file>
+                </transformer>
+                <!-- Retain distinct MIT copyright and redistribution terms
+                     without overwriting same-named dependency resources. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/checker-qual-3.55.1.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/checker-qual-3.55.1.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/slf4j-api-2.0.17.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/slf4j-api-2.0.17.txt</file>
+                </transformer>
+                <!-- Jackson's embedded FastDoubleParser-LICENSE contains Apache-2.0;
+                     preserve FastDoubleParser's original MIT text independently. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jackson-core-3.3.0-jsoniter-scala-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jackson-core-3.3.0-jsoniter-scala-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt</file>
+                </transformer>
+                <!-- Preserve upstream gRPC/Netty attribution notices independently
+                     of Maven Shade's colliding META-INF resource names. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt</file>
+                </transformer>
+                <!-- QUIC native components are statically linked with Quiche and
+                     BoringSSL; preserve their original binary redistribution terms
+                     independently of Shade's META-INF/license collisions. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt</file>
+                </transformer>
+                <!-- Collect conventional upstream NOTICE.TXT resources where present;
+                     other nonstandard notices still require the third-party audit. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer">
+                  <addHeader>false</addHeader>
+                </transformer>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                   <mainClass>icu.funkye.clever.CleverApplication</mainClass>
@@ -111,6 +231,31 @@
   </build>
 
   <profiles>
+    <!-- The CI-only profile instruments the existing JVM test run. It is not
+         active for distribution packaging or Native Image builds. -->
+    <profile>
+      <id>jvm-coverage</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.jacoco</groupId>
+            <artifactId>jacoco-maven-plugin</artifactId>
+            <version>0.8.14</version>
+            <executions>
+              <execution>
+                <id>coverage-agent</id>
+                <goals><goal>prepare-agent</goal></goals>
+              </execution>
+              <execution>
+                <id>coverage-report</id>
+                <phase>test</phase>
+                <goals><goal>report</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
     <profile>
       <id>linux-native-transports</id>
       <activation><os><name>Linux</name></os></activation>
@@ -119,14 +264,15 @@
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-io_uring</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-epoll</artifactId><version>${netty.version}</version><classifier>linux-x86_64</classifier><scope>runtime</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-epoll</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
+        <!-- Always active on Linux, even when -Pnative is selected. -->
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>linux-x86_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
       </dependencies>
     </profile>
     <profile>
-      <id>quic-native</id>
-      <activation><activeByDefault>true</activeByDefault></activation>
+      <id>macos-quic</id>
+      <activation><os><family>mac</family></os></activation>
       <dependencies>
-        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>linux-x86_64</classifier><scope>runtime</scope></dependency>
-        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>osx-x86_64</classifier><scope>runtime</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>osx-aarch_64</classifier><scope>runtime</scope></dependency>
       </dependencies>
@@ -146,6 +292,14 @@
               <imageName>clever</imageName>
               <mainClass>icu.funkye.clever.CleverApplication</mainClass>
               <fallback>false</fallback>
+              <!-- Never feed the shaded JVM JAR (which contains H2) back into Native Image. -->
+              <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+              <!-- Native distributions support PostgreSQL only. JVM storage
+                   dependencies and the externally supplied MySQL driver remain unchanged. -->
+              <exclusions>
+                <exclusion><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></exclusion>
+                <exclusion><groupId>com.h2database</groupId><artifactId>h2</artifactId></exclusion>
+              </exclusions>
               <metadataRepository>
                 <enabled>true</enabled>
               </metadataRepository>
@@ -156,6 +310,27 @@
               <runtimeArgs>
                 <runtimeArg>-XX:MissingRegistrationReportingMode=Warn</runtimeArg>
               </runtimeArgs>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <id>native-reuse-jvm-output</id>
+      <activation>
+        <property>
+          <name>env.CLEVER_REUSE_JVM_TEST_OUTPUT</name>
+          <value>1</value>
+        </property>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-shade-plugin</artifactId>
+            <configuration>
+              <!-- Native Image uses its generated runtime classpath; the fat JAR is redundant in reuse mode. -->
+              <skip>true</skip>
             </configuration>
           </plugin>
         </plugins>

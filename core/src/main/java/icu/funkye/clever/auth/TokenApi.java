@@ -1,9 +1,5 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -11,16 +7,24 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.time.Instant;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 /** ContextForge-like API token catalog with a hard Management Plane credential gate. */
 public final class TokenApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+    // JWT numeric dates, JSON numbers and browser Date must all represent the exact value.
+    private static final long MAX_EXPIRY_EPOCH_SECONDS = 8_640_000_000_000L;
     private final AuthService auth;
     private final ApiTokenStore store;
     private final LocalJwtService jwt;
@@ -31,7 +35,10 @@ public final class TokenApi {
     }
 
     public TokenApi(AuthService auth, ApiTokenStore store, LocalJwtService jwt, AuditTrailService audit) {
-        this.auth = auth; this.store = store; this.jwt = jwt; this.audit = audit;
+        this.auth = auth;
+        this.store = store;
+        this.jwt = jwt;
+        this.audit = audit;
     }
 
     public void register(Router router) {
@@ -45,31 +52,46 @@ public final class TokenApi {
         return management(permission, null, null, delegate);
     }
 
-    private GatewayHandler management(String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
+    private GatewayHandler management(
+            String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
         return request -> {
             Principal principal;
-            try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
-            if (!principal.authenticated()) return unauthorized("Authentication required");
+            try {
+                principal = auth.authenticate(request);
+            } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:61", e);
+                return unauthorized(e.getMessage()).withNoStore();
+            }
+            if (!principal.authenticated())
+                return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             // Critical token-chaining defense: permissions alone are insufficient.
             if (!principal.managementSession()) {
-                GatewayResponse denied = error(403,
-                        "Token management requires an interactive session; API tokens cannot manage other tokens");
+                GatewayResponse denied = error(
+                        403, "Token management requires an interactive session; API tokens cannot manage other tokens");
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             GatewayResponse response;
-            try { response = delegate.handle(authenticated); }
-            catch (IllegalArgumentException e) { response = error(400, e.getMessage()); }
-            catch (Exception e) { response = error(500, "Token operation failed"); }
+            try {
+                response = delegate.handle(authenticated);
+            } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:84", e);
+                response = error(400, e.getMessage());
+            } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:88", e);
+                response = error(500, "Token operation failed");
+            }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
-            return response;
+            return response.withNoStore();
         };
     }
 
@@ -86,35 +108,51 @@ public final class TokenApi {
         Set<String> permissions = permissions(body);
         Principal caller = request.principal();
         Set<String> teams = teams(body);
-        if (!body.has("teams") && !body.has("team_id") && !caller.adminBypass()
-                && caller.teams() != null && caller.teams().size() == 1) {
+        if (!body.has("teams")
+                && !body.has("team_id")
+                && !caller.adminBypass()
+                && caller.teams() != null
+                && caller.teams().size() == 1) {
             teams = caller.teams();
         }
         Set<String> delegable = caller.delegablePermissions(teams);
         if (!delegable.contains("*") && !delegable.containsAll(permissions)) {
             return error(403, "API token permissions must be a subset of caller permissions in the delegated scope");
         }
-        if (!caller.adminBypass() && teams == null) return error(403, "Only an unrestricted admin session may issue an admin-bypass token");
+        if (!caller.adminBypass() && teams == null)
+            return error(403, "Only an unrestricted admin session may issue an admin-bypass token");
         if (teams != null && caller.teams() != null && !caller.teams().containsAll(teams)) {
             return error(403, "API token team scope must be a subset of caller scope");
         }
 
         long now = Instant.now().getEpochSecond();
-        long days = 30;
-        if (body.has("expires_in_days")) {
-            if (!body.get("expires_in_days").isIntegralNumber()) {
-                throw new IllegalArgumentException("expires_in_days must be an integer");
-            }
-            days = body.get("expires_in_days").longValue();
+        if (body.has("expires_in_days") && body.has("expires_in_seconds")) {
+            throw new IllegalArgumentException("expires_in_days and expires_in_seconds are mutually exclusive");
         }
-        if (days < 1 || days > 3650) throw new IllegalArgumentException("expires_in_days must be between 1 and 3650");
-        long expires = Math.addExact(now, Math.multiplyExact(days, 86_400L));
+        String ttlField = body.has("expires_in_seconds") ? "expires_in_seconds" : "expires_in_days";
+        JsonNode ttlNode = body.get(ttlField);
+        long ttl = ttlNode == null ? 30 : checkedDuration(ttlNode, ttlField);
+        long expires;
+        try {
+            long seconds = ttlField.equals("expires_in_seconds") ? ttl : Math.multiplyExact(ttl, 86_400L);
+            expires = Math.addExact(now, seconds);
+            if (expires > MAX_EXPIRY_EPOCH_SECONDS) throw new ArithmeticException();
+        } catch (ArithmeticException overflow) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:140", overflow);
+            throw new IllegalArgumentException("Token expiry exceeds the supported time range");
+        }
         String jti = UUID.randomUUID().toString();
         boolean admin = caller.adminBypass();
-        ApiTokenRecord record = new ApiTokenRecord(jti, caller.subject(), name, permissions, teams, admin, now, expires, null);
-        try { store.create(record); }
-        catch (Exception e) {
-            if (e.getMessage() != null && e.getMessage().toLowerCase().contains("unique")) return error(409, "A token with this name already exists");
+        ApiTokenRecord record =
+                new ApiTokenRecord(jti, caller.subject(), name, permissions, teams, admin, now, expires, null);
+        try {
+            store.create(record);
+        } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:151", e);
+            if (e.getMessage() != null && e.getMessage().toLowerCase().contains("unique"))
+                return error(409, "A token with this name already exists");
             throw e;
         }
         ObjectNode response = JSON.createObjectNode();
@@ -123,35 +161,55 @@ public final class TokenApi {
         return GatewayResponse.json(201, response.toString());
     }
 
+    private static long checkedDuration(JsonNode node, String field) {
+        if (!node.isIntegralNumber() || !node.canConvertToLong()) {
+            throw new IllegalArgumentException(field + " must be a positive integer in the supported range");
+        }
+        long value = node.longValue();
+        long minimum = field.equals("expires_in_seconds") ? 60 : 1;
+        if (value < minimum) throw new IllegalArgumentException(field + " must be at least " + minimum);
+        return value;
+    }
+
     private GatewayResponse list(GatewayRequest request) throws Exception {
         Principal caller = request.principal();
         ArrayNode values = JSON.createArrayNode();
         for (ApiTokenRecord record : store.list(caller.subject(), caller.adminBypass())) values.add(tokenJson(record));
-        ObjectNode body = JSON.createObjectNode(); body.set("tokens", values); body.put("total", values.size());
-        body.put("limit", values.size()); body.put("offset", 0);
+        ObjectNode body = JSON.createObjectNode();
+        body.set("tokens", values);
+        body.put("total", values.size());
+        body.put("limit", values.size());
+        body.put("offset", 0);
         return GatewayResponse.json(200, body.toString());
     }
 
     private GatewayResponse get(GatewayRequest request) throws Exception {
         Principal caller = request.principal();
         ApiTokenRecord record = store.find(request.pathParam("id")).orElse(null);
-        if (record == null || (!caller.adminBypass() && !caller.subject().equals(record.subject()))) return error(404, "Token not found");
+        if (record == null || (!caller.adminBypass() && !caller.subject().equals(record.subject())))
+            return error(404, "Token not found");
         return GatewayResponse.json(200, tokenJson(record).toString());
     }
 
     private GatewayResponse revoke(GatewayRequest request) throws Exception {
         Principal caller = request.principal();
-        boolean changed = store.revoke(request.pathParam("id"), caller.subject(), caller.adminBypass(), Instant.now().getEpochSecond());
+        boolean changed = store.revoke(
+                request.pathParam("id"),
+                caller.subject(),
+                caller.adminBypass(),
+                Instant.now().getEpochSecond());
         return changed ? GatewayResponse.empty(204) : error(404, "Token not found or already revoked");
     }
 
     private static Set<String> permissions(JsonNode body) {
         JsonNode node = body.path("permissions");
         if (!node.isArray()) node = body.path("scope").path("permissions");
-        if (!node.isArray() || node.isEmpty()) throw new IllegalArgumentException("permissions or scope.permissions must be a non-empty array");
+        if (!node.isArray() || node.isEmpty())
+            throw new IllegalArgumentException("permissions or scope.permissions must be a non-empty array");
         Set<String> result = new HashSet<>();
         for (JsonNode value : node) {
-            if (!value.isTextual() || value.asText().isBlank()) throw new IllegalArgumentException("permissions must contain non-empty strings");
+            if (!value.isTextual() || value.asText().isBlank())
+                throw new IllegalArgumentException("permissions must contain non-empty strings");
             result.add(value.asText());
         }
         return Set.copyOf(result);
@@ -173,7 +231,8 @@ public final class TokenApi {
         }
         if (body.has("team_id") && !body.get("team_id").isNull()) {
             JsonNode value = body.get("team_id");
-            if (!value.isTextual() || value.asText().isBlank()) throw new IllegalArgumentException("team_id must be a non-empty string");
+            if (!value.isTextual() || value.asText().isBlank())
+                throw new IllegalArgumentException("team_id must be a non-empty string");
             return Set.of(value.asText());
         }
         return Set.of();
@@ -181,19 +240,40 @@ public final class TokenApi {
 
     private static ObjectNode tokenJson(ApiTokenRecord record) {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", record.jti()); node.put("name", record.name()); node.put("subject", record.subject());
+        node.put("id", record.jti());
+        node.put("name", record.name());
+        node.put("subject", record.subject());
         node.set("permissions", JSON.valueToTree(record.permissions()));
-        if (record.teams() == null) node.putNull("teams"); else node.set("teams", JSON.valueToTree(record.teams()));
-        node.put("is_admin", record.admin()); node.put("created_at", record.issuedAt()); node.put("expires_at", record.expiresAt());
-        node.put("is_active", !record.revoked() && record.expiresAt() > Instant.now().getEpochSecond());
-        node.put("is_revoked", record.revoked()); if (record.revokedAt() != null) node.put("revoked_at", record.revokedAt());
+        if (record.teams() == null) node.putNull("teams");
+        else node.set("teams", JSON.valueToTree(record.teams()));
+        node.put("is_admin", record.admin());
+        node.put("created_at", record.issuedAt());
+        node.put("expires_at", record.expiresAt());
+        node.put(
+                "is_active",
+                !record.revoked() && record.expiresAt() > Instant.now().getEpochSecond());
+        node.put("is_revoked", record.revoked());
+        if (record.revokedAt() != null) node.put("revoked_at", record.revokedAt());
         return node;
     }
 
     private static GatewayResponse unauthorized(String message) {
-        return new GatewayResponse(401, Map.of("content-type", "application/json; charset=utf-8",
-                "www-authenticate", "Bearer realm=\"clever\""), errorJson(message));
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type",
+                        "application/json; charset=utf-8",
+                        "www-authenticate",
+                        "Bearer realm=\"clever\""),
+                errorJson(message));
     }
-    private static GatewayResponse error(int status, String message) { return GatewayResponse.json(status, new String(errorJson(message), java.nio.charset.StandardCharsets.UTF_8)); }
-    private static byte[] errorJson(String message) { ObjectNode node = JSON.createObjectNode().put("detail", message); return node.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+
+    private static GatewayResponse error(int status, String message) {
+        return GatewayResponse.json(status, new String(errorJson(message), java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static byte[] errorJson(String message) {
+        ObjectNode node = JSON.createObjectNode().put("detail", message);
+        return node.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
 }

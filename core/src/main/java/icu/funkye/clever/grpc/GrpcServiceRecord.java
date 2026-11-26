@@ -1,7 +1,8 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.registry.Visibility;
+import tools.jackson.databind.JsonNode;
+
 import java.util.List;
 
 /** Durable first-class registration for a gRPC upstream. Sensitive metadata is plaintext only in memory. */

@@ -1,0 +1,33 @@
+{
+  "reflection" : [ {
+    "type" : "io.netty.handler.codec.http3.Http3ControlStreamInboundHandler",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3ControlStreamOutboundHandler",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3FrameCodec",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3RequestStreamDecodeStateValidator",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3RequestStreamEncodeStateValidator",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3RequestStreamValidationHandler",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3ServerConnectionHandler",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.Http3UnidirectionalStreamInboundServerHandler",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.QpackDecoderHandler",
+    "allPublicMethods" : true
+  }, {
+    "type" : "io.netty.handler.codec.http3.QpackEncoderHandler",
+    "allPublicMethods" : true
+  } ]
+}

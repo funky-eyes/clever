@@ -4,31 +4,40 @@ import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.grpc.GrpcStreamTaskStateStore;
 import icu.funkye.clever.persistence.jdbc.JdbcGrpcServiceStore;
 import icu.funkye.clever.persistence.jdbc.JdbcGrpcStreamTaskStateStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
 /** Portable JDBC extension module for gRPC service registrations and reflection snapshots. */
 public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "grpc"; }
+    @Override
+    public String id() {
+        return "grpc";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
         stores.add(GrpcServiceStore.class, new JdbcGrpcServiceStore(context.dataSource(), context.secretCipher()));
-        stores.add(GrpcStreamTaskStateStore.class, new JdbcGrpcStreamTaskStateStore(context.dataSource(), context.secretCipher()));
+        stores.add(
+                GrpcStreamTaskStateStore.class,
+                new JdbcGrpcStreamTaskStateStore(context.dataSource(), context.secretCipher()));
     }
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
         return List.of(
                 new JdbcMigration(1, "gRPC service registrations", GrpcJdbcModule::createServiceTable),
-                new JdbcMigration(2, "gRPC reflection snapshots", connection -> createDiscoveryTable(connection, dialect)),
-                new JdbcMigration(3, "bounded gRPC stream task state", connection -> createStreamTaskTable(connection, dialect)));
+                new JdbcMigration(
+                        2, "gRPC reflection snapshots", connection -> createDiscoveryTable(connection, dialect)),
+                new JdbcMigration(
+                        3, "bounded gRPC stream task state", connection -> createStreamTaskTable(connection, dialect)));
     }
 
     private static void createServiceTable(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_grpc_service (
                       id VARCHAR(36) PRIMARY KEY,
                       name VARCHAR(512) NOT NULL,
@@ -55,11 +64,12 @@ public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModul
         }
     }
 
-
-    private static void createStreamTaskTable(Connection connection, DatabaseDialect dialect) throws java.sql.SQLException {
+    private static void createStreamTaskTable(Connection connection, DatabaseDialect dialect)
+            throws java.sql.SQLException {
         String largeText = dialect.largeTextType();
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_grpc_stream_task (
                       task_id VARCHAR(36) PRIMARY KEY,
                       status VARCHAR(16) NOT NULL,
@@ -71,14 +81,17 @@ public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModul
                       updated_at BIGINT NOT NULL,
                       FOREIGN KEY(task_id) REFERENCES clever_provider_task_binding(id) ON DELETE CASCADE
                     )
-                    """.formatted(largeText));
+                    """
+                            .formatted(largeText));
         }
     }
 
-    private static void createDiscoveryTable(Connection connection, DatabaseDialect dialect) throws java.sql.SQLException {
+    private static void createDiscoveryTable(Connection connection, DatabaseDialect dialect)
+            throws java.sql.SQLException {
         String largeText = dialect.largeTextType();
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_grpc_discovery (
                       service_id VARCHAR(36) PRIMARY KEY,
                       config_version BIGINT NOT NULL,
@@ -90,7 +103,8 @@ public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModul
                       last_reflection BIGINT NOT NULL,
                       FOREIGN KEY(service_id) REFERENCES clever_grpc_service(id) ON DELETE CASCADE
                     )
-                    """.formatted(largeText, largeText));
+                    """
+                            .formatted(largeText, largeText));
         }
     }
 }

@@ -1,9 +1,9 @@
 package icu.funkye.clever.grpc;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import org.junit.jupiter.api.Test;
 
 class GrpcTargetTest {
     @Test
@@ -14,7 +14,8 @@ class GrpcTargetTest {
 
     @Test
     void rejectsUrlsCredentialsPathsAndAmbiguousIpv6() {
-        assertThatThrownBy(() -> GrpcTarget.parse("https://example.com:443")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> GrpcTarget.parse("https://example.com:443"))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> GrpcTarget.parse("user@example.com:443")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> GrpcTarget.parse("example.com:443/path")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> GrpcTarget.parse("2001:db8::1:50051")).isInstanceOf(IllegalArgumentException.class);

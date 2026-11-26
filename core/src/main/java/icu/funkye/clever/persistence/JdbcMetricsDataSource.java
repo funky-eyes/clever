@@ -1,6 +1,8 @@
 package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -15,7 +17,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
 
 /**
  * Dependency-free JDBC instrumentation boundary. SQL text and bind values are never exported; only a bounded
@@ -24,10 +25,20 @@ import javax.sql.DataSource;
 final class JdbcMetricsDataSource implements DataSource {
     private final DataSource delegate;
     private final PlatformRuntimeMetrics metrics;
+    private final Object transactionAuthority;
 
     JdbcMetricsDataSource(DataSource delegate, PlatformRuntimeMetrics metrics) {
+        this(delegate, metrics, null);
+    }
+
+    JdbcMetricsDataSource(DataSource delegate, PlatformRuntimeMetrics metrics, Object transactionAuthority) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
+        this.transactionAuthority = transactionAuthority;
+    }
+
+    boolean hasAuthority(Object authority) {
+        return authority != null && transactionAuthority == authority;
     }
 
     @Override
@@ -51,9 +62,13 @@ final class JdbcMetricsDataSource implements DataSource {
             metrics.observeJdbcConnectionAcquire("success", started);
             return wrapConnection(connection);
         } catch (SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:64", e);
             metrics.observeJdbcConnectionAcquire("error", started);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:69", e);
             metrics.observeJdbcConnectionAcquire("error", started);
             if (e instanceof RuntimeException runtime) throw runtime;
             throw new SQLException("Unable to acquire JDBC connection", e);
@@ -63,15 +78,35 @@ final class JdbcMetricsDataSource implements DataSource {
     private Connection wrapConnection(Connection connection) {
         if (connection == null) return null;
         return (Connection) Proxy.newProxyInstance(
-                JdbcMetricsDataSource.class.getClassLoader(), new Class<?>[] { Connection.class },
+                JdbcMetricsDataSource.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
                 new ConnectionHandler(connection, metrics));
     }
 
-    @Override public PrintWriter getLogWriter() throws SQLException { return delegate.getLogWriter(); }
-    @Override public void setLogWriter(PrintWriter out) throws SQLException { delegate.setLogWriter(out); }
-    @Override public void setLoginTimeout(int seconds) throws SQLException { delegate.setLoginTimeout(seconds); }
-    @Override public int getLoginTimeout() throws SQLException { return delegate.getLoginTimeout(); }
-    @Override public Logger getParentLogger() throws java.sql.SQLFeatureNotSupportedException { return delegate.getParentLogger(); }
+    @Override
+    public PrintWriter getLogWriter() throws SQLException {
+        return delegate.getLogWriter();
+    }
+
+    @Override
+    public void setLogWriter(PrintWriter out) throws SQLException {
+        delegate.setLogWriter(out);
+    }
+
+    @Override
+    public void setLoginTimeout(int seconds) throws SQLException {
+        delegate.setLoginTimeout(seconds);
+    }
+
+    @Override
+    public int getLoginTimeout() throws SQLException {
+        return delegate.getLoginTimeout();
+    }
+
+    @Override
+    public Logger getParentLogger() throws java.sql.SQLFeatureNotSupportedException {
+        return delegate.getParentLogger();
+    }
 
     @Override
     public <T> T unwrap(Class<T> iface) throws SQLException {
@@ -147,32 +182,42 @@ final class JdbcMetricsDataSource implements DataSource {
             try {
                 Object result = method.invoke(delegate, args);
                 if (result instanceof CallableStatement statement && isSqlFactory(name, args)) {
-                    return wrapStatement(statement, CallableStatement.class, sqlArgument(args), (Connection) proxy, metrics);
+                    return wrapStatement(
+                            statement, CallableStatement.class, sqlArgument(args), (Connection) proxy, metrics);
                 }
                 if (result instanceof PreparedStatement statement && isSqlFactory(name, args)) {
-                    return wrapStatement(statement, PreparedStatement.class, sqlArgument(args), (Connection) proxy, metrics);
+                    return wrapStatement(
+                            statement, PreparedStatement.class, sqlArgument(args), (Connection) proxy, metrics);
                 }
                 if (result instanceof Statement statement && "createStatement".equals(name)) {
                     return wrapStatement(statement, Statement.class, null, (Connection) proxy, metrics);
                 }
                 return result;
             } catch (InvocationTargetException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:196", e);
                 throw e.getCause();
             }
         }
 
         private static boolean isSqlFactory(String name, Object[] args) {
             return ("prepareStatement".equals(name) || "prepareCall".equals(name))
-                    && args != null && args.length > 0 && args[0] instanceof String;
+                    && args != null
+                    && args.length > 0
+                    && args[0] instanceof String;
         }
     }
 
     private static Object wrapStatement(
-            Statement statement, Class<?> primaryInterface, String preparedSql, Connection connectionProxy,
+            Statement statement,
+            Class<?> primaryInterface,
+            String preparedSql,
+            Connection connectionProxy,
             PlatformRuntimeMetrics metrics) {
         String preparedOperation = classifySql(preparedSql);
         return Proxy.newProxyInstance(
-                JdbcMetricsDataSource.class.getClassLoader(), new Class<?>[] { primaryInterface },
+                JdbcMetricsDataSource.class.getClassLoader(),
+                new Class<?>[] {primaryInterface},
                 new StatementHandler(statement, preparedOperation, preparedSql != null, connectionProxy, metrics));
     }
 
@@ -183,8 +228,12 @@ final class JdbcMetricsDataSource implements DataSource {
         private final Connection connectionProxy;
         private final PlatformRuntimeMetrics metrics;
 
-        private StatementHandler(Statement delegate, String preparedOperation, boolean prepared,
-                                 Connection connectionProxy, PlatformRuntimeMetrics metrics) {
+        private StatementHandler(
+                Statement delegate,
+                String preparedOperation,
+                boolean prepared,
+                Connection connectionProxy,
+                PlatformRuntimeMetrics metrics) {
             this.delegate = delegate;
             this.preparedOperation = preparedOperation;
             this.prepared = prepared;
@@ -214,6 +263,8 @@ final class JdbcMetricsDataSource implements DataSource {
                 metrics.observeJdbcStatement(operation, "success", started);
                 return result;
             } catch (Throwable t) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:265", t);
                 metrics.observeJdbcStatement(operation, "error", started);
                 throw t;
             }
@@ -229,13 +280,19 @@ final class JdbcMetricsDataSource implements DataSource {
             try {
                 return method.invoke(delegate, args);
             } catch (InvocationTargetException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/JdbcMetricsDataSource.java:282", e);
                 throw e.getCause();
             }
         }
 
         private static boolean isExecutionMethod(String name) {
-            return "execute".equals(name) || "executeQuery".equals(name) || "executeUpdate".equals(name)
-                    || "executeLargeUpdate".equals(name) || "executeBatch".equals(name) || "executeLargeBatch".equals(name);
+            return "execute".equals(name)
+                    || "executeQuery".equals(name)
+                    || "executeUpdate".equals(name)
+                    || "executeLargeUpdate".equals(name)
+                    || "executeBatch".equals(name)
+                    || "executeLargeBatch".equals(name);
         }
     }
 

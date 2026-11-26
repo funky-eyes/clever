@@ -1,0 +1,62 @@
+Clever
+Copyright 2026 Clever contributors
+
+Project-owned Clever material:
+SPDX-License-Identifier: Apache-2.0 AND LicenseRef-Anti-996-1.0
+
+Both the Apache License 2.0 and "Anti 996" License Version 1.0 (Draft)
+apply simultaneously; neither is an alternative to the other.
+See LICENSE and the complete texts in LICENSES/Apache-2.0.txt and
+LICENSES/Anti-996-1.0.txt.
+
+Clever is an independent software project, not an Apache Software
+Foundation project. References to Apache projects and ASF release
+conventions do not imply ASF ownership, sponsorship or endorsement.
+
+Third-party dependencies are not relicensed by this declaration.
+Preserve their separate copyright notices, license terms and
+redistribution requirements in source and binary releases.
+
+Bucket4j 8.23.0 is licensed under Apache-2.0, Copyright 2015-2026
+Vladimir Bukhtoyarov; the license text is in LICENSES/Apache-2.0.txt.
+
+The bundled management console retains its JavaScript dependencies' license
+texts in static/assets/third-party-licenses.json inside the Clever JVM JAR.
+Those independent terms do not form part of Clever's project-owned license.
+
+The PostgreSQL JDBC driver 42.7.13 is distributed under the PostgreSQL
+License, with the required copyright, conditions and disclaimer retained
+in LICENSES/third-party/postgresql-42.7.13.txt (independent of the
+project-owned license).
+
+Checker Qual 3.55.1 is independently MIT-licensed, with copyright by
+the Checker Framework developers and terms preserved at
+LICENSES/third-party/checker-qual-3.55.1.txt.
+SLF4J API 2.0.17 is independently MIT-licensed, with QOS.ch copyright
+and terms preserved at LICENSES/third-party/slf4j-api-2.0.17.txt.
+Jackson Core 3.3.0 includes FastDoubleParser 2.0.1 (MIT License),
+Copyright (c) 2024 Werner Randelshofer, Switzerland. Its complete upstream
+MIT text is retained separately at
+LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt.
+Source: https://github.com/wrandelshofer/FastDoubleParser/blob/2e1235766719b2db4f24c5c28920012850333833/LICENSE
+Jackson Core 3.3.0 includes additional third-party license texts for
+FastDoubleParser, jsoniter-scala and xjb, retained without modification in
+LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-LICENSE.txt,
+LICENSES/third-party/jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt,
+LICENSES/third-party/jackson-core-3.3.0-jsoniter-scala-LICENSE.txt, and
+LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt.
+gRPC Java 1.83.1 and Netty 4.2.21.Final retain independent Apache-2.0
+attribution notices (including Netty native/third-party component credits)
+at LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt and
+LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt.
+These are not Clever-owned license terms; the applicable Apache License 2.0
+text is retained independently in LICENSES/Apache-2.0.txt.
+Reactor Netty 1.3.7 and Reactor Core 3.8.7 are independently licensed under
+Apache-2.0. Reactive Streams 1.0.4 is independently licensed under MIT-0;
+its upstream license is retained at
+LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt.
+The Netty native QUIC linkage additionally retains Quiche's separate BSD-2-Clause
+copyright/conditions/disclaimer and the upstream BoringSSL license notices at
+LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt and
+LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt.
+Other dependency requirements remain separate.

@@ -1,20 +1,32 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -23,6 +35,8 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
@@ -30,13 +44,24 @@ import java.util.zip.InflaterInputStream;
 
 /** Executes locally-authored ContextForge-style REST tools without coupling MCP dispatch to JDBC. */
 public final class LocalToolExecutor implements AutoCloseable {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Logger LOG = LoggerFactory.getLogger(LocalToolExecutor.class);
+    private static final long FAILURE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
+    static final AtomicLong LAST_TRANSPORT_FAILURE_LOG_NANOS = new AtomicLong();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
-            "host", "content-length", "connection", "transfer-encoding", "upgrade",
-            "authorization", "proxy-authorization", "cookie", "accept-encoding");
+            "host",
+            "content-length",
+            "connection",
+            "transfer-encoding",
+            "upgrade",
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "accept-encoding");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^{}]+)}");
 
-    private final HttpClient client;
+    private final SingleAttemptHttpClient client;
     private final Duration defaultTimeout;
     private final int maxRequestBytes;
     private final int maxResponseBytes;
@@ -44,6 +69,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     private final LocalToolOAuthTokenProvider oauthTokens;
     private final PlatformRuntimeMetrics metrics;
     private final JqFilterSandbox jqFilters;
+    private final BoundedJsonSchemaValidator inputValidator = new BoundedJsonSchemaValidator();
     private final JsonSchemaOutputValidator outputValidator = new JsonSchemaOutputValidator();
 
     public LocalToolExecutor(CleverConfig config) {
@@ -51,43 +77,122 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     public LocalToolExecutor(CleverConfig config, PlatformRuntimeMetrics metrics) {
-        this(newHttpClient(config), config.upstreamRequestTimeout(), config.maxRequestBytes(), config.upstreamMaxResponseBytes(),
+        this(
+                newHttpClient(config),
+                config.upstreamRequestTimeout(),
+                config.maxRequestBytes(),
+                config.upstreamMaxResponseBytes(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
-                new LocalToolOAuthTokenProvider(config, metrics), metrics);
+                new LocalToolOAuthTokenProvider(config, metrics),
+                metrics,
+                new JqFilterSandbox(JqFilterSettings.fromSystem(), config.upstreamMaxResponseBytes()),
+                config.workerThreads());
     }
 
-    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxResponseBytes,
-                      UpstreamTargetPolicy targetPolicy) {
-        this(client, defaultTimeout, maxResponseBytes, maxResponseBytes, targetPolicy, null,
+    LocalToolExecutor(
+            HttpClient client, Duration defaultTimeout, int maxResponseBytes, UpstreamTargetPolicy targetPolicy) {
+        this(
+                client,
+                defaultTimeout,
+                maxResponseBytes,
+                maxResponseBytes,
+                targetPolicy,
+                null,
                 PlatformRuntimeMetrics.disabled());
     }
 
-    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
-                      UpstreamTargetPolicy targetPolicy) {
-        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, null,
+    LocalToolExecutor(
+            HttpClient client,
+            Duration defaultTimeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy) {
+        this(
+                client,
+                defaultTimeout,
+                maxRequestBytes,
+                maxResponseBytes,
+                targetPolicy,
+                null,
                 PlatformRuntimeMetrics.disabled());
     }
 
-    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
-                      UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens) {
-        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, oauthTokens,
+    LocalToolExecutor(
+            HttpClient client,
+            Duration defaultTimeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy,
+            LocalToolOAuthTokenProvider oauthTokens) {
+        this(
+                client,
+                defaultTimeout,
+                maxRequestBytes,
+                maxResponseBytes,
+                targetPolicy,
+                oauthTokens,
                 PlatformRuntimeMetrics.disabled());
     }
 
-    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
-                      UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens,
-                      PlatformRuntimeMetrics metrics) {
-        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, oauthTokens, metrics,
+    LocalToolExecutor(
+            HttpClient client,
+            Duration defaultTimeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy,
+            LocalToolOAuthTokenProvider oauthTokens,
+            PlatformRuntimeMetrics metrics) {
+        this(
+                client,
+                defaultTimeout,
+                maxRequestBytes,
+                maxResponseBytes,
+                targetPolicy,
+                oauthTokens,
+                metrics,
                 new JqFilterSandbox(JqFilterSettings.fromSystem(), maxResponseBytes));
     }
 
-    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
-                      UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens,
-                      PlatformRuntimeMetrics metrics, JqFilterSandbox jqFilters) {
-        this.client = java.util.Objects.requireNonNull(client, "client");
+    LocalToolExecutor(
+            HttpClient client,
+            Duration defaultTimeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy,
+            LocalToolOAuthTokenProvider oauthTokens,
+            PlatformRuntimeMetrics metrics,
+            JqFilterSandbox jqFilters) {
+        this(
+                client,
+                defaultTimeout,
+                maxRequestBytes,
+                maxResponseBytes,
+                targetPolicy,
+                oauthTokens,
+                metrics,
+                jqFilters,
+                Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
+    }
+
+    private LocalToolExecutor(
+            HttpClient client,
+            Duration defaultTimeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy,
+            LocalToolOAuthTokenProvider oauthTokens,
+            PlatformRuntimeMetrics metrics,
+            JqFilterSandbox jqFilters,
+            int networkThreads) {
+        java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
         if (maxResponseBytes <= 0) throw new IllegalArgumentException("maxResponseBytes must be positive");
+        this.client = new SingleAttemptHttpClient(
+                networkThreads,
+                client.connectTimeout().orElse(defaultTimeout),
+                client.sslContext(),
+                client.proxy().orElseGet(java.net.ProxySelector::getDefault));
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
@@ -97,7 +202,13 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     @Override
-    public void close() { jqFilters.close(); }
+    public void close() {
+        try {
+            jqFilters.close();
+        } finally {
+            client.close();
+        }
+    }
 
     private static HttpClient newHttpClient(CleverConfig config) {
         return HttpClient.newBuilder()
@@ -108,10 +219,22 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     public JsonNode execute(LocalToolRecord tool, JsonNode arguments) throws Exception {
+        return execute(tool, arguments, null);
+    }
+
+    public JsonNode execute(
+            LocalToolRecord tool, JsonNode arguments, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         if (!tool.enabled()) throw new McpServiceException(-32601, "Tool is disabled");
         rejectUnsupportedPluginChains(tool);
         ObjectNode args = arguments != null && arguments.isObject()
-                ? ((ObjectNode) arguments).deepCopy() : JSON.createObjectNode();
+                ? ((ObjectNode) arguments).deepCopy()
+                : JSON.createObjectNode();
+        BoundedJsonSchemaValidator.Validation inputValidation = inputValidator.validate(tool.inputSchema(), args);
+        if (!inputValidation.valid()) {
+            throw new McpServiceException(
+                    -32602, "Tool arguments do not satisfy inputSchema: " + inputValidation.summary());
+        }
         TargetPlan plan = target(tool, args);
         URI target = targetPolicy.validate(plan.uri().toString());
         requireAllowlisted(tool.allowlist(), target);
@@ -131,36 +254,54 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
 
         ObjectNode requestRemaining = remaining.deepCopy();
-        HttpResponse<InputStream> response = sendObserved(method,
-                buildRequest(tool, args, requestRemaining, target, method, timeout));
+        SingleAttemptHttpClient.Response response = sendObserved(
+                method,
+                buildRequest(tool, args, requestRemaining, target, method, timeout, beforeDispatch),
+                timeout,
+                beforeDispatch);
         if (response.statusCode() == 401 && invalidateOAuthClientCredentials(tool.authType(), tool.authConfig())) {
-            try (InputStream ignored = response.body()) { }
             metrics.restToolOauth401Retry();
-            response = sendObserved(method, buildRequest(tool, args, requestRemaining, target, method, timeout));
+            response = sendObserved(
+                    method,
+                    buildRequest(tool, args, requestRemaining, target, method, timeout, beforeDispatch),
+                    timeout,
+                    beforeDispatch);
             if (response.statusCode() == 401) metrics.restToolOauth401RetryFailed();
         }
-        long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
+        long contentLength = parseContentLength(
+                response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxResponseBytes) {
-            try (InputStream ignored = response.body()) { }
             throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
         }
         String body;
-        try (InputStream raw = response.body(); InputStream stream = decodeResponse(raw,
-                response.headers().firstValue("content-encoding").orElse(null))) {
+        // The outbound client caps the wire bytes and covers the entire body, not
+        // only the response headers. Also bound the decompressed representation.
+        try (InputStream raw = new ByteArrayInputStream(response.body());
+                InputStream stream = decodeResponse(
+                        raw, response.headers().firstValue("content-encoding").orElse(null))) {
             body = readBounded(stream, maxResponseBytes);
         }
-        String mediaType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
+        String mediaType =
+                response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
         JsonNode parsed = parseBody(body, mediaType);
         JsonNode selected;
         try {
             selected = jqFilters.apply(parsed, tool.jsonPathFilter());
         } catch (JqFilterSandbox.BusyException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:290", e);
             throw new McpServiceException(-32001, "Local Tool response filter capacity is exhausted");
         } catch (JqFilterSandbox.TimeoutException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:294", e);
             throw new McpServiceException(-32001, "Local Tool response filter timed out");
         } catch (JqFilterSandbox.OutputLimitException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:298", e);
             throw new McpServiceException(-32001, "Local Tool response filter output exceeds its configured limit");
         } catch (JqFilterSandbox.JqExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:302", e);
             throw new McpServiceException(-32603, "Local Tool response filter failed");
         }
 
@@ -170,29 +311,35 @@ public final class LocalToolExecutor implements AutoCloseable {
                 : JsonSchemaOutputValidator.Result.success();
         if (success && !validation.valid()) {
             metrics.restToolOutputSchemaFailed();
-            return outputSchemaError(response.statusCode(), response.headers().firstValue("content-type").orElse(null),
+            return outputSchemaError(
+                    response.statusCode(),
+                    response.headers().firstValue("content-type").orElse(null),
                     validation);
         }
 
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ArrayNode content = result.putArray("content");
         ObjectNode text = content.addObject();
         text.put("type", "text");
         text.put("text", renderText(selected, body));
-        if (selected != null && !selected.isMissingNode() && !selected.isNull()) {
+        if (selected != null
+                && !selected.isMissingNode()
+                && (!selected.isNull()
+                        || (tool.outputSchema() != null && !tool.outputSchema().isNull()))) {
             result.set("structuredContent", selected.deepCopy());
         }
         result.put("isError", !success);
         ObjectNode meta = result.putObject("_meta");
         meta.put("httpStatus", response.statusCode());
         response.headers().firstValue("content-type").ifPresent(value -> meta.put("contentType", value));
-        if (success && tool.outputSchema() != null && !tool.outputSchema().isNull()) meta.put("outputSchemaValid", true);
+        if (success && tool.outputSchema() != null && !tool.outputSchema().isNull())
+            meta.put("outputSchemaValid", true);
         return result;
     }
 
-    private static ObjectNode outputSchemaError(int httpStatus, String contentType,
-                                                JsonSchemaOutputValidator.Result validation) {
-        ObjectNode result = JSON.createObjectNode();
+    private static ObjectNode outputSchemaError(
+            int httpStatus, String contentType, JsonSchemaOutputValidator.Result validation) {
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode text = result.putArray("content").addObject();
         text.put("type", "text");
         text.put("text", "Tool output failed outputSchema validation: " + validation.summary());
@@ -204,27 +351,103 @@ public final class LocalToolExecutor implements AutoCloseable {
         return result;
     }
 
-    private HttpResponse<InputStream> sendObserved(String method, HttpRequest request) throws Exception {
+    private SingleAttemptHttpClient.Response sendObserved(
+            String method,
+            HttpRequest request,
+            Duration timeout,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        var authorizationFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var authorizationNanos = new java.util.concurrent.atomic.AtomicLong();
         long started = metrics.startTimer();
         try {
-            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            metrics.observeRestTool(method, response.statusCode(),
-                    PlatformRuntimeMetrics.outcomeForHttpStatus(response.statusCode()), started);
+            // Enforce a cancellable, bounded deadline through the entire response body.
+            SingleAttemptHttpClient.Response response = client.send(request, timeout, maxResponseBytes, () -> {
+                long checkStarted = metrics.startTimer();
+                try {
+                    if (beforeDispatch != null) beforeDispatch.check();
+                } catch (Exception | Error failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:369", failure);
+                    authorizationFailure.set(failure);
+                    throw failure;
+                } finally {
+                    if (checkStarted != 0) authorizationNanos.addAndGet(System.nanoTime() - checkStarted);
+                }
+            });
+            metrics.observeRestTool(
+                    method,
+                    response.statusCode(),
+                    PlatformRuntimeMetrics.outcomeForHttpStatus(response.statusCode()),
+                    started);
             return response;
+        } catch (IOException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:384", failure);
+            if (authorizationFailure.get() == failure) throw failure;
+            metrics.observeRestTool(method, 0, "internal_error", started);
+            logTransportFailure(failure);
+            if (SingleAttemptHttpClient.isResponseLimitFailure(failure)) {
+                throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+            }
+            throw failure;
         } catch (Exception failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:394", failure);
+            if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
             throw failure;
+        } finally {
+            if (authorizationFailure.get() == null) {
+                metrics.observeUpstreamRoundTrip(
+                        PlatformRuntimeMetrics.UpstreamKind.REST, started, authorizationNanos.get());
+            }
         }
     }
 
-    private HttpRequest buildRequest(LocalToolRecord tool, ObjectNode arguments, ObjectNode originalRemaining,
-                                     URI target, String method, Duration timeout) throws Exception {
+    static void logTransportFailure(Throwable failure) {
+        long now = System.nanoTime();
+        long previous = LAST_TRANSPORT_FAILURE_LOG_NANOS.get();
+        if (previous != 0 && now - previous < FAILURE_LOG_INTERVAL_NANOS) return;
+        if (!LAST_TRANSPORT_FAILURE_LOG_NANOS.compareAndSet(previous, now == 0 ? 1 : now)) return;
+        String kind = failure instanceof HttpTimeoutException || failure instanceof SocketTimeoutException
+                ? "timeout"
+                : failure instanceof ConnectException ? "connect" : failure instanceof IOException ? "io" : "other";
+        LOG.warn(
+                "MCP request failed: component=local_tool_transport, exceptionType={}, causeType={}",
+                kind,
+                transportCauseCategory(failure));
+    }
+
+    // Only publish fixed categories; messages and exception class names can contain secrets.
+    static String transportCauseCategory(Throwable failure) {
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+            if (cause instanceof EOFException) return "eof";
+            if (cause instanceof ClosedChannelException) return "closed_channel";
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) return "timeout";
+            if (cause instanceof ConnectException) return "connect";
+            if (cause instanceof SocketException) return "socket";
+        }
+        return "other";
+    }
+
+    private HttpRequest buildRequest(
+            LocalToolRecord tool,
+            ObjectNode arguments,
+            ObjectNode originalRemaining,
+            URI target,
+            String method,
+            Duration timeout,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
         ObjectNode remaining = originalRemaining.deepCopy();
-        HttpRequest.Builder request = HttpRequest.newBuilder(target).timeout(timeout).version(HttpClient.Version.HTTP_2);
+        HttpRequest.Builder request =
+                HttpRequest.newBuilder(target).timeout(timeout).version(HttpClient.Version.HTTP_2);
         applyHeaders(request, tool.headers());
         applyHeaderMapping(request, arguments, remaining, tool.headerMapping());
         applyCookieMapping(request, arguments, remaining, tool.cookieMapping());
-        applyAuth(request, tool.authType(), tool.authConfig());
+        applyAuth(request, tool.authType(), tool.authConfig(), 0, beforeDispatch);
         request.setHeader("Accept-Encoding", "gzip, deflate");
         if (isNoBodyMethod(method)) {
             request.method(method, HttpRequest.BodyPublishers.noBody());
@@ -236,9 +459,11 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (payload.contentType() != null && !payload.contentType().isBlank()) {
                 request.setHeader("content-type", payload.contentType());
             }
-            request.method(method, payload.bytes().length == 0
-                    ? HttpRequest.BodyPublishers.noBody()
-                    : HttpRequest.BodyPublishers.ofByteArray(payload.bytes()));
+            request.method(
+                    method,
+                    payload.bytes().length == 0
+                            ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofByteArray(payload.bytes()));
         }
         return request.build();
     }
@@ -271,7 +496,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (headers == null || headers.isNull()) return;
         if (!headers.isObject()) throw new McpServiceException(-32602, "Tool headers must be an object");
         Set<String> seen = new HashSet<>();
-        headers.fields().forEachRemaining(entry -> {
+        headers.properties().iterator().forEachRemaining(entry -> {
             String name = entry.getKey();
             String lower = name.toLowerCase(Locale.ROOT);
             if (PROTECTED_HEADERS.contains(lower) || !seen.add(lower)) return;
@@ -280,15 +505,17 @@ public final class LocalToolExecutor implements AutoCloseable {
         });
     }
 
-    private static void applyHeaderMapping(HttpRequest.Builder request, ObjectNode arguments, ObjectNode remaining,
-                                           JsonNode mapping) throws McpServiceException {
+    private static void applyHeaderMapping(
+            HttpRequest.Builder request, ObjectNode arguments, ObjectNode remaining, JsonNode mapping)
+            throws McpServiceException {
         if (mapping == null || mapping.isNull() || mapping.isEmpty()) return;
         if (!mapping.isObject()) throw new McpServiceException(-32602, "header_mapping must be an object");
-        var fields = mapping.fields();
+        var fields = mapping.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             MappingSpec spec = mappingSpec(entry.getValue(), "simple", false, "header_mapping");
-            if (!"simple".equals(spec.style())) throw new McpServiceException(-32602, "header_mapping only supports style=simple");
+            if (!"simple".equals(spec.style()))
+                throw new McpServiceException(-32602, "header_mapping only supports style=simple");
             JsonNode value = arguments.get(entry.getKey());
             if (value == null || value.isNull()) continue;
             String header = headerName(spec.name());
@@ -302,16 +529,18 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
     }
 
-    private static void applyCookieMapping(HttpRequest.Builder request, ObjectNode arguments, ObjectNode remaining,
-                                           JsonNode mapping) throws McpServiceException {
+    private static void applyCookieMapping(
+            HttpRequest.Builder request, ObjectNode arguments, ObjectNode remaining, JsonNode mapping)
+            throws McpServiceException {
         if (mapping == null || mapping.isNull() || mapping.isEmpty()) return;
         if (!mapping.isObject()) throw new McpServiceException(-32602, "cookie_mapping must be an object");
         StringBuilder cookies = new StringBuilder();
-        var fields = mapping.fields();
+        var fields = mapping.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             MappingSpec spec = mappingSpec(entry.getValue(), "form", true, "cookie_mapping");
-            if (!"form".equals(spec.style())) throw new McpServiceException(-32602, "cookie_mapping only supports style=form");
+            if (!"form".equals(spec.style()))
+                throw new McpServiceException(-32602, "cookie_mapping only supports style=form");
             JsonNode value = arguments.get(entry.getKey());
             if (value == null || value.isNull()) continue;
             appendCookie(cookies, spec, value);
@@ -320,16 +549,18 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (!cookies.isEmpty()) request.header("Cookie", cookies.toString());
     }
 
-    private void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config) throws Exception {
-        applyAuth(request, rawType, config, 0);
-    }
-
-    private void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config, int depth)
+    private void applyAuth(
+            HttpRequest.Builder request,
+            String rawType,
+            JsonNode config,
+            int depth,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         if (depth > 1) throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
         String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
         if (type.isBlank() || "open".equals(type) || "none".equals(type)) return;
-        if (config == null || !config.isObject()) throw new McpServiceException(-32603, "Tool authentication is not configured");
+        if (config == null || !config.isObject())
+            throw new McpServiceException(-32603, "Tool authentication is not configured");
         switch (type) {
             case "bearer" -> {
                 String token = firstText(config, "token", "access_token", "value");
@@ -339,8 +570,10 @@ public final class LocalToolExecutor implements AutoCloseable {
             case "basic" -> {
                 String username = firstText(config, "username", "user");
                 String password = firstText(config, "password", "pass");
-                if (username == null || password == null) throw new McpServiceException(-32603, "Basic credentials are incomplete");
-                String value = Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
+                if (username == null || password == null)
+                    throw new McpServiceException(-32603, "Basic credentials are incomplete");
+                String value = Base64.getEncoder()
+                        .encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
                 request.header("Authorization", "Basic " + value);
             }
             case "api_key", "apikey" -> {
@@ -348,19 +581,21 @@ public final class LocalToolExecutor implements AutoCloseable {
                 if ("query".equalsIgnoreCase(location)) return;
                 String value = firstText(config, "value", "key", "token");
                 String name = firstText(config, "header", "name");
-                if (name == null || value == null) throw new McpServiceException(-32603, "API key authentication is incomplete");
+                if (name == null || value == null)
+                    throw new McpServiceException(-32603, "API key authentication is incomplete");
                 if ("cookie".equalsIgnoreCase(location)) {
                     request.header("Cookie", cookieName(name) + "=" + cookieValue(value));
                 } else {
                     String lower = name.toLowerCase(Locale.ROOT);
-                    if (PROTECTED_HEADERS.contains(lower)) throw new McpServiceException(-32603, "API key header is protected");
+                    if (PROTECTED_HEADERS.contains(lower))
+                        throw new McpServiceException(-32603, "API key header is protected");
                     request.header(name, value);
                 }
             }
             case "oauth_client_credentials", "client_credentials" -> {
-                if (oauthTokens == null) throw new McpServiceException(-32603,
-                        "OAuth client_credentials runtime is not configured");
-                request.header("Authorization", "Bearer " + oauthTokens.accessToken(config));
+                if (oauthTokens == null)
+                    throw new McpServiceException(-32603, "OAuth client_credentials runtime is not configured");
+                request.header("Authorization", "Bearer " + oauthTokens.accessToken(config, beforeDispatch));
             }
             case "composite" -> {
                 JsonNode schemes = config.get("schemes");
@@ -369,12 +604,16 @@ public final class LocalToolExecutor implements AutoCloseable {
                 }
                 int authorizationHeaders = 0;
                 for (JsonNode scheme : schemes) {
-                    if (!scheme.isObject()) throw new McpServiceException(-32603, "Composite Tool authentication entry is invalid");
+                    if (!scheme.isObject())
+                        throw new McpServiceException(-32603, "Composite Tool authentication entry is invalid");
                     String childType = firstText(scheme, "auth_type", "type");
-                    if (childType == null) throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
+                    if (childType == null)
+                        throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
                     String normalized = childType.trim().toLowerCase(Locale.ROOT);
-                    if ("bearer".equals(normalized) || "basic".equals(normalized)
-                            || "oauth_client_credentials".equals(normalized) || "client_credentials".equals(normalized)) {
+                    if ("bearer".equals(normalized)
+                            || "basic".equals(normalized)
+                            || "oauth_client_credentials".equals(normalized)
+                            || "client_credentials".equals(normalized)) {
                         authorizationHeaders++;
                     }
                     if ("composite".equals(normalized)) {
@@ -382,13 +621,14 @@ public final class LocalToolExecutor implements AutoCloseable {
                     }
                 }
                 if (authorizationHeaders > 1) {
-                    throw new McpServiceException(-32603, "Composite Tool authentication cannot set multiple Authorization schemes");
+                    throw new McpServiceException(
+                            -32603, "Composite Tool authentication cannot set multiple Authorization schemes");
                 }
                 for (JsonNode scheme : schemes) {
                     String childType = firstText(scheme, "auth_type", "type");
                     JsonNode childConfig = scheme.get("auth_config");
                     if (childConfig == null) childConfig = scheme.get("config");
-                    applyAuth(request, childType, childConfig, depth + 1);
+                    applyAuth(request, childType, childConfig, depth + 1, beforeDispatch);
                 }
             }
             default -> throw new McpServiceException(-32603, "Unsupported local Tool auth_type: " + rawType);
@@ -399,20 +639,24 @@ public final class LocalToolExecutor implements AutoCloseable {
         return applyQueryAuth(target, rawType, config, 0);
     }
 
-    private static URI applyQueryAuth(URI target, String rawType, JsonNode config, int depth) throws McpServiceException {
+    private static URI applyQueryAuth(URI target, String rawType, JsonNode config, int depth)
+            throws McpServiceException {
         if (depth > 1) throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
         String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
         if ("composite".equals(type)) {
-            if (config == null || !config.isObject()) throw new McpServiceException(-32603, "Tool authentication is not configured");
+            if (config == null || !config.isObject())
+                throw new McpServiceException(-32603, "Tool authentication is not configured");
             JsonNode schemes = config.get("schemes");
             if (schemes == null || !schemes.isArray() || schemes.isEmpty() || schemes.size() > 8) {
                 throw new McpServiceException(-32603, "Composite Tool authentication requires 1..8 schemes");
             }
             URI result = target;
             for (JsonNode scheme : schemes) {
-                if (!scheme.isObject()) throw new McpServiceException(-32603, "Composite Tool authentication entry is invalid");
+                if (!scheme.isObject())
+                    throw new McpServiceException(-32603, "Composite Tool authentication entry is invalid");
                 String childType = firstText(scheme, "auth_type", "type");
-                if (childType == null) throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
+                if (childType == null)
+                    throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
                 if ("composite".equalsIgnoreCase(childType)) {
                     throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
                 }
@@ -427,7 +671,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (!"query".equalsIgnoreCase(location)) return target;
         String name = firstText(config, "name", "parameter");
         String value = firstText(config, "value", "key", "token");
-        if (name == null || value == null) throw new McpServiceException(-32603, "API key query authentication is incomplete");
+        if (name == null || value == null)
+            throw new McpServiceException(-32603, "API key query authentication is incomplete");
         StringBuilder query = new StringBuilder();
         appendQuery(query, name, JSON.getNodeFactory().textNode(value));
         return appendRawQuery(target, query);
@@ -438,7 +683,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         if (mapping == null || mapping.isNull() || mapping.isEmpty()) return base;
         if (!mapping.isObject()) throw new McpServiceException(-32602, "query_mapping must be an object");
         StringBuilder query = new StringBuilder();
-        var fields = mapping.fields();
+        var fields = mapping.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode value = arguments.get(entry.getKey());
@@ -450,7 +695,8 @@ public final class LocalToolExecutor implements AutoCloseable {
                 appendQuery(query, entry.getValue().textValue(), value); // preserve pre-OpenAPI encoding semantics
             } else {
                 MappingSpec spec = mappingSpec(entry.getValue(), "form", true, "query_mapping");
-                if (!Set.of("form", "spaceDelimited", "pipeDelimited", "deepObject").contains(spec.style())) {
+                if (!Set.of("form", "spaceDelimited", "pipeDelimited", "deepObject")
+                        .contains(spec.style())) {
                     throw new McpServiceException(-32602, "Unsupported query_mapping style: " + spec.style());
                 }
                 appendOpenApiQuery(query, spec, value);
@@ -462,7 +708,10 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static URI withQuery(URI base, ObjectNode arguments) throws McpServiceException {
         StringBuilder query = new StringBuilder();
-        arguments.fields().forEachRemaining(entry -> appendQuery(query, entry.getKey(), entry.getValue()));
+        arguments
+                .properties()
+                .iterator()
+                .forEachRemaining(entry -> appendQuery(query, entry.getKey(), entry.getValue()));
         return appendRawQuery(base, query);
     }
 
@@ -474,6 +723,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (fragment >= 0) raw = raw.substring(0, fragment);
             return URI.create(raw + (base.getRawQuery() == null ? "?" : "&") + query);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:725", e);
             throw new McpServiceException(-32602, "Tool arguments cannot be encoded as query parameters");
         }
     }
@@ -496,14 +747,17 @@ public final class LocalToolExecutor implements AutoCloseable {
             case "form" -> {
                 if (value.isArray()) {
                     if (spec.explode()) {
-                        for (JsonNode child : value) appendQueryPair(query, spec.name(), wireScalar(child), spec.allowReserved());
+                        for (JsonNode child : value)
+                            appendQueryPair(query, spec.name(), wireScalar(child), spec.allowReserved());
                     } else {
                         appendQueryPair(query, spec.name(), joinArray(value, ","), spec.allowReserved());
                     }
                 } else if (value.isObject()) {
                     if (spec.explode()) {
-                        value.fields().forEachRemaining(entry ->
-                                appendQueryPair(query, entry.getKey(), wireScalar(entry.getValue()), spec.allowReserved()));
+                        value.properties()
+                                .iterator()
+                                .forEachRemaining(entry -> appendQueryPair(
+                                        query, entry.getKey(), wireScalar(entry.getValue()), spec.allowReserved()));
                     } else {
                         appendQueryPair(query, spec.name(), joinObject(value, ",", false), spec.allowReserved());
                     }
@@ -511,14 +765,27 @@ public final class LocalToolExecutor implements AutoCloseable {
                     appendQueryPair(query, spec.name(), wireScalar(value), spec.allowReserved());
                 }
             }
-            case "spaceDelimited" -> appendQueryPair(query, spec.name(),
-                    value.isArray() ? joinArray(value, " ") : wireScalar(value), spec.allowReserved());
-            case "pipeDelimited" -> appendQueryPair(query, spec.name(),
-                    value.isArray() ? joinArray(value, "|") : wireScalar(value), spec.allowReserved());
+            case "spaceDelimited" ->
+                appendQueryPair(
+                        query,
+                        spec.name(),
+                        value.isArray() ? joinArray(value, " ") : wireScalar(value),
+                        spec.allowReserved());
+            case "pipeDelimited" ->
+                appendQueryPair(
+                        query,
+                        spec.name(),
+                        value.isArray() ? joinArray(value, "|") : wireScalar(value),
+                        spec.allowReserved());
             case "deepObject" -> {
                 if (value.isObject()) {
-                    value.fields().forEachRemaining(entry -> appendQueryPair(query,
-                            spec.name() + "[" + entry.getKey() + "]", wireScalar(entry.getValue()), spec.allowReserved()));
+                    value.properties()
+                            .iterator()
+                            .forEachRemaining(entry -> appendQueryPair(
+                                    query,
+                                    spec.name() + "[" + entry.getKey() + "]",
+                                    wireScalar(entry.getValue()),
+                                    spec.allowReserved()));
                 } else {
                     appendQueryPair(query, spec.name(), wireScalar(value), spec.allowReserved());
                 }
@@ -535,13 +802,24 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     private static String queryValue(String value, boolean allowReserved) {
-        String encoded = URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8).replace("+", "%20");
+        String encoded = URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8)
+                .replace("+", "%20");
         if (!allowReserved) return encoded;
-        // Keep structural query delimiters encoded (&, =, #) even with allowReserved=true to prevent argument injection.
-        return encoded.replace("%3A", ":").replace("%2F", "/").replace("%3F", "?")
-                .replace("%40", "@").replace("%21", "!").replace("%24", "$")
-                .replace("%27", "'").replace("%28", "(").replace("%29", ")")
-                .replace("%2A", "*").replace("%2B", "+").replace("%2C", ",").replace("%3B", ";");
+        // Keep structural query delimiters encoded (&, =, #) even with allowReserved=true to prevent argument
+        // injection.
+        return encoded.replace("%3A", ":")
+                .replace("%2F", "/")
+                .replace("%3F", "?")
+                .replace("%40", "@")
+                .replace("%21", "!")
+                .replace("%24", "$")
+                .replace("%27", "'")
+                .replace("%28", "(")
+                .replace("%29", ")")
+                .replace("%2A", "*")
+                .replace("%2B", "+")
+                .replace("%2C", ",")
+                .replace("%3B", ";");
     }
 
     private static String joinArray(JsonNode value, String delimiter) {
@@ -555,7 +833,7 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static String joinObject(JsonNode value, String delimiter, boolean equals) {
         StringBuilder result = new StringBuilder();
-        var fields = value.fields();
+        var fields = value.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             if (!result.isEmpty()) result.append(delimiter);
@@ -591,11 +869,13 @@ public final class LocalToolExecutor implements AutoCloseable {
         String style = firstText(raw, "style");
         if (style == null) style = defaultStyle;
         boolean explode = raw.has("explode") ? raw.path("explode").asBoolean(defaultExplode) : defaultExplode;
-        boolean allowReserved = raw.path("allow_reserved").asBoolean(raw.path("allowReserved").asBoolean(false));
+        boolean allowReserved =
+                raw.path("allow_reserved").asBoolean(raw.path("allowReserved").asBoolean(false));
         return new MappingSpec(name, style, explode, allowReserved);
     }
 
-    private static void appendCookie(StringBuilder cookies, MappingSpec spec, JsonNode value) throws McpServiceException {
+    private static void appendCookie(StringBuilder cookies, MappingSpec spec, JsonNode value)
+            throws McpServiceException {
         String name = cookieName(spec.name());
         if (value.isArray()) {
             if (spec.explode()) {
@@ -605,7 +885,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
         } else if (value.isObject()) {
             if (spec.explode()) {
-                var fields = value.fields();
+                var fields = value.properties().iterator();
                 while (fields.hasNext()) {
                     var entry = fields.next();
                     appendCookiePair(cookies, cookieName(entry.getKey()), wireScalar(entry.getValue()));
@@ -624,21 +904,28 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     private static String cookieName(String value) throws McpServiceException {
-        try { return cookieNameUnchecked(value); }
-        catch (IllegalArgumentException e) { throw new McpServiceException(-32602, "Invalid cookie parameter name"); }
+        try {
+            return cookieNameUnchecked(value);
+        } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:909", e);
+            throw new McpServiceException(-32602, "Invalid cookie parameter name");
+        }
     }
 
     private static String cookieNameUnchecked(String value) {
-        if (value == null || value.isBlank() || value.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f
-                || "()<>@,;:\\\"/[]?={}".indexOf(c) >= 0)) {
+        if (value == null
+                || value.isBlank()
+                || value.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f || "()<>@,;:\\\"/[]?={}".indexOf(c) >= 0)) {
             throw new IllegalArgumentException("invalid cookie name");
         }
         return value;
     }
 
     private static String headerName(String value) throws McpServiceException {
-        if (value == null || value.isBlank() || value.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f
-                || "()<>@,;:\"/[]?={}".indexOf(c) >= 0)) {
+        if (value == null
+                || value.isBlank()
+                || value.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f || "()<>@,;:\"/[]?={}".indexOf(c) >= 0)) {
             throw new McpServiceException(-32602, "Invalid header parameter name");
         }
         return value;
@@ -665,11 +952,15 @@ public final class LocalToolExecutor implements AutoCloseable {
         while (matcher.find()) {
             String key = matcher.group(1);
             JsonNode value = arguments.get(key);
-            if (value == null || value.isNull()) throw new McpServiceException(-32602, "Missing path parameter: " + key);
-            JsonNode propertySchema = tool.inputSchema() == null ? null : tool.inputSchema().path("properties").get(key);
+            if (value == null || value.isNull())
+                throw new McpServiceException(-32602, "Missing path parameter: " + key);
+            JsonNode propertySchema = tool.inputSchema() == null
+                    ? null
+                    : tool.inputSchema().path("properties").get(key);
             String style = propertySchema == null ? null : firstText(propertySchema, "x-clever-openapi-style");
             if (style == null) style = "simple";
-            boolean explode = propertySchema != null && propertySchema.path("x-clever-openapi-explode").asBoolean(false);
+            boolean explode = propertySchema != null
+                    && propertySchema.path("x-clever-openapi-explode").asBoolean(false);
             String replacement = pathParameter(key, value, style, explode);
             matcher.appendReplacement(rendered, Matcher.quoteReplacement(replacement));
             remaining.remove(key);
@@ -677,11 +968,14 @@ public final class LocalToolExecutor implements AutoCloseable {
         matcher.appendTail(rendered);
         try {
             URI uri = URI.create(rendered.toString());
-            if (uri.getHost() == null || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
+            if (uri.getHost() == null
+                    || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
                 throw new McpServiceException(-32602, "Tool URL must be absolute http/https");
             }
             return new TargetPlan(uri, remaining);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:976", e);
             throw new McpServiceException(-32602, "Tool URL/path_template is invalid");
         }
     }
@@ -694,6 +988,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             int port = uri.getPort();
             return uri.getScheme() + "://" + uri.getHost() + (port < 0 ? "" : ":" + port);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:990", e);
             throw new McpServiceException(-32602, "Cannot derive base_url from Tool url");
         }
     }
@@ -706,7 +1002,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private static String pathParameter(String name, JsonNode value, String style, boolean explode) throws McpServiceException {
+    private static String pathParameter(String name, JsonNode value, String style, boolean explode)
+            throws McpServiceException {
         String encodedName = pathSegment(name);
         if (value == null || value.isNull()) return "";
         if (!Set.of("simple", "label", "matrix").contains(style)) {
@@ -717,15 +1014,18 @@ public final class LocalToolExecutor implements AutoCloseable {
             for (JsonNode child : value) items.add(pathSegment(wireScalar(child)));
             return switch (style) {
                 case "label" -> "." + String.join(explode ? "." : ",", items);
-                case "matrix" -> explode
-                        ? items.stream().map(item -> ";" + encodedName + "=" + item).collect(java.util.stream.Collectors.joining())
-                        : ";" + encodedName + "=" + String.join(",", items);
+                case "matrix" ->
+                    explode
+                            ? items.stream()
+                                    .map(item -> ";" + encodedName + "=" + item)
+                                    .collect(java.util.stream.Collectors.joining())
+                            : ";" + encodedName + "=" + String.join(",", items);
                 default -> String.join(",", items);
             };
         }
         if (value.isObject()) {
             java.util.List<String> items = new java.util.ArrayList<>();
-            var fields = value.fields();
+            var fields = value.properties().iterator();
             while (fields.hasNext()) {
                 var entry = fields.next();
                 String key = pathSegment(entry.getKey());
@@ -734,9 +1034,10 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
             return switch (style) {
                 case "label" -> "." + String.join(explode ? "." : ",", items);
-                case "matrix" -> explode
-                        ? items.stream().map(item -> ";" + item).collect(java.util.stream.Collectors.joining())
-                        : ";" + encodedName + "=" + String.join(",", items);
+                case "matrix" ->
+                    explode
+                            ? items.stream().map(item -> ";" + item).collect(java.util.stream.Collectors.joining())
+                            : ";" + encodedName + "=" + String.join(",", items);
                 default -> String.join(",", items);
             };
         }
@@ -771,7 +1072,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         return switch (mode) {
             case "json" -> jsonBody(body, tool.bodyContentType());
             case "form", "form_urlencoded", "application/x-www-form-urlencoded" ->
-                    formBody(body, tool.bodyContentType(), bodySchema(tool));
+                formBody(body, tool.bodyContentType(), bodySchema(tool));
             case "multipart", "multipart_form", "multipart/form-data" -> multipartBody(body, bodySchema(tool));
             case "raw", "text" -> rawBody(body, tool.bodyContentType());
             default -> throw new McpServiceException(-32602, "Unsupported local Tool body_mode: " + tool.bodyMode());
@@ -787,19 +1088,22 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static BodyPayload jsonBody(JsonNode body, String configuredContentType) throws Exception {
         String contentType = configuredContentType == null || configuredContentType.isBlank()
-                ? "application/json" : configuredContentType;
+                ? "application/json"
+                : configuredContentType;
         byte[] bytes = JSON.writeValueAsBytes(body == null ? JSON.nullNode() : body);
         return new BodyPayload(bytes, contentType);
     }
 
     private static BodyPayload formBody(JsonNode body, String configuredContentType, JsonNode schema)
             throws McpServiceException {
-        if (body == null || body.isNull()) return new BodyPayload(new byte[0],
-                configuredContentType == null ? "application/x-www-form-urlencoded" : configuredContentType);
+        if (body == null || body.isNull())
+            return new BodyPayload(
+                    new byte[0],
+                    configuredContentType == null ? "application/x-www-form-urlencoded" : configuredContentType);
         if (!body.isObject()) throw new McpServiceException(-32602, "form body must be an object");
         StringBuilder encoded = new StringBuilder();
         JsonNode encoding = schema == null ? null : schema.get("x-clever-openapi-encoding");
-        var fields = body.fields();
+        var fields = body.properties().iterator();
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode metadata = encoding != null && encoding.isObject() ? encoding.get(entry.getKey()) : null;
@@ -811,7 +1115,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             }
         }
         String contentType = configuredContentType == null || configuredContentType.isBlank()
-                ? "application/x-www-form-urlencoded" : configuredContentType;
+                ? "application/x-www-form-urlencoded"
+                : configuredContentType;
         return new BodyPayload(encoded.toString().getBytes(StandardCharsets.UTF_8), contentType);
     }
 
@@ -822,7 +1127,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         JsonNode encoding = schema == null ? null : schema.get("x-clever-openapi-encoding");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
-            Iterator<java.util.Map.Entry<String, JsonNode>> fields = body.fields();
+            Iterator<java.util.Map.Entry<String, JsonNode>> fields =
+                    body.properties().iterator();
             while (fields.hasNext()) {
                 var entry = fields.next();
                 JsonNode metadata = encoding != null && encoding.isObject() ? encoding.get(entry.getKey()) : null;
@@ -834,31 +1140,39 @@ public final class LocalToolExecutor implements AutoCloseable {
                 if (value != null && value.isArray() && spec.explode()) {
                     for (JsonNode child : value) writeMultipartPart(out, boundary, spec.name(), child, partContentType);
                 } else if (value != null && value.isObject() && spec.explode()) {
-                    var objectFields = value.fields();
+                    var objectFields = value.properties().iterator();
                     while (objectFields.hasNext()) {
                         var objectField = objectFields.next();
-                        writeMultipartPart(out, boundary, objectField.getKey(), objectField.getValue(), partContentType);
+                        writeMultipartPart(
+                                out, boundary, objectField.getKey(), objectField.getValue(), partContentType);
                     }
                 } else if (value != null && (value.isArray() || value.isObject()) && !spec.explode()) {
                     String serialized = value.isArray() ? joinArray(value, ",") : joinObject(value, ",", false);
-                    writeMultipartPart(out, boundary, spec.name(), JSON.getNodeFactory().textNode(serialized), partContentType);
+                    writeMultipartPart(
+                            out, boundary, spec.name(), JSON.getNodeFactory().textNode(serialized), partContentType);
                 } else {
                     writeMultipartPart(out, boundary, spec.name(), value, partContentType);
                 }
             }
             out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         } catch (java.io.IOException impossible) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1158", impossible);
             throw new IllegalStateException(impossible);
         }
         return new BodyPayload(out.toByteArray(), "multipart/form-data; boundary=" + boundary);
     }
 
-    private static void writeMultipartPart(ByteArrayOutputStream out, String boundary, String name, JsonNode value,
-                                           String contentType) throws java.io.IOException {
+    private static void writeMultipartPart(
+            ByteArrayOutputStream out, String boundary, String name, JsonNode value, String contentType)
+            throws java.io.IOException {
         out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
         out.write(("Content-Disposition: form-data; name=\"" + quotedToken(name) + "\"\r\n")
                 .getBytes(StandardCharsets.UTF_8));
-        if (contentType != null && !contentType.isBlank() && contentType.indexOf('\r') < 0 && contentType.indexOf('\n') < 0) {
+        if (contentType != null
+                && !contentType.isBlank()
+                && contentType.indexOf('\r') < 0
+                && contentType.indexOf('\n') < 0) {
             out.write(("Content-Type: " + contentType + "\r\n").getBytes(StandardCharsets.UTF_8));
         }
         out.write("\r\n".getBytes(StandardCharsets.UTF_8));
@@ -869,7 +1183,8 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static BodyPayload rawBody(JsonNode body, String configuredContentType) {
         String contentType = configuredContentType == null || configuredContentType.isBlank()
-                ? "text/plain; charset=utf-8" : configuredContentType;
+                ? "text/plain; charset=utf-8"
+                : configuredContentType;
         String text = body == null || body.isNull() ? "" : body.isValueNode() ? body.asText() : body.toString();
         return new BodyPayload(text.getBytes(StandardCharsets.UTF_8), contentType);
     }
@@ -893,10 +1208,12 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static void rejectUnsupportedPluginChains(LocalToolRecord tool) throws McpServiceException {
         if (tool.pluginChainPre() != null && !tool.pluginChainPre().isEmpty()) {
-            throw new McpServiceException(-32603, "plugin_chain_pre is configured but CPEX execution is not implemented");
+            throw new McpServiceException(
+                    -32603, "plugin_chain_pre is configured but CPEX execution is not implemented");
         }
         if (tool.pluginChainPost() != null && !tool.pluginChainPost().isEmpty()) {
-            throw new McpServiceException(-32603, "plugin_chain_post is configured but CPEX execution is not implemented");
+            throw new McpServiceException(
+                    -32603, "plugin_chain_post is configured but CPEX execution is not implemented");
         }
     }
 
@@ -920,6 +1237,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (rule.getScheme() != null && !rule.getScheme().equalsIgnoreCase(target.getScheme())) return false;
             return rule.getPort() < 0 || rule.getPort() == effectivePort(target);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1239", e);
             return false;
         }
     }
@@ -932,13 +1251,17 @@ public final class LocalToolExecutor implements AutoCloseable {
     private static JsonNode parseBody(String body, String contentType) {
         if (body == null || body.isBlank()) return JSON.nullNode();
         if (contentType.contains("json")) {
-            try { return JSON.readTree(body); } catch (Exception ignored) { }
+            try {
+                return JSON.readTree(body);
+            } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1256", ignored);
+            }
         }
         return JSON.getNodeFactory().textNode(body);
     }
 
     /** Small dependency-free subset: $, $.a.b and $['a']; unsupported JSONPath fails explicitly. */
-
     private static String renderText(JsonNode selected, String rawBody) {
         if (selected == null || selected.isNull() || selected.isMissingNode()) return rawBody == null ? "" : rawBody;
         return selected.isTextual() ? selected.asText() : selected.toString();
@@ -952,9 +1275,11 @@ public final class LocalToolExecutor implements AutoCloseable {
         return null;
     }
 
-    private record MappingSpec(String name, String style, boolean explode, boolean allowReserved) { }
-    private record TargetPlan(URI uri, ObjectNode remainingArguments) { }
-    private record BodyPayload(byte[] bytes, String contentType) { }
+    private record MappingSpec(String name, String style, boolean explode, boolean allowReserved) {}
+
+    private record TargetPlan(URI uri, ObjectNode remainingArguments) {}
+
+    private record BodyPayload(byte[] bytes, String contentType) {}
 
     private static String normalizeMethod(String method) throws McpServiceException {
         String value = method == null ? "POST" : method.trim().toUpperCase(Locale.ROOT);
@@ -970,6 +1295,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             long value = Long.parseLong(raw.trim());
             return value < 0 ? -1L : value;
         } catch (NumberFormatException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:1297", ignored);
             return -1L;
         }
     }
@@ -983,8 +1310,9 @@ public final class LocalToolExecutor implements AutoCloseable {
         return switch (encoding) {
             case "gzip", "x-gzip" -> new GZIPInputStream(raw);
             case "deflate" -> new InflaterInputStream(raw);
-            default -> throw new McpServiceException(-32001,
-                    "Local Tool response uses unsupported Content-Encoding: " + encoding);
+            default ->
+                throw new McpServiceException(
+                        -32001, "Local Tool response uses unsupported Content-Encoding: " + encoding);
         };
     }
 
@@ -996,7 +1324,8 @@ public final class LocalToolExecutor implements AutoCloseable {
             int read = stream.read(buffer);
             if (read < 0) break;
             total += read;
-            if (total > maxBytes) throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+            if (total > maxBytes)
+                throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
             out.write(buffer, 0, read);
         }
         return out.toString(StandardCharsets.UTF_8);

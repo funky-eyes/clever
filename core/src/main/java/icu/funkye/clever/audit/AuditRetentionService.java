@@ -1,13 +1,14 @@
 package icu.funkye.clever.audit;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Bounded background deletion of audit records older than an explicitly configured retention window. */
 public final class AuditRetentionService implements AutoCloseable {
@@ -29,7 +30,9 @@ public final class AuditRetentionService implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.scheduler = settings.enabled()
                 ? Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
-                        .daemon(true).name("clever-audit-retention").unstarted(task))
+                        .daemon(true)
+                        .name("clever-audit-retention")
+                        .unstarted(task))
                 : null;
     }
 
@@ -37,8 +40,12 @@ public final class AuditRetentionService implements AutoCloseable {
         if (!settings.enabled() || !started.compareAndSet(false, true)) return;
         long delayMillis = settings.interval().toMillis();
         scheduler.scheduleWithFixedDelay(this::runSafely, delayMillis, delayMillis, TimeUnit.MILLISECONDS);
-        LOG.info("Audit retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}, requiredArchiveDestination={}",
-                settings.retention(), settings.interval(), settings.batchSize(), settings.maxBatchesPerRun(),
+        LOG.info(
+                "Audit retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}, requiredArchiveDestination={}",
+                settings.retention(),
+                settings.interval(),
+                settings.batchSize(),
+                settings.maxBatchesPerRun(),
                 settings.requiredArchiveDestination() == null ? "none" : settings.requiredArchiveDestination());
     }
 
@@ -51,7 +58,8 @@ public final class AuditRetentionService implements AutoCloseable {
         for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
             int deleted = settings.requiredArchiveDestination() == null
                     ? store.deleteOlderThan(cutoff, settings.batchSize())
-                    : store.deleteArchivedOlderThan(cutoff, settings.requiredArchiveDestination(), settings.batchSize());
+                    : store.deleteArchivedOlderThan(
+                            cutoff, settings.requiredArchiveDestination(), settings.batchSize());
             if (deleted < 0 || deleted > settings.batchSize()) {
                 throw new IllegalStateException("Audit store returned an invalid retention delete count: " + deleted);
             }
@@ -66,6 +74,8 @@ public final class AuditRetentionService implements AutoCloseable {
             int deleted = runOnce();
             if (deleted > 0) LOG.info("Deleted {} expired audit records", deleted);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java:76", e);
             LOG.warn("Audit retention cleanup failed; the next scheduled run will retry", e);
         }
     }
@@ -79,6 +89,8 @@ public final class AuditRetentionService implements AutoCloseable {
                 LOG.warn("Audit retention worker did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java:91", e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for the audit retention worker to stop");
         }

@@ -1,32 +1,34 @@
 package icu.funkye.clever.audit;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
-import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AuditApiTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void exportsABoundedSnapshotAndAuditsTheExport() throws Exception {
-        RecordingStore store = new RecordingStore(new AuditExportPage(List.of(
-                record("a1", 200), record("a2", 300)), true));
+        RecordingStore store =
+                new RecordingStore(new AuditExportPage(List.of(record("a1", 200), record("a2", 300)), true));
         AuditTrailService audit = new AuditTrailService(store, null);
         AuditApi api = new AuditApi(null, store, audit, () -> 1_000L);
         GatewayRequest request = request("from=100&limit=2");
@@ -124,11 +126,11 @@ class AuditApiTest {
         ObjectNode body = JSON.createObjectNode();
         body.put("destination", "compliance-primary");
         ArrayNode items = body.putArray("items");
-        items.addObject().put("audit_id", "a1")
+        items.addObject()
+                .put("audit_id", "a1")
                 .put("content_sha256", AuditRecordFingerprint.sha256(record("a1", 200)))
                 .put("archive_ref", "objects/a1");
-        items.addObject().put("audit_id", "a2")
-                .put("content_sha256", AuditRecordFingerprint.sha256(record("a2", 300)));
+        items.addObject().put("audit_id", "a2").put("content_sha256", AuditRecordFingerprint.sha256(record("a2", 300)));
 
         GatewayResponse response = api.acknowledgeArchiveReceipts(post(body));
         JsonNode responseBody = JSON.readTree(response.body());
@@ -188,15 +190,32 @@ class AuditApiTest {
     }
 
     private static GatewayRequest post(ObjectNode body) throws Exception {
-        return new GatewayRequest("POST", "/audit/archive/receipts", null, Map.of(),
-                JSON.writeValueAsBytes(body), null).withPrincipal(Principal.bootstrap());
+        return new GatewayRequest("POST", "/audit/archive/receipts", null, Map.of(), JSON.writeValueAsBytes(body), null)
+                .withPrincipal(Principal.bootstrap());
     }
 
     private static AuditRecord record(String id, long timestamp) {
-        return new AuditRecord(id, timestamp, "corr-" + id, AuditAction.UPDATE,
-                "gateway", "g-" + id, "gateway-" + id, "u1", "u1@example.test", null,
-                "127.0.0.1", "test", "/gateways/g-" + id, "PUT", "session",
-                "restricted", false, true, null, "{\"safe\":true}");
+        return new AuditRecord(
+                id,
+                timestamp,
+                "corr-" + id,
+                AuditAction.UPDATE,
+                "gateway",
+                "g-" + id,
+                "gateway-" + id,
+                "u1",
+                "u1@example.test",
+                null,
+                "127.0.0.1",
+                "test",
+                "/gateways/g-" + id,
+                "PUT",
+                "session",
+                "restricted",
+                false,
+                true,
+                null,
+                "{\"safe\":true}");
     }
 
     private static final class ReceiptStore implements AuditTrailStore {
@@ -208,9 +227,18 @@ class AuditApiTest {
             for (AuditRecord record : seedRecords) records.put(record.id(), record);
         }
 
-        @Override public void append(AuditRecord record) { appended.add(record); }
-        @Override public Optional<AuditRecord> get(String id) { return Optional.ofNullable(records.get(id)); }
-        @Override public Map<String, AuditRecord> getAll(List<String> ids) {
+        @Override
+        public void append(AuditRecord record) {
+            appended.add(record);
+        }
+
+        @Override
+        public Optional<AuditRecord> get(String id) {
+            return Optional.ofNullable(records.get(id));
+        }
+
+        @Override
+        public Map<String, AuditRecord> getAll(List<String> ids) {
             Map<String, AuditRecord> found = new LinkedHashMap<>();
             for (String id : ids) {
                 AuditRecord record = records.get(id);
@@ -218,8 +246,14 @@ class AuditApiTest {
             }
             return Map.copyOf(found);
         }
-        @Override public List<AuditRecord> search(AuditQuery query) { return List.of(); }
-        @Override public AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> values) {
+
+        @Override
+        public List<AuditRecord> search(AuditQuery query) {
+            return List.of();
+        }
+
+        @Override
+        public AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> values) {
             receipts.addAll(values);
             return new AuditArchiveReceiptWriteResult(values.size(), 0);
         }
@@ -234,10 +268,23 @@ class AuditApiTest {
             this.exportPage = exportPage;
         }
 
-        @Override public void append(AuditRecord record) { appended.add(record); }
-        @Override public Optional<AuditRecord> get(String id) { return Optional.empty(); }
-        @Override public List<AuditRecord> search(AuditQuery query) { return List.of(); }
-        @Override public AuditExportPage exportPage(AuditExportQuery query) {
+        @Override
+        public void append(AuditRecord record) {
+            appended.add(record);
+        }
+
+        @Override
+        public Optional<AuditRecord> get(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<AuditRecord> search(AuditQuery query) {
+            return List.of();
+        }
+
+        @Override
+        public AuditExportPage exportPage(AuditExportQuery query) {
             lastExportQuery = query;
             return exportPage;
         }

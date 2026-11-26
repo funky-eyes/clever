@@ -1,10 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.IdentityPropagationCodec;
@@ -19,19 +14,26 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class McpUpstreamIdentityPropagationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void rebuildsDualIdentityFromPrincipalAndRejectsCallerOrStaticSpoofing() throws Exception {
@@ -49,35 +51,54 @@ class McpUpstreamIdentityPropagationTest {
             workloadAuthorization.set(exchange.getRequestHeaders().getFirst("Clever-Workload-Authorization"));
             JsonNode inbound = JSON.readTree(exchange.getRequestBody());
             requestBody.set(inbound);
-            respond(exchange, inbound.path("id").asText());
+            respond(exchange, inbound);
         });
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
             McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,
-                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(),
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
                     PerUserCredentialProvider.disabled(),
                     new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.BOTH));
-            GatewayRecord gateway = gateway(server, Map.of(
-                    "X-Clever-User-Id", "static-attacker",
-                    "X-Forwarded-User-Email", "static-attacker@example.com"));
+            GatewayRecord gateway = gateway(
+                    server,
+                    Map.of(
+                            "X-Clever-User-Id", "static-attacker",
+                            "X-Forwarded-User-Email", "static-attacker@example.com"));
             Principal principal = new Principal(
-                    "user-1", CredentialType.SESSION, Set.of("tools.execute"), Map.of(), Set.of("finance"), false,
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of("tools.execute"),
+                    Map.of(),
+                    Set.of("finance"),
+                    false,
                     new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
                     new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
             ObjectNode params = JSON.createObjectNode();
-            params.putObject("_meta").putObject(IdentityPropagationCodec.META_KEY)
-                    .put("spoofed", true).putObject("user").put("id", "attacker");
+            params.putObject("_meta")
+                    .putObject(IdentityPropagationCodec.META_KEY)
+                    .put("spoofed", true)
+                    .putObject("user")
+                    .put("id", "attacker");
             GatewayRequest request = new GatewayRequest(
-                    "POST", "/mcp", null,
-                    Map.of(
-                            "x-clever-user-id", List.of("header-attacker"),
-                            "x-forwarded-user-email", List.of("header-attacker@example.com"),
-                            "clever-workload-authorization", List.of("Bearer attacker")),
-                    new byte[0], null).withPrincipal(principal);
+                            "POST",
+                            "/mcp",
+                            null,
+                            Map.of(
+                                    "x-clever-user-id", List.of("header-attacker"),
+                                    "x-forwarded-user-email", List.of("header-attacker@example.com"),
+                                    "clever-workload-authorization", List.of("Bearer attacker")),
+                            new byte[0],
+                            null)
+                    .withPrincipal(principal);
 
             assertThat(client.invoke(gateway, "tools/call", "finance_report", params, request, "finance"))
                     .isNotNull();
@@ -110,28 +131,37 @@ class McpUpstreamIdentityPropagationTest {
             timestamp.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.TIMESTAMP_HEADER));
             signature.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.SIGNATURE_HEADER));
             JsonNode inbound = JSON.readTree(exchange.getRequestBody());
-            respond(exchange, inbound.path("id").asText());
+            respond(exchange, inbound);
         });
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
             McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,
-                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(),
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
                     PerUserCredentialProvider.disabled(),
                     new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.CLEVER),
-                    IdentityPropagationSigner.configured(
-                            "0123456789abcdef0123456789abcdef", Set.of("127.0.0.1")));
+                    IdentityPropagationSigner.configured("0123456789abcdef0123456789abcdef", Set.of("127.0.0.1")));
             Principal principal = new Principal(
-                    "user-1", CredentialType.SESSION, Set.of("tools.execute"), Map.of(), Set.of("finance"), false,
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of("tools.execute"),
+                    Map.of(),
+                    Set.of("finance"),
+                    false,
                     new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
                     new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
-            GatewayRequest request = new GatewayRequest(
-                    "POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
-            GatewayRecord gateway = gateway(server, Map.of(), List.of(
-                    IdentityPropagationSigner.SIGNATURE_HEADER, "X-Clever-User-Email"));
+            GatewayRequest request =
+                    new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
+            GatewayRecord gateway = gateway(
+                    server, Map.of(), List.of(IdentityPropagationSigner.SIGNATURE_HEADER, "X-Clever-User-Email"));
 
             assertThat(client.invoke(gateway, "tools/list", null, JSON.createObjectNode(), request, "finance"))
                     .isNotNull();
@@ -153,24 +183,37 @@ class McpUpstreamIdentityPropagationTest {
             userId.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Id"));
             JsonNode inbound = JSON.readTree(exchange.getRequestBody());
             requestBody.set(inbound);
-            respond(exchange, inbound.path("id").asText());
+            respond(exchange, inbound);
         });
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
             McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,
-                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled());
             ObjectNode params = JSON.createObjectNode();
-            params.putObject("_meta").putObject(IdentityPropagationCodec.META_KEY)
-                    .putObject("user").put("id", "attacker");
+            params.putObject("_meta")
+                    .putObject(IdentityPropagationCodec.META_KEY)
+                    .putObject("user")
+                    .put("id", "attacker");
             Principal principal = new Principal(
-                    "user-1", CredentialType.SESSION, Set.of(), Map.of(), Set.of("finance"), false,
-                    new UserIdentity("user-1", "alice", "alice@example.com", "Alice"), null);
-            GatewayRequest request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
-                    .withPrincipal(principal);
+                    "user-1",
+                    CredentialType.SESSION,
+                    Set.of(),
+                    Map.of(),
+                    Set.of("finance"),
+                    false,
+                    new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
+                    null);
+            GatewayRequest request =
+                    new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
 
             assertThat(client.invoke(gateway(server, Map.of()), "tools/list", null, params, request, "finance"))
                     .isNotNull();
@@ -200,17 +243,44 @@ class McpUpstreamIdentityPropagationTest {
         return gateway(server, addHeaders, List.of());
     }
 
-    private static GatewayRecord gateway(HttpServer server, Map<String, String> addHeaders, List<String> removeHeaders) {
+    private static GatewayRecord gateway(
+            HttpServer server, Map<String, String> addHeaders, List<String> removeHeaders) {
         return new GatewayRecord(
-                "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
-                "streamable-http", "open", null, true, Visibility.TEAM, "finance", null,
-                addHeaders, removeHeaders, 1, 1, 1, 0, 0, 0);
+                "g1",
+                "gateway",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.TEAM,
+                "finance",
+                null,
+                addHeaders,
+                removeHeaders,
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
     }
 
-    private static void respond(com.sun.net.httpserver.HttpExchange exchange, String id) throws IOException {
-        byte[] response = ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                + "\",\"result\":{\"resultType\":\"complete\"}}")
-                .getBytes(StandardCharsets.UTF_8);
+    private static void respond(com.sun.net.httpserver.HttpExchange exchange, JsonNode request) throws IOException {
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+        switch (request.path("method").asText()) {
+            case "tools/list" -> {
+                result.put("ttlMs", 0);
+                result.put("cacheScope", "private");
+                result.putArray("tools");
+            }
+            case "tools/call" -> result.putArray("content");
+            default -> throw new IllegalArgumentException("unexpected test method");
+        }
+        ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
+        envelope.set("id", request.get("id"));
+        envelope.set("result", result);
+        byte[] response = JSON.writeValueAsBytes(envelope);
         exchange.getResponseHeaders().set("content-type", "application/json");
         exchange.sendResponseHeaders(200, response.length);
         exchange.getResponseBody().write(response);

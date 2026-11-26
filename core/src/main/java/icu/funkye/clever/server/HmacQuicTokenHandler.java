@@ -3,6 +3,11 @@ package icu.funkye.clever.server;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.quic.Quic;
 import io.netty.handler.codec.quic.QuicTokenHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -12,10 +17,6 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Stateless QUIC Retry token handler.
@@ -55,9 +56,13 @@ final class HmacQuicTokenHandler implements QuicTokenHandler {
             try {
                 secret = Base64.getDecoder().decode(configuredSecret);
             } catch (IllegalArgumentException standardFailure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/server/HmacQuicTokenHandler.java:58", standardFailure);
                 try {
                     secret = Base64.getUrlDecoder().decode(configuredSecret);
                 } catch (IllegalArgumentException urlFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/server/HmacQuicTokenHandler.java:63", urlFailure);
                     throw new IllegalArgumentException("CLEVER_QUIC_TOKEN_SECRET must be Base64/Base64URL", urlFailure);
                 }
             }
@@ -114,10 +119,13 @@ final class HmacQuicTokenHandler implements QuicTokenHandler {
             } else {
                 mac.update(address.getHostString().getBytes(StandardCharsets.UTF_8));
             }
-            mac.update(ByteBuffer.allocate(Integer.BYTES).putInt(address.getPort()).array());
+            mac.update(
+                    ByteBuffer.allocate(Integer.BYTES).putInt(address.getPort()).array());
             mac.update(connectionId);
             return mac.doFinal();
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/server/HmacQuicTokenHandler.java:126", e);
             throw new IllegalStateException("HMAC-SHA-256 unavailable", e);
         }
     }

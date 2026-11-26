@@ -8,6 +8,7 @@ public enum PluginHook {
     PROMPT_POST_FETCH("prompt_post_fetch"),
     TOOL_PRE_INVOKE("tool_pre_invoke"),
     TOOL_POST_INVOKE("tool_post_invoke"),
+    TOOL_PREVIEW("tool_preview"),
     RESOURCE_PRE_FETCH("resource_pre_fetch"),
     RESOURCE_POST_FETCH("resource_post_fetch"),
     AGENT_PRE_INVOKE("agent_pre_invoke"),

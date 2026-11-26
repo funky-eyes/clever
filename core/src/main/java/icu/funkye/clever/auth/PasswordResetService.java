@@ -1,5 +1,8 @@
 package icu.funkye.clever.auth;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -12,8 +15,6 @@ import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Enumeration-resistant self-service local password recovery. */
 public final class PasswordResetService {
@@ -28,15 +29,34 @@ public final class PasswordResetService {
     private final LongSupplier nanoTime;
     private final LongConsumer parkNanos;
 
-    public PasswordResetService(IdentityStore identities, PasswordResetStore store, PasswordPolicy passwordPolicy,
-                                PasswordResetSettings settings, PasswordResetNotifier notifier) {
-        this(identities, store, passwordPolicy, settings, notifier, new SecureRandom(),
-                System::currentTimeMillis, System::nanoTime, LockSupport::parkNanos);
+    public PasswordResetService(
+            IdentityStore identities,
+            PasswordResetStore store,
+            PasswordPolicy passwordPolicy,
+            PasswordResetSettings settings,
+            PasswordResetNotifier notifier) {
+        this(
+                identities,
+                store,
+                passwordPolicy,
+                settings,
+                notifier,
+                new SecureRandom(),
+                System::currentTimeMillis,
+                System::nanoTime,
+                LockSupport::parkNanos);
     }
 
-    PasswordResetService(IdentityStore identities, PasswordResetStore store, PasswordPolicy passwordPolicy,
-                         PasswordResetSettings settings, PasswordResetNotifier notifier, SecureRandom random,
-                         LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
+    PasswordResetService(
+            IdentityStore identities,
+            PasswordResetStore store,
+            PasswordPolicy passwordPolicy,
+            PasswordResetSettings settings,
+            PasswordResetNotifier notifier,
+            SecureRandom random,
+            LongSupplier epochMillis,
+            LongSupplier nanoTime,
+            LongConsumer parkNanos) {
         this.identities = Objects.requireNonNull(identities, "identities");
         this.store = Objects.requireNonNull(store, "store");
         this.passwordPolicy = Objects.requireNonNull(passwordPolicy, "passwordPolicy");
@@ -48,7 +68,9 @@ public final class PasswordResetService {
         this.parkNanos = Objects.requireNonNull(parkNanos, "parkNanos");
     }
 
-    public PasswordResetSettings settings() { return settings; }
+    public PasswordResetSettings settings() {
+        return settings;
+    }
 
     public RequestResult request(String email) throws Exception {
         requireEnabled();
@@ -60,23 +82,37 @@ public final class PasswordResetService {
             String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(entropy);
             Arrays.fill(entropy, (byte) 0);
             String tokenHash = fingerprint(rawToken);
-            UserRecord user = identities.findUserByLogin(normalized)
+            UserRecord user = identities
+                    .findUserByLogin(normalized)
                     .filter(candidate -> candidate.enabled()
-                            && candidate.email() != null && normalized.equals(candidate.email().trim().toLowerCase(Locale.ROOT))
-                            && candidate.passwordHash() != null && !candidate.passwordHash().isBlank())
+                            && candidate.email() != null
+                            && normalized.equals(candidate.email().trim().toLowerCase(Locale.ROOT))
+                            && candidate.passwordHash() != null
+                            && !candidate.passwordHash().isBlank())
                     .orElse(null);
             long now = epochMillis.getAsLong();
             long expires = Math.addExact(now, settings.tokenExpiry().toMillis());
-            PasswordResetStore.IssueResult issued = store.issue(fingerprint(normalized),
-                    user == null ? null : user.id(), user == null ? -1 : user.version(), user == null ? null : tokenHash,
-                    now, expires, settings.rateLimit(), settings.rateWindow().toMillis());
-            if (!issued.allowed()) return new RequestResult(true, Math.max(1L, (issued.retryAfterMillis() + 999) / 1000));
+            PasswordResetStore.IssueResult issued = store.issue(
+                    fingerprint(normalized),
+                    user == null ? null : user.id(),
+                    user == null ? -1 : user.version(),
+                    user == null ? null : tokenHash,
+                    now,
+                    expires,
+                    settings.rateLimit(),
+                    settings.rateWindow().toMillis());
+            if (!issued.allowed())
+                return new RequestResult(true, Math.max(1L, (issued.retryAfterMillis() + 999) / 1000));
             if (issued.tokenIssued() && user != null) {
                 try {
                     notifier.send(user.email(), user.displayName(), rawToken, Instant.ofEpochMilli(expires));
                 } catch (Exception deliveryFailure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/auth/PasswordResetService.java:109", deliveryFailure);
                     // Never leak recipient/token/provider detail into logs or the public response.
-                    LOG.warn("Password reset notification delivery failed; causeType={}", deliveryFailure.getClass().getName());
+                    LOG.warn(
+                            "Password reset notification delivery failed; causeType={}",
+                            deliveryFailure.getClass().getName());
                 }
             }
             return new RequestResult(false, 0);
@@ -129,7 +165,11 @@ public final class PasswordResetService {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
-        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        } catch (java.security.NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordResetService.java:168", e);
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String tokenFingerprint(String rawToken) {
@@ -147,6 +187,7 @@ public final class PasswordResetService {
         }
     }
 
-    public record RequestResult(boolean rateLimited, long retryAfterSeconds) { }
-    public static final class DisabledException extends IllegalStateException { }
+    public record RequestResult(boolean rateLimited, long retryAfterSeconds) {}
+
+    public static final class DisabledException extends IllegalStateException {}
 }

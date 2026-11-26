@@ -1,178 +1,298 @@
-import React, { FormEvent, useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import {
+  Alert, App as AntApp, Button, Card, ConfigProvider, Form, Input,
+  Layout, Menu, Select, Space, Typography
+} from 'antd';
+import enUS from 'antd/locale/en_US';
+import zhCN from 'antd/locale/zh_CN';
+import { resolveLocale, translate, type ConsoleLocale, type MessageKey } from './i18n';
+import { ApiHttpError } from './api-error';
+import { AuditPage } from './pages/AuditPage';
+import { IdentityPage } from './pages/IdentityPage';
+import { SessionsPage } from './pages/SessionsPage';
+import { A2APage } from './pages/A2APage';
+import { ServersPage } from './pages/ServersPage';
+import { CatalogPage } from './pages/CatalogPage';
+import { TokensPage } from './pages/TokensPage';
+import { GatewayPage } from './pages/GatewayPage';
+import { RootsPage } from './pages/RootsPage';
+import { PluginsPage } from './pages/PluginsPage';
+import { GrpcPage } from './pages/GrpcPage';
+import { RegistryPage } from './pages/RegistryPage';
+import { ObservabilityPage } from './pages/ObservabilityPage';
+import { WorkloadsPage } from './pages/WorkloadsPage';
+import { ImportExportPage } from './pages/ImportExportPage';
+import { wantsRawApiResponse } from './raw-response';
+import { PasswordPage } from './pages/PasswordPage';
+import { PasswordRecovery } from './pages/PasswordRecovery';
+import { consumeResetToken } from './password-data';
 import './style.css';
 
-type Gateway = {
-  id: string;
-  name: string;
-  url: string;
-  transport: string;
-  enabled: boolean;
-  visibility: 'public' | 'private' | 'team';
-  team_id: string | null;
-  version: number;
-  tool_count: number;
-  prompt_count: number;
-  resource_count: number;
-};
-
+type LoginFields = { username: string; password: string };
 type LoginResponse = { access_token: string; token_type: string; token_use: 'session'; expires_in: number };
+let initialResetToken = consumeResetToken(window.location, window.history);
+// Persist only interactive session JWTs across reloads; pasted API/workload credentials remain memory-only.
+const SESSION_TOKEN_STORAGE_KEY = 'clever.console.session-token';
 
-function App() {
-  const [token, setToken] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
-  const [visibility, setVisibility] = useState<Gateway['visibility']>('public');
-  const [teamId, setTeamId] = useState('');
+function readStoredSessionToken(): string {
+  try { return window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY) ?? ''; }
+  catch { return ''; }
+}
+
+function storeSessionToken(token: string): void {
+  try { window.localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token); }
+  catch { /* Keep the console usable when browser storage is unavailable. */ }
+}
+
+function clearStoredSessionToken(expectedToken?: string): void {
+  try {
+    if (expectedToken !== undefined && window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY) !== expectedToken) return;
+    window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+  }
+  catch { /* Keep the console usable when browser storage is unavailable. */ }
+}
+
+type Status = { type: 'info' | 'success' | 'error'; key?: MessageKey; text?: string };
+
+function Console({ locale, onLocaleChange }: {
+  locale: ConsoleLocale;
+  onLocaleChange: (value: ConsoleLocale) => void;
+}) {
+  const t = useCallback((key: MessageKey) => translate(locale, key), [locale]);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const [loginForm] = Form.useForm<LoginFields>();
+  const loginRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => loginRequest.current?.abort(), []);
+  const [token, setToken] = useState(readStoredSessionToken);
+  const [resetToken, setResetToken] = useState(() => { const value = initialResetToken; initialResetToken = null; return value; });
+  const [showRecovery, setShowRecovery] = useState(Boolean(resetToken));
+  const [tokenDraft, setTokenDraft] = useState('');
+  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions' | 'a2a' | 'servers' | 'catalog' | 'tokens' | 'roots' | 'password' | 'plugins' | 'importExport' | 'grpc' | 'registry' | 'observability' | 'workloads'>('gateways');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('Use an interactive session or paste an existing bearer credential. Credentials stay in page memory only.');
+  const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
 
   const api = useCallback(async (path: string, init: RequestInit = {}) => {
-    if (!token) throw new Error('Authenticate or enter a bearer credential first.');
+    if (!token) throw new Error(tRef.current('authRequired'));
     const response = await fetch(path, {
       ...init,
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
+        authorization: 'Bearer ' + token,
         ...(init.headers ?? {})
       }
     });
     if (response.status === 204) return null;
-    const text = await response.text();
+    const raw = await response.text();
+    // Export documents and A2A replies can contain 64-bit or precise decimal values.
+    // Retain successful response text for the corresponding page to inspect or save.
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (response.ok && wantsRawApiResponse(path, method)) return raw;
     let body: unknown = null;
-    try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+    try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
     if (!response.ok) {
-      const detail = typeof body === 'object' && body && 'detail' in body
-        ? String((body as { detail: unknown }).detail) : `${response.status} ${response.statusText}`;
-      throw new Error(detail);
+      if (response.status === 401) {
+        clearStoredSessionToken(token);
+        setToken(current => current === token ? '' : current);
+      }
+      const detail = body && typeof body === 'object' && 'detail' in body
+        ? String((body as { detail: unknown }).detail)
+        : response.status + ' ' + response.statusText;
+      throw new ApiHttpError(response.status, detail, path === '/import' ? body : undefined);
     }
     return body;
   }, [token]);
 
-  const load = useCallback(async () => {
-    setBusy(true);
-    try {
-      setGateways(await api('/gateways') as Gateway[]);
-      setMessage('Registry refreshed from Clever.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  }, [api]);
+  const onCurrentRevoked = useCallback((allSessions = false) => {
+    loginRequest.current?.abort();
+    setBusy(false);
+    clearStoredSessionToken(allSessions ? undefined : token);
+    setToken(current => allSessions || current === token ? '' : current);
+    setActiveSection('gateways');
+    setStatus({ type: 'info', key: 'sessionsCurrentRevoked' });
+  }, [token]);
 
-  async function login(event: FormEvent) {
-    event.preventDefault();
+  async function login(fields: LoginFields) {
+    if (loginRequest.current) return;
+    const controller = new AbortController();
+    loginRequest.current = controller;
     setBusy(true);
     try {
       const response = await fetch('/auth/login', {
         method: 'POST',
+        credentials: 'omit',
+        signal: controller.signal,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify(fields)
       });
       const body = await response.json() as LoginResponse | { detail?: string };
-      if (!response.ok || !('access_token' in body)) throw new Error('detail' in body ? body.detail ?? 'Login failed' : 'Login failed');
+      if (controller.signal.aborted) return;
+      if (!response.ok
+        || !('access_token' in body)
+        || typeof body.access_token !== 'string'
+        || body.token_use !== 'session') {
+        throw new Error('detail' in body ? body.detail ?? t('loginFailed') : t('loginFailed'));
+      }
+      storeSessionToken(body.access_token);
       setToken(body.access_token);
-      setPassword('');
-      setMessage(`Interactive ${body.token_use} established. Authorization is re-resolved from JDBC on every request.`);
+      setTokenDraft('');
+      setActiveSection('gateways');
+      setStatus({ type: 'success', key: 'sessionEstablished' });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      if (!controller.signal.aborted) setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
-      setBusy(false);
+      if (loginRequest.current === controller) {
+        loginRequest.current = null;
+        loginForm.setFieldValue('password', '');
+        if (!controller.signal.aborted) setBusy(false);
+      }
     }
   }
 
-  async function create(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      const payload: Record<string, unknown> = { name, url, transport: 'streamable-http', enabled: true, visibility };
-      if (visibility === 'team') payload.team_id = teamId;
-      await api('/gateways', { method: 'POST', body: JSON.stringify(payload) });
-      setName(''); setUrl('');
-      setGateways(await api('/gateways') as Gateway[]);
-      setMessage('Gateway registered and its MCP snapshot was discovered.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function mutate(path: string, method: string) {
-    setBusy(true);
-    try {
-      await api(path, { method, body: method === 'POST' ? '{}' : undefined });
-      setGateways(await api('/gateways') as Gateway[]);
-      setMessage('Operation completed.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  }
+  if (!token) return (
+    <Layout className="login-layout">
+      <div className="login-top"><Typography.Text strong className="brand">CLEVER</Typography.Text>
+        <Select<ConsoleLocale> aria-label={t('language')} className="language-selector" value={locale}
+          onChange={onLocaleChange} options={[{ label: '简体中文', value: 'zh-CN' }, { label: 'English', value: 'en-US' }]} />
+      </div>
+      <main className="login-main">
+        <div className="login-intro"><span className="eyebrow">CLEVER · CONTROL PLANE</span>
+          <Typography.Title>{t('welcomeTitle')}</Typography.Title>
+          <Typography.Paragraph>{t('welcomeDescription')}</Typography.Paragraph>
+        </div>
+        {showRecovery ? <PasswordRecovery token={resetToken} t={t} onBack={() => { setResetToken(null); setShowRecovery(false); }} /> : <Card className="login-card" bordered={false}>
+          <Typography.Title level={3}>{t('signIn')}</Typography.Title>
+          <Typography.Paragraph type="secondary">{t('loginSubtitle')}</Typography.Paragraph>
+          <Form<LoginFields> form={loginForm} layout="vertical" onFinish={login} requiredMark={false}>
+            <Form.Item name="username" label={t('username')} rules={[{ required: true, message: t('usernameRequired') }]}>
+              <Input size="large" autoComplete="username" />
+            </Form.Item>
+            <Form.Item name="password" label={t('password')} rules={[{ required: true, message: t('passwordRequired') }]}>
+              <Input.Password size="large" autoComplete="current-password" />
+            </Form.Item>
+            {status.type === 'error' && <Alert className="login-error" showIcon type="error" message={status.text ?? t('loginFailed')} />}
+            {status.key === 'passwordChanged' && <Alert showIcon type="success" message={t('passwordChanged')} />}
+            <Button block size="large" htmlType="submit" type="primary" loading={busy}>{t('signIn')}</Button>
+          </Form>
+          <Button type="link" disabled={busy} onClick={() => { setResetToken(null); setShowRecovery(true); }}>{t('passwordForgot')}</Button>
+          <div className="token-login"><Typography.Text type="secondary">{t('credentialsHint')}</Typography.Text>
+            <Space.Compact block><Input.Password aria-label={t('tokenAria')} value={tokenDraft} autoComplete="off"
+              onChange={event => setTokenDraft(event.target.value)} placeholder={t('tokenPlaceholder')} />
+              <Button disabled={busy || !tokenDraft.trim()} onClick={() => { clearStoredSessionToken(); setToken(tokenDraft.trim()); setTokenDraft(''); }}>{t('continueAction')}</Button>
+            </Space.Compact>
+          </div>
+        </Card>}
+        <div className="login-footer">{t('footer')}</div>
+      </main>
+    </Layout>
+  );
 
   return (
-    <main className="shell">
-      <header className="hero">
-        <div>
-          <p className="eyebrow">CLEVER · MCP 2026-07-28</p>
-          <h1>Gateway control plane</h1>
-          <p>Netty 4.2 · io_uring/epoll/NIO · HTTP/1.1/2/3 · virtual-thread business execution</p>
-        </div>
-        <div className="protocol-pill">Stateless data plane</div>
-      </header>
-
-      <section className="panel auth-stack">
-        <div className="section-title"><div><p className="eyebrow">IDENTITY</p><h2>Interactive management session</h2></div></div>
-        <form className="login-grid" onSubmit={login}>
-          <label><span>Username / email</span><input value={username} autoComplete="username" onChange={event => setUsername(event.target.value)} /></label>
-          <label><span>Password</span><input type="password" value={password} autoComplete="current-password" onChange={event => setPassword(event.target.value)} /></label>
-          <button disabled={busy || !username || !password}>Sign in</button>
-        </form>
-        <div className="credential-divider"><span>or use a bearer credential</span></div>
-        <div className="auth">
-          <label><span>Session / API / bootstrap bearer</span><input type="password" value={token} autoComplete="off" onChange={event => setToken(event.target.value)} placeholder="Bearer token value" /></label>
-          <button className="secondary" disabled={busy || !token} onClick={load}>Load registry</button>
-        </div>
-      </section>
-
-      <section className="panel">
-        <div className="section-title">
-          <div><p className="eyebrow">BACKENDS</p><h2>Registered MCP gateways</h2></div>
-          <button className="secondary" disabled={busy || !token} onClick={load}>Refresh view</button>
-        </div>
-        <div className="table-wrap"><table>
-          <thead><tr><th>Gateway</th><th>Visibility</th><th>Tools</th><th>Prompts</th><th>Resources</th><th>Actions</th></tr></thead>
-          <tbody>
-            {gateways.map(gateway => <tr key={gateway.id}>
-              <td><strong>{gateway.name}</strong><span className="url">{gateway.url}</span></td>
-              <td><span className={`badge ${gateway.visibility}`}>{gateway.visibility}</span></td>
-              <td>{gateway.tool_count}</td><td>{gateway.prompt_count}</td><td>{gateway.resource_count}</td>
-              <td className="actions"><button className="secondary" disabled={busy} onClick={() => mutate(`/gateways/${gateway.id}/refresh`, 'POST')}>Discover</button><button className="danger" disabled={busy} onClick={() => mutate(`/gateways/${gateway.id}`, 'DELETE')}>Delete</button></td>
-            </tr>)}
-            {!gateways.length && <tr><td className="empty" colSpan={6}>No registry data loaded.</td></tr>}
-          </tbody>
-        </table></div>
-      </section>
-
-      <section className="panel">
-        <div className="section-title"><div><p className="eyebrow">REGISTER</p><h2>Add MCP backend</h2></div></div>
-        <form className="create-grid" onSubmit={create}>
-          <label><span>Name</span><input required value={name} onChange={event => setName(event.target.value)} placeholder="payments-mcp" /></label>
-          <label className="wide"><span>MCP endpoint</span><input required type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://mcp.example.com/mcp" /></label>
-          <label><span>Visibility</span><select value={visibility} onChange={event => setVisibility(event.target.value as Gateway['visibility'])}><option value="public">public</option><option value="private">private</option><option value="team">team</option></select></label>
-          {visibility === 'team' && <label><span>Team ID</span><input required value={teamId} onChange={event => setTeamId(event.target.value)} /></label>}
-          <button disabled={busy || !token}>Register + discover</button>
-        </form>
-      </section>
-
-      <footer className={message.toLowerCase().includes('error') || message.toLowerCase().includes('failed') ? 'status error' : 'status'}>{message}</footer>
-    </main>
+    <Layout className="console-layout">
+      <Layout.Sider className="console-sidebar" width={224} breakpoint="lg" collapsedWidth="0">
+        <div className="sidebar-brand"><span className="brand-mark">C</span><Typography.Text strong className="brand">CLEVER</Typography.Text></div>
+        <div className="sidebar-label">{t('workspace')}</div>
+        <Menu mode="inline" selectedKeys={[activeSection]} onClick={({ key }) => {
+          if (key === 'gateways' || key === 'audit' || key === 'identity' || key === 'sessions' || key === 'a2a' || key === 'servers' || key === 'catalog' || key === 'tokens' || key === 'roots' || key === 'password' || key === 'plugins' || key === 'importExport' || key === 'grpc' || key === 'registry' || key === 'observability' || key === 'workloads') setActiveSection(key);
+        }} items={[
+          { key: 'observability', label: t('navObservability') },
+          { key: 'gateways', label: t('navGateways') },
+          { key: 'a2a', label: t('navA2a') },
+          { key: 'grpc', label: t('navGrpc') },
+          { key: 'servers', label: t('navServers') },
+          { key: 'catalog', label: t('navCatalog') },
+          { key: 'registry', label: t('navRegistry') },
+          { key: 'tokens', label: t('navTokens') },
+          { key: 'workloads', label: t('navWorkloads') },
+          { key: 'roots', label: t('navRoots') },
+          { key: 'plugins', label: t('navPlugins') },
+          { key: 'importExport', label: t('navImportExport') },
+          { key: 'password', label: t('navPassword') },
+          { key: 'audit', label: t('navAudit') },
+          { key: 'identity', label: t('navIdentity') },
+          { key: 'sessions', label: t('navSessions') }
+        ]} />
+      </Layout.Sider>
+      <Layout>
+        <Layout.Header className="console-header">
+          <Typography.Text strong>{t('pageTitle')}</Typography.Text>
+          <Space size="middle" className="header-actions">
+            <Select<ConsoleLocale> aria-label={t('language')} className="language-selector" value={locale}
+              onChange={onLocaleChange} options={[{ label: '简体中文', value: 'zh-CN' }, { label: 'English', value: 'en-US' }]} />
+            <Button onClick={() => { setBusy(false); clearStoredSessionToken(); setToken(''); setActiveSection('gateways'); setStatus({ type: 'info', key: 'credentialsCleared' }); }}>{t('clearCredentials')}</Button>
+          </Space>
+        </Layout.Header>
+        <Layout.Content className="console-content">
+          <div className="page-heading">
+            <Typography.Text type="secondary">{t('workspace')} / {t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Text>
+            <Typography.Title level={2}>{t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Title>
+          </div>
+        {activeSection === 'gateways' ? (
+          <GatewayPage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'a2a' ? (
+          <A2APage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'servers' ? (
+          <ServersPage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'catalog' ? (
+          <CatalogPage api={api} t={t} />
+        ) : activeSection === 'tokens' ? (
+          <TokensPage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'roots' ? (
+          <RootsPage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'workloads' ? (
+          <WorkloadsPage api={api} authenticated={Boolean(token)} t={t} locale={locale} />
+        ) : activeSection === 'observability' ? (
+          <ObservabilityPage api={api} t={t} />
+        ) : activeSection === 'registry' ? (
+          <RegistryPage api={api} t={t} />
+        ) : activeSection === 'grpc' ? (
+          <GrpcPage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'importExport' ? (
+          <ImportExportPage api={api} authenticated={Boolean(token)} t={t} />
+        ) : activeSection === 'plugins' ? (
+          <PluginsPage api={api} t={t} />
+        ) : activeSection === 'password' ? (
+          <PasswordPage api={api} authenticated={Boolean(token)} t={t} onChanged={() => { onCurrentRevoked(); setStatus({ type: 'success', key: 'passwordChanged' }); }} />
+        ) : activeSection === 'audit' ? (
+          <AuditPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
+        ) : activeSection === 'identity' ? (
+          <IdentityPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
+        ) : (
+          <SessionsPage api={api} authenticated={Boolean(token)} locale={locale} t={t}
+            onCurrentRevoked={onCurrentRevoked} />
+        )}
+        <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />
+        </Layout.Content>
+      <Layout.Footer className="console-footer">
+        <Typography.Text type="secondary">{t('footer')}</Typography.Text>
+      </Layout.Footer>
+      </Layout>
+    </Layout>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+function Root() {
+  const [locale, setLocale] = useState<ConsoleLocale>(() => {
+    let preference: string | null = null;
+    try { preference = window.localStorage.getItem('clever.console.locale'); }
+    catch { /* Browser storage may be disabled; use browser language. */ }
+    return resolveLocale(preference, window.navigator.languages);
+  });
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    try { window.localStorage.setItem('clever.console.locale', locale); }
+    catch { /* Never block the console if browser storage is disabled. */ }
+  }, [locale]);
+
+  return (
+    <ConfigProvider locale={locale === 'zh-CN' ? zhCN : enUS} theme={{
+      token: { colorPrimary: '#1677ff', borderRadius: 8, fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif' }
+    }}>
+      <AntApp><Console locale={locale} onLocaleChange={setLocale} /></AntApp>
+    </ConfigProvider>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<Root />);

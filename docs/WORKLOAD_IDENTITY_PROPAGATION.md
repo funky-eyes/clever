@@ -58,7 +58,7 @@ If no signing secret is configured, existing identity-propagation behavior is pr
 
 ## MCP data-plane audit
 
-Enable synchronous durable data-plane audit with:
+Enable best-effort asynchronous data-plane audit with:
 
 ```text
 CLEVER_DATA_PLANE_AUDIT_ENABLED=true
@@ -68,4 +68,4 @@ The audit decorator runs after authentication and authorization have produced th
 
 The audit path deliberately does **not** persist MCP arguments, credentials, response bodies or arbitrary exception messages. Resource URIs are represented only by a SHA-256 fingerprint. Failure records contain only the bounded Java exception type.
 
-The switch is disabled by default so existing deployments do not gain synchronous data-plane audit I/O unless explicitly requested.
+The MCP switch is disabled by default. Direct A2A invocation audit remains enabled independently and uses the same queue. A replica keeps at most 4,096 queued events in memory and writes them in the background. Queue saturation drops events, while a crash can lose queued or in-flight events. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this does not provide lossless audit. Management audit keeps its existing behavior.

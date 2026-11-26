@@ -1,0 +1,313 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.ApiTokenValidation;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.DataPlaneAuthenticationSnapshot;
+import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.PrincipalResolution;
+import icu.funkye.clever.auth.SessionTokenRecord;
+import icu.funkye.clever.auth.SessionTokenValidation;
+import icu.funkye.clever.auth.UserIdentity;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.LongSupplier;
+
+/**
+ * Primary-database loader for session/API-token authentication state. Production MCP routing
+ * uses it as part of a verified composite snapshot with a bounded lifetime; unsupported credential
+ * and request modes retain their existing authentication paths.
+ */
+public final class JdbcAuthenticationSnapshotLoader {
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
+    private final DataSource primary;
+    private final LongSupplier epochSeconds;
+    private final boolean includeOidcCandidates;
+
+    public JdbcAuthenticationSnapshotLoader(DataSource primary) {
+        this(primary, () -> Instant.now().getEpochSecond());
+    }
+
+    /** Builds a candidate for isolated authentication tests; production routing remains unchanged. */
+    public static JdbcAuthenticationSnapshotLoader forOidcCandidateTesting(DataSource primary) {
+        return new JdbcAuthenticationSnapshotLoader(primary, () -> Instant.now().getEpochSecond(), true);
+    }
+
+    JdbcAuthenticationSnapshotLoader(DataSource primary, LongSupplier epochSeconds) {
+        this(primary, epochSeconds, false);
+    }
+
+    /** Test-only until OIDC snapshot routing and invitation handling are verified. */
+    JdbcAuthenticationSnapshotLoader(DataSource primary, LongSupplier epochSeconds, boolean includeOidcCandidates) {
+        this.primary = Objects.requireNonNull(primary);
+        this.epochSeconds = Objects.requireNonNull(epochSeconds);
+        this.includeOidcCandidates = includeOidcCandidates;
+    }
+
+    /** The caller must ensure this datasource points to the primary and impose a bounded snapshot lifetime. */
+    public Snapshot load() throws Exception {
+        long now = epochSeconds.getAsLong();
+        try (Connection c = primary.getConnection()) {
+            c.setReadOnly(true);
+            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            if (c.getTransactionIsolation() != Connection.TRANSACTION_REPEATABLE_READ)
+                throw new IllegalStateException("Repeatable-read transaction required");
+            c.setAutoCommit(false);
+            try {
+                Snapshot result = load(c, now);
+                c.commit();
+                return result;
+            } catch (Exception | Error e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:75",
+                        e);
+                try {
+                    c.rollback();
+                } catch (Exception rollback) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:81",
+                            rollback);
+                    e.addSuppressed(rollback);
+                }
+                throw e;
+            }
+        }
+    }
+
+    /** Reads on the caller-owned repeatable-read transaction without committing or closing it. */
+    Snapshot load(Connection connection) throws Exception {
+        return load(connection, epochSeconds.getAsLong());
+    }
+
+    private Snapshot load(Connection c, long now) throws Exception {
+        Map<String, User> users = new LinkedHashMap<>();
+        try (var s = c.prepareStatement("SELECT id,username,email,display_name,enabled,is_admin FROM clever_user");
+                var r = s.executeQuery()) {
+            while (r.next()) {
+                String id = r.getString("id");
+                users.put(
+                        id,
+                        new User(
+                                new UserIdentity(
+                                        id, r.getString("username"), r.getString("email"), r.getString("display_name")),
+                                r.getBoolean("enabled"),
+                                r.getBoolean("is_admin"),
+                                new LinkedHashSet<>(),
+                                new LinkedHashSet<>(),
+                                new LinkedHashMap<>()));
+            }
+        }
+        try (var s = c.prepareStatement("SELECT team_id,user_id FROM clever_team_member");
+                var r = s.executeQuery()) {
+            while (r.next()) {
+                User user = users.get(r.getString("user_id"));
+                if (user == null) throw new IllegalStateException("Orphaned membership");
+                user.memberships().add(r.getString("team_id"));
+            }
+        }
+        try (var s = c.prepareStatement("SELECT ur.user_id,ur.scope_type,ur.scope_id,rp.permission "
+                        + "FROM clever_user_role ur JOIN clever_role_permission rp ON rp.role_name=ur.role_name");
+                var r = s.executeQuery()) {
+            while (r.next()) {
+                User user = users.get(r.getString("user_id"));
+                if (user == null) throw new IllegalStateException("Orphaned role assignment");
+                String scope = r.getString("scope_type");
+                if ("GLOBAL".equals(scope)) user.global().add(r.getString("permission"));
+                else if ("TEAM".equals(scope))
+                    user.scoped()
+                            .computeIfAbsent(r.getString("scope_id"), ignored -> new LinkedHashSet<>())
+                            .add(r.getString("permission"));
+                else throw new IllegalStateException("Unknown role scope");
+            }
+        }
+        Map<String, SessionTokenRecord> sessions = new LinkedHashMap<>();
+        try (var s = c.prepareStatement(
+                "SELECT jti,user_id,issued_at,expires_at,revoked_at FROM clever_session_token WHERE revoked_at=0 AND expires_at>?")) {
+            s.setLong(1, now);
+            try (var r = s.executeQuery()) {
+                while (r.next()) {
+                    var record = new SessionTokenRecord(
+                            r.getString(1), r.getString(2), r.getLong(3), r.getLong(4), r.getLong(5));
+                    sessions.put(record.jti(), record);
+                }
+            }
+        }
+        Map<String, ApiTokenRecord> tokens = new LinkedHashMap<>();
+        try (var s = c.prepareStatement(
+                "SELECT jti,subject,name,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at FROM clever_api_token WHERE revoked_at IS NULL AND expires_at>?")) {
+            s.setLong(1, now);
+            try (var r = s.executeQuery()) {
+                while (r.next()) {
+                    long revoked = r.getLong("revoked_at");
+                    Long revokedAt = r.wasNull() ? null : revoked;
+                    String teamsJson = r.getString("teams_json");
+                    var record = new ApiTokenRecord(
+                            r.getString("jti"),
+                            r.getString("subject"),
+                            r.getString("name"),
+                            stringSet(r.getString("permissions_json")),
+                            teamsJson == null ? null : stringSet(teamsJson),
+                            r.getBoolean("is_admin"),
+                            r.getLong("issued_at"),
+                            r.getLong("expires_at"),
+                            revokedAt);
+                    tokens.put(record.jti(), record);
+                }
+            }
+        }
+        JdbcOidcIdentitySnapshot oidc = includeOidcCandidates ? JdbcOidcIdentitySnapshot.load(c) : null;
+        return new Snapshot(users, sessions, tokens, null, oidc);
+    }
+
+    private static Set<String> stringSet(String json) throws Exception {
+        JsonNode value = JSON.readTree(json);
+        if (value == null || !value.isArray()) throw new IllegalStateException("Invalid token scope");
+        Set<String> result = new LinkedHashSet<>();
+        for (JsonNode item : value) {
+            if (!item.isTextual()) throw new IllegalStateException("Invalid token scope element");
+            result.add(item.textValue());
+        }
+        return Set.copyOf(result);
+    }
+
+    private record User(
+            UserIdentity identity,
+            boolean enabled,
+            boolean admin,
+            Set<String> memberships,
+            Set<String> global,
+            Map<String, Set<String>> scoped) {
+        User freeze() {
+            Map<String, Set<String>> copy = new LinkedHashMap<>();
+            scoped.forEach((k, v) -> copy.put(k, Set.copyOf(v)));
+            return new User(identity, enabled, admin, Set.copyOf(memberships), Set.copyOf(global), Map.copyOf(copy));
+        }
+    }
+
+    /** Immutable view. JWT signature and expiry must also be verified by the caller on every request. */
+    public static final class Snapshot implements DataPlaneAuthenticationSnapshot {
+        private final Map<String, User> users;
+        private final Map<String, SessionTokenRecord> sessions;
+        private final Map<String, ApiTokenRecord> tokens;
+        private final JdbcWorkloadAuthenticationSnapshot workloads;
+        private final JdbcOidcIdentitySnapshot oidc;
+
+        private Snapshot(
+                Map<String, User> users,
+                Map<String, SessionTokenRecord> sessions,
+                Map<String, ApiTokenRecord> tokens,
+                JdbcWorkloadAuthenticationSnapshot workloads,
+                JdbcOidcIdentitySnapshot oidc) {
+            Map<String, User> frozen = new LinkedHashMap<>();
+            users.forEach((id, user) -> frozen.put(id, user.freeze()));
+            this.users = Map.copyOf(frozen);
+            this.sessions = Map.copyOf(sessions);
+            this.tokens = Map.copyOf(tokens);
+            this.workloads = workloads;
+            this.oidc = oidc;
+        }
+
+        Snapshot withWorkloads(JdbcWorkloadAuthenticationSnapshot value) {
+            return new Snapshot(users, sessions, tokens, Objects.requireNonNull(value), oidc);
+        }
+
+        JdbcOidcIdentitySnapshot oidcCandidates() {
+            return oidc;
+        }
+
+        /** Candidate only: callers must verify the external JWT and handle pending invitations separately. */
+        Principal authenticateOidcCandidate(String issuer, String subject, String email, boolean emailVerified)
+                throws AuthenticationException {
+            if (oidc == null) throw new AuthenticationException("OIDC identity snapshot is unavailable");
+            var resolution = oidc.resolve(issuer, subject, email, emailVerified);
+            if (resolution.state() != JdbcOidcIdentitySnapshot.State.MAPPED) {
+                throw AuthenticationException.oidcSnapshotTransition();
+            }
+            User user = users.get(resolution.userId());
+            if (user == null || !user.enabled()) throw new AuthenticationException("User unavailable");
+            Set<String> teams = PrincipalResolution.effectiveTeams(user.admin(), user.memberships(), null, false);
+            return PrincipalResolution.assemble(
+                            user.identity().id(),
+                            CredentialType.OIDC,
+                            user.admin(),
+                            teams,
+                            user.global(),
+                            user.scoped())
+                    .withUserIdentity(user.identity());
+        }
+
+        @Override
+        public Principal authenticateOidc(icu.funkye.clever.auth.OidcAuthenticator.OidcIdentity identity)
+                throws AuthenticationException {
+            if (identity == null) throw new AuthenticationException("OIDC identity is unavailable");
+            return authenticateOidcCandidate(
+                    identity.issuer(), identity.subject(), identity.email(), identity.emailVerified());
+        }
+
+        boolean sameData(Snapshot other) {
+            return other != null
+                    && users.equals(other.users)
+                    && sessions.equals(other.sessions)
+                    && tokens.equals(other.tokens)
+                    && (oidc == null ? other.oidc == null : oidc.sameData(other.oidc))
+                    && (workloads == null ? other.workloads == null : workloads.sameData(other.workloads));
+        }
+
+        @Override
+        public icu.funkye.clever.auth.WorkloadRecord authenticateWorkload(String credential, long now)
+                throws AuthenticationException {
+            if (workloads == null)
+                throw new AuthenticationException("Workload authentication is unavailable for snapshot requests");
+            return workloads.authenticate(credential, now);
+        }
+
+        @Override
+        public Principal authenticate(TokenClaims claims, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            if (claims == null || claims.jti() == null || claims.subject() == null)
+                throw new AuthenticationException("Missing verified claims");
+            if ("session".equals(claims.tokenUse())) {
+                SessionTokenRecord s = sessions.get(claims.jti());
+                if (s == null) throw new AuthenticationException("Invalid session");
+                SessionTokenValidation.requireMatchingActive(s, claims, now);
+                return principal(claims.subject(), claims.teams(), claims.teamsClaimPresent());
+            }
+            if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent())
+                throw new AuthenticationException("Invalid API token claims");
+            ApiTokenRecord t = tokens.get(claims.jti());
+            if (t == null) throw new AuthenticationException("Invalid API token");
+            ApiTokenValidation.requireMatchingActive(t, claims, now);
+            if ("bootstrap".equals(t.subject())) {
+                ApiTokenValidation.requireBootstrapDelegation(t, bootstrapConfigured);
+            } else {
+                Principal owner = principal(t.subject(), t.teams(), true);
+                ApiTokenValidation.requireHumanDelegation(t, owner);
+            }
+            return new Principal(
+                    t.subject(), CredentialType.API_TOKEN, t.permissions(), t.teams(), t.admin() && t.teams() == null);
+        }
+
+        private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {
+            User u = users.get(id);
+            if (u == null || !u.enabled()) throw new AuthenticationException("User unavailable");
+            Set<String> teams = PrincipalResolution.effectiveTeams(u.admin(), u.memberships(), narrowed, narrowing);
+            return PrincipalResolution.assemble(id, CredentialType.SESSION, u.admin(), teams, u.global(), u.scoped())
+                    .withUserIdentity(u.identity());
+        }
+    }
+}

@@ -10,11 +10,7 @@ import java.util.Set;
  * to attach to a Principal and, subject to propagation policy, expose downstream. Virtual Server scope
  * is authorization state and is intentionally not emitted by the identity propagation codec.</p>
  */
-public record WorkloadIdentity(
-        String id,
-        WorkloadKind kind,
-        String name,
-        Set<String> serverIds) {
+public record WorkloadIdentity(String id, WorkloadKind kind, String name, Set<String> serverIds) {
 
     public WorkloadIdentity {
         if (id == null || id.isBlank()) throw new IllegalArgumentException("workload identity id is required");
@@ -48,7 +44,8 @@ public record WorkloadIdentity(
     private static Set<String> copyNonBlank(Set<String> values) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
         for (String value : values) {
-            if (value == null || value.isBlank()) throw new IllegalArgumentException("workload server id must not be blank");
+            if (value == null || value.isBlank())
+                throw new IllegalArgumentException("workload server id must not be blank");
             result.add(value.trim());
         }
         return Set.copyOf(result);

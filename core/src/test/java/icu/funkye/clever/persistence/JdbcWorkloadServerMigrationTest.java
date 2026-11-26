@@ -1,12 +1,12 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -18,8 +18,9 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcWorkloadServerMigrationTest {
     @Test
@@ -46,7 +47,8 @@ class JdbcWorkloadServerMigrationTest {
         insertLegacyWorkload(ds, "legacy-agent", "[\"server-missing\"]");
 
         assertThatThrownBy(() -> new JdbcSchemaMigrator(
-                ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate())
+                                ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule()))
+                        .migrate())
                 .isInstanceOf(SQLException.class)
                 .hasMessageContaining("references missing Virtual Server server-missing");
         assertThat(migrationCount(ds, 4)).isZero();
@@ -60,14 +62,17 @@ class JdbcWorkloadServerMigrationTest {
 
     private static void prepareVersionThreeState(DataSource ds) throws Exception {
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
-        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = ds.getConnection();
+                Statement s = c.createStatement()) {
             s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='workload' AND version=4");
             s.execute("DROP TABLE clever_workload_server");
         }
     }
 
     private static void insertLegacyWorkload(DataSource ds, String id, String serversJson) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_workload
                 (id,kind,name,name_hash,permissions_json,teams_json,servers_json,enabled,created_by,created_at,updated_at,version)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
@@ -89,8 +94,9 @@ class JdbcWorkloadServerMigrationTest {
     }
 
     private static int referenceCount(DataSource ds, String workloadId, String serverId) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT COUNT(*) FROM clever_workload_server WHERE workload_id=? AND server_id=?")) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT COUNT(*) FROM clever_workload_server WHERE workload_id=? AND server_id=?")) {
             ps.setString(1, workloadId);
             ps.setString(2, serverId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -101,8 +107,9 @@ class JdbcWorkloadServerMigrationTest {
     }
 
     private static int migrationCount(DataSource ds, int version) throws Exception {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='workload' AND version=?")) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='workload' AND version=?")) {
             ps.setInt(1, version);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
@@ -112,21 +119,70 @@ class JdbcWorkloadServerMigrationTest {
     }
 
     private static ServerRecord server(String id, String name) {
-        return new ServerRecord(id, name, null, null, List.of(), true, Visibility.PUBLIC, null, null,
-                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
+        return new ServerRecord(
+                id,
+                name,
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                1L,
+                1L,
+                0L);
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
-        @Override public Connection getConnection(String username, String password) throws SQLException {
+        @Override
+        public Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(url, "sa", "");
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
             return DriverManager.getConnection(url, username, password);
         }
-        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
-        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+
+        @Override
+        public PrintWriter getLogWriter() {
+            return DriverManager.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) {
+            DriverManager.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) {
+            DriverManager.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() {
+            return DriverManager.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) {
+            return false;
+        }
     }
 }

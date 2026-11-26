@@ -1,6 +1,7 @@
 package icu.funkye.clever.execution;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -30,11 +31,15 @@ public final class BusinessExecutor implements AutoCloseable {
                     future.complete(task.call());
                     metrics.executorCompleted();
                 } catch (Throwable t) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java:33", t);
                     future.completeExceptionally(t);
                     metrics.executorFailed();
                 }
             });
         } catch (RejectedExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java:40", e);
             metrics.executorRejected();
             future.completeExceptionally(e);
         }

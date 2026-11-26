@@ -2,16 +2,20 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLocalCatalogStore;
+
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.Locale;
 import java.util.List;
+import java.util.Locale;
 
 /** JDBC extension module for locally authored Tool/Resource/Prompt configuration. */
 public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "local_catalog"; }
+    @Override
+    public String id() {
+        return "local_catalog";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
@@ -22,15 +26,20 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
         return List.of(
                 new JdbcMigration(1, "local catalog base tables", LocalCatalogJdbcModule::createTables),
-                new JdbcMigration(2, "ContextForge REST passthrough fields", LocalCatalogJdbcModule::addRestPassthroughFields),
-                new JdbcMigration(3, "OpenAPI REST request mapping fields", LocalCatalogJdbcModule::addOpenApiRequestFields),
-                new JdbcMigration(4, "extension metadata for MCP Apps and protocol extensions",
+                new JdbcMigration(
+                        2, "ContextForge REST passthrough fields", LocalCatalogJdbcModule::addRestPassthroughFields),
+                new JdbcMigration(
+                        3, "OpenAPI REST request mapping fields", LocalCatalogJdbcModule::addOpenApiRequestFields),
+                new JdbcMigration(
+                        4,
+                        "extension metadata for MCP Apps and protocol extensions",
                         LocalCatalogJdbcModule::addExtensionMetadataFields));
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_local_tool (
                       id VARCHAR(36) PRIMARY KEY,
                       name VARCHAR(512) NOT NULL,
@@ -58,7 +67,8 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
                       version BIGINT NOT NULL
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_local_resource (
                       id VARCHAR(36) PRIMARY KEY,
                       uri TEXT NOT NULL,
@@ -77,7 +87,8 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
                       version BIGINT NOT NULL
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_local_prompt (
                       id VARCHAR(36) PRIMARY KEY,
                       name VARCHAR(512) NOT NULL,
@@ -128,6 +139,8 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
         try (Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl);
         } catch (java.sql.SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/LocalCatalogJdbcModule.java:141", e);
             // MySQL DDL auto-commits. If another replica won the migration race, re-check metadata before failing.
             if (!columnExists(connection, table, column)) throw e;
         }

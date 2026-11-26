@@ -1,0 +1,832 @@
+package icu.funkye.clever;
+
+import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.a2a.A2AExecutor;
+import icu.funkye.clever.a2a.A2AManagementApi;
+import icu.funkye.clever.audit.AuditApi;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.audit.AuditedAppBridgeScopedMcpService;
+import icu.funkye.clever.audit.AuditedMcpGatewayService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.AuthApi;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.IdentityAdminApi;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LocalCredentialStore;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.LoginProtectionSettings;
+import icu.funkye.clever.auth.LoginProtectionStore;
+import icu.funkye.clever.auth.PasswordApi;
+import icu.funkye.clever.auth.PasswordPolicy;
+import icu.funkye.clever.auth.PasswordResetApi;
+import icu.funkye.clever.auth.PasswordResetService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.TokenApi;
+import icu.funkye.clever.auth.WorkloadCredentialService;
+import icu.funkye.clever.auth.WorkloadManagementApi;
+import icu.funkye.clever.auth.WorkloadStore;
+import icu.funkye.clever.catalog.CatalogApi;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.configuration.ConfigurationApi;
+import icu.funkye.clever.configuration.ConfigurationExportService;
+import icu.funkye.clever.configuration.ConfigurationImportService;
+import icu.funkye.clever.configuration.ImportStatusStore;
+import icu.funkye.clever.governance.GatewayGovernanceApi;
+import icu.funkye.clever.governance.GatewayGovernanceStore;
+import icu.funkye.clever.grpc.GrpcManagementApi;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.grpc.GrpcReflectionClient;
+import icu.funkye.clever.grpc.GrpcReflectionService;
+import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
+import icu.funkye.clever.localcatalog.LocalCatalogStore;
+import icu.funkye.clever.localcatalog.LocalToolExecutor;
+import icu.funkye.clever.localcatalog.LocalToolPreviewApi;
+import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
+import icu.funkye.clever.management.ManagementApi;
+import icu.funkye.clever.mcp.DirectProxyMrtrCleanupService;
+import icu.funkye.clever.mcp.DirectProxyMrtrCoordinator;
+import icu.funkye.clever.mcp.DirectProxyMrtrStore;
+import icu.funkye.clever.mcp.DirectProxySettings;
+import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.mcp.McpSnapshotAccess;
+import icu.funkye.clever.mcp.RegistryMcpGatewayService;
+import icu.funkye.clever.mcpapps.AppBridgeApi;
+import icu.funkye.clever.mcpapps.AppBridgeSessionService;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.oauth.GatewayOAuthApi;
+import icu.funkye.clever.oauth.GatewayOAuthStore;
+import icu.funkye.clever.observability.MetricsApi;
+import icu.funkye.clever.observability.OAuthRuntimeMetrics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcPluginSnapshotStoreDomain;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
+import icu.funkye.clever.plugins.PluginApi;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
+import icu.funkye.clever.plugins.ToolPluginBindingApi;
+import icu.funkye.clever.plugins.ToolPluginBindingStore;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
+import icu.funkye.clever.registry.GatewayRegistryService;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.roots.RootApi;
+import icu.funkye.clever.roots.RootService;
+import icu.funkye.clever.routing.GatewayHandler;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.search.SearchApi;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerManagementApi;
+import icu.funkye.clever.servers.ServerRegistryService;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.servers.VirtualServerMcpHandler;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
+import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import icu.funkye.clever.subscriptions.SubscriptionService;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Registers the public routes in their original order using explicitly assembled services. */
+final class ApplicationRoutes {
+    private static final Logger LOG = LoggerFactory.getLogger(CleverApplication.class);
+
+    record Routes(Router router, DirectProxyMrtrCleanupService directMrtrCleanup) {}
+
+    private ApplicationRoutes() {}
+
+    static Routes create(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle)
+            throws Exception {
+        return create(core, identity, gateway, plugins, lifecycle, DirectProxySettings.fromSystem());
+    }
+
+    static Routes create(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle,
+            DirectProxySettings directProxySettings)
+            throws Exception {
+        CleverConfig config = core.config();
+        SecretCipher secretCipher = core.secretCipher();
+        PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
+        StoreRegistry stores = core.stores();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        TaskStore taskStore = core.taskStore();
+        AuthService auth = identity.auth();
+        TelemetryTracer telemetry = identity.telemetry();
+        McpUpstreamClient upstream = gateway.upstream();
+        SubscriptionService subscriptions = gateway.subscriptions();
+        LocalToolExecutor localToolExecutor = gateway.localToolExecutor();
+        A2AExecutor a2aExecutor = gateway.a2aExecutor();
+        GrpcMcpToolProvider grpcTools = gateway.grpcTools();
+        DataPlaneAuditService dataPlaneAudit = gateway.dataPlaneAudit();
+        PluginPipeline pluginPipeline = plugins.pluginPipeline();
+        McpAppsPolicy mcpAppsPolicy = plugins.mcpAppsPolicy();
+        Router router = new Router(platformMetrics, telemetry, pluginPipeline);
+        router.get(
+                "/health",
+                request -> GatewayResponse.json(
+                        200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
+        if (directProxySettings.mrtrEnabled() && !secretCipher.configured()) {
+            throw new IllegalStateException(
+                    "CLEVER_DIRECT_PROXY_MRTR_ENABLED requires CLEVER_ENCRYPTION_KEY and durable JDBC storage");
+        }
+        // The feature flag alone never authorizes a continuation. Each
+        // request still passes current Gateway/Tool/Workload scope checks and
+        // the store's identity/version/single-use SQL claim.
+        DirectProxyMrtrStore directMrtrStore =
+                directProxySettings.mrtrEnabled() ? stores.require(DirectProxyMrtrStore.class) : null;
+        DirectProxyMrtrCoordinator directMrtr = directMrtrStore == null
+                ? null
+                : new DirectProxyMrtrCoordinator(directMrtrStore, java.time.Duration.ofMinutes(2));
+        DirectProxyMrtrCleanupService directMrtrCleanup = directMrtrStore == null
+                ? null
+                : lifecycle.own(
+                        ApplicationLifecycle.Resource.DIRECT_PROXY_CLEANUP,
+                        new DirectProxyMrtrCleanupService(directMrtrStore));
+        router.get("/", request -> GatewayResponse.redirect("/console/"));
+        router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
+        ProductionSnapshot productionSnapshot = openProductionSnapshot(core, auth, lifecycle);
+        McpSnapshotAccess snapshotAccess = productionSnapshot == null ? null : productionSnapshot.access();
+        GatewayHandler rootLegacy = new McpGatewayHandler(
+                new AuditedMcpGatewayService(
+                        new RegistryMcpGatewayService(
+                                store,
+                                upstream,
+                                taskStore,
+                                serverStore,
+                                null,
+                                localCatalog,
+                                localToolExecutor,
+                                a2aAgents,
+                                a2aExecutor,
+                                platformMetrics,
+                                grpcTools,
+                                mcpAppsPolicy,
+                                pluginPipeline,
+                                directProxySettings.enabled(),
+                                directProxySettings.tasksEnabled(),
+                                directMrtr),
+                        dataPlaneAudit,
+                        null),
+                auth,
+                config.authRequired(),
+                subscriptions,
+                null,
+                platformMetrics,
+                pluginPipeline);
+        GatewayHandler virtualLegacy = new VirtualServerMcpHandler(
+                serverStore,
+                store,
+                upstream,
+                taskStore,
+                auth,
+                config.authRequired(),
+                subscriptions,
+                localCatalog,
+                localToolExecutor,
+                a2aAgents,
+                a2aExecutor,
+                platformMetrics,
+                grpcTools,
+                mcpAppsPolicy,
+                pluginPipeline,
+                dataPlaneAudit);
+        if (snapshotAccess == null) {
+            router.post("/mcp", rootLegacy);
+            router.post("/servers/{id}/mcp", virtualLegacy);
+        } else {
+            GatewayHandler rootSnapshot = new McpGatewayHandler(
+                    new AuditedMcpGatewayService(
+                            new RegistryMcpGatewayService(
+                                    store,
+                                    upstream,
+                                    taskStore,
+                                    serverStore,
+                                    null,
+                                    localCatalog,
+                                    localToolExecutor,
+                                    a2aAgents,
+                                    a2aExecutor,
+                                    platformMetrics,
+                                    grpcTools,
+                                    mcpAppsPolicy,
+                                    pluginPipeline,
+                                    directProxySettings.enabled(),
+                                    directProxySettings.tasksEnabled(),
+                                    directMrtr,
+                                    snapshotAccess),
+                            dataPlaneAudit,
+                            null),
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    null,
+                    platformMetrics,
+                    pluginPipeline,
+                    snapshotAccess);
+            GatewayHandler virtualSnapshot = new VirtualServerMcpHandler(
+                    serverStore,
+                    store,
+                    upstream,
+                    taskStore,
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    localCatalog,
+                    localToolExecutor,
+                    a2aAgents,
+                    a2aExecutor,
+                    platformMetrics,
+                    grpcTools,
+                    mcpAppsPolicy,
+                    pluginPipeline,
+                    dataPlaneAudit,
+                    snapshotAccess);
+            java.util.function.BooleanSupplier bindingSafe = () -> {
+                var generation = productionSnapshot.snapshot().get();
+                var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
+                var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
+                try {
+                    policy.requireProductionSafeExecution();
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
+                } catch (IllegalStateException unsupported) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:281", unsupported);
+                    return false;
+                }
+            };
+            java.util.function.BooleanSupplier bindingIndependentPolicySafe = () -> {
+                var generation = productionSnapshot.snapshot().get();
+                var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
+                var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
+                try {
+                    policy.requireProductionSafeMcpMethod("tools/list");
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
+                } catch (IllegalStateException unsupported) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:297", unsupported);
+                    return false;
+                }
+            };
+            java.util.function.Predicate<GatewayRequest> directSafe = request -> {
+                if (!directProxySettings.enabled()
+                        || directProxySettings.tasksEnabled()
+                        || directProxySettings.mrtrEnabled()) {
+                    return false;
+                }
+                final String id;
+                try {
+                    id = GatewayDirectProxySelector.selectorId(request);
+                } catch (IllegalArgumentException invalid) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:312", invalid);
+                    return false;
+                }
+                if (id == null) return false;
+                var generation = productionSnapshot.snapshot().get();
+                var target = generation.catalog().getGateway(id);
+                // Remote Tool names are dynamic. Use the snapshot only when this team's
+                // complete lack of bindings was proved using the database's equality rules.
+                var policy = generation.pluginPolicy();
+                if ("tools/call".equals(request.header("mcp-method"))
+                        && policy != null
+                        && target.isPresent()
+                        && !policy.noToolBindingsForTeam(target.orElseThrow().teamId())
+                        && (policy.runtime() == null
+                                || !Boolean.FALSE.equals(policy.runtime().globallyEnabled()))) {
+                    return false;
+                }
+                return target.isEmpty()
+                        || gateway.upstream().supportsDirectSnapshotAuthentication(target.orElseThrow());
+            };
+            java.util.function.Predicate<GatewayRequest> oidcSafe = request -> {
+                if (request.headerValues("authorization").size() != 1) return false;
+                try {
+                    return snapshotAccess.current(request).principal().credentialType()
+                            == icu.funkye.clever.auth.CredentialType.OIDC;
+                } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:339", invalidOrPending);
+                    // The established path verifies the token again and handles first-time provisioning
+                    // and pending invitations in its existing transaction.
+                    return false;
+                } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:345", unavailable);
+                    throw unavailable;
+                } catch (Exception unavailable) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:349", unavailable);
+                    throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                }
+            };
+            GatewayHandler rootToolRouter = new SnapshotMcpRouter(
+                    rootSnapshot,
+                    rootLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    bindingSafe,
+                    bindingIndependentPolicySafe,
+                    false,
+                    directSafe,
+                    oidcSafe);
+            GatewayHandler virtualToolRouter = new SnapshotMcpRouter(
+                    virtualSnapshot,
+                    virtualLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    bindingSafe,
+                    bindingIndependentPolicySafe,
+                    false,
+                    ignored -> false,
+                    oidcSafe);
+            ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle);
+            McpSnapshotAccess listAccess = listSnapshot.access();
+            GatewayHandler rootList = new McpGatewayHandler(
+                    new AuditedMcpGatewayService(
+                            new RegistryMcpGatewayService(
+                                    store,
+                                    upstream,
+                                    taskStore,
+                                    serverStore,
+                                    null,
+                                    localCatalog,
+                                    localToolExecutor,
+                                    a2aAgents,
+                                    a2aExecutor,
+                                    platformMetrics,
+                                    grpcTools,
+                                    mcpAppsPolicy,
+                                    pluginPipeline,
+                                    directProxySettings.enabled(),
+                                    directProxySettings.tasksEnabled(),
+                                    directMrtr,
+                                    listAccess),
+                            dataPlaneAudit,
+                            null),
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    null,
+                    platformMetrics,
+                    pluginPipeline,
+                    listAccess);
+            GatewayHandler virtualList = new VirtualServerMcpHandler(
+                    serverStore,
+                    store,
+                    upstream,
+                    taskStore,
+                    auth,
+                    config.authRequired(),
+                    subscriptions,
+                    localCatalog,
+                    localToolExecutor,
+                    a2aAgents,
+                    a2aExecutor,
+                    platformMetrics,
+                    grpcTools,
+                    mcpAppsPolicy,
+                    pluginPipeline,
+                    dataPlaneAudit,
+                    listAccess);
+            java.util.function.BooleanSupplier listPolicySafe = () -> {
+                var generation = listSnapshot.snapshot().get();
+                var policy = java.util.Objects.requireNonNull(generation.pluginPolicy());
+                var governance = java.util.Objects.requireNonNull(generation.governancePolicy());
+                try {
+                    policy.requireProductionSafeMcpMethod("resources/list");
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
+                } catch (IllegalStateException unsupported) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:436", unsupported);
+                    return false;
+                }
+            };
+            GatewayHandler rootListRouter = new SnapshotMcpRouter(
+                    rootList,
+                    rootLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    listPolicySafe,
+                    true);
+            GatewayHandler virtualListRouter = new SnapshotMcpRouter(
+                    virtualList,
+                    virtualLegacy,
+                    identity.jwt(),
+                    config.oidcIssuer().isPresent(),
+                    config.managementBootstrapToken(),
+                    listPolicySafe,
+                    true);
+            router.post(
+                    "/mcp",
+                    request ->
+                            isResourceList(request) ? rootListRouter.handle(request) : rootToolRouter.handle(request));
+            router.post(
+                    "/servers/{id}/mcp",
+                    request -> isResourceList(request)
+                            ? virtualListRouter.handle(request)
+                            : virtualToolRouter.handle(request));
+        }
+        GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);
+        registerConfiguration(router, core, identity, gateway, grpcReflection);
+        return new Routes(router, directMrtrCleanup);
+    }
+
+    record ProductionSnapshot(
+            McpSnapshotAccess access, BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot) {}
+
+    private static boolean isResourceList(icu.funkye.clever.routing.GatewayRequest request) {
+        var methods = request.headerValues("mcp-method");
+        return methods.size() == 1
+                && (methods.getFirst().equals("resources/list")
+                        || methods.getFirst().equals("resources/templates/list")
+                        || methods.getFirst().equals("prompts/list"));
+    }
+
+    private static ProductionSnapshot openResourceListSnapshot(
+            ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
+        var settings = ProductionSnapshotSettings.fromSystem();
+        var loader = JdbcCompositeSnapshotLoader.forVerifiedResourcePromptLists(core.stores(), core.secretCipher());
+        BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
+                ApplicationLifecycle.Resource.RESOURCE_LIST_SNAPSHOT,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcCompositeSnapshotLoader.Snapshot::sameData));
+        snapshot.start();
+        return new ProductionSnapshot(
+                request -> {
+                    var current = snapshot.get();
+                    return new McpSnapshotAccess.View(
+                            current, auth.authenticateMcpSnapshot(request, current.authentication()));
+                },
+                snapshot);
+    }
+
+    static ProductionSnapshot openProductionSnapshot(
+            ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
+        return openProductionSnapshot(core, auth, lifecycle, ProductionSnapshotSettings.fromSystem());
+    }
+
+    static ProductionSnapshot openProductionSnapshot(
+            ApplicationComponents.Core core,
+            AuthService auth,
+            ApplicationLifecycle lifecycle,
+            ProductionSnapshotSettings settings)
+            throws Exception {
+        if (!settings.enabled()) return null;
+        JdbcCompositeSnapshotStoreDomain.Verified domain;
+        icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities pluginCapabilities;
+        JdbcGovernanceSnapshotLoader.Capabilities governanceCapabilities;
+        try {
+            domain = JdbcCompositeSnapshotStoreDomain.verify(core.stores());
+            pluginCapabilities = JdbcPluginSnapshotStoreDomain.verify(core.stores(), domain.primary());
+            governanceCapabilities = JdbcGovernanceSnapshotStoreDomain.verify(core.stores(), domain.primary());
+        } catch (IllegalStateException unsupported) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:524", unsupported);
+            if (settings.explicit()) throw unsupported;
+            LOG.warn("Production MCP snapshot is unavailable for this storage backend; using established routes");
+            return null;
+        }
+        var loader = auth.oidcConfigured()
+                ? JdbcCompositeSnapshotLoader.withOidcCandidates(
+                        domain.primary(),
+                        core.secretCipher(),
+                        domain.capabilities(),
+                        domain.workload(),
+                        pluginCapabilities,
+                        governanceCapabilities)
+                : new JdbcCompositeSnapshotLoader(
+                        domain.primary(),
+                        core.secretCipher(),
+                        domain.capabilities(),
+                        domain.workload(),
+                        pluginCapabilities,
+                        governanceCapabilities);
+        BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
+                ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcCompositeSnapshotLoader.Snapshot::sameData));
+        snapshot.start();
+        McpSnapshotAccess access = new McpSnapshotAccess() {
+            @Override
+            public View current(icu.funkye.clever.routing.GatewayRequest request) throws Exception {
+                return current(request, null);
+            }
+
+            @Override
+            public View current(icu.funkye.clever.routing.GatewayRequest request, View previous) throws Exception {
+                var current = snapshot.get();
+                var authentication = auth.authenticateMcpSnapshot(
+                        request, current.authentication(), previous == null ? null : previous.verified());
+                return new View(current, authentication.principal(), authentication.verified());
+            }
+        };
+        return new ProductionSnapshot(access, snapshot);
+    }
+
+    private static GrpcReflectionService registerManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins pluginComponents)
+            throws Exception {
+        GrpcReflectionService grpcReflection =
+                registerGatewayManagement(router, core, identity, gateway, pluginComponents);
+        registerIdentityManagement(router, core, identity, gateway);
+        registerCatalogManagement(router, core, identity, gateway, pluginComponents);
+        return grpcReflection;
+    }
+
+    private static GrpcReflectionService registerGatewayManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins pluginComponents)
+            throws Exception {
+        CleverConfig config = core.config();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        GrpcServiceStore grpcServices = core.grpcServices();
+        ServerRegistryService serverRegistry = core.serverRegistry();
+        RegistryChangePublisher registryChanges = core.registryChanges();
+        WorkloadStore workloadStore = identity.workloadStore();
+        IdentityStore identities = identity.identities();
+        AuthService auth = identity.auth();
+        AuditTrailService audit = gateway.audit();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        A2AExecutor a2aExecutor = gateway.a2aExecutor();
+        UpstreamTargetPolicy grpcTargets = gateway.grpcTargets();
+        GrpcMcpToolProvider grpcTools = gateway.grpcTools();
+        PluginPipeline pluginPipeline = pluginComponents.pluginPipeline();
+        McpAppsPolicy mcpAppsPolicy = pluginComponents.mcpAppsPolicy();
+        new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit)
+                .register(router);
+        if (localCatalog != null) {
+            new LocalCatalogManagementApi(
+                            localCatalog,
+                            serverStore,
+                            auth,
+                            identities,
+                            registryChanges,
+                            audit,
+                            new OpenApiSchemaCompatibilityService(config),
+                            mcpAppsPolicy)
+                    .register(router);
+            LocalToolPreviewApi.fromSystem(
+                            localCatalog, store, serverStore, auth, mcpAppsPolicy, pluginPipeline, a2aAgents, grpcTools)
+                    .register(router);
+        }
+        if (a2aAgents != null) {
+            UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
+                    config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+            new A2AManagementApi(
+                            a2aAgents,
+                            serverStore,
+                            auth,
+                            identities,
+                            a2aExecutor,
+                            a2aTargets,
+                            registryChanges,
+                            audit,
+                            gateway.dataPlaneAudit())
+                    .register(router);
+        }
+        GrpcReflectionService grpcReflection = grpcServices == null
+                ? null
+                : new GrpcReflectionService(grpcServices, new GrpcReflectionClient(grpcTargets));
+        if (grpcServices != null) {
+            new GrpcManagementApi(
+                            grpcServices,
+                            serverStore,
+                            auth,
+                            identities,
+                            grpcTargets,
+                            grpcReflection,
+                            registryChanges,
+                            audit)
+                    .register(router);
+        }
+        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit, workloadStore)
+                .register(router);
+        return grpcReflection;
+    }
+
+    private static void registerIdentityManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway)
+            throws Exception {
+        CleverConfig config = core.config();
+        RegistryStore store = core.store();
+        ApiTokenStore tokenStore = identity.tokenStore();
+        WorkloadStore workloadStore = identity.workloadStore();
+        WorkloadCredentialService workloadCredentials = identity.workloadCredentials();
+        IdentityStore identities = identity.identities();
+        LoginProtectionStore loginProtection = identity.loginProtection();
+        LoginProtectionSettings loginProtectionSettings = identity.loginProtectionSettings();
+        PasswordPolicy passwordPolicy = identity.passwordPolicy();
+        PasswordResetService passwordResetService = identity.passwordResetService();
+        SessionTokenService sessions = identity.sessions();
+        LocalCredentialStore localCredentials = identity.localCredentials();
+        LocalJwtService jwt = identity.jwt();
+        AuthService auth = identity.auth();
+        AuditTrailService audit = gateway.audit();
+        GatewayOAuthStore gatewayOAuthStore = gateway.gatewayOAuthStore();
+        GatewayOAuthTokenProvider gatewayOAuth = gateway.gatewayOAuth();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        new TokenApi(auth, tokenStore, jwt, audit).register(router);
+        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
+        new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy)
+                .register(router);
+        new PasswordResetApi(passwordResetService).register(router);
+        new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
+        new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
+        new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);
+    }
+
+    private static void registerCatalogManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins pluginComponents)
+            throws Exception {
+        CleverConfig config = core.config();
+        PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        TaskStore taskStore = core.taskStore();
+        IdentityStore identities = identity.identities();
+        AuthService auth = identity.auth();
+        AuditTrailStore auditStore = gateway.auditStore();
+        AuditTrailService audit = gateway.audit();
+        DataPlaneAuditService dataPlaneAudit = gateway.dataPlaneAudit();
+        OAuthRuntimeMetrics oauthMetrics = gateway.oauthMetrics();
+        GatewayGovernanceStore gatewayGovernanceStore = gateway.gatewayGovernanceStore();
+        McpUpstreamClient upstream = gateway.upstream();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        RootService roots = gateway.roots();
+        LocalToolExecutor localToolExecutor = gateway.localToolExecutor();
+        A2AExecutor a2aExecutor = gateway.a2aExecutor();
+        GrpcMcpToolProvider grpcTools = gateway.grpcTools();
+        PluginRuntimeStore pluginRuntimeStore = pluginComponents.pluginRuntimeStore();
+        PluginRegistry plugins = pluginComponents.plugins();
+        ToolPluginBindingStore toolPluginBindings = pluginComponents.toolPluginBindings();
+        A2AAgentPluginBindingStore a2aPluginBindings = pluginComponents.a2aPluginBindings();
+        PluginPipeline pluginPipeline = pluginComponents.pluginPipeline();
+        McpAppsPolicy mcpAppsPolicy = pluginComponents.mcpAppsPolicy();
+        AppBridgeSessionService appBridgeSessionService = pluginComponents.appBridgeSessionService();
+        new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
+        new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
+        new PluginApi(auth, plugins, pluginRuntimeStore, audit).register(router);
+        if (toolPluginBindings != null) {
+            new ToolPluginBindingApi(auth, identities, plugins, toolPluginBindings, audit).register(router);
+        }
+        if (a2aPluginBindings != null) {
+            new A2AAgentPluginBindingApi(auth, identities, plugins, a2aPluginBindings, audit).register(router);
+        }
+        if (gatewayGovernanceStore != null) {
+            new GatewayGovernanceApi(
+                            auth,
+                            store,
+                            gatewayGovernanceStore,
+                            audit,
+                            gateway.upstream().governanceService())
+                    .register(router);
+        }
+        new AppBridgeApi(
+                        auth,
+                        serverStore,
+                        mcpAppsPolicy,
+                        appBridgeSessionService,
+                        scopedServer -> new AuditedAppBridgeScopedMcpService(
+                                new RegistryMcpGatewayService(
+                                        store,
+                                        upstream,
+                                        taskStore,
+                                        serverStore,
+                                        scopedServer,
+                                        localCatalog,
+                                        localToolExecutor,
+                                        a2aAgents,
+                                        a2aExecutor,
+                                        platformMetrics,
+                                        grpcTools,
+                                        mcpAppsPolicy,
+                                        pluginPipeline),
+                                dataPlaneAudit,
+                                scopedServer.id()))
+                .register(router);
+        new RootApi(auth, roots, audit).register(router);
+        new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
+        new AuditApi(auth, auditStore, audit).register(router);
+    }
+
+    private static void registerConfiguration(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            GrpcReflectionService grpcReflection)
+            throws Exception {
+        CleverConfig config = core.config();
+        StoreRegistry stores = core.stores();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        GrpcServiceStore grpcServices = core.grpcServices();
+        ServerRegistryService serverRegistry = core.serverRegistry();
+        RegistryChangePublisher registryChanges = core.registryChanges();
+        IdentityStore identities = identity.identities();
+        AuthService auth = identity.auth();
+        AuditTrailService audit = gateway.audit();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        RootService roots = gateway.roots();
+        UpstreamTargetPolicy grpcTargets = gateway.grpcTargets();
+        String sourceGateway =
+                (config.tcpTlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
+        ConfigurationExportService configurationExports = new ConfigurationExportService(
+                store,
+                serverStore,
+                identities,
+                roots,
+                localCatalog,
+                a2aAgents,
+                grpcServices,
+                config.mcpProtocolVersion(),
+                sourceGateway,
+                config.effectiveExportSecret());
+        ImportStatusStore importStatuses = stores.require(ImportStatusStore.class);
+        int expiredImports = importStatuses.deleteCompletedOlderThan(
+                System.currentTimeMillis() - java.time.Duration.ofHours(24).toMillis());
+        if (expiredImports > 0) LOG.info("Removed {} completed import status records older than 24h", expiredImports);
+        ConfigurationImportService configurationImports = new ConfigurationImportService(
+                store,
+                serverStore,
+                identities,
+                roots,
+                config.effectiveExportSecret(),
+                gatewayRegistry,
+                serverRegistry,
+                registryChanges,
+                importStatuses,
+                localCatalog,
+                a2aAgents,
+                grpcServices,
+                grpcTargets,
+                grpcReflection);
+        new ConfigurationApi(auth, configurationExports, configurationImports, audit).register(router);
+    }
+}

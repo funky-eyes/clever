@@ -12,4 +12,9 @@ public record GatewayOAuthExchangeToken(
         String accessToken,
         long expiresAt,
         long createdAt,
-        long updatedAt) {}
+        long updatedAt) {
+    @Override
+    public String toString() {
+        return "GatewayOAuthExchangeToken[redacted]";
+    }
+}

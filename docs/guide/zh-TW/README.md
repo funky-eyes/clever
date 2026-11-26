@@ -1,0 +1,234 @@
+# Clever 部署與使用指南
+
+存在 Tool 或 A2A 外掛綁定時，受支援的 MCP 清單、服務探索及取消通知仍可使用快照並執行全域 MCP 鉤子；`tools/call` 仍可能回退至資料庫路徑。
+
+目錄 Tool 的團隊綁定由背景一致性交易依資料庫規則預先解析；最多預先計算 256 個團隊與 Tool 組合及 20,000 筆符合的綁定，且沒有不支援的 Agent 綁定時可使用快照。有 Tool 綁定的 Direct Proxy 動態呼叫、超限及其他不支援情形仍使用資料庫路徑；快照未涵蓋的目標會被拒絕。
+
+Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預先解析，最多涵蓋 256 個團隊與 Agent 組合及 20,000 筆符合的綁定。`on_error: disable` 要求失敗後持久停用，仍使用資料庫路徑。
+
+實驗性的 Gateway/Tool 快照影子模式預設關閉，只用於背景讀取，**不會減少 MCP 請求的資料庫查詢**。設定及限制見[快照影子模式](../../snapshot-shadow.md)。
+
+正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；預設最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。此時限依賴各副本讀取無延遲的權威資料庫；資料庫代理或複寫延遲需另行驗證。
+
+Gateway 熔斷策略會持久化並在背景重新整理；熔斷狀態和半開探測由各副本獨立維護，狀態查詢和重設只作用於處理該管理請求的副本。未設定熔斷策略時不限制請求。策略變更在快照更新後生效；策略快照不可用或過期時拒絕請求。
+
+選用的 Tool 熔斷外掛也由各副本分別維護滾動視窗和半開探測；副本重新啟動後本機狀態重設。
+
+MCP 和 Tool 限流預設關閉，僅設定後生效。各副本使用 Bucket4j 權杖桶獨立計數，重新啟動後重設；副本增加時總放行量可能隨之增加。Tool 綁定僅支援 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 設定須改為權杖桶，不會自動轉換。
+
+MCP 的 `requests` 同時表示每個 `window` 補充的權杖數及桶容量；閒置後最多可一次放行該數量。這不是精確滑動視窗，也不是副本間共用的配額。
+
+選用的 MCP 資料平面稽核使用容量 4,096 筆的記憶體佇列並在背景寫入。佇列滿時會丟棄紀錄，程序崩潰也可能遺失尚未寫入的紀錄；請監控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此機制不保證零遺失。
+
+直接 A2A 呼叫稽核不受 MCP 稽核開關影響，一律使用相同佇列非同步寫入。
+
+## 設定檔
+
+將 `conf/clever.properties.example` 複製為 `conf/clever.properties`，設定 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接執行 JAR 時可在工作目錄使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他檔案。`CLEVER_JWT_SECRET` 等環境變數優先於檔案設定，其次使用內建預設值。含有密鑰的檔案應設定適當權限。原有 `conf/clever.env` 仍受支援。
+
+
+初始化管理員密碼僅在帳號首次建立時使用；修改設定不會重設資料庫中既有帳號的密碼。持有有效互動式工作階段時，可透過 `POST /users/me/change-password` 修改密碼，現有工作階段會被撤銷。修改啟動設定後需要重新啟動。
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 閘道。本文介紹 JVM 與 AOT（Native Image）兩種完整部署套件；兩者共用目錄結構與管理腳本。
+
+## 選擇發行套件
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
+
+JVM 套件包含 PostgreSQL 與供開發使用的 H2；使用 MySQL 時，需自行取得 Connector/J 並放入 `libs/`。Native 僅支援 PostgreSQL：未將 Connector/J 隨原生程式散布，因其獨立的再散布授權尚未確認；H2 也不在此 PostgreSQL-only 發行範圍內。這是發行選擇，並非 GraalVM 不支援。兩種安裝套件的 PostgreSQL、安全預設值及設定檔與環境變數優先順序一致；直接執行 Native 時需明確設定 PostgreSQL。
+
+> 目前仍屬候選發行格式。JVM RC 通過不代表 Native GA，也不表示可以立即公開發行；正式發布之前必須補齊經專案核准的 LICENSE 與 NOTICE。
+
+## 解壓縮與啟動
+
+下載適合目標平台且已通過驗證的壓縮檔。若使用 Native 套件，請將指令中的 `jvm` 改成 `aot`。
+
+```bash
+VERSION=0.3.42
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## 安全設定
+
+複製範例設定檔，在部署環境中提供真正的密鑰。此檔案會以可信任的 POSIX Shell 程式碼載入，務必由管理員維護並限制權限；不得直接使用不可信來源的檔案。正式環境建議使用外部密鑰管理及 MySQL/PostgreSQL，預設 H2 檔案資料庫不適合作為叢集正式部署。
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+### JVM / AOT 記憶體設定
+
+可在服務環境或私有 `conf/clever.env` 中設定啟動器參數。JVM 套件預設使用 G1，並採用 Seata 風格的 `-Xms2048m -Xmx2048m -Xss512k`。可透過 `CLEVER_JVM_GC` 選擇 `G1`、`Parallel`、`Serial` 或 `ZGC`，並以 `CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 設定堆積與執行緒堆疊大小。AOT 套件預設使用 GraalVM Native Image Serial GC，最大堆積比例為 75%，執行緒堆疊為 512k。可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 調整比例，或設定 `CLEVER_AOT_XMX=2g` 固定最大堆積（固定值優先）。`CLEVER_AOT_XMS` 可選擇設定初始堆積，`CLEVER_AOT_STACK_SIZE` 設定執行緒堆疊。前景 `run` 和背景 `start` / `restart` 使用相同設定。
+
+### 上游 OAuth 憑證快取
+
+使用者 OAuth access token 與動態註冊用戶端分別使用程序內快取，重新讀取儲存的間隔預設皆為 300 秒，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 調整；各自保留的項目預設上限為 10,000，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 調整。這是快取容量，並非請求並行限制；執行中請求持有的項目可能暫時超過保留目標，請求結束後會在背景回收。快取未命中時請求在虛擬執行緒等待背景讀取；更新憑證、更新租約和互動式授權仍依賴持久化儲存。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，重新檢查時若儲存不可用，可以繼續使用本機尚未過期的 access token；因此故障期間其他副本的撤銷可能超過快取間隔才生效，若 token 過期時間未知則沒有撤銷上限。背景會清理明確已到期且閒置的 access token 快照，進行中的請求可能暫時持有快照至結束。儲存恢復後會再次檢查，使用者 OAuth 的 MCP 請求收到 HTTP 401 後會更新憑證並最多重送一次；不可重放的互動式續接仍只傳送一次。已送出的請求無法撤回。應分別驗證實際副本和資料庫代理拓撲的時效。
+
+`client_credentials` 使用各副本獨立的記憶體快取，於到期前 60 秒停止使用 token；未提供 `expires_in` 時預設一小時，提供的有效期最長按 30 天處理，60 秒以內的 token 不快取。快取不限制設定項目數量；到期後立即停止重用，背景每 60 秒清理到期項目。上游回傳 401 時會使該 token 失效，供後續請求重新取得，但不會自動重送目前的 MCP 呼叫；使用者授權碼流程的重送規則見上文；token-exchange 流程也可能在 401 後重新交換 token 並重送一次。交換後的 token 按副本快取，於到期前 60 秒停止重用；未指定有效期時預設一小時，最長按 30 天處理。不再透過資料庫租約跨副本共用；某副本的 401 不會立即使其他副本的快取失效。背景每 60 秒清理到期的交換 token。若使用使用者 OAuth token 作為交換輸入，該 token 的讀取仍可能依賴持久化儲存。
+
+使用者授權 token 綁定 Gateway 上游位址與設定的 `oauth_config.token_url`。舊版未綁定的 token 以及設定變更後不再相符的 token 需要重新授權；綁定不會儲存這些位址的明文副本。未明確設定 token URL 時，僅憑此綁定無法偵測相同 issuer 的動態探索結果變化。
+
+OIDC 待處理邀請與首次建立使用者仍使用既有資料庫路徑。快照切換期間可能短暫回傳 HTTP 503；若 Tool 處理已開始且結果無法確認，MCP 錯誤會包含 `retryable: false`，用戶端不應自動重送。
+
+OIDC 簽章金鑰及探索位址預設快取 600 秒，可用 `CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS` 調整。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-proxy/src/jwt.rs) 一致，身分提供者不可用時會繼續使用之前成功取得的金鑰；因此故障期間已撤銷的簽章金鑰可能仍被接受，直到成功更新。沒有已快取金鑰時驗證失敗；簽章、issuer、audience 和 token 有效期仍會檢查。
+
+符合 MCP 快照條件時，已對應、已啟用且沒有相符待處理邀請的 OIDC 使用者，可在根路徑或 Virtual Server 的 Tool 路徑使用快照；身分與權限來自同一份快照。首次建立使用者、處理邀請及不支援的請求仍走資料庫路徑。快照時效依賴權威資料庫讀取，已送出的請求無法撤回；簽章金鑰缺失或過期時仍可能需要連線 IdP。
+
+### 可選的 Direct Proxy 多輪互動
+
+Direct Proxy 的 `tools/call` 會套用 Tool 前置外掛，並在轉送前驗證外掛處理後的參數；完成結果與 Task 結果會套用 Tool 後置外掛。多輪互動權杖仍綁定用戶端原始參數。
+
+符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；停用依使用者覆寫憑證時，靜態 Bearer 和 API Key 上游也可使用快照。撤權或設定變更可能要到快照有效期屆滿才生效（預設 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整）。快照過期後拒絕請求，但已送出的請求無法撤回。啟用 Tasks、MRTR 或 OAuth 上游時仍使用既有路徑；Vault 憑證查詢仍可能產生網路請求。
+
+根路徑 `/mcp` 的 Direct Proxy `input_required` **預設停用**。僅在使用持久化 JDBC、已設定 `CLEVER_ENCRYPTION_KEY`，且明確開啟 `CLEVER_DIRECT_PROXY_ENABLED=true` 與 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 時啟用。非同步 Tasks 使用獨立開關。上游續傳狀態在資料庫中加密保存，客戶端只取得有效期限兩分鐘的一次性本機不透明權杖；每輪互動核發新權杖，並綁定原始 Tool 參數、身分、Gateway 版本與請求方法。領取權杖後若遇上游失敗或 OAuth 401，**不會自動重試**，請重新啟動 Tool 互動。上游未同時提供非空的 `requestState` 與 `inputRequests` 時將拒絕續傳。本功能不適用於 Virtual Server 或 AppBridge 路由。
+
+## 管理主控台與登入
+
+開啟服務 HTTP(S) 位址下的 `/console/`。前端僅提供**簡體中文和英文**介面；繁體中文支援限於文件。瀏覽器 `localStorage` 可用時會儲存互動式登入的 Session JWT，以便重新載入後維持登入；手動輸入的 API 和 Workload 憑證只留在頁面記憶體。以合法帳戶或受限範圍的 Bearer Token 操作，授權與團隊可見性由伺服器執行。
+
+```text
+https://your-clever-host.example/console/
+```
+
+## 註冊 MCP 後端
+
+驗證身分後，可在主控台或管理 API 註冊可存取的 MCP 後端。某些後端另需完成 OAuth 授權；探索與存取受到 RBAC、可見範圍、OAuth 及對外網路政策限制。
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## 智慧代理、虛擬伺服器與 API 令牌
+
+主控台可註冊 A2A 智慧代理、設定驗證並呼叫。建立 MCP 虛擬服務時可選擇 MCP 服務及其 Tool、Resource、Prompt，也可選擇本機項目、A2A 與 gRPC 關聯。現有伺服器僅顯示呼叫者可見的關聯。Tool/Resource/Prompt、A2A 與 gRPC 關聯可逐項增刪，須使用 `is_admin=true` 的本機未縮減工作階段與共用標準 JDBC 儲存工廠交易網域的身分、工作階段、伺服器及目標儲存，並啟用交易 outbox。停用或不存在的目標不能在此操作；包含不可見關聯時，後端也可能拒絕基本資料更新。操作仍受伺服器端權限與部署時啟用的儲存元件限制。
+
+本機與上游目錄使用各自的唯一索引，無法阻止兩張表同時寫入相同 ID；資料列鎖僅涵蓋已存在的目標紀錄。
+
+本機互動式工作階段可修改密碼；成功後所有工作階段都會失效。部署啟用郵件找回後，可從登入頁申請重設。重設網址基底應設為 `CLEVER_PASSWORD_RESET_URL_BASE=https://<主機>/console`，寄送郵件需要設定 SMTP；回應不會透露帳號是否存在。
+
+主控台也支援 gRPC 註冊與反射（僅一元方法投影為 MCP Tool）、本機 Tools/Resources/Prompts、外掛模式與團隊綁定，以及啟用時的本機 YAML MCP 目錄。匯入預覽不會鎖定狀態，執行可能部分成功；匯出檔案可能包含敏感設定與加密秘密。
+
+A2A 呼叫、Tool 執行或 OpenAPI 實際匯入中斷或無法確認回應時，操作可能已經執行，也可能稍後完成；重試前請核對目標系統或匯入結果，並依畫面提示確認。OpenAPI 匯入還須成功重新整理 Tool 清單後才能確認複核；預覽不會寫入資料。主控台僅在目前分頁的 `sessionStorage` 儲存布林標記，不儲存請求內容或憑證；儲存空間不可用時，相關呼叫、執行或實際匯入會被阻止。這不保證跨分頁協調，也不保證後端冪等性。
+
+主控台刪除 Gateway、A2A Agent 或虛擬伺服器時會送出畫面所見版本；版本過期會回傳 HTTP 409，請重新整理後確認。此版本保護僅適用標準 JDBC 工廠交易網域；不支援的自訂儲存會回傳 HTTP 503，主控台無法執行該刪除。既有 API 呼叫不傳版本仍保持相容。A2A 直接呼叫的 JSON-RPC 請求 ID 由伺服器產生，主控台無法核對回應 ID 是否相符；顯示回應不代表已驗證其關聯性。
+
+A2A 請求中的數值會保留其數值精度，但不保證保留指數表示法或尾隨零的原始寫法。主控台顯示上游回應原文，不重新序列化。
+
+舊的僅版本前置條件無法區分已刪除的紀錄與使用相同 ID、相同版本重建的紀錄，此情況已透過虛擬伺服器管理路由重現。主控台現在使用虛擬伺服器專用安全刪除路由，同時提交紀錄的 incarnation 和版本。標記缺失、儲存無法保障或副本不支援此路由時，安全刪除不可用，主控台不會退回舊路由。舊客戶端和舊副本仍保留原行為，不能據此宣稱混版寫入安全。原始碼顯示 Gateway 與 A2A 匯入也可能出現同類情況，但這兩項尚未執行驗證。
+
+設定匯入的預覽和執行使用不同 ID，無法用預覽 ID 查詢回應遺失的執行。若執行回傳 `running`，請複製執行 ID 並查詢狀態；僅相同 ID、`dry_run=false` 且經驗證的終態可解除阻止。重新整理後不保留執行 ID，只在目前分頁的工作階段儲存空間保留布林警告；無法安全儲存標記時禁止執行。中斷或結果未知時，應獨立檢查實際設定，確認了解原請求仍可能完成，再重新預覽與重試。儲存空間可用時警告在同分頁重新整理後保留，但不涵蓋其他分頁或已結束的工作階段，也不保證匯入冪等。
+
+主控台可管理工作負載身分及範圍受限的憑證。既有憑證使用工作負載目前的權限與範圍，日後擴大範圍也會擴大既有憑證的權限。新憑證只顯示一次；若簽發結果未知，請先檢查憑證清單再決定是否重試。版本檢查簽發要求管理路由與憑證服務使用同一工作負載儲存，並共用由標準 JDBC 儲存工廠建立的權威交易域；儲存不支援或不相符時回傳 HTTP 503。舊簽發 API 未提供預期版本時行為不變。概覽分別擷取健康介面和有權存取的指標，不提供系統日誌或相依服務就緒保證。
+
+gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內的整數，小數會被拒絕。建立時省略或傳入 null 使用預設值；更新時省略會保留原值，明確傳入 null 則會被拒絕。 gRPC 更新時若提供 `version`，必須是可表示為有號 64 位元整數的非負 JSON 整數；省略時維持既有行為。
+
+**Roots** 保存在程序記憶體中，重啟後清除且不在副本之間共用。Roots 介面沒有版本前置條件，修改或刪除前請核對目前的值。
+
+**API 令牌**需要互動式管理工作階段。輸入明確權限及選填的團隊 ID；團隊清單留空表示公開範圍。新令牌只顯示一次，僅保留於頁面記憶體，請在關閉提示前複製。可從清單撤銷洩露或不再需要的令牌。
+
+權限旁的問號提供權限名稱說明及範例；令牌權限不得超過目前帳號在所選範圍內的權限。有效期限輸入正整數並選擇分鐘、小時、天或年（一年以 365 天計），不設固定天數上限；無法精確表示或超出伺服器時間範圍的值會被拒絕。
+
+## 使用者與團隊管理
+
+在 `/console/` 的**使用者與團隊**頁面，**使用者**分頁透過 `GET /users` 取得清單，僅限平台管理員；建立使用者使用 `POST /users`，遵守伺服器的密碼政策。新使用者**不會自動取得平台管理員權限**。密碼不會儲存於瀏覽器，無論提交成功或失敗，表單密碼均會清除。
+
+**團隊**分頁透過 `GET /teams` 顯示伺服器授權的可見團隊。建立團隊使用 `POST /teams`，必須具備 `teams.create` 權限；權限不足會得到 HTTP 403，介面不會繞過權限。點選**查看成員**以 `GET /teams/{id}/members` 讀取可見團隊的成員。只有伺服器傳回 `can_manage_members=true` 才顯示新增/移除功能，`POST /teams/{id}/members` 與 `DELETE /teams/{id}/members/{user}` 仍須通過指定團隊的 `teams.manage_members` 授權。此介面僅允許指派 `viewer`、`developer`，不得授予管理員角色。
+
+新增團隊成員的 API 僅回傳本次請求影響的使用者紀錄。新增或移除成員時，若使用者 ID 與其他人的名稱或電子郵件衝突，優先使用精確且不變的使用者 ID，避免操作錯誤的帳號。團隊清單、詳細資料、成員及待加入外部成員的查詢都會驗證**目標團隊**的 `teams.read` 權限，僅有團隊成員身分或其他團隊的讀取權限仍不足以存取。
+
+**OIDC 外部待加入成員：**在團隊成員畫面展開「Pending external OIDC members」，透過 `GET /teams/{id}/external-members` 查看規則；具備 `teams.manage_members` 權限後，使用 `POST /teams/{id}/external-members` 新增、`DELETE /teams/{id}/external-members/{pending}` 移除。每條規則綁定可信任的 HTTPS issuer，並且只能選擇區分大小寫的 `sub` 或由 IdP 確認 `email_verified=true` 的電子郵件之一。不得僅憑電子郵件自動連結既有本地使用者，介面僅允許 `viewer`、`developer` 角色。
+
+**原子化團隊角色變更：**成員列表中的「修改角色」僅適用於一般 `viewer`、`developer`。`PUT /teams/{id}/members/{user}/role` 的 JSON 請求必須包含 `expected_role` 與 `role`。不同於舊版僅追加授權的 `POST /teams/{id}/members`，新接口會在同一資料庫交易內鎖定成員、核對舊角色、刪除舊的一般團隊角色並設定唯一新角色。並行導致舊角色不一致時回應 HTTP 409。不得透過此流程修改 `team_admin`、其他團隊或全域角色。撤銷的權限會在後續 Session/API Token 請求中重新評估；受影響的委託型 Token 可能需重新簽發。
+
+**過期角色與授權撤銷：**角色更新回應 HTTP 409 時，主控台關閉過期編輯視窗，重新讀取團隊與成員後要求管理員再確認。收到 HTTP 403 時，立即停用目前團隊的成員修改入口；若已無法檢視團隊，則關閉對應視窗。**管理員移交與相容性：**`DELETE /teams/{id}/members/{user}` 移除最後一名 `team_admin` 或最後一名啟用的 `team_admin` 時回傳 **HTTP 409**；已停用的備用管理員無法確保團隊仍有可用管理員。這是公開 HTTP API 的安全性調整，原先依賴刪除唯一管理員的呼叫端必須先移交。`POST /teams/{id}/admin-transfer` 的 JSON 需要 `from_user_id` 和 `to_user_id`，接任者須是既有團隊成員。僅允許離任管理員使用互動式 Session 自行移交，或由互動式平台管理員代為移交；API Token 不可使用。交易鎖定團隊與兩筆成員資料，先授予接任者 `team_admin`，再撤銷原管理員角色，保留其他一般團隊角色；沒有時授予 `viewer`。過期、停用或已是管理員的接任者會使請求回傳 409 並回復交易。底層 Java `IdentityStore.removeTeamMember()` 為內部相容保留原語意，這項保護僅涵蓋 HTTP 安全刪除路徑。
+
+**GA 安全變更——管理員權限授予：**一般 `POST /teams/{id}/members`、建立團隊時的初始成員清單及 `POST /teams/{id}/external-members` OIDC 待加入規則只允許 `viewer` 與 `developer`。明確傳入 `team_admin` 或舊別名 `owner` 均回應 **HTTP 403**，管理員 Session 或高權限 API Token 也不例外；批次請求在寫入前整批拒絕。建立新團隊的使用者仍依 `teams.create` 原有契約成為新團隊的初始管理員。對既有本機使用者授予管理員角色，必須由**互動式平台管理員**透過獨立稽核的 `POST /users/{id}/roles` 處理。API Token 不得授予 `platform_admin`、`team_admin`，也不得藉由 `is_admin=true` 或特權 `role_assignments` 建立管理員；一般使用者與一般團隊角色的自動化維持可用。**移轉：**過去已儲存的 OIDC 待加入 `team_admin` 規則，會在登入兌現、使用者建立及成員授權變更之前拒絕，已經對應的 OIDC 使用者亦然。具備 `teams.manage_members` 的管理員須刪除舊規則、以 `viewer`/`developer` 重新登記，然後由互動式平台管理員核准升權。系統不會靜默降權或自動授予管理員；Java 儲存層的內部種子 API 為相容性保留。
+
+**已停用管理員復原：**若仍有啟用的管理員，可清理已停用的備援管理員。若團隊僅剩已停用管理員，互動式平台管理員可把角色移交給既有且啟用的團隊成員。上述 HTTP 防護不約束直接 SQL 狀態變更或舊版 Java 內部刪除方法。
+
+### 身分與 API Token 安全
+
+身分與 API Token 管理回應（包括驗證失敗）會設定 `Cache-Control: no-store`、`Pragma: no-cache`，避免快取敏感資料。由使用者委託簽發的 API Token 在**每次驗證**時，都會重新向 JDBC 確認帳戶啟用狀態、團隊成員資格與角色權限。移除成員、撤銷權限或停用帳戶後，舊 Token 即使 JWT 尚未過期也不得繼續使用已撤銷權限；維運上仍應明確撤銷並重新簽發。過去由 bootstrap 身分簽發的 Token 只在管理初始化憑證仍設定時有效。清單的 `is_active` 僅代表 Token 目錄的過期／撤銷狀態，不表示目前的授權仍有效。
+
+### 互動式工作階段管理
+
+主控台「我的會話」使用 `GET /auth/sessions` 查詢目前使用者的有效會話。API **僅接受互動式 Session JWT**，不接受 API Token 或初始化管理憑證。最多回傳 100 筆，時間欄位使用 Unix **秒**；`count` 僅代表此次回傳筆數，並非所有會話總數。透過 `DELETE /auth/sessions/{sessionId}` 撤銷自己的單一會話，或透過 `POST /auth/logout-all` 撤銷全部會話。撤銷目前會話或全部登出後，主控台立即清除記憶體憑證及對應的已儲存 Session JWT；會話 ID 以遮罩顯示，頁面不顯示原始 JWT 或完整 JTI。
+
+**搜尋團隊：**`GET /teams?search_query=engineering` 僅搜尋呼叫者原本可讀取的團隊，依名稱或描述進行不區分大小寫的子字串比對（最多 500 字元）。未指定或空白搜尋詞時保留原有清單；重複參數、控制字元及超長內容會回應 HTTP 400。搜尋不會洩漏無權查看的團隊。尚未支援上游的 `slug`、游標或 `skip`/`limit` 分頁，因此僅為 ContextForge 團隊搜尋的**部分對齊**。
+
+
+使用者清單可由本機互動式工作階段追加一般全域 `platform_viewer` 角色。這是追加授權，不會取代既有角色；目前介面無法查看或撤銷全域角色。最終授權由伺服器執行。
+
+## 稽核日誌
+
+登入 `/console/` 後，開啟**稽核日誌**分頁。此介面僅供讀取，伺服器必須授予 `audit.read` 權限；已登入但未取得權限的使用者會收到 HTTP 403。可依使用者 ID、操作類型及成功或失敗篩選。每頁 20 筆記錄時使用 `/audit?limit=21&offset=0`；API 的 `count` 是**本次回傳的數量**，不是總筆數。切換或清除憑證時會卸載列表並取消未完成的請求。此頁可依目前篩選條件匯出稽核記錄，伺服器會另行檢查 `audit.export` 權限。每頁最多 250 筆，並下載為獨立 JSON 檔案；若有後續頁，請依序下載並儲存每一頁，必要時可重新下載目前頁面。切換篩選條件或身分會清除續頁狀態。檔案保留伺服器回傳的記錄指紋，可能包含敏感資訊；下載不等於封存確認。匯出時間上限不是資料庫交易快照，並行寫入或保留政策清理可能影響記錄完整性。
+
+**JVM RC 異常終止恢復驗收：**GA 候選以既有 MySQL 資料啟動同一 JVM 發行套件，驗證 Gateway/Tool 持久化狀態與匿名管理 API 的 HTTP 401，再以 `SIGKILL` 強制終止已驗證的 JVM，使用相同套件重啟並再次檢查。僅在 JVM RC 以及雙套件 RC 的 Native 編譯之前執行，日常 CI 不執行；此證據不能取代跨版本 Schema 降級或回滾驗證。
+
+**舊版核心遷移歷史相容驗收：**真實 PostgreSQL/MySQL 與 H2 測試會檢查舊式 `clever_schema_version`（版本 1–8）是否能安全橋接至模組化歷史紀錄，同時保留 Gateway/Resource 資料。此測試使用的是目前的實體 Schema，**不代表**已驗證舊版 Clever 執行檔與其原始 Schema 的跨版本升級；仍須以固定的歷史發行包及舊版資料庫備份另外驗證。
+
+**資料庫降級防護：**啟動時先檢查目前 Clever 已載入的各個遷移模組以及舊版核心遷移紀錄。若資料庫包含此二進位無法識別的遷移版本，將在執行後續 DDL 之前拒絕啟動，避免舊版程式錯誤寫入新版 Schema。即使已載入模組的遷移版本全都可識別，只要資料庫仍保存某個模組的歷史紀錄，但目前發行套件**沒有載入該模組**，也會拒絕啟動。必須復原對應模組，或執行經驗證的資料與 Schema 退役程序，不得直接刪除歷史紀錄來繞過檢查。這**不代表**支援自動回滾或備份還原；實際回滾仍須依版本方案還原經驗證的資料庫備份。
+
+**RC 階段的 MySQL 邏輯備份還原驗收：**JVM 異常終止復原後，對已有測試資料的 MySQL 資料庫進行邏輯備份，並還原至**另一個獨立的暫存 Schema**。再以完全相同的 JVM 候選啟動一次，重新檢查 Gateway/Tool 的持久化狀態與匿名管理 API 的 HTTP 401。可能包含敏感資訊的 SQL 備份只保留在 CI Runner 暫存目錄，不會上傳為發行資產。此驗收僅證明**同版本 MySQL 邏輯備份還原**，並非跨版本升級、資料庫回滾或 PostgreSQL 還原已通過。
+
+**首次 GA 的升級範圍：**Clever 尚無已發布的歷史版本，首次 GA 不要求從未發布的 Draft 建置升級。未來宣稱跨版本升級支援時，須使用已發布的前一版本與具代表性的受支援來源資料庫 Schema。
+
+## 維運指令
+
+建議在 systemd/Docker 使用前景 `run`；手動背景管理可使用 `start`、`status`、`stop` 與 `restart`。停止時 `status` 可能回傳結束碼 3；啟動失敗請檢查 `logs/clever.log`。啟動腳本驗證 PID 身分以避免誤殺其他程序。
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP 協定
+
+下游資料平面**僅支援 MCP `2026-07-28`**，不支援舊版握手與舊式工作階段 ID。客戶端必須使用相符的協定版本。
+
+## 安全與上線檢查
+
+- 正式環境啟用 TLS 與身分驗證，不可將 Token 提交到程式庫。
+- 預設 TCP 連接埠為 6011，HTTP/3 的 UDP 連接埠預設跟隨 TCP 連接埠。設定憑證與金鑰後，TCP 預設啟用 TLS；隔離測試若需明文 h1/h2c 與 TLS HTTP/3 共用連接埠，可設定 `CLEVER_TCP_TLS_ENABLED=false` 並啟用 h2c 與 HTTP/3。
+- 保護資料庫密碼、JWT 簽章密鑰及加密金鑰；只有在無法安全注入環境變數時才使用管理員控制的私有 `conf/clever.env`。
+- 僅在必要時開放特定內網後端主機，以維持 SSRF 防護。
+- JVM 與 Native 必須分別驗收，上線前確認精確 SHA、套件摘要與實際執行證據。
+- 公開發布 GA 二進位套件前，須確認 LICENSE、NOTICE 及第三方授權聲明。
+
+## 疑難排解
+
+- 找不到 `java`：JVM 套件需要 Java 25，請設定 `JAVA_HOME` 或 `CLEVER_JAVA`。
+- 出現 401/403：檢查 Token、RBAC 權限與團隊範圍，不應關閉驗證來迴避問題。
+- 無法連線內網後端：檢查允許清單、網路及 TLS 設定。
+- HTTP/3 失敗：確認憑證、主機名稱驗證與 UDP 連接埠。
+- `start` 遇到鎖定或符號連結路徑：先檢查運行狀態，使用實際目錄且不可任意移除有效鎖定。
+
+## 相關技術文件
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

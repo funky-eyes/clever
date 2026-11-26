@@ -12,5 +12,4 @@ public record PluginDescriptor(
         List<String> tags,
         String mode,
         int priority,
-        String status) {
-}
+        String status) {}

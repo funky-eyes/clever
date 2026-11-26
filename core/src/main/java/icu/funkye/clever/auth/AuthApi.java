@@ -1,26 +1,27 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 
 /** Local interactive login. Successful login issues token_use=session, never an API catalog token. */
 public final class AuthApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Map<String, String> SENSITIVE_JSON_HEADERS = Map.of(
             "content-type", "application/json; charset=utf-8",
             "cache-control", "no-store",
@@ -36,16 +37,35 @@ public final class AuthApi {
     private final LongSupplier nanoTime;
     private final LongConsumer parkNanos;
 
-    public AuthApi(IdentityStore identities, LocalJwtService jwt, CleverConfig config,
-                   LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
-                   SessionTokenService sessions) {
-        this(identities, jwt, config.sessionTtl().toSeconds(), loginProtection, loginSettings, sessions,
-                System::currentTimeMillis, System::nanoTime, LockSupport::parkNanos);
+    public AuthApi(
+            IdentityStore identities,
+            LocalJwtService jwt,
+            CleverConfig config,
+            LoginProtectionStore loginProtection,
+            LoginProtectionSettings loginSettings,
+            SessionTokenService sessions) {
+        this(
+                identities,
+                jwt,
+                config.sessionTtl().toSeconds(),
+                loginProtection,
+                loginSettings,
+                sessions,
+                System::currentTimeMillis,
+                System::nanoTime,
+                LockSupport::parkNanos);
     }
 
-    AuthApi(IdentityStore identities, LocalJwtService jwt, long sessionTtlSeconds,
-            LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
-            SessionTokenService sessions, LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
+    AuthApi(
+            IdentityStore identities,
+            LocalJwtService jwt,
+            long sessionTtlSeconds,
+            LoginProtectionStore loginProtection,
+            LoginProtectionSettings loginSettings,
+            SessionTokenService sessions,
+            LongSupplier epochMillis,
+            LongSupplier nanoTime,
+            LongConsumer parkNanos) {
         this.identities = java.util.Objects.requireNonNull(identities, "identities");
         this.jwt = java.util.Objects.requireNonNull(jwt, "jwt");
         if (sessionTtlSeconds <= 0) throw new IllegalArgumentException("sessionTtlSeconds must be positive");
@@ -67,7 +87,8 @@ public final class AuthApi {
     }
 
     GatewayResponse login(GatewayRequest request) {
-        if (!jwt.configured()) return error(503, "CLEVER_JWT_SECRET is required before interactive sessions can be issued");
+        if (!jwt.configured())
+            return error(503, "CLEVER_JWT_SECRET is required before interactive sessions can be issued");
         long startedNanos = nanoTime.getAsLong();
         char[] password = null;
         try {
@@ -76,26 +97,29 @@ public final class AuthApi {
             UserRecord user = identities.findUserByLogin(credentials.login()).orElse(null);
             if (user == null || !user.enabled() || user.passwordHash() == null) {
                 PasswordHasher.consumeVerificationWork(password);
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             long lockCheckNow = epochMillis.getAsLong();
             if (loginProtection.isLocked(user.id(), lockCheckNow)) {
                 PasswordHasher.consumeVerificationWork(password);
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             if (!PasswordHasher.verify(password, user.passwordHash())) {
                 // Publish the failure using time observed after PBKDF2. A slow password verification must not shorten
                 // the durable lockout window by backdating the threshold crossing to request start.
                 long failureNow = epochMillis.getAsLong();
-                loginProtection.recordFailure(user.id(), failureNow, loginSettings.maxFailedAttempts(),
+                loginProtection.recordFailure(
+                        user.id(),
+                        failureNow,
+                        loginSettings.maxFailedAttempts(),
                         loginSettings.lockout().toMillis());
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             // Password verification is intentionally outside the DB critical section. The success publication then
             // re-observes time, locks the user row and fails closed if another replica crossed the threshold meanwhile.
             long successNow = epochMillis.getAsLong();
             if (!loginProtection.acceptSuccess(user.id(), successNow)) {
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             long nowSeconds = Math.floorDiv(successNow, 1_000L);
             long expires = Math.addExact(nowSeconds, sessionTtlSeconds);
@@ -103,19 +127,25 @@ public final class AuthApi {
             try {
                 issued = sessions.issue(jwt, user.id(), null, user.version(), nowSeconds, expires);
             } catch (AuthenticationException staleCredential) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:129", staleCredential);
                 // A concurrent password change/reset won the user-version fence after PBKDF2 completed.
-                return invalidCredentials(startedNanos);
+                return invalidCredentials(startedNanos, request);
             }
             ObjectNode body = JSON.createObjectNode();
             body.put("access_token", issued.token());
             body.put("token_type", "bearer");
             body.put("token_use", "session");
             body.put("expires_in", sessionTtlSeconds);
-            return new GatewayResponse(200, SENSITIVE_JSON_HEADERS,
-                    body.toString().getBytes(StandardCharsets.UTF_8));
+            return new GatewayResponse(
+                    200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:142", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:146", e);
             return error(500, "Authentication service unavailable");
         } finally {
             if (password != null) Arrays.fill(password, '\0');
@@ -127,8 +157,12 @@ public final class AuthApi {
             sessions.revokeActive(sessionClaims(request));
             return noContent();
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:159", e);
             return unauthorized("Invalid session");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:163", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -140,8 +174,12 @@ public final class AuthApi {
             sessions.revokeAllForUser(active.userId());
             return noContent();
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:176", e);
             return unauthorized("Invalid session");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:180", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -161,11 +199,15 @@ public final class AuthApi {
                 item.put("current", record.jti().equals(active.jti()));
             }
             body.put("count", records.size());
-            return new GatewayResponse(200, SENSITIVE_JSON_HEADERS,
-                    body.toString().getBytes(StandardCharsets.UTF_8));
+            return new GatewayResponse(
+                    200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:204", e);
             return unauthorized("Invalid session");
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:208", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -181,10 +223,16 @@ public final class AuthApi {
             sessions.revokeForUser(sessionId, active.userId());
             return noContent();
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:225", e);
             return unauthorized("Invalid session");
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:229", e);
             return error(400, e.getMessage());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:233", e);
             return error(500, "Authentication service unavailable");
         }
     }
@@ -202,14 +250,28 @@ public final class AuthApi {
     }
 
     private static GatewayResponse noContent() {
-        return new GatewayResponse(204, Map.of(
-                "cache-control", "no-store",
-                "pragma", "no-cache"), new byte[0]);
+        return new GatewayResponse(
+                204,
+                Map.of(
+                        "cache-control", "no-store",
+                        "pragma", "no-cache"),
+                new byte[0]);
     }
 
-    private GatewayResponse invalidCredentials(long startedNanos) {
+    private GatewayResponse invalidCredentials(long startedNanos, GatewayRequest request) {
         enforceMinimumFailureDuration(startedNanos);
-        return unauthorized("Invalid credentials");
+        String authorization = request.header("authorization");
+        if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
+            return unauthorized("Invalid credentials");
+        }
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type", "application/json; charset=utf-8",
+                        "cache-control", "no-store",
+                        "pragma", "no-cache",
+                        "www-authenticate", "Bearer realm=\"clever\""),
+                errorBytes("Invalid credentials"));
     }
 
     private void enforceMinimumFailureDuration(long startedNanos) {
@@ -228,30 +290,43 @@ public final class AuthApi {
         String authorization = request.header("authorization");
         if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
             byte[] decoded;
-            try { decoded = Base64.getDecoder().decode(authorization.substring(6).trim()); }
-            catch (IllegalArgumentException e) { throw new IllegalArgumentException("Malformed Basic credentials"); }
+            try {
+                decoded = Base64.getDecoder().decode(authorization.substring(6).trim());
+            } catch (IllegalArgumentException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:295", e);
+                throw new IllegalArgumentException("Malformed Basic credentials");
+            }
             String pair = new String(decoded, StandardCharsets.UTF_8);
             int colon = pair.indexOf(':');
             if (colon <= 0) throw new IllegalArgumentException("Malformed Basic credentials");
             return new Credentials(pair.substring(0, colon), pair.substring(colon + 1));
         }
         JsonNode body = JSON.readTree(request.body());
-        if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON credentials or Basic authentication required");
+        if (body == null || !body.isObject())
+            throw new IllegalArgumentException("JSON credentials or Basic authentication required");
         JsonNode login = body.has("username") ? body.get("username") : body.get("login");
         JsonNode password = body.get("password");
-        if (login == null || !login.isTextual() || login.asText().isBlank()
-                || password == null || !password.isTextual() || password.asText().isEmpty()) {
+        if (login == null
+                || !login.isTextual()
+                || login.asText().isBlank()
+                || password == null
+                || !password.isTextual()
+                || password.asText().isEmpty()) {
             throw new IllegalArgumentException("username/login and password are required");
         }
         return new Credentials(login.asText(), password.asText());
     }
 
     private static GatewayResponse unauthorized(String message) {
-        return new GatewayResponse(401, Map.of(
-                "content-type", "application/json; charset=utf-8",
-                "cache-control", "no-store",
-                "pragma", "no-cache",
-                "www-authenticate", "Basic realm=\"clever\", Bearer realm=\"clever\""), errorBytes(message));
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type", "application/json; charset=utf-8",
+                        "cache-control", "no-store",
+                        "pragma", "no-cache",
+                        "www-authenticate", "Basic realm=\"clever\", Bearer realm=\"clever\""),
+                errorBytes(message));
     }
 
     private static GatewayResponse error(int status, String message) {

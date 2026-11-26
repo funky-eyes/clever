@@ -28,7 +28,7 @@ public record PasswordPolicySettings(
     }
 
     public static PasswordPolicySettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static PasswordPolicySettings from(Map<String, String> env) {
@@ -46,8 +46,13 @@ public record PasswordPolicySettings(
     private static int integer(Map<String, String> env, String name, int fallback) {
         String value = nonBlank(env.get(name));
         if (value == null) return fallback;
-        try { return Integer.parseInt(value); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PasswordPolicySettings.java:51", e);
+            throw new IllegalArgumentException(name + " must be an integer", e);
+        }
     }
 
     private static boolean bool(Map<String, String> env, String name, boolean fallback) {

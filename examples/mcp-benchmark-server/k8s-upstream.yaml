@@ -1,0 +1,48 @@
+# Replace the image with one available to your cluster. Deploy in an isolated test namespace.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clever-mcp-benchmark-upstream
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clever-mcp-benchmark-upstream
+  template:
+    metadata:
+      labels:
+        app: clever-mcp-benchmark-upstream
+    spec:
+      containers:
+        - name: upstream
+          image: clever-mcp-benchmark:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SERVER_ADDRESS
+              value: 0.0.0.0
+          ports:
+            - containerPort: 18081
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /benchmark/invocations
+              port: 18081
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clever-mcp-benchmark-upstream
+spec:
+  selector:
+    app: clever-mcp-benchmark-upstream
+  ports:
+    - name: http
+      port: 18081
+      targetPort: 18081

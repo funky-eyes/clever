@@ -1,0 +1,254 @@
+package icu.funkye.clever.snapshot;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
+import java.util.function.LongSupplier;
+
+/** Background-loaded, bounded-age snapshot. No loader work occurs on the reader thread.
+ *
+ * <p>The loader must return a deeply immutable value assembled from a consistent, authoritative
+ * database view. This class does not establish transaction isolation or observe database writes.
+ * Age starts before the loader runs, so a slow read cannot make old data appear fresh.</p>
+ */
+public final class BoundedSnapshot<T> implements AutoCloseable {
+    private static final Logger LOG = LoggerFactory.getLogger(BoundedSnapshot.class);
+    public static final Duration DEFAULT_MAX_STALENESS = Duration.ofSeconds(5);
+
+    @FunctionalInterface
+    public interface SnapshotLoader<T> {
+        T load() throws Exception;
+    }
+
+    public static final class SnapshotUnavailableException extends IllegalStateException {
+        public SnapshotUnavailableException() {
+            super("Data-plane snapshot is unavailable or expired");
+        }
+    }
+
+    private record Value<T>(T data, long startedNanos, long startedMillis) {}
+
+    private final SnapshotLoader<T> loader;
+    private final BiPredicate<T, T> equivalent;
+    private final long intervalNanos;
+    private final long maxStalenessNanos;
+    private final LongSupplier ticker;
+    private final LongSupplier wallClock;
+    private final AtomicLong latestWallMillis = new AtomicLong(Long.MIN_VALUE);
+    private final ScheduledExecutorService scheduler;
+    private final AtomicReference<Value<T>> current = new AtomicReference<>();
+    private final Value<T> closedValue = new Value<>(null, 0, 0);
+    private final AtomicBoolean refreshing = new AtomicBoolean();
+    private final AtomicBoolean started = new AtomicBoolean();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicLong refreshFailures = new AtomicLong();
+    private final AtomicBoolean failed = new AtomicBoolean();
+
+    public BoundedSnapshot(SnapshotLoader<T> loader, Duration interval) {
+        this(loader, interval, DEFAULT_MAX_STALENESS);
+    }
+
+    public BoundedSnapshot(SnapshotLoader<T> loader, Duration interval, Duration maxStaleness) {
+        this(loader, interval, maxStaleness, System::nanoTime, System::currentTimeMillis, null);
+    }
+
+    /** The predicate must compare every security-relevant field of deeply immutable values. */
+    public BoundedSnapshot(
+            SnapshotLoader<T> loader, Duration interval, Duration maxStaleness, BiPredicate<T, T> equivalent) {
+        this(
+                loader,
+                interval,
+                maxStaleness,
+                System::nanoTime,
+                System::currentTimeMillis,
+                Objects.requireNonNull(equivalent, "equivalent"));
+    }
+
+    BoundedSnapshot(SnapshotLoader<T> loader, Duration interval, Duration maxStaleness, LongSupplier ticker) {
+        this(loader, interval, maxStaleness, ticker, System::currentTimeMillis, null);
+    }
+
+    BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            LongSupplier ticker,
+            LongSupplier wallClock) {
+        this(loader, interval, maxStaleness, ticker, wallClock, null);
+    }
+
+    BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            LongSupplier ticker,
+            LongSupplier wallClock,
+            BiPredicate<T, T> equivalent) {
+        this.loader = Objects.requireNonNull(loader, "loader");
+        this.equivalent = equivalent;
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+        this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
+        this.intervalNanos = Objects.requireNonNull(interval, "interval").toNanos();
+        this.maxStalenessNanos =
+                Objects.requireNonNull(maxStaleness, "maxStaleness").toNanos();
+        if (maxStalenessNanos <= 0 || intervalNanos <= 0 || intervalNanos >= maxStalenessNanos) {
+            throw new IllegalArgumentException("Refresh interval must be positive and below maximum staleness");
+        }
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(task ->
+                Thread.ofPlatform().daemon(true).name("clever-snapshot-refresh").unstarted(task));
+    }
+
+    public void start() {
+        if (closed.get()) throw new IllegalStateException("Snapshot is closed");
+        if (started.compareAndSet(false, true)) {
+            scheduler.scheduleWithFixedDelay(this::refresh, 0, intervalNanos, TimeUnit.NANOSECONDS);
+        }
+    }
+
+    /** Returns the current value only while its original refresh remains within the age bound. */
+    public T get() {
+        Value<T> value = current.get();
+        if (closed.get() || value == null) {
+            throw new SnapshotUnavailableException();
+        }
+        long wallMillis = wallClock.getAsLong();
+        // Another reader may have sampled a later millisecond while this thread was descheduled.
+        // Resample once before treating that ordering as an actual backwards clock adjustment.
+        boolean wallObserved = observeWallTime(wallMillis);
+        if (!wallObserved) {
+            wallMillis = wallClock.getAsLong();
+            wallObserved = observeWallTime(wallMillis);
+        }
+        if (!wallObserved || expired(value.startedNanos(), value.startedMillis(), ticker.getAsLong(), wallMillis)) {
+            current.compareAndSet(value, null);
+            throw new SnapshotUnavailableException();
+        }
+        return value.data();
+    }
+
+    /** Number of failed or excessively slow refreshes, without exception contents. */
+    public long refreshFailures() {
+        return refreshFailures.get();
+    }
+
+    // Package-private for deterministic lifecycle and failure tests; production refresh is scheduled.
+    void refresh() {
+        if (closed.get() || !refreshing.compareAndSet(false, true)) return;
+        try {
+            long startedMillis = wallClock.getAsLong();
+            boolean wallObserved = observeWallTime(startedMillis);
+            if (!wallObserved) {
+                startedMillis = wallClock.getAsLong();
+                wallObserved = observeWallTime(startedMillis);
+            }
+            if (!wallObserved) {
+                recordFailure();
+                return;
+            }
+            long startedNanos = ticker.getAsLong();
+            T value = Objects.requireNonNull(loader.load(), "Snapshot loader returned null");
+            while (!closed.get()) {
+                Value<T> previous = current.get();
+                if (previous == closedValue) return;
+                long completedMillis = wallClock.getAsLong();
+                boolean completedObserved = observeWallTime(completedMillis);
+                if (!completedObserved) {
+                    completedMillis = wallClock.getAsLong();
+                    completedObserved = observeWallTime(completedMillis);
+                }
+                if (!completedObserved || expired(startedNanos, startedMillis, ticker.getAsLong(), completedMillis)) {
+                    if (!closed.get()) recordFailure();
+                    return;
+                }
+                if (equivalent == null) {
+                    if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
+                        if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
+                        return;
+                    }
+                    continue;
+                }
+                boolean reuse = previous != null
+                        && !expired(
+                                previous.startedNanos(), previous.startedMillis(), ticker.getAsLong(), completedMillis)
+                        && equivalent.test(previous.data(), value);
+                // Equality may be O(N); neither the new candidate nor the old instance
+                // may expire while comparison runs. Always age from the new load start.
+                long publishMillis = wallClock.getAsLong();
+                boolean publishObserved = observeWallTime(publishMillis);
+                if (!publishObserved) {
+                    publishMillis = wallClock.getAsLong();
+                    publishObserved = observeWallTime(publishMillis);
+                }
+                long publishNanos = ticker.getAsLong();
+                if (!publishObserved || expired(startedNanos, startedMillis, publishNanos, publishMillis)) {
+                    if (!closed.get()) recordFailure();
+                    return;
+                }
+                if (reuse && expired(previous.startedNanos(), previous.startedMillis(), publishNanos, publishMillis)) {
+                    reuse = false;
+                }
+                if (current.compareAndSet(
+                        previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis))) {
+                    if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
+                    return;
+                }
+                // An expiring reader may have cleared the old generation after it was sampled.
+                // Retry only after checking the candidate's age and the close sentinel again.
+            }
+        } catch (Exception | StackOverflowError ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/snapshot/BoundedSnapshot.java:207", ignored);
+            // Preserve the previous value only until its original deadline; the next run retries.
+            if (!closed.get()) recordFailure();
+        } finally {
+            refreshing.set(false);
+        }
+    }
+
+    private void recordFailure() {
+        refreshFailures.incrementAndGet();
+        if (failed.compareAndSet(false, true)) {
+            LOG.warn("Snapshot refresh failed or exceeded its freshness limit; background refresh will retry");
+        }
+    }
+
+    private boolean observeWallTime(long now) {
+        for (; ; ) {
+            long previous = latestWallMillis.get();
+            if (now < previous) return false;
+            if (now == previous) return true;
+            if (latestWallMillis.compareAndSet(previous, now)) return true;
+        }
+    }
+
+    private boolean expired(long start, long startMillis, long now, long nowMillis) {
+        long elapsed = now - start;
+        long wallElapsed = nowMillis - startMillis;
+        // currentTimeMillis has millisecond precision. Reserve one millisecond so quantization
+        // cannot make the wall-clock freshness bound exceed the configured limit.
+        long wallLimitMillis = maxStalenessNanos / 1_000_000;
+        return elapsed < 0
+                || elapsed >= maxStalenessNanos
+                || nowMillis < startMillis
+                || wallElapsed < 0
+                || wallLimitMillis <= 1
+                || wallElapsed >= wallLimitMillis - 1;
+    }
+
+    @Override
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            current.set(closedValue);
+            scheduler.shutdownNow();
+        }
+    }
+}

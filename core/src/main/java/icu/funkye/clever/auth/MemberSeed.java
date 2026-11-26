@@ -2,7 +2,8 @@ package icu.funkye.clever.auth;
 
 public record MemberSeed(String identifier, String role) {
     public MemberSeed {
-        if (identifier == null || identifier.isBlank()) throw new IllegalArgumentException("member identifier is required");
+        if (identifier == null || identifier.isBlank())
+            throw new IllegalArgumentException("member identifier is required");
         role = normalizeRole(role);
         RoleCatalog.RoleDefinition definition = RoleCatalog.require(role);
         if (definition.scope() != RoleCatalog.Scope.TEAM) {

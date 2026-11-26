@@ -5,6 +5,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.security.SecretCipher;
+
 import java.sql.Connection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.ServiceLoader;
 
 /** JDBC/Hikari adapter for the storage backend SPI. */
 public final class JdbcStorageBackend implements StorageBackend {
+    private static final Object TRANSACTION_AUTHORITY = new Object();
     private final HikariDataSource dataSource;
     private final DatabaseDialect dialect;
     private final StoreRegistry stores;
@@ -22,7 +24,8 @@ public final class JdbcStorageBackend implements StorageBackend {
         this(config, secretCipher, PlatformRuntimeMetrics.disabled());
     }
 
-    public JdbcStorageBackend(CleverConfig config, SecretCipher secretCipher, PlatformRuntimeMetrics metrics) throws Exception {
+    public JdbcStorageBackend(CleverConfig config, SecretCipher secretCipher, PlatformRuntimeMetrics metrics)
+            throws Exception {
         PlatformRuntimeMetrics runtimeMetrics = metrics == null ? PlatformRuntimeMetrics.disabled() : metrics;
         HikariConfig hikari = new HikariConfig();
         hikari.setPoolName("clever-jdbc");
@@ -44,18 +47,29 @@ public final class JdbcStorageBackend implements StorageBackend {
                 var pool = dataSource.getHikariPoolMXBean();
                 if (pool == null) return null;
                 return new PlatformRuntimeMetrics.JdbcPoolSnapshot(
-                        pool.getActiveConnections(), pool.getIdleConnections(), pool.getTotalConnections(),
+                        pool.getActiveConnections(),
+                        pool.getIdleConnections(),
+                        pool.getTotalConnections(),
                         pool.getThreadsAwaitingConnection());
             });
             JdbcStoreContext context = new JdbcStoreContext(
-                    new JdbcMetricsDataSource(dataSource, runtimeMetrics), dialect, secretCipher);
+                    new JdbcMetricsDataSource(dataSource, runtimeMetrics, TRANSACTION_AUTHORITY),
+                    dialect,
+                    secretCipher);
             StoreRegistry.Builder builder = StoreRegistry.builder();
             for (JdbcStoreModule module : storeModules()) module.register(builder, context);
             this.stores = builder.build();
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/JdbcStorageBackend.java:62", e);
             dataSource.close();
             throw e;
         }
+    }
+
+    /** Only a DataSource created by this factory is trusted for cross-store transactional fences. */
+    public static boolean isAuthoritativeTransactionDomain(javax.sql.DataSource source) {
+        return source instanceof JdbcMetricsDataSource managed && managed.hasAuthority(TRANSACTION_AUTHORITY);
     }
 
     private static List<JdbcStoreModule> storeModules() {
@@ -75,12 +89,28 @@ public final class JdbcStorageBackend implements StorageBackend {
         JdbcStoreModule previous = modules.putIfAbsent(id, module);
         if (previous != null && previous.getClass() != module.getClass()) {
             throw new IllegalStateException("Duplicate JDBC store module id '" + id + "': "
-                    + previous.getClass().getName() + " and " + module.getClass().getName());
+                    + previous.getClass().getName() + " and "
+                    + module.getClass().getName());
         }
     }
 
-    @Override public String backendType() { return "jdbc"; }
-    @Override public String dialect() { return dialect.id(); }
-    @Override public StoreRegistry stores() { return stores; }
-    @Override public void close() { dataSource.close(); }
+    @Override
+    public String backendType() {
+        return "jdbc";
+    }
+
+    @Override
+    public String dialect() {
+        return dialect.id();
+    }
+
+    @Override
+    public StoreRegistry stores() {
+        return stores;
+    }
+
+    @Override
+    public void close() {
+        dataSource.close();
+    }
 }

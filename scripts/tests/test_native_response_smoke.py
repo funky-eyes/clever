@@ -1,0 +1,194 @@
+"""Exact Native MCP/management response regressions, stdlib-only."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from verify_native_smoke_response import ResponseError, check_response, strict_object
+
+
+def rpc(i, result):
+    return {"jsonrpc": "2.0", "id": i, "result": result}
+
+
+class NativeResponseVerifierTest(unittest.TestCase):
+    def check(self, kind, status, payload, **kwargs):
+        check_response(json.dumps(payload).encode(), kind, status, **kwargs)
+
+    def test_health_requires_http_200_and_exact_unambiguous_json(self):
+        self.check("health", 200, {"status": "UP", "protocol": "2026-07-28"})
+        invalid = (
+            (206, {"status": "UP", "protocol": "2026-07-28"}),
+            (302, {"status": "UP", "protocol": "2026-07-28"}),
+            (503, {"status": "UP", "protocol": "2026-07-28"}),
+            (200, {"status": "DOWN", "protocol": "2026-07-28",
+                   "detail": '"status":"UP"'}),
+            (200, {"status": "UP", "protocol": "2025-11-25",
+                   "detail": '"protocol":"2026-07-28"'}),
+            (200, {"status": True, "protocol": "2026-07-28"}),
+            (200, {"status": "UP", "protocol": "2026-07-28", "error": "unhealthy"}),
+        )
+        for status, payload in invalid:
+            with self.subTest(status=status, payload=payload), self.assertRaises(ResponseError):
+                self.check("health", status, payload)
+        for raw in (
+            b'{"status":"DOWN","status":"UP","protocol":"2026-07-28"}',
+            b'{"status":"UP","protocol":"2026-07-28","protocol":"2025-11-25"}',
+            b'{"status":"UP","protocol":"2026-07-28","extra":NaN}',
+            b'not JSON',
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ResponseError):
+                check_response(raw, "health", 200)
+
+    def test_valid_mcp_responses(self):
+        self.check("mcp-discover", 200, rpc(1, {"resultType": "complete",
+                   "supportedVersions": ["2026-07-28"]}), request_id=1)
+        for i, name in ((2, None), (3, "native_smoke_local"), (5, "remote_smoke")):
+            self.check("mcp-list", 200, rpc(i, {"resultType": "complete",
+                       "tools": [{"name": name}] if name else []}),
+                       request_id=i, expected_name=name)
+        for i, source, schema in ((4, "native-smoke", False),
+                                  (6, "federated-native-smoke", False),
+                                  (7, "openapi-native-smoke", True)):
+            result = {"resultType": "complete", "isError": False, "content": [],
+                      "structuredContent": {"source": source}}
+            if schema:
+                result["_meta"] = {"outputSchemaValid": True}
+            self.check("mcp-call", 200, rpc(i, result), request_id=i,
+                       expected_source=source, require_output_schema=schema)
+
+    def test_valid_management_responses(self):
+        self.check("tool-create", 201, {"id": "uuid", "name": "native_smoke_local"},
+                   expected_name="native_smoke_local")
+        self.check("gateway-create", 200, {"id": "uuid", "name": "native_smoke_gateway",
+                                           "tool_count": 1}, expected_name="native_smoke_gateway")
+        self.check("openapi-import", 201, {"dry_run": False, "created": 1,
+                "updated": 0, "tools": [{"name": "openapi_smoke", "action": "created"}]},
+                expected_name="openapi_smoke")
+
+    def test_non_json_duplicate_non_finite_and_oversize_are_rejected(self):
+        for blob in (b'{"a":1,"a":2}', b'{"x":{"a":1,"a":2}}', b'{"x":NaN}',
+                     b'{"x":Infinity}', b'{"x":1e999}', b'null', b'[]', b'not json', b'\xff',
+                     b'{"x":"' + b'a' * (1024 * 1024) + b'"}'):
+            with self.subTest(length=len(blob)), self.assertRaises(ResponseError):
+                strict_object(blob)
+
+    def test_rpc_must_match_id_and_be_successful(self):
+        base = rpc(3, {"resultType": "complete", "tools": [{"name": "native_smoke_local"}]})
+        for mutation in ({"id": True}, {"id": 2}, {"jsonrpc": "1.0"},
+                         {"error": {"code": -32603}},
+                         {"result": {"resultType": "partial", "tools": []}},
+                         {"result": {"resultType": "complete", "tools": {}}},
+                         {"result": {"resultType": "complete", "tools": [
+                             {"name": "native_smoke_local"}, {"name": "native_smoke_local"}]}}):
+            with self.subTest(mutation=mutation), self.assertRaises(ResponseError):
+                self.check("mcp-list", 200, dict(base, **mutation), request_id=3,
+                           expected_name="native_smoke_local")
+
+    def test_call_source_and_openapi_schema_are_mandatory(self):
+        result = {"resultType": "complete", "isError": False, "content": [],
+                  "structuredContent": {"source": "openapi-native-smoke"},
+                  "_meta": {"outputSchemaValid": True}}
+        for mutation in ({"isError": True}, {"content": None},
+                         {"structuredContent": {"source": "other"}},
+                         {"_meta": {"outputSchemaValid": False}},
+                         {"_meta": {"outputSchemaValid": 1}}, {"_meta": {}}):
+            with self.subTest(mutation=mutation), self.assertRaises(ResponseError):
+                self.check("mcp-call", 200, rpc(7, dict(result, **mutation)), request_id=7,
+                           expected_source="openapi-native-smoke", require_output_schema=True)
+
+    def test_management_false_positive_and_wrong_http_status_are_rejected(self):
+        cases = (
+            ("tool-create", 200, {"id": "uuid", "name": "native_smoke_local"}, "native_smoke_local"),
+            ("tool-create", 201, {"id": "uuid", "name": "native_smoke_local", "error": "failed"}, "native_smoke_local"),
+            ("gateway-create", 200, {"id": "uuid", "name": "native_smoke_gateway", "tool_count": True}, "native_smoke_gateway"),
+            ("openapi-import", 200, {"dry_run": True, "created": 0, "updated": 0, "tools": []}, "openapi_smoke"),
+            ("openapi-import", 201, {"dry_run": False, "created": True, "updated": 0, "tools": [
+                {"name": "openapi_smoke", "action": "created"}]}, "openapi_smoke"),
+        )
+        for kind, status, payload, name in cases:
+            with self.subTest(kind=kind, payload=payload), self.assertRaises(ResponseError):
+                self.check(kind, status, payload, expected_name=name)
+        valid = rpc(1, {"resultType": "complete", "supportedVersions": ["2026-07-28"]})
+        for code in (201, 204, 302, 401, 403, 500):
+            with self.subTest(code=code), self.assertRaises(ResponseError):
+                self.check("mcp-discover", code, valid, request_id=1)
+
+    def test_cli_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "response.json"
+            target.write_text(json.dumps(rpc(4, {"resultType": "complete", "isError": False,
+                "content": [], "structuredContent": {"source": "native-smoke"}})))
+            command = [sys.executable, str(ROOT / "verify_native_smoke_response.py"),
+                       "--file", str(target), "--kind", "mcp-call", "--http-status", "200",
+                       "--id", "4", "--expected-source", "native-smoke"]
+            good = subprocess.run(command, capture_output=True, text=True, timeout=4)
+            bad = subprocess.run(command[:-1] + ["wrong"], capture_output=True, text=True, timeout=4)
+            self.assertEqual(0, good.returncode, good.stderr)
+            self.assertEqual(1, bad.returncode, bad.stderr)
+            self.assertNotIn("Traceback", bad.stderr)
+
+
+class NativeSmokeWiringTest(unittest.TestCase):
+    def test_openapi_smoke_request_is_a_single_valid_json_document(self):
+        # Verify the real shell fixture before it reaches packaged JVM or Native
+        # acceptance. Previous lenient parsing hid an extra closing brace.
+        shell = (ROOT / "smoke-native.sh").read_text()
+        matches = [line for line in shell.splitlines()
+                   if "--data " in line and "openapi-payload.json" in line]
+        self.assertEqual(1, len(matches))
+        match = re.search(r'--data "((?:\\.|[^"\\])*)"', matches[0])
+        self.assertIsNotNone(match)
+        wire_json = match.group(1).replace(r'\"', '"').replace("$MOCK_PORT", "18081")
+
+        def unique_pairs(pairs):
+            result = {}
+            for name, value in pairs:
+                if name in result:
+                    raise ValueError("duplicate field in OpenAPI smoke fixture: " + name)
+                result[name] = value
+            return result
+
+        spec = json.loads(wire_json, object_pairs_hook=unique_pairs,
+                          parse_constant=lambda value: self.fail("non-finite JSON: " + value))
+        self.assertEqual("3.0.3", spec["openapi"])
+        self.assertEqual("openapi_smoke",
+                         spec["paths"]["/openapi-payload.json"]["get"]["operationId"])
+        schema = (spec["paths"]["/openapi-payload.json"]["get"]
+                  ["responses"]["200"]["content"]["application/json"]["schema"])
+        self.assertEqual("string", schema["properties"]["source"]["type"])
+        self.assertEqual("boolean", schema["properties"]["ok"]["type"])
+        self.assertEqual(["source", "ok"], schema["required"])
+
+    def test_exact_candidate_validates_health_and_all_ten_positive_responses(self):
+        shell = (ROOT / "smoke-native.sh").read_text()
+        items = (("MCP_DISCOVERY", "mcp-discover", 1), ("MCP_TOOLS", "mcp-list", 2),
+                 ("TOOL_CREATE", "tool-create", None), ("TOOL_LIST", "mcp-list", 3),
+                 ("TOOL_CALL", "mcp-call", 4), ("GATEWAY_CREATE", "gateway-create", None),
+                 ("FEDERATED_LIST", "mcp-list", 5), ("FEDERATED_CALL", "mcp-call", 6),
+                 ("OPENAPI_IMPORT", "openapi-import", None), ("OPENAPI_CALL", "mcp-call", 7))
+        self.assertEqual(len(items) + 1, shell.count("python3 scripts/verify_native_smoke_response.py"))
+        health_check = 'python3 scripts/verify_native_smoke_response.py --file "$HEALTH" --kind health --http-status 200'
+        self.assertIn(health_check, shell)
+        self.assertIn("health_status=$(smoke_curl -sS -o", shell)
+        self.assertIn('if [ "$health_status" = "200" ]; then', shell)
+        self.assertLess(shell.index(health_check),
+                        shell.index("python3 scripts/verify_logback_startup.py"))
+        for name, kind, request_id in items:
+            with self.subTest(name=name):
+                self.assertIn('smoke_response "$' + name + '" ', shell)
+                self.assertIn('--file "$' + name + '" --kind ' + kind, shell)
+                if request_id is not None:
+                    self.assertIn('--kind ' + kind + ' --id ' + str(request_id), shell)
+                self.assertNotRegex(shell, r'(?m)^[ \t]*grep -q [^\n]*"\$' + name + '"')
+        self.assertIn('--expected-source openapi-native-smoke --require-output-schema', shell)
+        self.assertIn('if [ "$actual_status" != "$expected_status" ]; then', shell)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
@@ -9,27 +10,49 @@ import java.util.Locale;
 
 /** Independent JDBC module for user-scoped OAuth state, encrypted credentials, DCR and RFC 8693 exchange cache. */
 public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "oauth"; }
+    @Override
+    public String id() {
+        return "oauth";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
-        stores.add(GatewayOAuthStore.class,
-                new JdbcGatewayOAuthStore(context.dataSource(), context.secretCipher()));
+        stores.add(GatewayOAuthStore.class, new JdbcGatewayOAuthStore(context.dataSource(), context.secretCipher()));
     }
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
         return List.of(
                 new JdbcMigration(1, "Gateway Authorization Code OAuth vault and state", OAuthJdbcModule::createTables),
-                new JdbcMigration(2, "OAuth discovery/DCR registered clients and client-bound state", OAuthJdbcModule::upgradeDcr),
-                new JdbcMigration(3, "RFC 9207 issuer-bound OAuth authorization state", OAuthJdbcModule::upgradeIssuerBoundState),
+                new JdbcMigration(
+                        2,
+                        "OAuth discovery/DCR registered clients and client-bound state",
+                        OAuthJdbcModule::upgradeDcr),
+                new JdbcMigration(
+                        3, "RFC 9207 issuer-bound OAuth authorization state", OAuthJdbcModule::upgradeIssuerBoundState),
                 new JdbcMigration(4, "RFC 9728 issuer-bound OAuth tokens", OAuthJdbcModule::upgradeIssuerBoundTokens),
-                new JdbcMigration(5, "RFC 8693 distributed token-exchange cache and lease", OAuthJdbcModule::upgradeTokenExchangeCache));
+                new JdbcMigration(
+                        5,
+                        "RFC 8693 distributed token-exchange cache and lease",
+                        OAuthJdbcModule::upgradeTokenExchangeCache),
+                new JdbcMigration(
+                        6,
+                        "enforce OAuth state binding invariants",
+                        connection -> enforceStateBindingInvariants(connection, dialect)),
+                new JdbcMigration(7, "bind OAuth tokens to upstream endpoints", OAuthJdbcModule::addEndpointBinding));
+    }
+
+    private static void addEndpointBinding(Connection connection) throws java.sql.SQLException {
+        if (columnExists(connection, "clever_oauth_token", "endpoint_binding")) return;
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE clever_oauth_token ADD COLUMN endpoint_binding VARCHAR(64)");
+        }
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_oauth_token (
                       gateway_id VARCHAR(36) NOT NULL,
                       user_id VARCHAR(36) NOT NULL,
@@ -48,7 +71,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                       FOREIGN KEY(user_id) REFERENCES clever_user(id) ON DELETE CASCADE
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_oauth_state (
                       state_hash CHAR(64) PRIMARY KEY,
                       gateway_id VARCHAR(36) NOT NULL,
@@ -80,7 +104,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
             }
         }
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_oauth_registered_client (
                       gateway_id VARCHAR(36) NOT NULL,
                       issuer_hash CHAR(64) NOT NULL,
@@ -101,7 +126,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                       FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_oauth_registration_lease (
                       gateway_id VARCHAR(36) NOT NULL,
                       issuer_hash CHAR(64) NOT NULL,
@@ -117,15 +143,18 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
 
     private static void upgradeIssuerBoundState(Connection connection) throws java.sql.SQLException {
         boolean missingIssuer = !columnExists(connection, "clever_oauth_state", "expected_issuer");
-        boolean missingRequired = !columnExists(connection, "clever_oauth_state", "authorization_response_iss_required");
+        boolean missingRequired =
+                !columnExists(connection, "clever_oauth_state", "authorization_response_iss_required");
         if (!missingIssuer && !missingRequired) return;
-        // Existing states cannot be upgraded safely because their validated discovery issuer/capability was not recorded.
+        // Existing states cannot be upgraded safely because their validated discovery issuer/capability was not
+        // recorded.
         // They are short-lived and single-use, so invalidate them rather than weakening RFC 9207 validation.
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate("DELETE FROM clever_oauth_state");
             if (missingIssuer) statement.execute("ALTER TABLE clever_oauth_state ADD COLUMN expected_issuer TEXT");
             if (missingRequired) {
-                statement.execute("ALTER TABLE clever_oauth_state ADD COLUMN authorization_response_iss_required BOOLEAN");
+                statement.execute(
+                        "ALTER TABLE clever_oauth_state ADD COLUMN authorization_response_iss_required BOOLEAN");
                 statement.executeUpdate("UPDATE clever_oauth_state SET authorization_response_iss_required=FALSE "
                         + "WHERE authorization_response_iss_required IS NULL");
             }
@@ -143,7 +172,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
 
     private static void upgradeTokenExchangeCache(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_oauth_exchange_token (
                       gateway_id VARCHAR(36) NOT NULL,
                       user_id VARCHAR(36) NOT NULL,
@@ -158,7 +188,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                       FOREIGN KEY(user_id) REFERENCES clever_user(id) ON DELETE CASCADE
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_oauth_exchange_lease (
                       gateway_id VARCHAR(36) NOT NULL,
                       user_id VARCHAR(36) NOT NULL,
@@ -175,12 +206,52 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
         ensureExchangeExpiryIndex(connection);
     }
 
+    private static void enforceStateBindingInvariants(Connection connection, DatabaseDialect dialect)
+            throws java.sql.SQLException {
+        String table = "clever_oauth_state";
+        String clientColumn = "client_id";
+        String issuerRequiredColumn = "authorization_response_iss_required";
+        if (!columnExists(connection, table, clientColumn) || !columnExists(connection, table, issuerRequiredColumn)) {
+            throw new java.sql.SQLException("OAuth state binding columns are missing");
+        }
+
+        // A state without either binding predates the security invariant or is corrupt. It is short-lived and
+        // single-use, so invalidate it instead of inventing a client or weakening RFC 9207 issuer validation.
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DELETE FROM clever_oauth_state WHERE client_id IS NULL "
+                    + "OR authorization_response_iss_required IS NULL");
+        }
+
+        ensureNotNull(connection, dialect, table, clientColumn, "VARCHAR(4096)");
+        ensureNotNull(connection, dialect, table, issuerRequiredColumn, "BOOLEAN");
+    }
+
+    private static void ensureNotNull(
+            Connection connection, DatabaseDialect dialect, String table, String column, String mysqlDefinition)
+            throws java.sql.SQLException {
+        if (!columnNullable(connection, table, column)) return;
+        String sql = "mysql".equalsIgnoreCase(dialect.id())
+                ? "ALTER TABLE " + table + " MODIFY COLUMN " + column + " " + mysqlDefinition + " NOT NULL"
+                : "ALTER TABLE " + table + " ALTER COLUMN " + column + " SET NOT NULL";
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        } catch (java.sql.SQLException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/OAuthJdbcModule.java:238", e);
+            if (columnNullable(connection, table, column)) throw e;
+        }
+    }
+
     private static void ensureExchangeExpiryIndex(Connection connection) throws java.sql.SQLException {
         if (!indexExists(connection, "clever_oauth_exchange_token", "clever_oauth_exchange_expiry_idx")) {
             try (Statement statement = connection.createStatement()) {
-                statement.execute("CREATE INDEX clever_oauth_exchange_expiry_idx ON clever_oauth_exchange_token(expires_at)");
+                statement.execute(
+                        "CREATE INDEX clever_oauth_exchange_expiry_idx ON clever_oauth_exchange_token(expires_at)");
             } catch (java.sql.SQLException e) {
-                if (!indexExists(connection, "clever_oauth_exchange_token", "clever_oauth_exchange_expiry_idx")) throw e;
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/OAuthJdbcModule.java:250", e);
+                if (!indexExists(connection, "clever_oauth_exchange_token", "clever_oauth_exchange_expiry_idx"))
+                    throw e;
             }
         }
     }
@@ -192,18 +263,23 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
             try (Statement statement = connection.createStatement()) {
                 statement.execute("CREATE INDEX clever_oauth_state_expiry_idx ON clever_oauth_state(expires_at)");
             } catch (java.sql.SQLException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/OAuthJdbcModule.java:265", e);
                 // Another replica may have created the index after our metadata check.
                 if (!indexExists(connection, "clever_oauth_state", "clever_oauth_state_expiry_idx")) throw e;
             }
         }
     }
 
-    private static boolean columnExists(Connection connection, String table, String column) throws java.sql.SQLException {
+    private static boolean columnExists(Connection connection, String table, String column)
+            throws java.sql.SQLException {
         java.sql.DatabaseMetaData metadata = connection.getMetaData();
         String schema = metadata.supportsSchemasInTableDefinitions() ? connection.getSchema() : null;
         for (String tableName : List.of(table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT))) {
-            for (String columnName : List.of(column, column.toUpperCase(Locale.ROOT), column.toLowerCase(Locale.ROOT))) {
-                try (java.sql.ResultSet rs = metadata.getColumns(connection.getCatalog(), schema, tableName, columnName)) {
+            for (String columnName :
+                    List.of(column, column.toUpperCase(Locale.ROOT), column.toLowerCase(Locale.ROOT))) {
+                try (java.sql.ResultSet rs =
+                        metadata.getColumns(connection.getCatalog(), schema, tableName, columnName)) {
                     if (rs.next()) return true;
                 }
             }
@@ -211,11 +287,31 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
         return false;
     }
 
+    private static boolean columnNullable(Connection connection, String table, String column)
+            throws java.sql.SQLException {
+        java.sql.DatabaseMetaData metadata = connection.getMetaData();
+        String schema = metadata.supportsSchemasInTableDefinitions() ? connection.getSchema() : null;
+        if (schema != null && schema.isBlank()) schema = null;
+        for (String tableName : List.of(table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT))) {
+            for (String columnName :
+                    List.of(column, column.toUpperCase(Locale.ROOT), column.toLowerCase(Locale.ROOT))) {
+                try (java.sql.ResultSet rs =
+                        metadata.getColumns(connection.getCatalog(), schema, tableName, columnName)) {
+                    if (rs.next()) {
+                        return rs.getInt("NULLABLE") != java.sql.DatabaseMetaData.columnNoNulls;
+                    }
+                }
+            }
+        }
+        throw new java.sql.SQLException("Column metadata is missing for " + table + "." + column);
+    }
+
     private static boolean indexExists(Connection connection, String table, String index) throws java.sql.SQLException {
         java.sql.DatabaseMetaData metadata = connection.getMetaData();
         String schema = metadata.supportsSchemasInTableDefinitions() ? connection.getSchema() : null;
         for (String tableName : List.of(table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT))) {
-            try (java.sql.ResultSet rs = metadata.getIndexInfo(connection.getCatalog(), schema, tableName, false, false)) {
+            try (java.sql.ResultSet rs =
+                    metadata.getIndexInfo(connection.getCatalog(), schema, tableName, false, false)) {
                 while (rs.next()) {
                     String name = rs.getString("INDEX_NAME");
                     if (name != null && name.equalsIgnoreCase(index)) return true;

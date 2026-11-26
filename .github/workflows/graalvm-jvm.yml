@@ -1,0 +1,198 @@
+name: GraalVM 25 JVM and Native Static Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # Validate independent PRs stacked on the long-lived GA development branch too.
+    # Native Image compilation remains reserved for exact release candidates.
+    branches: [main, feat/dual-jvm-aot-distribution]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          persist-credentials: false
+
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+
+      - name: Verify GraalVM JVM toolchain
+        run: |
+          java -version
+          mvn -version
+
+      - name: Validate executable script modes
+        run: |
+          for script in \
+            scripts/check-native-image-metadata.sh \
+            scripts/check-native-image-dynamic-features.py \
+            scripts/build-native.sh \
+            scripts/smoke-native.sh \
+            distribution/bin/clever \
+            distribution/package.py; do
+            mode=$(git ls-files --stage -- "$script" | cut -d ' ' -f 1)
+            if [ "$mode" != "100755" ] || [ ! -x "$script" ]; then
+              echo "::error file=$script::expected git mode 100755 (executable), got ${mode:-missing}"
+              exit 1
+            fi
+          done
+
+      # Closed-world preflight does not compile a native executable.
+      - name: Check Native Image metadata and dynamic-feature inventory
+        run: |
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          python3 scripts/check-native-transport-dependencies.py
+
+      - name: Verify HTTP/3 and RC release contracts (stdlib only)
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          sh -n scripts/smoke-native.sh
+      - name: Run full JVM suite on GraalVM 25
+        run: mvn -B -ntp test -Pjvm-coverage
+      - name: Summarize measured JVM coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = Path('core/target/site/jacoco/jacoco.xml')
+          if not report.is_file() or report.stat().st_size == 0:
+              raise SystemExit('Missing JVM coverage report')
+          root = ET.parse(report).getroot()
+          counters = {counter.get('type'): counter for counter in root.findall('counter')}
+          lines = ['### JVM test coverage', '',
+                   'Measured in the JVM test suite; the Storage Matrix and packaged runtime smoke are separate.', '']
+          for kind in ('INSTRUCTION', 'BRANCH', 'LINE', 'METHOD', 'CLASS'):
+              counter = counters.get(kind)
+              if counter is None:
+                  raise SystemExit(f'Missing {kind} coverage counter')
+              covered, missed = int(counter.get('covered')), int(counter.get('missed'))
+              total = covered + missed
+              if covered <= 0 or total <= 0:
+                  raise SystemExit(f'Empty {kind} coverage data')
+              lines.append(f'- {kind.title()}: {covered}/{total} ({covered / total:.1%})')
+          lines += ['', '| Package | Lines covered | Branches covered |', '| --- | ---: | ---: |']
+          for package in sorted(root.findall('package'), key=lambda item: item.get('name', '')):
+              counts = {counter.get('type'): counter for counter in package.findall('counter')}
+              def ratio(kind):
+                  counter = counts.get(kind)
+                  if counter is None:
+                      return 'n/a'
+                  covered, missed = int(counter.get('covered')), int(counter.get('missed'))
+                  total = covered + missed
+                  return f'{covered}/{total} ({covered / total:.1%})' if total else 'n/a'
+              lines.append(f"| {package.get('name')} | {ratio('LINE')} | {ratio('BRANCH')} |")
+          lines += ['', 'Coverage measures execution, not assertion quality or feature completeness.']
+          print('\n'.join(lines))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('\n'.join(lines) + '\n')
+          PY
+      - name: Preserve JVM coverage report
+        id: coverage_upload
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
+        with:
+          name: jvm-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: core/target/site/jacoco/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Note unavailable coverage artifact
+        if: steps.coverage_upload.outcome != 'success'
+        run: |
+          echo '::warning::Coverage artifact upload failed; package counters remain in the job summary and log.'
+          echo 'Coverage artifact upload failed; package counters remain in this summary and the job log.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Package JVM JAR and verify embedded legal bytes
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests package 2>&1 | tee "$RUNNER_TEMP/clever-pr-package.log"
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+          sys.path.insert(0, "scripts")
+          from verify_jvm_release_artifacts import verify_embedded_project_legal
+          from verify_jvm_release_artifacts import FRONTEND_LICENSE_REPORT, verify_embedded_frontend_licenses
+          jars = list(Path("core/target").glob("clever-core-*.jar"))
+          if len(jars) != 1:
+              raise SystemExit("Expected exactly one shaded Clever JVM JAR")
+          with ZipFile(jars[0]) as jar:
+              verify_embedded_project_legal(jar, Path("."))
+              count = verify_embedded_frontend_licenses(jar, Path("."))
+              report = Path("console/target/frontend-dist/assets/third-party-licenses.json")
+              if jar.read(FRONTEND_LICENSE_REPORT) != report.read_bytes():
+                  raise SystemExit("Shaded JVM frontend license report differs from the Vite build")
+          print("Shaded JVM LICENSE/NOTICE match committed sources")
+          print(f"Shaded JVM bundled frontend license texts verified: {count} dependencies")
+          PY
+
+      # A malformed auth switch previously became Boolean.parseBoolean(...) == false.
+      # Exercise the real shaded-JVM entrypoint: the server must abort before
+      # it can boot into an unexpectedly unauthenticated configuration.
+      - name: Verify invalid security boolean aborts packaged JVM startup
+        run: |
+          set -euo pipefail
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          for setting in CLEVER_AUTH_REQUIRED CLEVER_DCR_ENABLED; do
+            log="$RUNNER_TEMP/clever-invalid-${setting}.log"
+            if timeout --kill-after=2s 8s env "$setting=treu" java -jar "${jars[0]}" > "$log" 2>&1; then
+              echo "::error::invalid $setting did not abort startup" >&2
+              exit 1
+            fi
+            if ! grep -Fq "$setting must be true or false" "$log"; then
+              echo "::error::invalid $setting startup lacked expected fail-closed diagnostic" >&2
+              exit 1
+            fi
+          done
+
+      # Exercise the actual resolved Maven POM/JAR audit on ordinary PR CI,
+      # without creating an RC, publishing assets, or running Native Image.
+      - name: Validate original Maven legal evidence against resolved dependencies
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/clever-original-legal"
+          mkdir "$evidence_dir"
+          mvn -B -ntp -pl core -am \
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree \
+            -Dscope=runtime -DoutputType=json \
+            -DoutputFile="$evidence_dir/maven-runtime.json"
+          test -s "$evidence_dir/maven-runtime.json"
+          python3 scripts/build_third_party_inventory.py --root . \
+            --maven-tree "$evidence_dir/maven-runtime.json" \
+            --require-runtime-tree --maven-repository "$HOME/.m2/repository" \
+            --output "$evidence_dir/original-maven-legal-evidence.json"
+
+      # Same package/JAR/dependency tree as the steps above; no second build.
+      - name: Reconcile real Shade legal collisions with source JARs
+        run: |
+          set -euo pipefail
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          jar="${jars[0]}"
+          test -s "$jar"
+          python3 scripts/audit_maven_shade_overlaps.py \
+            --build-log "$RUNNER_TEMP/clever-pr-package.log" \
+            --jar "$jar" --candidate-sha "$(git rev-parse HEAD)" \
+            --inventory "$RUNNER_TEMP/clever-original-legal/original-maven-legal-evidence.json" \
+            --output "$RUNNER_TEMP/clever-original-legal/shade-origin-comparisons.json"
+          echo 'Shade legal-source comparison captured (review evidence, NOT GA approval).' >> "$GITHUB_STEP_SUMMARY"

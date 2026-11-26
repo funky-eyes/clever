@@ -6,7 +6,7 @@
   <parent>
     <groupId>icu.funkye.clever</groupId>
     <artifactId>clever-parent</artifactId>
-    <version>0.3.0-SNAPSHOT</version>
+    <version>${revision}</version>
   </parent>
 
   <artifactId>clever-console</artifactId>
@@ -33,7 +33,7 @@
             <id>npm-install</id>
             <phase>generate-resources</phase>
             <goals><goal>npm</goal></goals>
-            <configuration><arguments>install --no-audit --no-fund</arguments></configuration>
+            <configuration><arguments>ci --no-audit --no-fund</arguments></configuration>
           </execution>
           <execution>
             <id>npm-build</id>

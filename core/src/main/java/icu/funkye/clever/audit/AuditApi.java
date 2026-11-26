@@ -1,14 +1,16 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -20,7 +22,8 @@ import java.util.function.LongSupplier;
 
 /** Platform-admin compliance audit read API. */
 public final class AuditApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final AuthService auth;
     private final AuditTrailStore store;
     private final AuditTrailService audit;
@@ -40,7 +43,8 @@ public final class AuditApi {
     public void register(Router router) {
         router.get("/audit", ApiSecurity.globalPermission(auth, "audit.read", this::search));
         router.get("/audit/export", ApiSecurity.globalPermission(auth, "audit.export", this::export));
-        router.post("/audit/archive/receipts",
+        router.post(
+                "/audit/archive/receipts",
                 ApiSecurity.globalPermission(auth, "audit.archive.ack", this::acknowledgeArchiveReceipts));
         router.get("/audit/{id}", ApiSecurity.globalPermission(auth, "audit.read", this::get));
     }
@@ -111,13 +115,21 @@ public final class AuditApi {
             }
             auditContext.put("record_count", items.size());
             auditContext.put("has_more", page.hasMore());
-            audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export",
-                    true, null, auditContext);
+            audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export", true, null, auditContext);
             return GatewayResponse.json(200, response.toString());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:120", e);
             auditContext.put("error_type", e.getClass().getSimpleName());
-            audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export",
-                    false, "Audit export failed", auditContext);
+            audit.log(
+                    request,
+                    AuditAction.EXPORT,
+                    "audit",
+                    null,
+                    "compliance-audit-export",
+                    false,
+                    "Audit export failed",
+                    auditContext);
             throw e;
         }
     }
@@ -130,7 +142,8 @@ public final class AuditApi {
             throw new IllegalArgumentException("items must be an array containing between 1 and 500 receipts");
         }
 
-        String acknowledgedBy = request.principal() == null ? null : request.principal().subject();
+        String acknowledgedBy =
+                request.principal() == null ? null : request.principal().subject();
         if (acknowledgedBy == null || acknowledgedBy.isBlank()) {
             throw new SecurityException("Authenticated principal subject is required for archive acknowledgement");
         }
@@ -143,9 +156,10 @@ public final class AuditApi {
             String auditId = requiredText(node, "audit_id");
             String hash = requiredText(node, "content_sha256");
             String archiveRef = nullableText(node, "archive_ref");
-            AuditArchiveReceipt seed = new AuditArchiveReceipt(
-                    destination, auditId, hash, archiveRef, 0L, acknowledgedBy);
-            if (!seen.add(seed.auditId())) throw new IllegalArgumentException("duplicate audit_id in receipt batch: " + seed.auditId());
+            AuditArchiveReceipt seed =
+                    new AuditArchiveReceipt(destination, auditId, hash, archiveRef, 0L, acknowledgedBy);
+            if (!seen.add(seed.auditId()))
+                throw new IllegalArgumentException("duplicate audit_id in receipt batch: " + seed.auditId());
             seeds.add(seed);
             auditIds.add(seed.auditId());
         }
@@ -166,7 +180,11 @@ public final class AuditApi {
         List<AuditArchiveReceipt> receipts = new ArrayList<>(seeds.size());
         for (AuditArchiveReceipt seed : seeds) {
             receipts.add(new AuditArchiveReceipt(
-                    seed.destination(), seed.auditId(), seed.contentSha256(), seed.archiveRef(), archivedAt,
+                    seed.destination(),
+                    seed.auditId(),
+                    seed.contentSha256(),
+                    seed.archiveRef(),
+                    archivedAt,
                     seed.acknowledgedBy()));
         }
 
@@ -177,8 +195,8 @@ public final class AuditApi {
             AuditArchiveReceiptWriteResult result = store.acknowledgeArchiveReceipts(receipts);
             auditContext.put("acknowledged_count", result.acknowledged());
             auditContext.put("existing_count", result.existing());
-            audit.log(request, AuditAction.UPDATE, "audit_archive_receipt", null, destination,
-                    true, null, auditContext);
+            audit.log(
+                    request, AuditAction.UPDATE, "audit_archive_receipt", null, destination, true, null, auditContext);
             ObjectNode response = JSON.createObjectNode();
             response.put("destination", destination);
             response.put("acknowledged", result.acknowledged());
@@ -186,9 +204,18 @@ public final class AuditApi {
             response.put("total", result.total());
             return GatewayResponse.json(200, response.toString());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:206", e);
             auditContext.put("error_type", e.getClass().getSimpleName());
-            audit.log(request, AuditAction.UPDATE, "audit_archive_receipt", null, destination,
-                    false, "Archive receipt acknowledgement failed", auditContext);
+            audit.log(
+                    request,
+                    AuditAction.UPDATE,
+                    "audit_archive_receipt",
+                    null,
+                    destination,
+                    false,
+                    "Archive receipt acknowledgement failed",
+                    auditContext);
             throw e;
         }
     }
@@ -240,6 +267,8 @@ public final class AuditApi {
                 JsonNode context = JSON.readTree(record.contextJson());
                 node.set("context", context == null ? JSON.nullNode() : context);
             } catch (Exception ignored) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:269", ignored);
                 node.put("context_parse_error", true);
             }
         }
@@ -266,7 +295,8 @@ public final class AuditApi {
     }
 
     private static void put(ObjectNode node, String name, String value) {
-        if (value == null) node.putNull(name); else node.put(name, value);
+        if (value == null) node.putNull(name);
+        else node.put(name, value);
     }
 
     private static AuditAction action(String value) {
@@ -275,7 +305,10 @@ public final class AuditApi {
         try {
             return AuditAction.valueOf(trimmed.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("action must be one of create,read,update,delete,execute,access,export,import");
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:307", e);
+            throw new IllegalArgumentException(
+                    "action must be one of create,read,update,delete,execute,access,export,import");
         }
     }
 
@@ -295,6 +328,8 @@ public final class AuditApi {
             if (parsed < 0) throw new IllegalArgumentException(name + " must be non-negative epoch milliseconds");
             return parsed;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:330", e);
             throw new IllegalArgumentException(name + " must be epoch milliseconds");
         }
     }
@@ -304,9 +339,12 @@ public final class AuditApi {
         if (trimmed == null) return fallback;
         try {
             int parsed = Integer.parseInt(trimmed);
-            if (parsed < min || parsed > max) throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
+            if (parsed < min || parsed > max)
+                throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
             return parsed;
         } catch (NumberFormatException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/AuditApi.java:345", e);
             throw new IllegalArgumentException(name + " must be an integer");
         }
     }

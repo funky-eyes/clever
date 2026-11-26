@@ -1,14 +1,15 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SessionTokenServiceTest {
     private static final String JWT_SECRET = "session-catalog-test-secret-session-catalog-123";
@@ -21,8 +22,7 @@ class SessionTokenServiceTest {
         SessionTokenService service = new SessionTokenService(store, now::get);
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
 
-        SessionTokenService.IssuedSession issued = service.issue(jwt, "user-1", Set.of("team-a"), 0,
-                base, base + 3600);
+        SessionTokenService.IssuedSession issued = service.issue(jwt, "user-1", Set.of("team-a"), 0, base, base + 3600);
         LocalJwtService.TokenClaims claims = jwt.verify(issued.token());
         assertThat(store.find(claims.jti())).contains(issued.record());
         assertThat(service.requireActive(claims)).isEqualTo(issued.record());
@@ -65,11 +65,30 @@ class SessionTokenServiceTest {
     @Test
     void issuanceFailsClosedWhenAuthoritativeCatalogWriteFails() {
         SessionTokenStore failing = new SessionTokenStore() {
-            @Override public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { throw new IllegalStateException("catalog unavailable"); }
-            @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
-            @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
-            @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
-            @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
+            @Override
+            public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) {
+                throw new IllegalStateException("catalog unavailable");
+            }
+
+            @Override
+            public Optional<SessionTokenRecord> find(String jti) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean revoke(String jti, String userId, long revokedAt) {
+                return false;
+            }
+
+            @Override
+            public int revokeAllForUser(String userId, long revokedAt) {
+                return 0;
+            }
+
+            @Override
+            public int deleteExpiredBefore(long nowEpochSeconds, int limit) {
+                return 0;
+            }
         };
         long base = java.time.Instant.now().getEpochSecond();
         SessionTokenService service = new SessionTokenService(failing, () -> base);
@@ -83,15 +102,34 @@ class SessionTokenServiceTest {
     void stalePasswordVerifiedUserVersionCannotPublishSession() {
         MemoryStore store = new MemoryStore();
         long base = java.time.Instant.now().getEpochSecond();
-        SessionTokenService service = new SessionTokenService(new SessionTokenStore() {
-            @Override public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) {
-                return false;
-            }
-            @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
-            @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
-            @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
-            @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
-        }, () -> base);
+        SessionTokenService service = new SessionTokenService(
+                new SessionTokenStore() {
+                    @Override
+                    public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) {
+                        return false;
+                    }
+
+                    @Override
+                    public Optional<SessionTokenRecord> find(String jti) {
+                        return Optional.empty();
+                    }
+
+                    @Override
+                    public boolean revoke(String jti, String userId, long revokedAt) {
+                        return false;
+                    }
+
+                    @Override
+                    public int revokeAllForUser(String userId, long revokedAt) {
+                        return 0;
+                    }
+
+                    @Override
+                    public int deleteExpiredBefore(long nowEpochSeconds, int limit) {
+                        return 0;
+                    }
+                },
+                () -> base);
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
         assertThatThrownBy(() -> service.issue(jwt, "user-1", Set.of(), 7, base, base + 1000))
                 .isInstanceOf(AuthenticationException.class);
@@ -113,26 +151,49 @@ class SessionTokenServiceTest {
 
     private static final class MemoryStore implements SessionTokenStore {
         private final Map<String, SessionTokenRecord> records = new HashMap<>();
-        @Override public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { records.put(record.jti(), record); return expectedUserVersion == 0; }
-        @Override public synchronized Optional<SessionTokenRecord> find(String jti) { return Optional.ofNullable(records.get(jti)); }
-        @Override public synchronized boolean revoke(String jti, String userId, long revokedAt) {
+
+        @Override
+        public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) {
+            records.put(record.jti(), record);
+            return expectedUserVersion == 0;
+        }
+
+        @Override
+        public synchronized Optional<SessionTokenRecord> find(String jti) {
+            return Optional.ofNullable(records.get(jti));
+        }
+
+        @Override
+        public synchronized boolean revoke(String jti, String userId, long revokedAt) {
             SessionTokenRecord current = records.get(jti);
             if (current == null || current.revoked() || !current.userId().equals(userId)) return false;
             records.put(jti, new SessionTokenRecord(jti, userId, current.issuedAt(), current.expiresAt(), revokedAt));
             return true;
         }
-        @Override public synchronized int revokeAllForUser(String userId, long revokedAt) {
+
+        @Override
+        public synchronized int revokeAllForUser(String userId, long revokedAt) {
             int changed = 0;
             for (var entry : new java.util.ArrayList<>(records.entrySet())) {
                 SessionTokenRecord current = entry.getValue();
                 if (current.userId().equals(userId) && !current.revoked()) {
-                    records.put(entry.getKey(), new SessionTokenRecord(current.jti(), current.userId(),
-                            current.issuedAt(), current.expiresAt(), revokedAt));
+                    records.put(
+                            entry.getKey(),
+                            new SessionTokenRecord(
+                                    current.jti(),
+                                    current.userId(),
+                                    current.issuedAt(),
+                                    current.expiresAt(),
+                                    revokedAt));
                     changed++;
                 }
             }
             return changed;
         }
-        @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
+
+        @Override
+        public int deleteExpiredBefore(long nowEpochSeconds, int limit) {
+            return 0;
+        }
     }
 }

@@ -1,8 +1,12 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -11,8 +15,6 @@ import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Small, deliberately strict HS256 JWT codec.
@@ -21,11 +23,14 @@ import javax.crypto.spec.SecretKeySpec;
  * JDBC catalog on every request so revocation and scope changes fail closed immediately.</p>
  */
 public final class LocalJwtService {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder B64D = Base64.getUrlDecoder();
     private static final String ISSUER = "clever";
     private static final long CLOCK_SKEW_SECONDS = 30;
+    // Match the external OIDC verifier and reject oversized input before any base64/JSON/HMAC work.
+    private static final int MAX_TOKEN_CHARS = 64 * 1024;
     private final byte[] secret;
 
     public LocalJwtService(Optional<String> configured) {
@@ -85,6 +90,9 @@ public final class LocalJwtService {
 
     public TokenClaims verify(String token) throws AuthenticationException {
         requireConfiguredAuth();
+        if (token == null || token.length() > MAX_TOKEN_CHARS) {
+            throw new AuthenticationException("Malformed bearer token");
+        }
         String[] parts = token.split("\\.", -1);
         if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
             throw new AuthenticationException("Malformed bearer token");
@@ -115,9 +123,7 @@ public final class LocalJwtService {
             long issuedAt = requiredIntegral(claims, "iat");
             long expiresAt = requiredIntegral(claims, "exp");
             long now = Instant.now().getEpochSecond();
-            if (issuedAt > now + CLOCK_SKEW_SECONDS || expiresAt <= now || expiresAt <= issuedAt) {
-                throw new AuthenticationException("JWT expired or invalid");
-            }
+            requireCurrentLifetime(issuedAt, expiresAt, now);
 
             if ("session".equals(tokenUse) && (claims.has("permissions") || claims.has("is_admin"))) {
                 throw new AuthenticationException("Session JWT must not embed authorization claims");
@@ -133,11 +139,15 @@ public final class LocalJwtService {
                 throw new AuthenticationException("JWT is_admin must be boolean");
             }
             boolean admin = adminNode != null && adminNode.booleanValue();
-            return new TokenClaims(subject, jti, tokenUse, permissions, teams, teamsClaimPresent,
-                    admin, issuedAt, expiresAt);
+            return new TokenClaims(
+                    subject, jti, tokenUse, permissions, teams, teamsClaimPresent, admin, issuedAt, expiresAt);
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LocalJwtService.java:144", e);
             throw e;
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LocalJwtService.java:148", e);
             throw new AuthenticationException("Malformed JWT");
         }
     }
@@ -147,6 +157,8 @@ public final class LocalJwtService {
             String signingInput = encode(JSON.writeValueAsBytes(header)) + "." + encode(JSON.writeValueAsBytes(claims));
             return signingInput + "." + encode(hmac(signingInput.getBytes(StandardCharsets.US_ASCII)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/LocalJwtService.java:159", e);
             throw new IllegalStateException("Unable to issue JWT", e);
         }
     }
@@ -171,12 +183,12 @@ public final class LocalJwtService {
 
     private static long requiredIntegral(JsonNode node, String field) throws AuthenticationException {
         JsonNode value = node.get(field);
-        if (value == null || !value.isIntegralNumber()) throw new AuthenticationException("JWT " + field + " must be an integer");
+        if (value == null || !value.isIntegralNumber())
+            throw new AuthenticationException("JWT " + field + " must be an integer");
         return value.longValue();
     }
 
-    private static Set<String> stringSet(JsonNode node, String field, boolean required)
-            throws AuthenticationException {
+    private static Set<String> stringSet(JsonNode node, String field, boolean required) throws AuthenticationException {
         if (node == null || node.isNull()) {
             if (required) throw new AuthenticationException("JWT " + field + " must be an array");
             return Set.of();
@@ -198,6 +210,18 @@ public final class LocalJwtService {
 
     private void requireConfiguredAuth() throws AuthenticationException {
         if (secret == null) throw new AuthenticationException("Local JWT authentication is not configured");
+    }
+
+    /** Recheck the time-dependent part when using claims verified earlier in the same request. */
+    void requireCurrentLifetime(TokenClaims claims, long now) throws AuthenticationException {
+        requireConfiguredAuth();
+        requireCurrentLifetime(claims.issuedAt(), claims.expiresAt(), now);
+    }
+
+    private static void requireCurrentLifetime(long issuedAt, long expiresAt, long now) throws AuthenticationException {
+        if (issuedAt > now + CLOCK_SKEW_SECONDS || expiresAt <= now || expiresAt <= issuedAt) {
+            throw new AuthenticationException("JWT expired or invalid");
+        }
     }
 
     public record TokenClaims(

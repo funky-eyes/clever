@@ -1,6 +1,6 @@
 package icu.funkye.clever.mcp;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 final class McpProtocolException extends Exception {
     private final int httpStatus;
@@ -24,8 +24,19 @@ final class McpProtocolException extends Exception {
         this.data = data;
     }
 
-    int httpStatus() { return httpStatus; }
-    int rpcCode() { return rpcCode; }
-    JsonNode id() { return id; }
-    JsonNode data() { return data; }
+    int httpStatus() {
+        return httpStatus;
+    }
+
+    int rpcCode() {
+        return rpcCode;
+    }
+
+    JsonNode id() {
+        return id;
+    }
+
+    JsonNode data() {
+        return data;
+    }
 }

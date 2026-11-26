@@ -1,11 +1,11 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import org.junit.jupiter.api.Test;
+
 import java.util.Map;
 
-import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterTest {
     @Test
@@ -25,20 +25,20 @@ class RouterTest {
         assertThat(match.pathParams()).containsEntry("root_uri", "file:///safe/a");
     }
 
-
     @Test
-    void metricsUseRegisteredRouteTemplateInsteadOfConcretePath() throws Exception {
+    void metricsDoNotExposeRouteTemplatesOrConcretePaths() throws Exception {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         Router router = new Router(metrics);
         router.get("/gateways/{id}", request -> GatewayResponse.empty(200));
         RouteMatch match = router.lookup("GET", "/gateways/secret-gateway-id");
 
-        match.handler().handle(new GatewayRequest("GET", "/gateways/secret-gateway-id", "", Map.of(),
-                new byte[0], null, match.pathParams()));
+        match.handler()
+                .handle(new GatewayRequest(
+                        "GET", "/gateways/secret-gateway-id", "", Map.of(), new byte[0], null, match.pathParams()));
 
         String exposition = metrics.prometheus();
-        assertThat(exposition).contains("route=\"/gateways/{id}\"");
-        assertThat(exposition).doesNotContain("secret-gateway-id");
+        assertThat(exposition).contains("clever_http_requests_total{method=\"GET\",status_class=\"2xx\"} 1");
+        assertThat(exposition).doesNotContain("/gateways/{id}", "secret-gateway-id");
     }
 
     @Test

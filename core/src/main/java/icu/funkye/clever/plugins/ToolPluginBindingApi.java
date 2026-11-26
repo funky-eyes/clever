@@ -1,9 +1,5 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
@@ -15,26 +11,36 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 /** ContextForge-shaped per-tool/per-team plugin binding control plane. */
 public final class ToolPluginBindingApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final AuthService auth;
     private final IdentityStore identities;
     private final PluginRegistry plugins;
     private final ToolPluginBindingStore store;
     private final AuditTrailService audit;
 
-    public ToolPluginBindingApi(AuthService auth, IdentityStore identities, PluginRegistry plugins,
-                                ToolPluginBindingStore store, AuditTrailService audit) {
+    public ToolPluginBindingApi(
+            AuthService auth,
+            IdentityStore identities,
+            PluginRegistry plugins,
+            ToolPluginBindingStore store,
+            AuditTrailService audit) {
         this.auth = java.util.Objects.requireNonNull(auth, "auth");
         this.identities = java.util.Objects.requireNonNull(identities, "identities");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
@@ -61,7 +67,7 @@ public final class ToolPluginBindingApi {
 
         List<ToolPluginBindingStore.Seed> seeds = new ArrayList<>();
         List<ToolPluginBindingStore.PruneScope> prunes = new ArrayList<>();
-        var teams = teamsNode.fields();
+        var teams = teamsNode.properties().iterator();
         while (teams.hasNext()) {
             var teamEntry = teams.next();
             String teamId = required(teamEntry.getKey(), "team_id", 128);
@@ -72,20 +78,23 @@ public final class ToolPluginBindingApi {
             if (policies == null || !policies.isArray() || policies.isEmpty()) {
                 throw new IllegalArgumentException("teams." + teamId + ".policies must be a non-empty array");
             }
-            if (policies.size() > 1000) throw new IllegalArgumentException("at most 1000 policies are allowed per team");
+            if (policies.size() > 1000)
+                throw new IllegalArgumentException("at most 1000 policies are allowed per team");
             for (JsonNode policy : policies) {
-                if (policy == null || !policy.isObject()) throw new IllegalArgumentException("plugin policy must be an object");
+                if (policy == null || !policy.isObject())
+                    throw new IllegalArgumentException("plugin policy must be an object");
                 String pluginId = requiredText(policy, "plugin_id", 255);
                 requireInstalledPlugin(pluginId);
                 PluginMode mode = bindingMode(nullableText(policy, "mode"));
                 int priority = intValue(policy, "priority", 50, 1, 1000);
                 String reference = nullableText(policy, "binding_reference_id");
                 JsonNode config = policy.get("config");
-                if (config == null || !config.isObject()) throw new IllegalArgumentException("config must be a JSON object");
+                if (config == null || !config.isObject())
+                    throw new IllegalArgumentException("config must be a JSON object");
                 List<String> validationErrors = plugins.validateToolBindingConfig(pluginId, config);
                 if (!validationErrors.isEmpty()) {
-                    throw new IllegalArgumentException("Invalid " + pluginId + " config: "
-                            + String.join("; ", validationErrors));
+                    throw new IllegalArgumentException(
+                            "Invalid " + pluginId + " config: " + String.join("; ", validationErrors));
                 }
                 String configJson = JSON.writeValueAsString(config);
                 Set<String> toolNames = toolNames(policy.get("tool_names"));
@@ -101,15 +110,17 @@ public final class ToolPluginBindingApi {
 
         List<ToolPluginBindingStore.Binding> saved = store.upsert(seeds, prunes, principal.subject());
         GatewayResponse response = bindingsResponse(saved);
-        ManagementAuditSupport.record(audit, request, AuditAction.UPDATE, "tool_plugin_binding",
-                "tools.manage_plugins", response);
+        ManagementAuditSupport.record(
+                audit, request, AuditAction.UPDATE, "tool_plugin_binding", "tools.manage_plugins", response);
         return response;
     }
 
     private GatewayResponse listAll(GatewayRequest request) throws Exception {
         Principal principal = request.principal();
-        if (!principal.adminBypass() && !principal.hasPermission("tools.read")) {
-            return error(403, "Platform-level tools.read permission required");
+        // This endpoint lists every team's binding configuration. A coarse team-scoped
+        // tools.read grant must never expose other teams' plugin policies.
+        if (!principal.hasGlobalPermission("tools.read")) {
+            return error(403, "Global tools.read permission required");
         }
         return bindingsResponse(store.list(null, request.queryParam("binding_reference_id")));
     }
@@ -132,44 +143,58 @@ public final class ToolPluginBindingApi {
 
     private GatewayResponse deleteReference(GatewayRequest request) throws Exception {
         String reference = request.queryParam("binding_reference_id");
-        if (reference == null || reference.isBlank()) throw new IllegalArgumentException("binding_reference_id is required");
-        List<ToolPluginBindingStore.Binding> matching = store.list(null, reference);
-        for (ToolPluginBindingStore.Binding binding : matching) {
-            requireTeamPermission(request.principal(), "tools.manage_plugins", binding.teamId());
+        if (reference == null || reference.isBlank())
+            throw new IllegalArgumentException("binding_reference_id is required");
+        // Bulk reference deletion is global, including rows added concurrently.
+        // A team-scoped preflight list cannot authorize a later unscoped DELETE.
+        if (!request.principal().hasGlobalPermission("tools.manage_plugins")) {
+            return error(403, "Global tools.manage_plugins permission required");
         }
         List<ToolPluginBindingStore.Binding> deleted = store.deleteByReference(reference);
         GatewayResponse response = bindingsResponse(deleted);
-        ManagementAuditSupport.record(audit, request, AuditAction.DELETE, "tool_plugin_binding",
-                "tools.manage_plugins", response);
+        ManagementAuditSupport.record(
+                audit, request, AuditAction.DELETE, "tool_plugin_binding", "tools.manage_plugins", response);
         return response;
     }
 
     private GatewayResponse deleteOne(GatewayRequest request) throws Exception {
         String id = required(request.pathParam("binding_id"), "binding_id", 64);
         ToolPluginBindingStore.Binding current = store.list(null, null).stream()
-                .filter(binding -> binding.id().equals(id)).findFirst().orElse(null);
+                .filter(binding -> binding.id().equals(id))
+                .findFirst()
+                .orElse(null);
         if (current == null) return error(404, "Plugin binding not found");
         requireTeamPermission(request.principal(), "tools.manage_plugins", current.teamId());
         ToolPluginBindingStore.Binding deleted = store.deleteById(id).orElse(null);
         if (deleted == null) return error(404, "Plugin binding not found");
-        GatewayResponse response = GatewayResponse.json(200, bindingJson(deleted).toString());
-        ManagementAuditSupport.record(audit, request, AuditAction.DELETE, "tool_plugin_binding",
-                "tools.manage_plugins", response);
+        GatewayResponse response =
+                GatewayResponse.json(200, bindingJson(deleted).toString());
+        ManagementAuditSupport.record(
+                audit, request, AuditAction.DELETE, "tool_plugin_binding", "tools.manage_plugins", response);
         return response;
     }
 
     private GatewayHandler secure(GatewayHandler delegate) {
         return request -> {
             Principal principal;
-            try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
+            try {
+                principal = auth.authenticate(request);
+            } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:182", e);
+                return unauthorized(e.getMessage());
+            }
             if (principal == null || !principal.authenticated()) return unauthorized("Authentication required");
             GatewayRequest authenticated = request.withPrincipal(principal);
             try {
                 return delegate.handle(authenticated);
             } catch (SecurityException denied) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:191", denied);
                 return error(403, denied.getMessage());
             } catch (IllegalArgumentException invalid) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:195", invalid);
                 return error(400, invalid.getMessage());
             }
         };
@@ -181,7 +206,9 @@ public final class ToolPluginBindingApi {
 
     private static void requireTeamPermission(Principal principal, String permission, String teamId) {
         if (principal.adminBypass()) return;
-        if (principal.teams() == null || !principal.teams().contains(teamId) || !principal.hasPermission(permission, teamId)) {
+        if (principal.teams() == null
+                || !principal.teams().contains(teamId)
+                || !principal.hasPermission(permission, teamId)) {
             throw new SecurityException("Missing " + permission + " permission for team " + teamId);
         }
     }
@@ -229,8 +256,13 @@ public final class ToolPluginBindingApi {
         node.put("plugin_id", binding.pluginId());
         node.put("mode", binding.mode().wireName());
         node.put("priority", binding.priority());
-        try { node.set("config", JSON.readTree(binding.configJson())); }
-        catch (Exception ignored) { node.set("config", JSON.createObjectNode()); }
+        try {
+            node.set("config", JSON.readTree(binding.configJson()));
+        } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/plugins/ToolPluginBindingApi.java:261", ignored);
+            node.set("config", JSON.createObjectNode());
+        }
         if (binding.bindingReferenceId() == null) node.putNull("binding_reference_id");
         else node.put("binding_reference_id", binding.bindingReferenceId());
         node.put("created_at", Instant.ofEpochMilli(binding.createdAt()).toString());
@@ -264,7 +296,8 @@ public final class ToolPluginBindingApi {
         if (value == null || value.isNull()) return fallback;
         if (!value.canConvertToInt()) throw new IllegalArgumentException(field + " must be an integer");
         int parsed = value.intValue();
-        if (parsed < min || parsed > max) throw new IllegalArgumentException(field + " must be between " + min + " and " + max);
+        if (parsed < min || parsed > max)
+            throw new IllegalArgumentException(field + " must be between " + min + " and " + max);
         return parsed;
     }
 
@@ -276,8 +309,13 @@ public final class ToolPluginBindingApi {
     }
 
     private static GatewayResponse unauthorized(String detail) {
-        return new GatewayResponse(401,
-                Map.of("content-type", "application/json; charset=utf-8", "www-authenticate", "Bearer realm=\"clever-management\""),
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type",
+                        "application/json; charset=utf-8",
+                        "www-authenticate",
+                        "Bearer realm=\"clever-management\""),
                 errorBytes(detail == null ? "Authentication required" : detail));
     }
 
@@ -286,7 +324,9 @@ public final class ToolPluginBindingApi {
     }
 
     private static byte[] errorBytes(String detail) {
-        return JSON.createObjectNode().put("detail", detail == null ? "error" : detail)
-                .toString().getBytes(StandardCharsets.UTF_8);
+        return JSON.createObjectNode()
+                .put("detail", detail == null ? "error" : detail)
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
     }
 }

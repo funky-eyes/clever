@@ -1,5 +1,7 @@
 package icu.funkye.clever.auth;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -13,8 +15,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongSupplier;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Optional HMAC authentication and disclosure boundary for Clever-authenticated identity headers.
@@ -45,7 +45,8 @@ public final class IdentityPropagationSigner {
     }
 
     public static IdentityPropagationSigner fromSystem() {
-        return fromEnvironment(System.getenv(), () -> Instant.now().getEpochSecond());
+        return fromEnvironment(icu.funkye.clever.config.RuntimeSettings.getenv(), () -> Instant.now()
+                .getEpochSecond());
     }
 
     /** Programmatic equivalent of the environment configuration, useful for explicit runtime wiring. */
@@ -78,7 +79,9 @@ public final class IdentityPropagationSigner {
         return new IdentityPropagationSigner(secret.getBytes(StandardCharsets.UTF_8), normalized, epochSeconds);
     }
 
-    public boolean enabled() { return secret != null; }
+    public boolean enabled() {
+        return secret != null;
+    }
 
     /** Disabled signing preserves the existing propagation policy; enabled signing requires an allowlist match. */
     public boolean disclosureAllowed(URI target) {
@@ -115,7 +118,9 @@ public final class IdentityPropagationSigner {
         List<Map.Entry<String, String>> sorted = new ArrayList<>(identityHeaders.entrySet());
         sorted.sort(Comparator.comparing(entry -> entry.getKey().toLowerCase(Locale.ROOT)));
         StringBuilder value = new StringBuilder("clever-identity-v2\nPOST\n")
-                .append(targetBinding(target)).append('\n').append(timestamp);
+                .append(targetBinding(target))
+                .append('\n')
+                .append(timestamp);
         for (Map.Entry<String, String> entry : sorted) {
             String name = entry.getKey().toLowerCase(Locale.ROOT);
             if (SIGNATURE_HEADER.equalsIgnoreCase(name) || TIMESTAMP_HEADER.equalsIgnoreCase(name)) {
@@ -148,6 +153,8 @@ public final class IdentityPropagationSigner {
             mac.init(new SecretKeySpec(secret, "HmacSHA256"));
             return B64.encodeToString(mac.doFinal(canonical.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/IdentityPropagationSigner.java:155", e);
             throw new IllegalStateException("Unable to sign identity propagation envelope", e);
         }
     }
@@ -176,7 +183,8 @@ public final class IdentityPropagationSigner {
         String value = raw.trim().toLowerCase(Locale.ROOT);
         if (value.startsWith("*.")) {
             String suffix = value.substring(2);
-            if (!validHostname(suffix)) throw new IllegalArgumentException("Invalid identity propagation wildcard: " + raw);
+            if (!validHostname(suffix))
+                throw new IllegalArgumentException("Invalid identity propagation wildcard: " + raw);
             return "*." + suffix;
         }
         if (!validHostname(value)) throw new IllegalArgumentException("Invalid identity propagation host: " + raw);

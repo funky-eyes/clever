@@ -1,65 +1,106 @@
-name: Native Image
+name: Native Image (Manual Diagnostics)
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   native-image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+          POSTGRES_DB: clever_native
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clever -d clever_native"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up GraalVM
-        uses: graalvm/setup-graalvm@v1
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
         with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: 'maven'
+          persist-credentials: false
 
-      - name: Verify Native Image reachability contract
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+
+      - name: Validate static native contracts
         run: |
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
+          python3 scripts/check-native-transport-dependencies.py
 
-      - name: Run JVM tests
-        run: mvn -B -ntp test
-
-      - name: Build Native Image
+      # Release-only dependency: do not install or build an HTTP/3 probe in daily CI.
+      - name: Prepare pinned HTTP/3 client for strict Native smoke
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clever-http3-probe"
+          "$RUNNER_TEMP/clever-http3-probe/bin/python" -m pip install \
+            --disable-pip-version-check --only-binary=:all: 'aioquic==1.3.0'
+          "$RUNNER_TEMP/clever-http3-probe/bin/python" -c "import aioquic; assert aioquic.__version__ == '1.3.0'"
+          echo "CLEVER_SMOKE_PYTHON=$RUNNER_TEMP/clever-http3-probe/bin/python" >> "$GITHUB_ENV"
+      - name: Build Native Image on demand
         run: ./scripts/build-native.sh
 
-      - name: Smoke native executable
-        shell: bash
+      - name: Prepare ephemeral Native smoke credentials
         run: |
-          set -euo pipefail
-          test -x core/target/clever
-          set +e
-          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
-          status=$?
-          set -e
-          # 124 means the server stayed alive for the 8-second smoke window and then
-          # completed graceful shutdown before the 10-second hard-kill deadline. Any
-          # earlier exit or forced kill fails: startup, shutdown and closed-world failures
-          # are all release blockers.
-          if [ "$status" -ne 124 ]; then
-            cat /tmp/clever-native-startup.txt
-            exit 1
-          fi
+          set -eu
+          for name in CLEVER_JWT_SECRET CLEVER_BOOTSTRAP_ADMIN_PASSWORD CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN CLEVER_QUIC_TOKEN_SECRET; do
+            case "$name" in
+              CLEVER_QUIC_TOKEN_SECRET) value=$(openssl rand -base64 32) ;;
+              CLEVER_BOOTSTRAP_ADMIN_PASSWORD) value=$(openssl rand -hex 24) ;;
+              *) value=$(openssl rand -hex 32) ;;
+            esac
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Smoke native executable against real PostgreSQL
+        env:
+          CLEVER_DB_DIALECT: postgresql
+          CLEVER_DB_URL: jdbc:postgresql://127.0.0.1:5432/clever_native
+          CLEVER_DB_USER: clever
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_SMOKE_SESSION_LOGIN: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_SMOKE_LOCAL_TOOL: 'true'
+          CLEVER_TLS_CERT: /tmp/clever-native-smoke.crt
+          CLEVER_TLS_KEY: /tmp/clever-native-smoke.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '8443'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:8080
+          CLEVER_SMOKE_HTTP3_PORT: '8443'
+        run: |
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
+            -subj '/CN=localhost' \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+          ./scripts/smoke-native.sh core/target/clever
 
       - name: Upload native executable
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
         with:
-          name: clever-linux-amd64-native
+          name: diagnostic-only-clever-linux-amd64-native-${{ github.sha }}
           path: core/target/clever
           if-no-files-found: error
           retention-days: 7

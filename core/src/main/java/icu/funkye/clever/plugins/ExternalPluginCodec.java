@@ -1,6 +1,6 @@
 package icu.funkye.clever.plugins;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Strict ContextForge-compatible PluginResult decoder. */
 final class ExternalPluginCodec {
@@ -12,12 +12,14 @@ final class ExternalPluginCodec {
         boolean proceed = body.get("continue_processing").booleanValue();
         JsonNode violation = body.get("violation");
         if (!proceed) {
-            if (modified != null) throw new IllegalArgumentException("blocked external plugin result cannot include modified_payload");
+            if (modified != null)
+                throw new IllegalArgumentException("blocked external plugin result cannot include modified_payload");
             String reason = violation != null && violation.isObject() ? text(violation, "reason") : null;
             if (reason == null || reason.isBlank()) reason = "Blocked by external plugin";
             return PluginDecision.deny(reason);
         }
-        if (violation != null && !violation.isNull()) throw new IllegalArgumentException("continuing external plugin result cannot include violation");
+        if (violation != null && !violation.isNull())
+            throw new IllegalArgumentException("continuing external plugin result cannot include violation");
         if (modified == null) return PluginDecision.allow(unchanged);
 
         return switch (hook) {
@@ -29,7 +31,8 @@ final class ExternalPluginCodec {
             case AGENT_POST_INVOKE -> PluginDecision.allow(unchanged);
             case HTTP_PRE_REQUEST -> objectField(modified, "headers", hook.wireName());
             case HTTP_POST_REQUEST -> objectField(modified, "response_headers", hook.wireName());
-            default -> throw new IllegalArgumentException("unsupported external plugin hook result: " + hook.wireName());
+            default ->
+                throw new IllegalArgumentException("unsupported external plugin hook result: " + hook.wireName());
         };
     }
 
@@ -47,7 +50,7 @@ final class ExternalPluginCodec {
         if (headers == null || !headers.isObject()) {
             throw new IllegalArgumentException("external plugin modified_payload.headers must be an object");
         }
-        com.fasterxml.jackson.databind.node.ObjectNode out = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        tools.jackson.databind.node.ObjectNode out = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         out.set("parameters", parameters.deepCopy());
         out.set("headers", headers.deepCopy());
         return PluginDecision.allow(out);
@@ -68,23 +71,28 @@ final class ExternalPluginCodec {
     private static PluginDecision objectField(JsonNode modified, String field, String hook) {
         JsonNode value = modified.get(field);
         if (value == null || !value.isObject()) {
-            throw new IllegalArgumentException("external plugin " + hook + " modified_payload." + field + " must be an object");
+            throw new IllegalArgumentException(
+                    "external plugin " + hook + " modified_payload." + field + " must be an object");
         }
         return PluginDecision.allow(value.deepCopy());
     }
 
     private static JsonNode validatedModifiedPayload(JsonNode mcpResult) {
-        if (mcpResult == null || !mcpResult.isObject()) throw new IllegalArgumentException("external plugin MCP result must be an object");
+        if (mcpResult == null || !mcpResult.isObject())
+            throw new IllegalArgumentException("external plugin MCP result must be an object");
         if (!"complete".equals(mcpResult.path("resultType").asText())) {
             throw new IllegalArgumentException("external plugin must return a complete MCP result");
         }
         JsonNode body = mcpResult.get("structuredContent");
-        if (body == null || !body.isObject()) throw new IllegalArgumentException("external plugin structuredContent must be an object");
+        if (body == null || !body.isObject())
+            throw new IllegalArgumentException("external plugin structuredContent must be an object");
         JsonNode continueNode = body.get("continue_processing");
-        if (continueNode == null || !continueNode.isBoolean()) throw new IllegalArgumentException("external plugin continue_processing must be boolean");
+        if (continueNode == null || !continueNode.isBoolean())
+            throw new IllegalArgumentException("external plugin continue_processing must be boolean");
         JsonNode modified = body.get("modified_payload");
         if (modified == null || modified.isNull()) return null;
-        if (!modified.isObject()) throw new IllegalArgumentException("external plugin modified_payload must be an object");
+        if (!modified.isObject())
+            throw new IllegalArgumentException("external plugin modified_payload must be an object");
         return modified;
     }
 

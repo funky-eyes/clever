@@ -36,11 +36,17 @@ public record PendingExternalMemberSeed(String issuer, String subject, String ve
         try {
             uri = URI.create(issuer);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/PendingExternalMemberSeed.java:38", e);
             throw new IllegalArgumentException("issuer must be an absolute HTTPS URI", e);
         }
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getFragment() != null || uri.getRawQuery() != null) {
-            throw new IllegalArgumentException("issuer must be an absolute HTTPS URI without userinfo, query, or fragment");
+        if (!"https".equalsIgnoreCase(uri.getScheme())
+                || uri.getHost() == null
+                || uri.getUserInfo() != null
+                || uri.getFragment() != null
+                || uri.getRawQuery() != null) {
+            throw new IllegalArgumentException(
+                    "issuer must be an absolute HTTPS URI without userinfo, query, or fragment");
         }
         return issuer;
     }
@@ -57,7 +63,8 @@ public record PendingExternalMemberSeed(String issuer, String subject, String ve
         if (value == null) return null;
         String email = value.trim().toLowerCase(Locale.ROOT);
         if (email.isBlank() || email.length() > 512 || !email.contains("@")) {
-            throw new IllegalArgumentException("verified_email must be a valid email address not exceeding 512 characters");
+            throw new IllegalArgumentException(
+                    "verified_email must be a valid email address not exceeding 512 characters");
         }
         return email;
     }

@@ -7,11 +7,13 @@ import java.util.Optional;
 
 public interface AuditTrailStore {
     void append(AuditRecord record) throws Exception;
+
     Optional<AuditRecord> get(String id) throws Exception;
 
     /** Bounded batch lookup used to validate archive acknowledgements without widening read API semantics. */
     default Map<String, AuditRecord> getAll(List<String> ids) throws Exception {
-        if (ids == null || ids.size() > 500) throw new IllegalArgumentException("audit id batch must contain at most 500 items");
+        if (ids == null || ids.size() > 500)
+            throw new IllegalArgumentException("audit id batch must contain at most 500 items");
         Map<String, AuditRecord> result = new LinkedHashMap<>();
         for (String id : ids) get(id).ifPresent(record -> result.put(record.id(), record));
         return Map.copyOf(result);
@@ -25,7 +27,8 @@ public interface AuditTrailStore {
     }
 
     /** Persist a bounded batch of already validated archive acknowledgements atomically and idempotently. */
-    default AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> receipts) throws Exception {
+    default AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> receipts)
+            throws Exception {
         throw new UnsupportedOperationException("Audit archive receipts are not supported by this store");
     }
 

@@ -1,0 +1,234 @@
+# Clever deployment and usage guide
+
+The experimental Gateway/Tool snapshot shadow mode is disabled by default and does not reduce MCP request database queries. See [snapshot shadow mode](../../snapshot-shadow.md) for configuration and limitations.
+
+Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The default maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. This bound assumes each replica reads an authoritative, non-lagging database; verify database-proxy and replication lag separately.
+
+When Tool or A2A plugin bindings exist, supported MCP list requests, server discovery, and cancellation notifications can still use snapshots and execute global MCP hooks; `tools/call` may still fall back to the database-backed path.
+
+For catalog Tools, the background snapshot resolves team bindings using the database's own rules in the same consistent transaction, up to 256 team/Tool pairs and 20,000 matched bindings. Calls can use it when those bounds hold and no unsupported Agent bindings exist. Direct Proxy calls with Tool bindings, exceeded bounds, and other unsupported cases retain the database-backed path; targets absent from a selected snapshot are rejected.
+
+Agent bindings with `on_error: fail` or `ignore` can also be pre-resolved in that transaction, up to 256 team/Agent pairs and 20,000 matched bindings. `on_error: disable` retains the database-backed path because disabling after failure is durable.
+
+Gateway circuit policies are persisted and refreshed in the background. Circuit state and half-open probes are independent on each replica; status and reset operations affect only the replica serving that management request. There is no circuit limit unless a policy is configured. Policy changes can take effect after snapshot refresh, and an unavailable or expired policy snapshot rejects requests.
+
+The optional Tool circuit-breaker plugin also maintains its rolling window and half-open probe separately on each replica. Its state is reset when that replica restarts.
+
+MCP and Tool rate limits are disabled unless configured. Each replica uses independent Bucket4j token buckets, which reset on restart; aggregate capacity can increase with the number of replicas. Tool bindings support only `backend: memory` and `algorithm: token_bucket`; existing `fixed_window` and `sliding_window` settings must be changed explicitly and are not converted automatically.
+
+For MCP, `requests` is both the number of tokens refilled per `window` and the bucket capacity; after an idle period up to that many requests can be admitted in a burst. This is neither an exact sliding window nor a quota shared among replicas.
+
+Optional MCP data-plane audit uses a bounded 4,096-event in-memory queue and background persistence. A full queue drops events and a crash can lose events that have not been stored. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this is not lossless audit.
+
+Direct A2A invocation audit remains enabled independently of the MCP audit switch and uses the same queue.
+
+## Configuration files
+
+Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
+
+
+The bootstrap password is used only when the administrator is first created. Editing it later does not reset an existing database account. With a valid interactive session, change the password through `POST /users/me/change-password`; existing sessions are revoked. Restart after changing startup configuration.
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guide covers the installable JVM and AOT (Native Image) distributions. Both use the same directory layout and launcher.
+
+## Choose a distribution
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
+
+The JVM package includes PostgreSQL and development H2; MySQL requires an independently obtained Connector/J in `libs/`. Native supports PostgreSQL only: Connector/J is excluded because its separate redistribution terms are not established for the native executable, and H2 is excluded by the PostgreSQL-only distribution scope. This is a distribution choice, not a GraalVM limitation. Both installed launchers share PostgreSQL and core-only security defaults, properties and environment precedence; configure PostgreSQL explicitly when running the bare Native executable.
+
+> These are candidate distribution formats. An accepted JVM release candidate does not establish Native GA or authorization to publish. Public binaries require approved project LICENSE and NOTICE files.
+
+## Extract and start
+
+Download a **verified** archive for your operating system and runtime. Replace `jvm` with `aot` in both lines to use the Native distribution.
+
+```bash
+VERSION=0.3.42
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## Configure securely
+
+Copy the template and configure your real secrets locally. The env file is sourced as trusted POSIX shell syntax: it must be private to the operator and must not come from an untrusted source. Prefer external secret injection and MySQL/PostgreSQL in production; the default file-backed H2 configuration is not a recommended clustered deployment.
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+### JVM / AOT memory settings
+
+Set launcher memory values in the service environment or private `conf/clever.env`. The JVM package defaults to G1 with Seata-style `-Xms2048m -Xmx2048m -Xss512k`. Choose `G1`, `Parallel`, `Serial`, or `ZGC` with `CLEVER_JVM_GC`; set heap and thread-stack sizes with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`. The AOT package defaults to GraalVM Native Image Serial GC's 75% maximum-heap setting and a 512k thread stack. Set `CLEVER_AOT_MAX_HEAP_PERCENT=60` to change the percentage, or `CLEVER_AOT_XMX=2g` for a fixed maximum (the fixed value takes precedence). `CLEVER_AOT_XMS` optionally sets the initial heap, and `CLEVER_AOT_STACK_SIZE` sets the thread stack. Foreground `run` and managed `start` / `restart` use the same settings.
+
+### Upstream OAuth credential caching
+
+User OAuth access tokens and dynamically registered clients use separate process-local caches. Their storage recheck intervals default to 300 seconds and can be changed with `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` and `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS`; their retained-entry limits default to 10,000 each and are configurable with `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` and `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES`. These are cache limits, not request-concurrency limits; active credentials can temporarily exceed the retained-entry target until requests complete. A cache miss waits for a background storage read on a virtual thread; refresh credentials, refresh leases and interactive authorization still use durable storage. As in [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs), if the store is unavailable after a user-token cache entry needs rechecking, an unexpired local access token may continue to be used. Consequently, revocation on another replica can take longer than the cache interval during an outage, with no time bound when the token expiry is unknown. Idle access-token snapshots with a known expired time are removed by the background sweep; an active request may retain its pinned snapshot until it finishes. The store is checked again after recovery; a user OAuth MCP request receiving HTTP 401 refreshes credentials and retries at most once; non-replayable interactive continuations remain single-attempt. Already-sent requests cannot be recalled. Verify timing for each replica and database-proxy topology.
+
+Each replica caches `client_credentials` tokens until 60 seconds before expiry. An omitted `expires_in` defaults to one hour; a supplied lifetime is capped at 30 days, and tokens valid for at most 60 seconds are not cached. The cache has no entry-count limit. Expired entries stop being reused immediately and are removed by a background sweep every 60 seconds. An upstream 401 invalidates the token for subsequent calls but does not replay the current MCP call. User authorization-code retries follow the separate rule above; token-exchange can also obtain a new token and retry once after a 401. Exchanged tokens are cached per replica until 60 seconds before expiry, defaulting to one hour when unspecified and capped at 30 days, without a database lease; a 401 seen by one replica does not immediately invalidate another replica. A background sweep removes expired exchanged tokens every 60 seconds. When a user OAuth token is the exchange subject, its separate lookup can still depend on durable storage.
+
+User authorization tokens are bound to the Gateway upstream URL and configured `oauth_config.token_url`. Legacy unbound tokens and tokens whose binding no longer matches after a configuration change require reauthorization; the binding does not store plaintext copies of those URLs. When no token URL is configured, this binding alone does not detect changes in discovery results for the same issuer.
+
+OIDC pending invitations and first-time provisioning still use the existing database path. A snapshot transition can briefly return HTTP 503; if Tool processing has started and its outcome is uncertain, the MCP error carries `retryable: false` and the client must not replay it automatically.
+
+OIDC signing keys and discovery addresses are cached for 600 seconds by default; configure `CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS` to change it. As in [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-proxy/src/jwt.rs), a previously fetched key remains usable while the identity provider is unavailable, so a revoked signing key may remain accepted until a successful refresh. Authentication fails if no key was cached; signature, issuer, audience, and token expiry are still verified.
+
+When MCP snapshot conditions are met, an already mapped, enabled OIDC user without a matching pending invitation can use the Tool snapshot on root and Virtual Server routes; identity and authorization come from the same snapshot. First-time provisioning, invitation redemption, and unsupported requests still use the database path. Freshness depends on authoritative database reads; already-sent requests cannot be recalled, and missing or expired signing keys can still require an IdP request.
+
+### Optional Direct Proxy interactive continuations
+
+Direct Proxy `tools/call` applies Tool pre-invoke plugins and validates their final arguments before forwarding. Tool post-invoke plugins apply to completed and Task results. Interactive handles remain bound to the client's original arguments.
+
+When snapshot prerequisites are met, root Direct Proxy `tools/list` and `tools/call` for open upstreams use an in-memory snapshot. Static Bearer and API-key upstreams can also use it when per-user credential overrides are disabled. A revocation or configuration change can remain unseen until the snapshot expires (five seconds by default, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`). Expired snapshots reject requests; an already dispatched request cannot be recalled. Tasks, MRTR, and OAuth upstreams retain their existing paths. Vault credential lookup can still require network I/O.
+
+MCP `input_required` on the root Direct Proxy endpoint is **disabled by default**. Enable it only with `CLEVER_DIRECT_PROXY_ENABLED=true`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`, durable JDBC storage, and a configured `CLEVER_ENCRYPTION_KEY`. Async Tasks use a separate flag. The upstream continuation state is encrypted and replaced with a local single-use handle that expires after two minutes. It is bound to the original Tool arguments, identity, Gateway version, and issued input methods; every round receives a fresh handle. There is **no automatic retry** after a consumed handle encounters an upstream failure or OAuth 401: restart the Tool interaction. Upstream responses without both nonempty `requestState` and `inputRequests` fail closed. This opt-in does not authorize Virtual Server or AppBridge routing.
+
+## Control plane and login
+
+Open `/console/` on the configured HTTP(S) listener. The UI supports **Simplified Chinese and English**. When available, browser `localStorage` retains the interactive session JWT across reloads; pasted API and Workload credentials remain in page memory only. Log in with a valid account, or provide a scoped bearer token. Authorization and team visibility are enforced by the server, not by the UI.
+
+```text
+https://your-clever-host.example/console/
+```
+
+## Register an MCP backend
+
+After authentication, register a reachable MCP backend in the console, or use the management API. A newly registered backend may require separate upstream OAuth authorization; discovery and access are subject to RBAC, visibility, OAuth, and outbound network restrictions.
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## Agents, virtual servers and API tokens
+
+The console can register and invoke A2A agents, including configured authentication. When creating an MCP virtual service, select MCP services and their Tools, Resources and Prompts, or select local entries, A2A agents and gRPC services. Existing associations shown in the console are limited to those visible to the caller. Incremental Tool/Resource/Prompt, A2A and gRPC association changes require an unnarrowed local session for an `is_admin=true` user and identity, session, Server and target stores sharing the standard JDBC storage factory transaction domain with transactional outbox. Inactive or missing targets cannot be changed here. Updates to a server with hidden associations can be rejected by the backend. These operations remain subject to server-side permissions and the deployment's enabled stores.
+
+Local and federated catalogs have separate unique indexes; they do not prevent concurrent insertion of the same ID into both tables. Row locks cover existing target rows, not cross-catalog ID uniqueness.
+
+Use **Change password** with a local interactive session; success revokes all sessions. The sign-in screen offers email recovery when the deployment enables it. Configure the reset URL base to `CLEVER_PASSWORD_RESET_URL_BASE=https://<host>/console`; mail delivery requires a configured SMTP service, and the response does not disclose whether the account exists.
+
+The console also provides gRPC registration and reflection (only unary methods are projected as MCP tools), local Tools/Resources/Prompts, plugin modes and team bindings, and a local YAML MCP catalog when enabled. Import supports preview and conflict strategies; preview does not lock state, execution may partially succeed, and exported files can contain sensitive configuration and encrypted secrets.
+
+If an A2A invocation, Tool execution, or actual OpenAPI import is interrupted or its response cannot be confirmed, the operation may already have run or may finish later. Check the target system or import result and acknowledge the warning before retrying. For an OpenAPI import, a successful refresh of the Tool list is also required before acknowledging review; preview does not write data. The console stores only boolean markers in the current tab’s `sessionStorage`, not request contents or credentials. If storage is unavailable, the corresponding invocation, execution, or actual import is blocked. This does not guarantee coordination across tabs or backend idempotency.
+
+When deleting a Gateway, A2A Agent or virtual server, the console sends the version shown on screen. A stale version returns HTTP 409; refresh and review before trying again. This version protection is available only in the standard JDBC factory transaction domain; unsupported custom stores return HTTP 503 and the console cannot perform that delete. Existing API calls without a version remain compatible. For direct A2A calls the server generates the JSON-RPC request ID, so the console cannot verify whether the response ID matches; a displayed response is not proof of correlation.
+
+A2A request numbers retain their numeric values; exponent notation and trailing zeros need not retain their original spelling. The console displays the upstream response text without reserializing it.
+
+The legacy version-only precondition cannot distinguish a deleted record from a replacement with the same ID and version. This has been reproduced through the virtual-server management routes. For virtual servers the console now uses a dedicated safe-delete route and includes the record's incarnation as well as its version. If the marker is missing, the backing store cannot guarantee the operation, or a replica does not support the new route, safe deletion is unavailable; the console never falls back to the legacy route. Legacy clients and old replicas still have the earlier behavior, so this does not establish mixed-version writer safety. Source inspection indicates that Gateway and A2A imports can create the same condition; those cases have not been runtime-verified.
+
+For configuration import, preview and execution have different IDs; a preview ID cannot check a lost execution response. If execution returns `running`, copy its ID and query status: only a validated terminal result with the same ID and `dry_run=false` clears the block. The execution ID is lost on reload; only a boolean warning remains in the current tab's session storage. If that marker cannot be stored, execution is disabled. After an interruption or unknown result, independently check the configuration and acknowledge that the original request may still finish before previewing and retrying. The marker survives a same-tab refresh when storage is available, but does not cover other tabs or a closed session and does not make imports idempotent.
+
+Workload identities and their scoped credentials can be managed in the console. Existing credentials use the workload’s current permissions and scope; expanding the workload scope also expands them. Issued credentials appear once; if issuance has an unknown outcome, inspect the credential list before attempting it again. Version-checked issuance requires the management route and credential service to share the same Workload store and an authoritative transaction domain created by the standard JDBC storage factory. Unsupported or mismatched storage returns HTTP 503. The legacy issuance API without an expected version remains unchanged. The overview samples health and authorized metrics separately; it does not provide system logs or dependency-readiness guarantees.
+
+For gRPC management, `timeout_ms` and `max_message_bytes` must be integers in the supported range; fractional values are rejected. Creation uses defaults when these fields are omitted or null. Updates preserve omitted values and reject explicit null. For gRPC updates, an optional `version` must be a non-negative JSON integer representable as a signed 64-bit integer; omitting it preserves existing behavior.
+
+**Roots** are held in process memory and are not shared across replicas or retained on restart. The Roots API has no version precondition; verify the current value before changing or deleting it.
+
+**API Tokens** requires an interactive management session. Enter explicit permissions and optional team IDs; an empty team list requests public scope. Copy the newly issued token before dismissing it: it is displayed once and held only in page memory. Revoke compromised or unneeded tokens from the list.
+
+The question mark beside permissions explains the action names and provides examples. The token cannot exceed your own permissions in the selected scope. Enter a positive whole-number validity and select minutes, hours, days or years (365 days per year). There is no fixed day limit; values that cannot be represented precisely or exceed the server's supported time range are rejected.
+
+## Users and teams
+
+Open **Identity & Teams** under `/console/`. The **Users** tab uses `GET /users`, which is restricted to platform administrators even when a caller has a valid token; creating a user uses `POST /users` and the backend's password policy. Newly created users are **not** granted platform administrator privileges by the UI. Passwords are never persisted in browser storage and are cleared from the form after submission succeeds or fails.
+
+The **Teams** tab uses `GET /teams`, returning only teams visible under the caller's server-side scopes. `POST /teams` requires the backend's `teams.create` permission. A missing permission results in 403 and is not worked around by the console. Select **View members** to read `GET /teams/{id}/members` for a visible team. The console shows add/remove controls only if the server sets `can_manage_members=true`; the `POST /teams/{id}/members` and `DELETE /teams/{id}/members/{user}` endpoints still enforce `teams.manage_members` for that exact team. This UI only offers `viewer` and `developer`; elevated roles cannot be assigned here. Sensitive responses are not saved in browser storage.
+
+Team membership writes return only the explicitly affected user records. When resolving an identifier for add/remove, an exact immutable user ID takes precedence over a colliding username or email; this prevents ambiguous identifiers from selecting the wrong account. Team listing, details, member and pending-external-member reads also check the caller's **teams.read permission in the exact target team**, not just membership or a permission on another team.
+
+**Pending OIDC identities:** Expand **Pending external OIDC members** in a team's member view to read `GET /teams/{id}/external-members`. With server-side `teams.manage_members`, add rules via `POST /teams/{id}/external-members` or remove via `DELETE /teams/{id}/external-members/{pending}`. Each rule binds a trusted HTTPS issuer to either an exact case-sensitive `sub` or an email that the IdP marks `email_verified=true`; these are mutually exclusive. Pending identities do not auto-link to existing local users. The UI permits only `viewer` and `developer` roles.
+
+**Atomic team role changes:** The team member screen supports **Change role** for ordinary `viewer` and `developer` members. It calls `PUT /teams/{id}/members/{user}/role` with `{"expected_role":"developer","role":"viewer"}` (both fields mandatory). Unlike the legacy additive `POST /teams/{id}/members`, this operation locks the membership, checks the expected role, removes all previous ordinary team grants, and inserts exactly one replacement role in a single transaction. Concurrent stale updates return HTTP 409; invalid or elevated roles are rejected. It does not alter membership, global roles or other teams. An existing `team_admin` grant cannot be changed through this screen. Removed permissions are re-evaluated on existing Session/API Token requests; affected delegated API Tokens may need reissuing.
+
+**Stale role or revoked access:** If a role update returns HTTP 409, the console closes the stale editor, fetches fresh member and team data, and asks the operator to review before retrying. HTTP 403 disables member mutations for that open team; reopening requires a fresh server capability. If the team is no longer visible, its dialog is closed. **Administrator handoff and compatibility:** `DELETE /teams/{id}/members/{user}` now returns **HTTP 409** if it would remove the final `team_admin` grant or the final enabled `team_admin`; a disabled backup does not preserve operable administration. This is an intentional HTTP API safety tightening; integrations relying on removing the only administrator must transfer first. `POST /teams/{id}/admin-transfer` accepts `from_user_id` and `to_user_id` for an **existing** team member. Only the departing administrator using an interactive session (or an interactive platform administrator) may initiate a transfer; API Tokens cannot. The transaction locks the team and both membership rows, grants `team_admin` to the successor, removes the departing user's `team_admin`, and retains their other ordinary team roles or adds `viewer` if none remain. Stale membership, disabled successors and already-administrator successors return 409 without partial changes. The legacy Java `IdentityStore.removeTeamMember()` method retains its prior internal semantics, so the invariant applies to the HTTP-safe removal path, not arbitrary direct database writes.
+
+**GA security change — administrator grant paths:** Regular team member creation (`POST /teams/{id}/members`), initial `POST /teams` member lists, and pending external OIDC invitations (`POST /teams/{id}/external-members`) now accept only `viewer` or `developer`. An explicit `team_admin` or its legacy `owner` alias returns **HTTP 403**, even with a full-privilege API Token or an interactive administrator. Batch requests fail before any members are added. The team creator still becomes the initial `team_admin` when a NEW team is created, as specified by the `teams.create` permission. To grant administrator access to an existing local user, an **interactive platform administrator** must use the separately audited `POST /users/{id}/roles` endpoint; API Tokens cannot grant `platform_admin` or `team_admin`, nor create users with `is_admin=true` or privileged `role_assignments`. Ordinary provisioning remains available within granted scope. The existing `admin-transfer` endpoint retains its interactive self-transfer/platform-admin policy. **Migration:** previously stored OIDC pending `team_admin` assignments now fail closed *before* first-login provisioning or membership changes, including for existing mapped users. An operator with `teams.manage_members` must remove the legacy pending rule, enroll the identity with `viewer`/`developer`, then use interactive platform administrator approval for any elevation. No automatic downgrade or silent authorization occurs. The Java store's trusted internal seed APIs are retained for compatibility and are not public privilege-grant contracts.
+
+**Disabled administrator recovery:** A disabled backup can be removed while an enabled administrator remains. If only a disabled administrator remains, an interactive platform administrator can transfer the role to an existing enabled team member. These HTTP checks do not constrain direct SQL status changes or the legacy internal Java removal method.
+
+### Identity and API-token security
+
+Clever sets `Cache-Control: no-store` and `Pragma: no-cache` on identity and API-token administration responses (including authentication failures). API tokens delegated by a local user are checked against the current JDBC user status, team membership, and role grants on **every** authenticated request. Removing a member, downgrading their permissions, or disabling their account makes affected existing tokens unusable without waiting for JWT expiry; revoke/reissue those tokens as part of the operator workflow. A previously issued bootstrap-subject API token is valid only while the management bootstrap credential remains configured. A token's catalog `is_active` field reflects expiry/revocation, not necessarily the current identity authorization state.
+
+### Interactive session management
+
+Open **My Sessions** in the console to list the current user's active sessions using `GET /auth/sessions`. The API accepts **interactive session JWTs only**, not an API Token or bootstrap credential. The response contains at most 100 session records with IDs and issued/expiry times (epoch **seconds**); the `count` field counts returned rows, not every session in the account. Use `DELETE /auth/sessions/{sessionId}` to revoke an owned session, or `POST /auth/logout-all` to revoke every owned session. Revoking the current session or signing out everywhere clears the in-memory credential and applicable stored session JWT immediately. Session IDs are masked; the page does not display the raw JWT or full JTI.
+
+**Search teams:** `GET /teams?search_query=engineering` filters only teams already visible to the caller, matching name or description case-insensitively (up to 500 characters). Missing or blank search returns the original unfiltered list; duplicate parameters, control characters, or overlong values return HTTP 400. Search never grants access to hidden teams. This API does not yet include the upstream team `slug`, cursor, `skip` or `limit` contracts, so it is a **partial** ContextForge team-search alignment.
+
+
+The user list can add the ordinary global `platform_viewer` role from a local interactive session. This is an additive grant, not a role replacement; the current API does not list or revoke global roles. Server-side authorization remains authoritative.
+
+## Audit trail
+
+After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. The page can export audit records using the current filters; the server checks the separate `audit.export` permission. Each page contains at most 250 records and downloads as a separate JSON file. Download and save each successive page when more are available; the current page can be downloaded again if needed. Changing filters or identity clears the continuation state. Files retain the server-provided record fingerprints and may contain sensitive information; downloading does not acknowledge archival. The export time boundary is not a database transaction snapshot: concurrent writes or retention cleanup can affect completeness.
+
+**JVM RC recovery acceptance:** The GA candidate runs the same JVM archive against a populated MySQL database, verifies persisted Gateway/Tool state and anonymous HTTP 401, sends `SIGKILL` to the verified JVM, then restarts the exact candidate and repeats the checks. This runs only in the standalone JVM RC and the pre-Native stage of the dual-runtime RC, not ordinary CI. It does not demonstrate cross-version schema downgrade or rollback; follow [JVM GA](../../jvm-ga.md) and [dual-runtime RC](../../release-candidate.md) for release evidence.
+
+**Legacy core migration-history compatibility:** Real PostgreSQL/MySQL and H2 tests check that an old unscoped core history (`clever_schema_version` versions 1–8) can be bridged to modular history without losing Gateway/Resource records. These fixtures use the current physical schema and **do not** prove that an older Clever executable or its original schema can be upgraded; that requires a separate pinned historical runtime and database backup test.
+
+**Database downgrade protection:** Startup now refuses a database whose migration history contains versions unknown to the current Clever binary in any loaded migration module or the legacy core history. This prevents an older binary from silently writing to a newer schema before applying pending DDL. It also refuses any persisted module whose migration implementation is **absent from the current distribution**, even if all known versions are valid. Reinstall that module or use a tested data/schema decommission procedure; do not delete migration history to bypass the fence. This does **not** restore a database or provide automatic schema rollback. For an actual rollback, restore a validated backup and follow the version-specific upgrade plan.
+
+**MySQL logical backup recovery in release candidates:** After JVM crash recovery, the RC snapshots the populated, disposable MySQL smoke database and imports the logical backup into a **separate** disposable schema. It launches the identical JVM candidate once against the restored schema and rechecks persisted Gateway/Tool data and anonymous management HTTP 401. The SQL dump is held only in a private temporary Runner directory and is never uploaded as a release artifact. This establishes same-version MySQL backup-restoration evidence, **not** real cross-version upgrade/rollback or PostgreSQL restore compatibility.
+
+**First GA upgrade scope:** There is no previously released Clever version. The first GA does not require an upgrade test from an unpublished Draft. Future cross-version upgrade claims require a released predecessor and representative supported source schema.
+
+## Operations
+
+Use `run` in the foreground under systemd/Docker; `start`, `status`, `stop` and `restart` are provided for operator-managed background use. A stopped service can return status code 3 from `status`; inspect `logs/clever.log` on startup failures. The launcher verifies PID identity to avoid terminating an unrelated process.
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP protocol
+
+Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP handshakes and session IDs are intentionally unsupported. A client's MCP revision must match; do not interpret the absence of backward compatibility as a feature-parity bug.
+
+## Security and production checklist
+
+- Use TLS and enforce authentication in production; do not place bearer tokens into version control.
+- The default TCP port is 6011, and HTTP/3's UDP port follows the TCP port. TCP TLS defaults to enabled when the certificate and key are configured. For an isolated cleartext h1/h2c test alongside TLS HTTP/3, set `CLEVER_TCP_TLS_ENABLED=false` and enable h2c and HTTP/3.
+- Protect database credentials, the JWT signing secret, and the encryption key; store only a reviewed, private `conf/clever.env` if environment injection is unavailable.
+- Allow specific private-network upstream hosts only when needed, to preserve SSRF protection.
+- JVM and Native release acceptance are independent. Check the exact candidate SHA, archive hashes, and deployment smoke evidence before rollout.
+- Legal files and third-party notices must be approved before publishing distributable GA binaries.
+
+## Troubleshooting
+
+- `java` missing: install Java 25 and set `JAVA_HOME` or `CLEVER_JAVA` for the JVM archive.
+- 401/403: verify the session/API token and RBAC or team scope; do not disable auth to bypass authorization.
+- Cannot access internal backend: check the upstream host allowlist and network/TLS configuration.
+- HTTP/3 fails: configure certificates, validate hostname/trust, and ensure the UDP listener is reachable.
+- `start` refuses a lock or symlinked runtime folder: inspect the existing operation and use real operator-owned directories; never blindly remove active locks.
+
+## Related technical references
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

@@ -1,13 +1,14 @@
 package icu.funkye.clever.mcpapps;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Bounded, replica-safe cleanup of expired immutable AppBridge session rows. */
 public final class AppBridgeSessionCleanupService implements AutoCloseable {
@@ -29,7 +30,9 @@ public final class AppBridgeSessionCleanupService implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.scheduler = settings.enabled()
                 ? Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
-                        .daemon(true).name("clever-mcp-apps-cleanup").unstarted(task))
+                        .daemon(true)
+                        .name("clever-mcp-apps-cleanup")
+                        .unstarted(task))
                 : null;
     }
 
@@ -37,8 +40,11 @@ public final class AppBridgeSessionCleanupService implements AutoCloseable {
         if (!settings.enabled() || !started.compareAndSet(false, true)) return;
         long delay = settings.cleanupInterval().toMillis();
         scheduler.scheduleWithFixedDelay(this::runSafely, delay, delay, TimeUnit.MILLISECONDS);
-        LOG.info("MCP Apps session cleanup enabled: ttl={}, interval={}, batchSize={}, maxBatchesPerRun={}",
-                settings.sessionTtl(), settings.cleanupInterval(), settings.cleanupBatchSize(),
+        LOG.info(
+                "MCP Apps session cleanup enabled: ttl={}, interval={}, batchSize={}, maxBatchesPerRun={}",
+                settings.sessionTtl(),
+                settings.cleanupInterval(),
+                settings.cleanupBatchSize(),
                 settings.cleanupMaxBatchesPerRun());
     }
 
@@ -62,6 +68,8 @@ public final class AppBridgeSessionCleanupService implements AutoCloseable {
             int deleted = runOnce();
             if (deleted > 0) LOG.info("Deleted {} expired MCP Apps AppBridge sessions", deleted);
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeSessionCleanupService.java:70", e);
             LOG.warn("MCP Apps session cleanup failed; the next scheduled run will retry", e);
         }
     }
@@ -75,6 +83,8 @@ public final class AppBridgeSessionCleanupService implements AutoCloseable {
                 LOG.warn("MCP Apps cleanup worker did not stop within 5 seconds");
             }
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeSessionCleanupService.java:85", e);
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for the MCP Apps cleanup worker to stop");
         }

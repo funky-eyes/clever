@@ -1,12 +1,14 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Authoritative session issuance, validation, and revocation over the durable JTI catalog. */
 public final class SessionTokenService {
@@ -25,28 +27,44 @@ public final class SessionTokenService {
         this.epochSeconds = Objects.requireNonNull(epochSeconds, "epochSeconds");
     }
 
+    boolean sharesDataSource(JdbcServerStore server) {
+        return server.sharesDataSource(store);
+    }
+
     /**
      * Sign first, then publish the exact signed JTI only while the password-verified user version is still current.
      * The JWT is returned only after that fenced catalog write commits.
      */
-    public IssuedSession issue(LocalJwtService jwt, String subject, Set<String> narrowedTeams,
-                               long expectedUserVersion, long issuedAt, long expiresAt) throws Exception {
+    public IssuedSession issue(
+            LocalJwtService jwt,
+            String subject,
+            Set<String> narrowedTeams,
+            long expectedUserVersion,
+            long issuedAt,
+            long expiresAt)
+            throws Exception {
         if (expectedUserVersion < 0) throw new IllegalArgumentException("expectedUserVersion must be non-negative");
         String token = jwt.issueSessionToken(subject, narrowedTeams, issuedAt, expiresAt);
         LocalJwtService.TokenClaims claims = jwt.verify(token);
-        if (!"session".equals(claims.tokenUse()) || !subject.equals(claims.subject())
-                || claims.issuedAt() != issuedAt || claims.expiresAt() != expiresAt) {
+        if (!"session".equals(claims.tokenUse())
+                || !subject.equals(claims.subject())
+                || claims.issuedAt() != issuedAt
+                || claims.expiresAt() != expiresAt) {
             throw new IllegalStateException("locally issued session JWT did not round-trip exactly");
         }
-        SessionTokenRecord record = new SessionTokenRecord(
-                claims.jti(), claims.subject(), claims.issuedAt(), claims.expiresAt(), 0);
+        SessionTokenRecord record =
+                new SessionTokenRecord(claims.jti(), claims.subject(), claims.issuedAt(), claims.expiresAt(), 0);
         if (!store.createForUserVersion(record, expectedUserVersion)) {
             throw new AuthenticationException("Credential changed during session issuance");
         }
         try {
             store.deleteExpiredBefore(epochSeconds.getAsLong(), PRUNE_BATCH);
         } catch (Exception e) {
-            LOG.warn("Session-token expiry cleanup failed after issuance; causeType={}", e.getClass().getName());
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/SessionTokenService.java:62", e);
+            LOG.warn(
+                    "Session-token expiry cleanup failed after issuance; causeType={}",
+                    e.getClass().getName());
         }
         return new IssuedSession(token, record);
     }
@@ -56,18 +74,10 @@ public final class SessionTokenService {
         if (claims == null || !"session".equals(claims.tokenUse())) {
             throw new AuthenticationException("Session bearer token required");
         }
-        SessionTokenRecord record = store.find(claims.jti())
-                .orElseThrow(() -> new AuthenticationException("Unknown session"));
+        SessionTokenRecord record =
+                store.find(claims.jti()).orElseThrow(() -> new AuthenticationException("Unknown session"));
         long now = epochSeconds.getAsLong();
-        if (record.revoked() || record.expiresAt() <= now) {
-            throw new AuthenticationException("Session revoked or expired");
-        }
-        if (!record.jti().equals(claims.jti())
-                || !record.userId().equals(claims.subject())
-                || record.issuedAt() != claims.issuedAt()
-                || record.expiresAt() != claims.expiresAt()) {
-            throw new AuthenticationException("Session claims do not match the authoritative catalog");
-        }
+        SessionTokenValidation.requireMatchingActive(record, claims, now);
         return record;
     }
 

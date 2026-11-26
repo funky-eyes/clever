@@ -18,7 +18,7 @@ import java.util.concurrent.TimeoutException;
 
 /** Shared bounded full-body transport for JDK HttpClient streaming-response call sites. */
 public final class BoundedHttpClient {
-    private BoundedHttpClient() { }
+    private BoundedHttpClient() {}
 
     public static HttpResponse<byte[]> send(HttpClient client, HttpRequest request, Duration deadline, int maxBytes)
             throws IOException, InterruptedException {
@@ -28,18 +28,24 @@ public final class BoundedHttpClient {
         if (deadline.isZero() || deadline.isNegative()) throw new IllegalArgumentException("deadline must be positive");
         if (maxBytes <= 0) throw new IllegalArgumentException("maxBytes must be positive");
 
-        CompletableFuture<HttpResponse<byte[]>> future = client.sendAsync(
-                request, ignored -> new LimitingSubscriber(maxBytes));
+        CompletableFuture<HttpResponse<byte[]>> future =
+                client.sendAsync(request, ignored -> new LimitingSubscriber(maxBytes));
         try {
             return future.get(deadline.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException timeout) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:35", timeout);
             future.cancel(true);
             throw new HttpTimeoutException("HTTP response body exceeded request deadline");
         } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:40", interrupted);
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (ExecutionException failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:46", failure);
             Throwable cause = failure.getCause();
             if (cause instanceof IOException io) throw io;
             if (cause instanceof RuntimeException runtime) throw runtime;

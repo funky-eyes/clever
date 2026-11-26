@@ -1,10 +1,11 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.LocalCredentialStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import javax.sql.DataSource;
 
 /** JDBC transaction that couples local credential rotation to authoritative session invalidation. */
 public final class JdbcLocalCredentialStore implements LocalCredentialStore {
@@ -17,8 +18,13 @@ public final class JdbcLocalCredentialStore implements LocalCredentialStore {
 
     @Override
     public boolean changePasswordAndRevokeSessions(
-            String userId, long expectedUserVersion, String expectedPasswordHash, String newPasswordHash,
-            long updatedAtEpochMillis, long revokedAtEpochSeconds) throws Exception {
+            String userId,
+            long expectedUserVersion,
+            String expectedPasswordHash,
+            String newPasswordHash,
+            long updatedAtEpochMillis,
+            long revokedAtEpochSeconds)
+            throws Exception {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
         if (expectedUserVersion < 0) throw new IllegalArgumentException("expectedUserVersion must be non-negative");
         if (expectedPasswordHash == null || expectedPasswordHash.isBlank()) {
@@ -51,7 +57,8 @@ public final class JdbcLocalCredentialStore implements LocalCredentialStore {
                     connection.rollback();
                     return false;
                 }
-                try (PreparedStatement update = connection.prepareStatement("""
+                try (PreparedStatement update = connection.prepareStatement(
+                        """
                         UPDATE clever_user SET password_hash=?,updated_at=?,version=version+1
                         WHERE id=? AND version=? AND password_hash=?
                         """)) {
@@ -71,15 +78,23 @@ public final class JdbcLocalCredentialStore implements LocalCredentialStore {
                     revoke.setString(2, userId);
                     revoke.executeUpdate();
                 }
-                try (PreparedStatement clearFailures = connection.prepareStatement(
-                        "DELETE FROM clever_login_failure WHERE user_id=?")) {
+                try (PreparedStatement clearFailures =
+                        connection.prepareStatement("DELETE FROM clever_login_failure WHERE user_id=?")) {
                     clearFailures.setString(1, userId);
                     clearFailures.executeUpdate();
                 }
                 connection.commit();
                 return true;
             } catch (Exception e) {
-                try { connection.rollback(); } catch (Exception ignored) { }
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCredentialStore.java:88", e);
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLocalCredentialStore.java:93",
+                            ignored);
+                }
                 throw e;
             }
         }

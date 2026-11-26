@@ -24,8 +24,9 @@ public final class StoreRegistry {
     }
 
     public <T> T require(Class<T> type) {
-        return find(type).orElseThrow(() -> new IllegalStateException(
-                "Storage backend does not provide required store capability: " + type.getName()));
+        return find(type)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Storage backend does not provide required store capability: " + type.getName()));
     }
 
     public <T> Optional<T> find(Class<T> type) {
@@ -45,10 +46,14 @@ public final class StoreRegistry {
         private final LinkedHashMap<Class<?>, Object> stores = new LinkedHashMap<>();
 
         public <T> Builder add(Class<T> type, T implementation) {
-            if (type == null || implementation == null) throw new IllegalArgumentException("store type/implementation required");
-            if (!type.isInterface()) throw new IllegalArgumentException("store capability key must be a domain interface: " + type.getName());
+            if (type == null || implementation == null)
+                throw new IllegalArgumentException("store type/implementation required");
+            if (!type.isInterface())
+                throw new IllegalArgumentException(
+                        "store capability key must be a domain interface: " + type.getName());
             if (!type.isInstance(implementation)) {
-                throw new IllegalArgumentException(implementation.getClass().getName() + " does not implement " + type.getName());
+                throw new IllegalArgumentException(
+                        implementation.getClass().getName() + " does not implement " + type.getName());
             }
             Object previous = stores.putIfAbsent(type, implementation);
             if (previous != null && previous != implementation) {

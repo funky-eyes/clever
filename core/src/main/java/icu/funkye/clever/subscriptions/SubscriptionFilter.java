@@ -10,13 +10,21 @@ public record SubscriptionFilter(
         boolean resourcesListChanged,
         List<String> resourceSubscriptions,
         Set<String> taskIds) {
+    /** Prevent O(N) authorization/database work for attacker-supplied Task ID lists. */
+    public static final int MAX_TASK_IDS = 128;
+    /** Bound the size of each local opaque Task handle before DB lookup. */
+    public static final int MAX_TASK_ID_CHARS = 128;
+
     public SubscriptionFilter {
         resourceSubscriptions = List.copyOf(resourceSubscriptions == null ? List.of() : resourceSubscriptions);
         taskIds = Set.copyOf(taskIds == null ? Set.of() : taskIds);
     }
 
     public boolean empty() {
-        return !toolsListChanged && !promptsListChanged && !resourcesListChanged
-                && resourceSubscriptions.isEmpty() && taskIds.isEmpty();
+        return !toolsListChanged
+                && !promptsListChanged
+                && !resourcesListChanged
+                && resourceSubscriptions.isEmpty()
+                && taskIds.isEmpty();
     }
 }

@@ -2,22 +2,32 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.governance.ToolCircuitBreakerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcToolCircuitBreakerStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
 /** Rolling-window distributed Tool circuit breaker persistence. */
 public final class ToolCircuitBreakerJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "tool-circuit-breaker"; }
-    @Override public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
+    @Override
+    public String id() {
+        return "tool-circuit-breaker";
+    }
+
+    @Override
+    public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
         stores.add(ToolCircuitBreakerStore.class, new JdbcToolCircuitBreakerStore(context.dataSource()));
     }
-    @Override public List<JdbcMigration> migrations(DatabaseDialect dialect) {
+
+    @Override
+    public List<JdbcMigration> migrations(DatabaseDialect dialect) {
         return List.of(new JdbcMigration(1, "tool circuit breaker", ToolCircuitBreakerJdbcModule::createSchema));
     }
+
     private static void createSchema(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_tool_circuit_state (
                       scope_key VARCHAR(64) NOT NULL PRIMARY KEY,
                       state VARCHAR(16) NOT NULL,
@@ -27,7 +37,8 @@ public final class ToolCircuitBreakerJdbcModule implements JdbcStoreModule, Jdbc
                       updated_at BIGINT NOT NULL
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_tool_circuit_event (
                       event_id VARCHAR(64) NOT NULL PRIMARY KEY,
                       scope_key VARCHAR(64) NOT NULL,
@@ -35,7 +46,13 @@ public final class ToolCircuitBreakerJdbcModule implements JdbcStoreModule, Jdbc
                       success BOOLEAN NOT NULL
                     )
                     """);
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_circuit_event_scope_idx ON clever_tool_circuit_event(scope_key,event_at)");
         }
+        JdbcSchemaMigrator.ensureIndex(
+                connection,
+                "clever_tool_circuit_event_scope_idx",
+                "clever_tool_circuit_event",
+                false,
+                "scope_key",
+                "event_at");
     }
 }

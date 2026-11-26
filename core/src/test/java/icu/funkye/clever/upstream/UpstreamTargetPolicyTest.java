@@ -1,10 +1,11 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class UpstreamTargetPolicyTest {
     @Test
@@ -16,6 +17,25 @@ class UpstreamTargetPolicyTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> policy.validate("http://0.0.0.0/mcp")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> policy.validate("http://[fd00::1]/mcp")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void permitsLoopbackMcpGatewaysExceptCleverTcpListener() {
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of(), false);
+
+        assertThat(policy.validateMcpGatewayUrl("http://127.0.0.1:18081/mcp", 6011)
+                        .getHost())
+                .isEqualTo("127.0.0.1");
+        assertThatThrownBy(() -> policy.validateMcpGatewayUrl("http://127.0.0.1:6011/mcp", 6011))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Clever's TCP listener");
+        assertThatThrownBy(() -> policy.validateMcpGatewayUrl("https://127.0.0.1/mcp", 443))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Clever's TCP listener");
+        assertThatThrownBy(() -> policy.validateMcpGatewayUrl("http://10.0.0.2/mcp", 6011))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validate("http://127.0.0.1:18081/mcp"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -31,7 +51,8 @@ class UpstreamTargetPolicyTest {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of(), true);
         assertThat(policy.validate("http://10.0.0.2/mcp").getHost()).isEqualTo("10.0.0.2");
         assertThatThrownBy(() -> policy.validate("http://127.0.0.1/mcp")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> policy.validate("http://169.254.169.254/mcp")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validate("http://169.254.169.254/mcp"))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> policy.validate("http://0.0.0.0/mcp")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> policy.validate("http://224.0.0.1/mcp")).isInstanceOf(IllegalArgumentException.class);
     }
@@ -41,10 +62,14 @@ class UpstreamTargetPolicyTest {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("10.0.0.1", "localhost"), false);
         policy.validateHostPort("10.0.0.1", 50051);
         policy.validateHostPort("localhost", 50051);
-        assertThatThrownBy(() -> policy.validateHostPort("10.0.0.2", 50051)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> policy.validateHostPort("0.0.0.0", 50051)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> policy.validateHostPort("example.com/path", 50051)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> policy.validateHostPort("example.com", 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("10.0.0.2", 50051))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("0.0.0.0", 50051))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("example.com/path", 50051))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("example.com", 0))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -1,0 +1,234 @@
+# Clever 部署与使用指南
+
+实验性的 Gateway/Tool 快照影子模式默认关闭，仅用于后台读取，**不会减少 MCP 请求的数据库查询**。配置方法及限制见 [快照影子模式](../../snapshot-shadow.md)。
+
+生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；默认最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。该时限依赖各副本读取无延迟的权威数据库；数据库代理或复制延迟需要单独验证。
+
+存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
+
+目录 Tool 的团队绑定在后台一致性事务中按数据库规则预解析；最多预计算 256 个团队与 Tool 组合和 20,000 条匹配绑定，且没有不受支持的 Agent 绑定时，调用可使用快照。有 Tool 绑定的 Direct Proxy 动态调用、超限及其他不支持的情形仍使用数据库路径；快照未涵盖的目标会被拒绝。
+
+Agent 插件的 `on_error: fail` 和 `ignore` 绑定也可在同一事务中预解析，分别最多覆盖 256 个团队与 Agent 组合及 20,000 条匹配绑定。`on_error: disable` 要求失败后持久禁用，仍使用数据库路径。
+
+Gateway 熔断策略持久化并由后台刷新；熔断状态和半开探测由各副本独立维护，状态查询和重置只作用于处理该管理请求的副本。未配置熔断策略时不限制请求。策略变更在快照刷新后生效；策略快照不可用或过期时拒绝请求。
+
+可选的 Tool 熔断插件也由各副本分别维护滚动窗口和半开探测；副本重启后本地状态重置。
+
+MCP 和 Tool 限流默认关闭，只有配置后才生效。每个副本使用 Bucket4j 令牌桶独立计数，重启后重置；副本增多时总放行量可能随之增加。Tool 绑定只支持 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 配置必须改为令牌桶配置，不会自动转换。
+
+MCP 的 `requests` 指每个 `window` 补充的令牌数，桶容量也是 `requests`；空闲后可一次放行至多该数量。它不是精确滑动窗口，也不是副本间共享的配额。
+
+可选的 MCP 数据面审计使用容量为 4,096 条的内存队列并在后台写入。队列满时会丢弃记录，进程崩溃也可能丢失尚未落库的记录；请监控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此机制不提供零丢失保证。
+
+直接 A2A 调用审计不受 MCP 审计开关影响，始终使用同一队列异步写入。
+
+## 配置文件
+
+将 `conf/clever.properties.example` 复制为 `conf/clever.properties`，配置 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接运行 JAR 时可在工作目录使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他文件。`CLEVER_JWT_SECRET` 等环境变量优先于对应文件配置，其次使用内置默认值。包含密钥的文件应设置适当权限。原有 `conf/clever.env` 仍受支持。
+
+
+初始化管理员密码仅在账号首次创建时使用；修改配置不会重置数据库中已有账号的密码。持有有效交互式会话时，可通过 `POST /users/me/change-password` 修改密码，现有会话会被撤销。修改启动配置后需要重启。
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网关。本文介绍 JVM 和 AOT（Native Image）两种完整部署包，它们采用统一目录与运维脚本。
+
+## 选择发行包
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
+
+JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行取得 Connector/J 并放入 `libs/`。Native 仅支持 PostgreSQL：未将 Connector/J 随原生程序分发，是因为其独立的再分发授权尚未确认；H2 则不在此 PostgreSQL-only 发行范围内。这是发行选择，并非 GraalVM 不支持。两种安装包的 PostgreSQL、安全默认值以及配置文件和环境变量优先级一致；直接运行 Native 可执行文件时需显式配置 PostgreSQL。
+
+> 目前是候选发行包格式。JVM RC 通过不代表 Native GA，也不自动允许公开发布；正式公开发行前还必须获得项目批准的 LICENSE 和 NOTICE。
+
+## 解压与启动
+
+下载适用于目标平台、已通过校验的压缩包。使用 Native 版本时，将下面命令中的 `jvm` 改为 `aot`。
+
+```bash
+VERSION=0.3.42
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## 安全配置
+
+复制示例配置，在部署机器上写入真实凭证。环境文件会作为可信的 POSIX Shell 脚本加载，因此必须由管理员维护、严格限制权限，不得从不可信渠道直接复制执行。生产环境优先使用外部密钥管理和 MySQL/PostgreSQL；默认 H2 文件数据库不适合直接用于集群生产环境。
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+### JVM / AOT 内存设置
+
+可在服务环境或私有 `conf/clever.env` 中调整启动器参数。JVM 包默认使用 G1，并采用 Seata 风格的 `-Xms2048m -Xmx2048m -Xss512k`。通过 `CLEVER_JVM_GC` 可选择 `G1`、`Parallel`、`Serial` 或 `ZGC`；`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 分别设置 heap 初始值、上限和线程栈。AOT 包默认使用 Native Image Serial GC，最大堆比例为 75%，线程栈为 512k；可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 调整比例，或用 `CLEVER_AOT_XMX=2g` 固定最大堆（固定值优先）。`CLEVER_AOT_XMS` 可选设置初始堆，`CLEVER_AOT_STACK_SIZE` 设置线程栈。前台 `run` 和后台 `start` / `restart` 使用相同设置。
+
+### 上游 OAuth 凭据缓存
+
+用户 OAuth access token 与动态注册客户端分别使用进程内缓存，重新读取存储的间隔默认均为 300 秒，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 调整；各自保留的条目默认上限为 10,000，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 调整。这是缓存容量，不是请求并发限制；活跃请求持有的条目可能暂时超过保留目标，请求结束后会后台回收。缓存未命中时请求在虚拟线程等待后台读取；刷新凭据、刷新租约和交互式授权仍依赖持久化存储。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，用户 token 缓存到期后若存储不可用，可以继续使用本地尚未过期的 access token；因此故障期间其他副本的撤销可能超过缓存间隔才生效，未知 token 过期时间时无法给出撤销上限。后台会清理明确已过期且空闲的访问令牌快照，进行中的请求可能暂时持有快照至结束。存储恢复后会再次检查，用户 OAuth 的 MCP 请求收到 HTTP 401 后，会刷新凭据并最多重发一次；不可重放的交互式续接仍只发送一次。已发送的请求无法撤回。应分别验证实际副本和数据库代理拓扑的时效。
+
+`client_credentials` 使用每个副本独立的内存缓存，提前 60 秒停止使用令牌；未返回 `expires_in` 时默认一小时，返回的有效期最长按 30 天处理，60 秒以内的令牌不缓存。缓存不限制配置项数量；过期后立即停止复用，后台每 60 秒清理过期项。上游返回 401 时，该令牌失效供后续请求重新获取，当前 MCP 调用不自动重发；用户授权码流程的重发规则见上文；token-exchange 流程也可能在 401 后重新换取令牌并重发一次。token-exchange 令牌按副本缓存，提前 60 秒停止复用；有效期未指定时默认一小时，最长按 30 天处理。不再通过数据库租约在副本间共享；某副本的 401 不会使其他副本的缓存立即失效。后台每 60 秒清理过期的交换令牌。若使用用户 OAuth token 作为交换输入，该用户 token 的读取仍可能依赖持久化存储。
+
+用户授权令牌绑定 Gateway 的上游地址和配置的 `oauth_config.token_url`。旧版未绑定的令牌以及地址变更后的不匹配令牌需要重新授权；存储中不保存这些地址的明文副本。未显式配置 token URL 时，此绑定无法单独发现同一 issuer 的动态发现结果变化。
+
+OIDC 待处理邀请和首次建号仍走现有数据库路径。快照切换期间可能短暂返回 HTTP 503；若 Tool 处理已开始且结果无法确认，返回带 `retryable: false` 的 MCP 错误，客户端不要自动重发。
+
+OIDC 签名密钥及发现地址默认缓存 600 秒，可用 `CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS` 调整。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-proxy/src/jwt.rs) 一致，身份提供方不可用时会继续使用之前成功获取的密钥；因此故障期间已撤销的签名密钥可能仍被接受，直到成功刷新。没有已缓存密钥时认证失败；签名、issuer、audience 和 token 有效期仍会校验。
+
+满足 MCP 快照条件时，已映射、已启用且没有匹配待处理邀请的 OIDC 用户可通过根路径或虚拟服务器使用 Tool 快照；身份和权限由同一份快照提供。首次创建用户、兑现邀请以及不支持的请求仍走数据库路径。快照时效依赖权威数据库读取，已发送的请求无法撤回；签名密钥过期或缺失时仍可能访问 IdP。
+
+### 可选的 Direct Proxy 多轮交互
+
+Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验插件处理后的参数；完成结果和 Task 结果应用 Tool 后置插件。多轮交互令牌仍绑定客户端原始参数。
+
+在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权或配置变更最多可能在快照有效期内尚未生效（默认 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整）。快照过期后拒绝请求，但已发送的请求无法撤回。启用 Tasks、MRTR 或 OAuth 上游时仍使用原有路径；Vault 凭据查询仍可能产生网络请求。
+
+根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
+
+## 管理控制台与登录
+
+访问服务 HTTP(S) 地址下的 `/console/`。前端支持**简体中文和英文**切换。浏览器 `localStorage` 可用时会保存交互式登录的 Session JWT，以便刷新后保持登录；手动输入的 API 和 Workload 凭证仅保存在页面内存中。使用有效账户登录，或输入有权限范围的 Bearer Token。团队可见性和授权由服务端强制执行。
+
+```text
+https://your-clever-host.example/console/
+```
+
+## 注册 MCP 后端
+
+完成身份验证后，可在控制台注册可访问的 MCP 后端，也可调用管理 API。后端可能还需要单独完成 OAuth 授权；发现和访问受到 RBAC、可见性、OAuth 以及出站网络策略的限制。
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## 智能体、虚拟服务器与 API 令牌
+
+控制台可注册、配置认证并调用 A2A 智能体。创建 MCP 虚拟服务时可选择 MCP 服务及其 Tool、Resource、Prompt，也可选择本地条目、A2A 和 gRPC 关联。现有服务器仅展示调用者可见的关联。Tool/Resource/Prompt、A2A 和 gRPC 关联支持单项增删，需要 `is_admin=true` 的本地未缩减会话和共享标准 JDBC 存储工厂事务域的身份、会话、服务器及目标存储，并启用事务发件箱。停用或已不存在的目标不能在此操作；服务器包含不可见关联时，后端可能拒绝基本信息更新。这些操作仍受服务端权限和部署时启用的存储组件约束。
+
+本地目录与上游目录使用各自的唯一索引，不能阻止两张表并发写入相同 ID；行锁仅覆盖已存在的目标记录。不要依赖这一机制保证跨目录 ID 唯一。
+
+本地交互式会话可使用**修改密码**；成功后所有会话都会失效。部署启用邮件找回后，可从登录页申请重置。重置地址基址应配置为 `CLEVER_PASSWORD_RESET_URL_BASE=https://<主机>/console`；发送邮件需要配置 SMTP，接口响应不会暴露账号是否存在。
+
+控制台还支持 gRPC 注册和反射（仅一元方法投影为 MCP Tool）、本地 Tools/Resources/Prompts、插件模式与团队绑定，以及启用时的本地 YAML MCP 目录。导入支持预览和冲突策略；预览不锁定状态，执行可能部分成功，导出文件可能包含敏感配置和加密秘密。
+
+A2A 调用、Tool 执行或 OpenAPI 实际导入的响应丢失、中断或无法确认时，操作可能已经执行，也可能稍后完成；重试前应核对目标系统或导入结果，并按界面提示确认。OpenAPI 导入还要求成功刷新 Tool 列表后才能确认复核；预览不会写入。控制台仅在当前标签页的 `sessionStorage` 中保存布尔标记，不保存请求内容或凭证；存储不可用时，相应调用、执行或实际导入会被阻止。这不能保证跨标签页协调，也不提供后端幂等保证。
+
+控制台删除 Gateway、A2A Agent 或虚拟服务器时会提交页面所见版本；版本过期时返回 HTTP 409，应刷新后重新确认。此版本保护仅在标准 JDBC 工厂事务域可用；自定义存储不提供此保护时会返回 HTTP 503，控制台不能执行该删除。旧 API 调用不传版本时仍保持兼容。A2A 直接调用由服务端生成 JSON-RPC 请求 ID，控制台无法核对响应 ID 是否匹配，显示响应不代表已验证其关联性。
+
+A2A 请求中的数值按数值保留精度，不保证指数表示或尾随零的原始写法。控制台显示上游响应原文，不重新序列化。
+
+旧的仅版本前置条件无法区分已删除记录与使用相同 ID、相同版本重建的记录，该情况已通过虚拟服务器管理路由复现。控制台现在使用虚拟服务器专用安全删除路由，同时提交记录的 incarnation 和版本。标记缺失、存储无法保障或副本不支持该路由时，安全删除不可用，控制台不会回退到旧路由。旧客户端和旧副本仍保留原行为，不能据此宣称混版写入安全。源码显示 Gateway 和 A2A 导入也可能出现同类情况，但这两项尚未运行验证。
+
+配置导入的预览与执行使用不同 ID，不能用预览 ID 查询响应丢失的执行。若执行返回 `running`，请复制执行 ID 并查询状态；只有相同 ID、`dry_run=false` 且经验证的终态才能解除阻止。刷新后执行 ID 不保留，仅在当前标签页的会话存储中保留布尔警告；标记无法安全保存时禁止执行。中断或结果未知时，应独立核对实际配置，确认了解原请求仍可能完成，再重新预览和重试。存储可用时警告在同标签页刷新后保留，但不覆盖其他标签页或已关闭的会话，也不保证导入幂等。
+
+控制台可管理工作负载身份及其范围受限的凭据。已有凭据使用工作负载当前的权限和范围，后续扩大范围也会扩大已有凭据的权限。新凭据只显示一次；若签发结果未知，请先检查凭据列表再决定是否重试。带版本检查的签发要求管理路由与凭据服务使用同一工作负载存储，并共享由标准 JDBC 存储工厂创建的权威事务域；存储不支持或不匹配时返回 HTTP 503。旧签发接口不携带预期版本时行为不变。概览分别采集健康接口和有权访问的指标，不提供系统日志或依赖就绪保证。
+
+gRPC 管理中的 `timeout_ms` 和 `max_message_bytes` 必须是受支持范围内的整数，小数会被拒绝。创建时省略或传 null 使用默认值；更新时省略保留原值，显式 null 会被拒绝。 gRPC 更新中，若提供 `version`，它必须是可表示为 64 位有符号整数的非负 JSON 整数；省略时沿用现有行为。
+
+**Roots** 保存在进程内存中，重启后清除且不在副本间共享。Roots 接口没有版本前置条件，修改或删除前请核对当前值。
+
+**API 令牌**需要交互式管理会话。填写明确的权限和可选团队 ID；团队列表留空表示公开范围。新令牌只显示一次，仅保留在页面内存中，请关闭提示前复制。可在列表中撤销泄露或不再需要的令牌。
+
+权限旁的问号说明权限名称并提供示例；授予的权限不能超过当前账号在所选范围内的权限。有效期输入正整数并选择分钟、小时、天或年（一年按 365 天计算），不设固定天数上限；过大而无法精确表示或超出服务端时间范围的值会被拒绝。
+
+## 用户与团队管理
+
+在 `/console/` 的**用户与团队**页面中，**用户**标签通过 `GET /users` 读取列表，只有平台管理员可以访问；创建用户使用 `POST /users` 并遵守服务端密码策略。前端创建的新用户**默认不授予平台管理员权限**。密码不写入浏览器存储，无论提交成功还是失败都会清除表单中的密码。
+
+**团队**标签通过 `GET /teams` 展示服务端判定当前账号可见的团队。创建团队调用 `POST /teams`，需要服务端授予 `teams.create` 权限；没有权限时返回 403，前端不会绕过。点击**查看成员**可通过 `GET /teams/{id}/members` 查询可见团队的成员。仅当服务端返回 `can_manage_members=true` 时，页面才显示添加和移除入口；`POST /teams/{id}/members` 和 `DELETE /teams/{id}/members/{user}` 仍会对该团队执行 `teams.manage_members` 权限校验。页面仅允许分配 `viewer` 和 `developer`，不能在此授予管理员角色，敏感响应不写入浏览器存储。
+
+团队成员新增接口仅返回本次请求涉及的用户记录。新增或移除成员时，若用户 ID 与他人的用户名或邮箱发生冲突，优先按照精确用户 ID 解析，以免误操作其他账号。团队列表、详情、成员以及待加入的外部成员查询都必须具有**目标团队本身**的 `teams.read` 权限；仅为团队成员或在另一团队拥有读取权限均不足以访问。
+
+**OIDC 外部待加入成员：**在团队成员视图展开“待加入的 OIDC 外部成员”，调用 `GET /teams/{id}/external-members` 查看规则；具备服务端 `teams.manage_members` 权限后，可通过 `POST /teams/{id}/external-members` 添加、`DELETE /teams/{id}/external-members/{pending}` 移除。每条规则绑定可信的 HTTPS `issuer`，且必须二选一：精确区分大小写的 `sub` 或由 IdP 声明 `email_verified=true` 的邮箱。规则不会按邮箱自动关联已有本地用户。界面仅允许 `viewer`、`developer`。
+
+**原子化团队角色变更：**在成员列表中可为普通 `viewer`、`developer` 成员点击“修改角色”。页面使用 `PUT /teams/{id}/members/{user}/role`，请求体必须同时包含 `expected_role` 和 `role`。与仅追加授权的旧版 `POST /teams/{id}/members` 不同，新接口在一个数据库事务内锁定成员、校验原角色、移除当前团队旧普通角色，并仅赋予一个目标角色。并发导致预期角色过期返回 HTTP 409；提升或修改 `team_admin` 必须走单独审查的流程。其他团队及全局角色保持不变。撤销权限会在后续 Session/API Token 请求中生效；受影响的委托型 API Token 可能需要重新签发。
+
+**过期角色与权限撤销：**角色修改返回 HTTP 409 时，控制台关闭过期编辑窗口，重新读取团队成员和权限，要求管理员确认后再操作。返回 HTTP 403 时，当前团队弹窗的成员修改入口立即禁用；必须重新获取服务端权限后才能恢复。若团队已经不可见，会直接关闭对应弹窗。**管理员移交与兼容性：**`DELETE /teams/{id}/members/{user}` 在移除最后一名 `team_admin` 或最后一名启用的 `team_admin` 时返回 **HTTP 409**；已禁用的备用管理员不能保证团队仍有可用管理员。这是公开 HTTP API 的有意安全收紧；此前依赖移除唯一管理员的调用方需先完成移交。`POST /teams/{id}/admin-transfer` 的请求体必须包含 `from_user_id`、`to_user_id`，接任人必须是已有团队成员。仅允许离任管理员通过交互式 Session 自行移交，或者由交互式平台管理员代为移交；API Token 无权执行。事务会锁定团队和两名成员，先授予接任人 `team_admin`，再撤销离任者的管理员角色，保留离任者其他普通角色；如没有其他普通角色，则授予 `viewer`。并发过期、接任人被禁用或已经是管理员均返回 409，不产生部分更新。底层 Java `IdentityStore.removeTeamMember()` 为内部兼容仍保留原有语义，因此该保护适用于 HTTP 安全删除路径，而非直接数据库操作。
+
+**GA 安全变更——管理员权限授予：**常规团队成员添加（`POST /teams/{id}/members`）、创建团队时的 `members` 列表，以及外部 OIDC 待加入成员登记（`POST /teams/{id}/external-members`）现在只接受 `viewer`、`developer`。显式传入 `team_admin` 或旧别名 `owner` 一律返回 **HTTP 403**，即使调用方是管理员 Session 或高权限 API Token；批量添加在写入前整体拒绝。创建新团队时，创建者仍按 `teams.create` 原有契约成为该新团队的初始管理员。为已有本地用户授予管理员角色，须由**交互式平台管理员**通过独立审计的 `POST /users/{id}/roles` 完成；API Token 不得授予 `platform_admin` 或 `team_admin`，也不能通过 `is_admin=true` 或特权 `role_assignments` 创建管理员。普通用户与普通团队角色的自动化操作保持可用。`admin-transfer` 仍要求离任管理员交互式自助移交或交互式平台管理员代办。**迁移说明：**历史数据中的 OIDC 待加入 `team_admin` 记录，在登录兑现和本地用户创建/成员写入前直接拒绝，包括已映射的 OIDC 用户。具备 `teams.manage_members` 权限的管理员应先删除历史待加入记录，改用 `viewer`/`developer` 完成身份登记，再由交互式平台管理员审核提权；系统不会静默降权或自动兑现管理员权限。Java 存储层的可信内部种子接口为兼容保留，不视为公开授权接口。
+
+**禁用管理员恢复：**团队仍有启用的管理员时，可以清理已禁用的备用管理员。若只剩下已禁用管理员，交互式平台管理员可将角色移交给现有且启用的团队成员。上述 HTTP 保护不约束直接 SQL 状态修改或旧版 Java 内部移除接口。
+
+### 身份与 API Token 安全
+
+身份和 API Token 管理接口（含认证失败响应）会返回 `Cache-Control: no-store`、`Pragma: no-cache`，避免浏览器或代理缓存敏感信息。用户委托签发的 API Token **每次鉴权** 都会通过 JDBC 重新校验账号是否启用、团队成员关系和角色权限。移除成员、撤销权限或禁用账号后，受影响的旧 Token 不会一直有效到 JWT 过期；运维时仍建议显式撤销并重新签发。历史 bootstrap 身份签发的 Token 仅在初始化管理凭证仍有配置时有效。Token 列表的 `is_active` 仅表示目录中的过期/撤销状态，不保证当前用户授权仍有效。
+
+### 交互式会话管理
+
+控制台“我的会话”通过 `GET /auth/sessions` 查询当前账号活跃会话。接口**仅接受交互式 Session JWT**，不接受 API Token 或初始化管理凭证。最多返回 100 条会话，时间字段为 Unix **秒**；`count` 是本次返回条数，不代表账号所有会话总数。使用 `DELETE /auth/sessions/{sessionId}` 撤销本账号单个会话，或使用 `POST /auth/logout-all` 退出该账号所有会话。撤销当前会话或退出所有设备后，控制台立即清除内存凭证和相应的已保存 Session JWT；会话 ID 以掩码显示，页面不展示原始 JWT 或完整 JTI。
+
+**搜索团队：**`GET /teams?search_query=engineering` 仅在调用者已有权限查看的团队中搜索，按名称或描述进行不区分大小写的子串匹配，搜索词最多 500 字符。未提供或传入空白搜索词时返回原有列表；重复参数、控制字符及过长搜索词返回 HTTP 400。搜索不会泄露无权访问的团队。当前尚未支持上游团队 `slug`、游标和 `skip`/`limit` 分页契约，因此只是 ContextForge 团队搜索的**部分对齐**。
+
+
+用户列表可由本地交互式会话追加普通全局 `platform_viewer` 角色。这是追加授权，不会替换已有角色；当前接口无法查看或撤销全局角色。最终授权由服务端执行。
+
+## 审计日志
+
+登录 `/console/` 后，打开**审计日志**页。该页面为只读操作，服务端必须授予 `audit.read` 权限；仅登录但缺少权限的用户会收到 HTTP 403。支持按用户 ID、操作类型与成功/失败状态筛选。每页展示 20 条记录时使用 `/audit?limit=21&offset=0`：接口的 `count` 是**本次返回数量**，不能当作全量总数。切换或清除凭证时，页面会卸载审计列表并取消未完成请求。页面可按当前筛选条件导出审计记录，服务端另行校验 `audit.export` 权限。导出每页最多 250 条并下载为独立 JSON 文件；有后续页时依次下载并保存每一页，必要时可重新下载当前页。切换筛选条件或身份会清除续页状态。文件保留服务端返回的记录指纹，可能包含敏感信息；下载不等于归档确认。导出时间上限不是数据库事务快照，并发写入或保留策略清理可能影响记录完整性。
+
+**JVM RC 异常退出恢复验收：**GA 候选使用已填充的 MySQL 数据库启动同一 JVM 发行包，验证 Gateway、Tool 持久化数据及匿名管理请求 HTTP 401，再向已验证进程发送 `SIGKILL`，使用同一发行包重启并重新校验。该检查仅在 JVM RC 与双包 RC 的 Native 编译前执行，日常 CI 不执行；它不能替代跨版本 Schema 降级或回滚验证。参见 [JVM GA](../../jvm-ga.md) 与 [双包 RC](../../release-candidate.md)。
+
+**旧版核心迁移历史兼容验收：**真实 PostgreSQL/MySQL 与 H2 测试会验证：只有旧式 `clever_schema_version`（版本 1–8）时，当前迁移器能补齐分模块历史记录，且不会丢失 Gateway、Resource 数据。这些测试使用的是当前物理 Schema，**不是**从历史 Clever 二进制及真实旧版数据库升级的证据；完整跨版本升级仍需固定的历史发行包和原版本数据库备份。
+
+**数据库降级保护：**启动时将先检查当前 Clever 已加载迁移模块和旧版核心模块的迁移历史。若数据库存在该二进制不认识的版本，将在执行后续 DDL 前拒绝启动，避免旧版程序静默写入新版本 Schema。若数据库仍有某个迁移模块的历史记录，但当前发行包**没有加载该模块**，也会拒绝启动，即使所有已加载模块的版本都能识别。必须恢复对应模块，或执行经过验证的数据与 Schema 退役迁移，不能通过直接删除迁移历史绕过检查。这**不代表**已支持自动回滚或备份恢复；实际回滚仍须按兼容方案恢复经过验证的数据库备份。
+
+**RC 阶段的 MySQL 逻辑备份恢复验收：**完成 JVM 崩溃恢复后，候选发布流程会对已填充的测试 MySQL 数据库生成逻辑备份，并恢复到**独立的临时数据库**。随后使用完全相同的 JVM 候选启动一次，再次核验 Gateway/Tool 持久化数据及匿名管理请求 HTTP 401。包含敏感数据的 SQL 备份仅存放于 CI Runner 临时目录，不作为发行资产上传。该验收只证明**同版本 MySQL 逻辑备份恢复**，不等于跨版本升级、数据库回滚或 PostgreSQL 备份恢复已通过。
+
+**首次 GA 的升级范围：**Clever 尚无已发布的历史版本，首次 GA 不要求从未发布的 Draft 构建升级。未来声明跨版本升级支持时，需要使用已发布的前一版本及有代表性的受支持源数据库 Schema。
+
+## 运维命令
+
+systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP 协议
+
+下游数据面**仅支持 MCP `2026-07-28`**；不支持旧版初始化握手或旧式会话 ID。客户端需使用对应协议版本；不提供旧协议兼容不等于其他网关功能已完全对齐。
+
+## 安全与生产检查
+
+- 生产环境启用 TLS 与身份验证，禁止将 Token 提交进代码仓库。
+- TCP 默认端口为 6011，HTTP/3 的 UDP 端口默认跟随 TCP 端口。配置证书和密钥后，TCP 默认启用 TLS；隔离测试需要明文 h1/h2c 与 TLS HTTP/3 共用端口时，可设置 `CLEVER_TCP_TLS_ENABLED=false` 并启用 h2c 和 HTTP/3。
+- 保护数据库密码、JWT 签名密钥与加密密钥；只有无法通过外部环境安全注入时才使用管理员维护的私有 `conf/clever.env`。
+- 仅在确有必要时允许内网后端主机，避免降低 SSRF 防护能力。
+- JVM 与 Native 发行分别验收，上线前核对精确 SHA、压缩包摘要及真实运行证据。
+- 公开发布 GA 二进制之前确认 LICENSE、NOTICE 与第三方依赖声明合规。
+
+## 故障排查
+
+- 提示缺少 `java`：JVM 包需安装 Java 25，并设置 `JAVA_HOME` 或 `CLEVER_JAVA`。
+- 返回 401/403：检查会话/API Token、RBAC 权限及团队范围，不能通过关闭鉴权绕过。
+- 内网后端不可访问：检查后端主机白名单、网络及 TLS 配置。
+- HTTP/3 失败：检查证书、主机名信任和 UDP 监听端口。
+- `start` 报锁冲突或运行目录为符号链接：先调查运行状态并使用真实目录，切勿盲目删除活动锁。
+
+## 相关技术资料
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

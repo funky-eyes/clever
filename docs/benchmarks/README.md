@@ -1,0 +1,188 @@
+# Clever MCP benchmark report
+
+English | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
+
+The main three-protocol diagnostic run was completed on 2026-11-25–26. Formal performance acceptance is not established. Earlier comparison and profiling results follow below.
+
+## Setup
+
+- k3s: one gateway, one Spring AI MCP upstream, and one load generator on three distinct nodes. The cluster is shared with other workloads.
+- Both Java processes use GraalVM CE 25.4.4.1.1. The gateway JAR SHA-256 is `0cf8dfd1d57ede346556674ca23cac9f4ed7a4506f5443309f1d8e134980e40e`; the upstream JAR SHA-256 is `1ec0b5e946462fdd46120f7313fdf9217c19e9bb16050e667b46d703c93f3122`. Source-to-binary provenance for these existing target artifacts is not independently established.
+- Gateway and upstream limits: 2 CPU / 2 GiB each. Gateway requests 20m CPU / 512 MiB; upstream requests 100m CPU / 512 MiB. They are Burstable rather than Guaranteed. Results are diagnostic and do not satisfy the separately specified 2 CPU / 2 GiB requests-and-limits isolation contract.
+- Gateway storage: in-memory H2; one human-delegated API token. Authorization-path compliance must be assessed separately before presenting this as the required per-request JDBC authorization benchmark.
+- `tools/list` exercises the catalog in memory. `immediate` returns immediately with CPU and memory work and no artificial delay; it does not allocate a prescribed memory workload. `sleep_1ms`, `sleep_5ms`, and `sleep_10ms` simulate wait on virtual threads; sleep is a minimum, not an exact delay.
+- Driver: four processes, four total concurrent requests, closed loop. The restarted run warms `tools/list` with 15,000 requests and `tools/call` with 15,000 requests before each cell, waits 5 seconds, then measures 500,000 requests. For a sleep cell, the call warmup uses the same sleep Tool; for list it uses `immediate`. Successful request latency excludes errors. All reported measurements completed with zero client errors.
+- HTTP/1.1 and HTTP/2 use cleartext; HTTP/3 used certificate-verified TLS. Sampled memory is cgroup `memory.current`; `memory.peak` is a lifetime high-water mark and is not a measured-interval peak. Resource snapshots include short capture overhead around the interval.
+
+The historical formal gate requires all immediate protocol runs, zero errors, sufficient client capacity, no service throttling, and additional evidence for gateway work excluded by `request_local`. This diagnostic run does not establish that gate. Sleep scenarios are included at the user's explicit request.
+
+## Earlier diagnostic: 2,000 warmup requests
+
+This earlier cell used only 2,000 warmup requests and does not follow the requested 15,000-request warmup. It is retained for traceability; the scenario was rerun with the corrected procedure below.
+
+| Protocol | Scenario | Success / errors | Throughput | Client mean / P95 / P99 / P99.9 |
+| --- | --- | ---: | ---: | --- |
+| HTTP/1.1 cleartext | `tools/list` | 500,000 / 0 | 1,799.729 requests/s | 2.207 / 2.921 / 5.248 / 11.278 ms |
+
+For `tools/list`, the driver ran for 277.820 seconds. Its four processes averaged 2.830 CPU cores in total; client cgroup counters show no additional throttled periods in the broader capture window. Gateway cgroup counters show three throttled periods (9,710 µs of throttled time), so the no-throttling criterion was not met. Gateway `request_local` sum/count deltas are 266.598407445 seconds and 500,005 events, yielding approximately 0.533 ms per event. The five extra events include concurrent metrics scrapes, so this is an approximate diagnostic average rather than an exactly reconciled 500,000-request gate. The interval starts after HTTP header decoding and excludes upstream wait.
+
+Raw observations for this cell are not included in the repository. The warmup was a separate driver run and the measured run opened new connections.
+
+## Restarted run: both methods warmed 15,000 times
+
+| Protocol | Scenario | Success / errors | Throughput | Client mean / P95 / P99 / P99.9 |
+| --- | --- | ---: | ---: | --- |
+| HTTP/1.1 cleartext | `tools/list` | 500,000 / 0 | 1,803.821 requests/s | 2.206 / 2.972 / 5.416 / 11.612 ms |
+| HTTP/1.1 cleartext | `tools/call immediate` | 500,000 / 0 | 1,204.651 requests/s | 3.307 / 4.555 / 7.467 / 13.307 ms |
+| HTTP/1.1 cleartext | `tools/call sleep_1ms` | 500,000 / 0 | 898.161 requests/s | 4.442 / 5.383 / 7.771 / 12.616 ms |
+| HTTP/1.1 cleartext | `tools/call sleep_5ms` | 500,000 / 0 | 459.095 requests/s | 8.704 / 9.778 / 12.762 / 17.915 ms |
+| HTTP/1.1 cleartext | `tools/call sleep_10ms` | 500,000 / 0 | 288.748 requests/s | 13.844 / 14.967 / 18.130 / 23.394 ms |
+| HTTP/2 cleartext | `tools/list` | 500,000 / 0 | 2,542.763 requests/s | 1.549 / 2.050 / 4.412 / 10.308 ms |
+| HTTP/2 cleartext | `tools/call immediate` | 500,000 / 0 | 1,456.937 requests/s | 2.734 / 3.695 / 6.424 / 12.260 ms |
+| HTTP/2 cleartext | `tools/call sleep_1ms` | 500,000 / 0 | 993.184 requests/s | 4.017 / 5.002 / 8.329 / 14.707 ms |
+| HTTP/2 cleartext | `tools/call sleep_5ms` | 500,000 / 0 | 487.810 requests/s | 8.192 / 9.151 / 12.354 / 18.022 ms |
+| HTTP/2 cleartext | `tools/call sleep_10ms` | 500,000 / 0 | 300.003 requests/s | 13.325 / 14.308 / 17.338 / 22.362 ms |
+
+The measured runs reconnected after the separate warmups. Each `tools/call` measurement increased the matching upstream Tool counter by exactly 500,000. `request_local` excludes that request's upstream wait and begins after header decoding. The HTTP/1.1 averages include one additional metrics-scrape event per cell. Tool-body timing excludes upstream protocol processing and network.
+
+| Protocol | Scenario | Gateway `request_local` mean | Upstream Tool-body mean |
+| --- | --- | ---: | ---: |
+| HTTP/1.1 | list / immediate | 0.525 / 0.718 ms | — / 0.000149 ms |
+| HTTP/1.1 | sleep 1 / 5 / 10 ms | 0.719 / 0.767 / 0.803 ms | 1.154 / 5.178 / 10.188 ms |
+| HTTP/2 | list / immediate | 0.362 / 0.570 ms | — / 0.000162 ms |
+| HTTP/2 | sleep 1 / 5 / 10 ms | 0.596 / 0.638 / 0.683 ms | 1.157 / 5.181 / 10.194 ms |
+
+In the broader capture windows, the HTTP/1.1 immediate gateway had one throttled period; HTTP/2 list and immediate had 41 and nine gateway throttled periods respectively, and HTTP/2 sleep 10 ms had one client throttled period. The other HTTP/1.1 and HTTP/2 measured cells recorded no additional throttling on gateway, upstream or client. HTTP/2 used h2c prior knowledge with a separate connection per worker; this is not a multiplexing benchmark.
+
+## HTTP/3 setup and first warmup attempt
+
+On 2026-11-26 the gateway JVM was restarted with HTTP/3 enabled on UDP 6011 and certificate-verified TLS. The same gateway JAR and GraalVM image were used, but the in-memory H2 database, bootstrap credentials and API token were recreated. The JVM restart and authentication state change limit direct comparison with the previous HTTP/1.1 and HTTP/2 runs; HTTP/3 also includes TLS while they use cleartext. A 20-request HTTP/3 connectivity check succeeded.
+
+The first HTTP/3 `tools/list` warmup completed 15,000/15,000 successfully, but its subsequent immediate `tools/call` warmup had one 10-second timeout (14,999 successes, one error). The run stopped before measurement. The reason has not been established. The warmup summaries and logs are not included in the repository; these results are not included in measured statistics. A new, separately identified attempt repeated both 15,000-request warmups before measurement.
+
+| Protocol | Scenario | Success / errors | Throughput | Client mean / P95 / P99 / P99.9 |
+| --- | --- | ---: | ---: | --- |
+| HTTP/3 TLS | `tools/list` | 500,000 / 0 | 2,198.313 requests/s | 1.812 / 2.582 / 4.443 / 10.309 ms |
+| HTTP/3 TLS | `tools/call immediate` | 500,000 / 0 | 1,437.306 requests/s | 2.773 / 4.197 / 7.645 / 13.626 ms |
+| HTTP/3 TLS | `tools/call sleep_1ms` | 500,000 / 0 | 1,029.352 requests/s | 3.875 / 4.849 / 7.150 / 12.692 ms |
+| HTTP/3 TLS | `tools/call sleep_5ms` | 500,000 / 0 | 484.873 requests/s | 8.243 / 9.356 / 12.225 / 17.717 ms |
+| HTTP/3 TLS | `tools/call sleep_10ms` | 500,000 / 0 | 298.103 requests/s | 13.409 / 14.595 / 17.708 / 23.607 ms |
+
+Each measured HTTP/3 cell used successful separate list and call warmups, then waited 5 seconds. The matching upstream Tool counter increased by exactly 500,000 per `tools/call` cell. Gateway `request_local` means for list, immediate, and sleep 1 / 5 / 10 ms were 0.391, 0.625, 0.622, 0.719 and 0.767 ms; the corresponding upstream Tool-body means were 0.000165 ms for immediate and 1.140 / 5.170 / 10.179 ms for the sleep Tools. The Tool-body interval includes the simulated wait but excludes upstream protocol processing and network.
+
+In the broader capture windows, HTTP/3 list had five gateway and one client throttled periods; immediate had 43 gateway throttled periods; sleep 5 ms had one client throttled period. No additional throttling was recorded for the remaining HTTP/3 cells.
+
+At the time of measurement, all 15 measured cells were checked for 500,000 positive per-request samples, zero client errors, and two separate 15,000-success warmups. Raw samples have since been removed from the working tree and cannot be independently recalculated from this report. A successful retry does not explain the first HTTP/3 warmup timeout.
+
+## Resources
+
+CPU uses `usage_usec` deltas divided by elapsed wall time between timestamped cgroup captures, which include short capture overhead. Memory is the arithmetic mean and maximum of approximately 10-second cgroup `memory.current` samples inside the client measurement window; it includes file cache and is not process RSS or a precise instantaneous peak. Client cgroup CPU includes all activity in the load Pod. These are single runs, with 4 closed-loop workers; they do not establish capacity or fixed-arrival-rate behavior.
+
+| Protocol | Scenario | Gateway / upstream / client CPU cores | Gateway / upstream / client mean memory MiB | Gateway / upstream / client sampled peak MiB | Samples |
+| --- | --- | --- | --- | --- | ---: |
+| h1 | list | 0.598 / 0.003 / 2.807 | 790.0 / 774.6 / 201.3 | 830.0 / 774.8 / 201.7 | 26 |
+| h1 | immediate | 0.879 / 0.379 / 1.899 | 891.3 / 779.6 / 202.1 | 951.6 / 804.3 / 202.6 | 39 |
+| h1 | sleep_1ms | 0.648 / 0.292 / 1.448 | 990.2 / 786.2 / 204.7 | 1033.8 / 794.4 / 205.3 | 52 |
+| h1 | sleep_5ms | 0.360 / 0.158 / 0.755 | 1084.5 / 787.1 / 208.1 | 1139.4 / 787.8 / 208.5 | 102 |
+| h1 | sleep_10ms | 0.242 / 0.103 / 0.478 | 1177.2 / 788.3 / 210.6 | 1220.5 / 825.1 / 211.2 | 163 |
+| h2 | list | 0.912 / 0.003 / 2.027 | 1304.7 / 788.1 / 236.9 | 1343.2 / 788.5 / 257.3 | 18 |
+| h2 | immediate | 1.059 / 0.349 / 1.166 | 1396.7 / 788.4 / 238.0 | 1437.5 / 788.7 / 259.9 | 32 |
+| h2 | sleep_1ms | 0.732 / 0.300 / 0.793 | 1488.2 / 788.8 / 241.6 | 1531.2 / 794.3 / 262.8 | 47 |
+| h2 | sleep_5ms | 0.390 / 0.157 / 0.396 | 1581.1 / 788.8 / 244.3 | 1623.9 / 789.4 / 265.7 | 96 |
+| h2 | sleep_10ms | 0.256 / 0.100 / 0.247 | 1674.2 / 789.2 / 247.5 | 1718.2 / 814.6 / 268.7 | 157 |
+| h3 | list | 0.926 / 0.002 / 2.604 | 1721.5 / 789.6 / 321.7 | 1757.3 / 790.0 / 405.0 | 22 |
+| h3 | immediate | 1.197 / 0.346 / 1.567 | 1798.4 / 790.0 / 310.7 | 1857.6 / 792.6 / 379.3 | 33 |
+| h3 | sleep_1ms | 0.862 / 0.317 / 1.172 | 1854.9 / 790.2 / 312.4 | 1884.6 / 790.8 / 382.1 | 46 |
+| h3 | sleep_5ms | 0.447 / 0.162 / 0.583 | 1876.7 / 790.3 / 316.2 | 1915.2 / 791.0 / 385.0 | 97 |
+| h3 | sleep_10ms | 0.289 / 0.102 / 0.370 | 1944.0 / 790.4 / 319.8 | 1971.8 / 794.9 / 389.2 | 158 |
+
+Gateway `memory.current` rose during the long test series, so do not interpret its table values as independent steady-state memory consumption per scenario. At final observation, gateway `memory.stat` reported about 272 MiB anonymous memory and 1,690 MiB file cache; `memory.events` showed no `max`, OOM or OOM-kill events, and neither test Pod restarted. The HTTP/3 series used a restarted JVM inside the same Pod, so the cgroup memory history and lifetime peak carry over from the preceding series. The HTTP/3 first-attempt timeout remains an unresolved reliability observation.
+
+`request_local` excludes work before header decoding and excludes upstream connection/response waiting. It is not CPU time or complete gateway execution time. The immediate Tool does no prescribed CPU computation or large memory allocation: it is an immediate-response path, not a CPU saturation microbenchmark or a memory-allocation stress test. These results do not demonstrate per-request JDBC authorization revalidation for the human-delegated token, a release gate, or production capacity. The source tree and existing JAR have not been independently tied by reproducible provenance. CPU/memory requests were below limits and there was measured CPU throttling in some runs; shared-node load and a closed-loop generator further limit comparisons.
+
+
+<a id="earlier-comparison"></a>
+## Earlier comparison: 2 CPU / 4 GiB
+
+Date: 2026-11-25 (Asia/Shanghai)
+Status: diagnostic; Context Forge's `tools/call` run was stopped early for poor performance; a separate 10,000-request `tools/list` run completed.
+
+### Summary
+
+Clever and AISIX each completed 500,000 `tools/call` and 500,000 `tools/list` requests with zero errors. Context Forge's performance was too poor, so its `tools/call` run was stopped early after about 39,541 successful measured calls (about 7.9% of the 500,000 target). The partial call window lasted approximately 810 seconds, or about 48.8 successful calls/second; the interrupted client emitted no final latency or error summary. A separate Context Forge `tools/list` run completed 10,000 measured requests with zero errors after 15,000 warmup requests and a 5-second wait.
+
+| Product / version | Method | Measured requests | QPS | Client mean / P99 | Avg CPU | Avg memory | CFS throttling |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clever `0.3.42` | `tools/call` | 500,000 / 0 errors | 2,022.7 | 1.977 / 5.776 ms | 1.572 cores (78.6%) | 604 MiB | 432 / 2,742 periods (15.75%); 19.59 s |
+| Clever `0.3.42` | `tools/list` | 500,000 / 0 errors | 4,451.5 | 0.898 / 2.595 ms | 1.342 cores (67.1%) | 698 MiB | 2 / 1,382 periods (0.14%); 0.004 s |
+| AISIX `1.11.0` | `tools/call` | 500,000 / 0 errors | 1,795.7 | 2.227 / 4.595 ms | 1.034 cores (51.7%) | 17.32 MiB | 0 / 2,721 periods |
+| AISIX `1.11.0` | `tools/list` | 500,000 / 0 errors | 1,724.1 | 2.320 / 5.386 ms | 1.031 cores (51.6%) | 17.09 MiB | 0 / 2,892 periods |
+| IBM Context Forge `v1.1.1` | `tools/call` (partial) | ~39,541 upstream successes / 500,000 target; error total unavailable | ~48.8 | unavailable | 1.820 cores (91.0%) | 817.7 MiB | 69 / 7,959 periods (0.87%); 1.842 s |
+| IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 0 errors | 78.878 | 50.699 / 98.203 ms | 2.024 cores (101.2%*) | 781.5 MiB | 367 / 1,342 periods (27.35%); 0.240 s |
+
+For Context Forge `tools/call`, the partial count is derived from the upstream counter delta (54,541) minus the explicitly completed 15,000-call warmup. Treat it as an upstream-observed estimate rather than a client completion summary. Its cAdvisor working-set samples averaged 817.7 MiB and peaked at about 819.9 MiB during that partial measurement window. The partial CPU average was 1.820 cores, about 91.0% of the 2-core limit. CFS throttling was 69 of 7,959 periods, totaling 1.842 seconds.
+
+For the separate `tools/list` measurement, the client completed all 10,000 requests in 126.778 seconds (78.878 QPS), with a 50.699 ms mean, 34.182 ms P50, 81.289 ms P95 and 98.203 ms P99. It used 15,000 successful warmup requests, waited 5 seconds, then began the measured window; there were zero warmup and measured errors. During the 126.778-second window, 97 cAdvisor samples yielded a time-weighted average working set of 781.5 MiB and a sampled peak of 781.9 MiB. Interpolated CPU usage was 2.024 cores (about 101.2% of the configured 2-core limit), with 367 of 1,342 CFS periods throttled (27.35%) and 0.240 seconds of throttled time. Since the interpolated CPU value is 1.2% above the configured quota, interpret it as approximately 2 cores and quota saturation, not extra capacity. Load-generator CPU averaged 0.129 cores. This shorter 10,000-request result does not replace a full-size run.
+
+### Versions and artifacts
+
+| Product | Tested version and artifact identity |
+| --- | --- |
+| Clever | `0.3.42`; source SHA `f2756fafa64bee1df368b4910bca6513b6b3756b`; candidate JAR SHA-256 `a3eee4b019a15b4686fbfc8030dcefcd637643d1376afe1cccc12d9c41d843cc` |
+| AISIX | `1.11.0`; Linux amd64 OCI manifest `sha256:3ac44d5e0f19ec5471fe64a0b037dc322b8cf9accc55bd4897fad176878e434d` |
+| IBM Context Forge | official tag `v1.1.1`; Linux amd64 OCI manifest `sha256:88479e8dc90867656ee89c9b79b7cff53464f4ec33f56b71e4ead4e43519ba40`; image config `sha256:a7bff954435f9da504475ccd35cfba3a490f1a4c07f9d15169626ef010d52743` |
+
+The Context Forge release identifies `v1.1.1` as released on 2026-11-10 ([official release](https://github.com/IBM/mcp-context-forge/releases/tag/v1.1.1)). OCI digests above are from the locally pulled and verified image metadata used for this run.
+
+### Test setup and procedure
+
+- One gateway Pod per product, limited to 2 CPU and 4 GiB; four concurrent HTTP/1.1 load workers. Gateways, load generator and the Spring AI demo upstream ran on separate k3s nodes.
+- Shared upstream: `upstream.clever-cpu-isolated-20261123.svc.cluster.local:18081`, pod `10.42.0.226`. The tested call was the upstream immediate-response Tool. Clever and Context Forge exposed four demo Tools; the AISIX configuration exposed only one, `springai__immediate`.
+- The intended completed scenario was 15,000 warmup requests per method, a 5-second wait, then 500,000 measured requests per method. Clever and AISIX completed both methods. Context Forge's `tools/call` was stopped early for poor performance; the separate `tools/list` measurement used the same 15,000-request warmup and 5-second wait, followed by 10,000 measured requests.
+- Clever used a human-delegated API bearer token through the cached snapshot authorization path; AISIX used an API key; Context Forge used a bearer JWT. These authentication paths are not equivalent. The Clever numbers are diagnostic and do not demonstrate per-request JDBC revalidation of delegated token ownership, team membership and roles.
+- Context Forge's final tested Pod used `GUNICORN_WORKERS=2`, an ephemeral SQLite database (`sqlite:////tmp/contextforge.db`), `TOOL_RATE_LIMIT=1000000` and `TOOL_CONCURRENT_LIMIT=10`. Bearer authentication and SSRF protection remained enabled. Its route-level limiter was disabled only in the disposable benchmark deployment because the default MCP route limit prevented the required warmup; the [official configuration reference](https://github.com/IBM/mcp-context-forge/blob/v1.1.1/docs/docs/manage/configuration.md) describes tool rate/concurrency settings, and the [official rate-limit discussion](https://github.com/IBM/mcp-context-forge/discussions/6449) documents the default 100 requests/minute MCP tier and `RATE_LIMITING_ENABLED=false`. The official [Helm values](https://github.com/IBM/mcp-context-forge/blob/v1.1.1/charts/mcp-stack/values.yaml) also set two Gunicorn workers in the constrained-cluster configuration. This worker count is an explicit benchmark setting, not an inference about the container's default.
+- An earlier Context Forge attempt was excluded: its time-limited admin JWT expired during the run. The final instance used a refreshed token. A first inspection also found the image's automatic worker count could oversubscribe the 2-core Pod; the final run fixed workers at two.
+
+### Measurement notes
+
+- QPS and client RT for completed Clever/AISIX runs come from their load-driver summaries. Gateway CPU uses cgroup CPU counter deltas over the measured window; percentage is relative to the 2-core quota. AISIX and the Context Forge call window use cAdvisor `container_memory_working_set_bytes` sampled about every 3 seconds; the Context Forge list window was sampled about every 1.3 seconds. Clever memory uses cgroup `memory.current` samples. The memory accounting differs, so do not rank memory across products from these numbers.
+- Context Forge partial-call start is estimated from the completed warmup marker plus the configured 5-second pause; its end is the last cAdvisor sample taken as the client was stopped. CPU uses interpolated cAdvisor counters; memory is a time-weighted mean of sampled working set. The partial-call QPS is the upstream-success estimate divided by that interval. No latency percentile or error count is inferred from throughput. For the `tools/list` run, the Java client reported exact elapsed time and latency percentiles; cAdvisor was sampled about every 1.3 seconds and filtered to the client's reported measurement interval. CPU counter interpolation slightly exceeded the configured quota, so the result is reported as effectively quota-saturated with the raw interpolation value disclosed.
+- `nr_throttled / nr_periods` is the fraction of CFS scheduling periods that encountered throttling; it is not the percentage of CPU time lost.
+- Clever's `request_local` wall-clock mean was 0.492 ms for call and 0.326 ms for list. It begins after request headers are decoded and excludes upstream connection/response waiting; it is not client end-to-end RT.
+- The partial Context Forge call and the 10,000-request list run both show low throughput compared with the completed Clever/AISIX windows. The list run measured 78.878 QPS, 50.699 ms mean RT and 98.203 ms P99 while the gateway was at its 2-core CPU limit. That is about 56.4 times lower QPS than Clever's completed list run and 21.9 times lower than AISIX's; AISIX exposed one Tool while Clever and Context Forge exposed four, and authentication paths differ. This is a strong diagnostic signal of poor performance in this Context Forge setup, not a controlled capacity ranking or release acceptance result.
+
+### Additional result details
+
+Sampled maximum memory for Clever was 656 MiB (`tools/call`) and 741 MiB (`tools/list`); AISIX's sampled maximum working sets were 17.75 and 17.52 MiB respectively. These use the differing accounting methods described above. For Context Forge's partial call, the upstream counter increased from 8,436,449 to 8,490,990; subtracting the 15,000 completed warmups yields the approximate 39,541 calls in the summary. The client did not emit a final count, error total or latency distribution.
+
+The complete pre-consolidation report, including repeated per-product result tables, is available from Git:
+
+```sh
+git show d2fbdeca2319bf7c7030c00c50d3dae4432aff23:docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md
+```
+
+### Raw evidence
+
+The raw client summaries, upstream-counter and cAdvisor captures are not included in the repository. The benchmark namespace was deleted after collecting the results. The Spring AI upstream was left running and unchanged. No Clever production code or default GC configuration was changed for this comparison.
+
+
+
+<a id="historical-diagnostics"></a>
+## Earlier HTTP/1.1 and profiling diagnostics — 2026-11-24
+
+These diagnostics used an H2 snapshot fixture, a human-delegated API token, GraalVM CE 25.0.4.1.1, and a Spring AI immediate-response upstream. The initial candidate JAR SHA-256 was `e2350dc53a11415468a08327c25e8d3dcf7ebf61d9003dabee1bbed949e272a5`; it came from an uncommitted tree based on `51bee3a991275aef6b9238d5ea3e14e59ff09f23`, so the commit alone does not identify the source. Gateway and upstream had 2 CPU / 2 GiB requests and limits on separate shared nodes; a 4-CPU client ran on a third shared node. With 2,000 warmups, 16 closed-loop workers, and 500,000 measured requests per method, all calls succeeded.
+
+| Method | QPS | Client mean / P95 / P99 / P99.9 | Gateway request-local mean | Gateway CPU | Throttled periods |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `tools/list` | 2,045.749 | 7.755 / 11.469 / 20.206 / 46.402 ms | 1.415 ms | 0.927 cores | 208 / 2,356 |
+| `tools/call` | 1,894.210 | 8.358 / 14.053 / 32.632 / 51.041 ms | 1.621 ms | 1.561 cores | 422 / 2,609 |
+
+The call's mean gateway-observed upstream round trip was 1.756 ms; the upstream's instrumented Tool-body mean was about 0.000204 ms and excludes HTTP and networking. The client node reached roughly 97% CPU and gateway throttling occurred, so neither throughput nor the local metric proves the formal acceptance gate. Process-wide JDBC counters include background activity and cannot establish whether all request paths are JDBC-free.
+
+A separate two-run, 20,000-call-per-row concurrency sweep observed 578–604 QPS at concurrency 2, 1,010–1,089 at 4, 1,661–1,735 at 8, and 1,928–1,974 at 16. These were short, shared-node closed-loop diagnostics, not a universal concurrency threshold. Independent Python and JDK clients produced different observed rates under non-paired conditions, motivating investigation of client scheduling and CPU rather than proving either client timer incorrect.
+
+A 100,000-call JFR profile observed 6,530 Java execution samples, including Netty (17.76%), Clever methods (15.27%), Jackson (11.00%) and Reactor (8.64%) as exclusive leaf groups; these are sample shares, not latency attribution. A low-rate 30,000-call collector comparison observed G1 / ZGC local means of 0.636 / 0.673 ms, largest recorded pauses of 40.194 / 0.069 ms, and sample-end `memory.current` of 312 / 1,553 MiB respectively. Those are individual readings including cache, not peaks or live heap, and do not justify changing the default collector. Async-profiler no-print control versus additional warmup showed JVMCI sample shares of 30.26% versus 3.74%, local means 0.768 versus 0.505 ms, and 1,426.9 versus 1,955.2 QPS. These sequential samples show that 15,000 warmups per method did not guarantee compilation had settled; they do not establish causation.
+
+Three sequential single-run A/B investigations examined Tool access projection, pre-dispatch copies, and argument copies. Each used separate warmed gateway Pods, 500,000 requests per method and four closed-loop workers. The access-projection call baseline / optimized results were 2,074.8 / 2,095.2 QPS and 0.481 / 0.479 ms local mean; pre-dispatch comparison was 2,069.9 / 2,059.9 QPS and 0.492 / 0.479 ms; argument-copy comparison was 2,107.3 / 2,079.9 QPS and 0.466 / 0.472 ms. Variability, shared nodes and throttling prevent claims of statistically established throughput gains. Allocation profiles suggested fewer samples on targeted copy stacks, but sample-weighted whole-process estimates do not establish exact bytes saved per request. Keep mutable schema isolation, authorization, freshness and pre-dispatch fences intact.
+
+Older diagnostic controls omitted Clever, authentication, TLS and MCP, and changed connection reuse and TCP_NODELAY together; their latency percentiles must not be subtracted from MCP results. The fine-grained captures are not included in the repository.

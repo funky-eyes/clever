@@ -1,7 +1,8 @@
 package icu.funkye.clever.subscriptions;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.registry.Visibility;
+import tools.jackson.databind.JsonNode;
+
 import java.util.Set;
 
 /** Durable notification event. The journal is a fan-out transport, never an authorization authority. */

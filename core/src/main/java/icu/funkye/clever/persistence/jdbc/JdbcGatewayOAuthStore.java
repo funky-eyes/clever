@@ -1,7 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
@@ -9,28 +7,41 @@ import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.oauth.RegisteredOAuthClientMetadata;
 import icu.funkye.clever.security.SecretCipher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
+import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
-import javax.sql.DataSource;
 
 /** JDBC-backed encrypted OAuth vault with multi-replica Authorization Code, DCR and RFC 8693 coordination. */
 public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
+    private final Clock clock;
 
     public JdbcGatewayOAuthStore(DataSource dataSource, SecretCipher secretCipher) {
+        this(dataSource, secretCipher, Clock.systemUTC());
+    }
+
+    public JdbcGatewayOAuthStore(DataSource dataSource, SecretCipher secretCipher, Clock clock) {
         this.dataSource = dataSource;
         this.secretCipher = secretCipher;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
     }
 
     @Override
@@ -41,8 +52,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("SELECT * FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -64,6 +76,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 if (updateToken(c, token) == 0) insertToken(c, token);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:78", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -95,12 +109,15 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     ps.setString(3, token.userId());
                     ps.setBoolean(4, true);
                     if (ps.executeUpdate() != 1) {
-                        throw new SQLException("OAuth authorization state changed during fenced credential publication");
+                        throw new SQLException(
+                                "OAuth authorization state changed during fenced credential publication");
                     }
                 }
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:118", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -112,8 +129,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public boolean deleteToken(String gatewayId, String userId) throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
             return ps.executeUpdate() > 0;
@@ -121,7 +139,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
-    public boolean deleteTokenIfAccessToken(String gatewayId, String userId, String rejectedAccessToken) throws Exception {
+    public boolean deleteTokenIfAccessToken(String gatewayId, String userId, String rejectedAccessToken)
+            throws Exception {
         requireAvailable();
         if (rejectedAccessToken == null || rejectedAccessToken.isBlank()) return false;
         try (Connection c = dataSource.getConnection()) {
@@ -129,9 +148,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             c.setAutoCommit(false);
             try {
                 String encoded;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT access_token_enc FROM clever_oauth_token "
-                                + "WHERE gateway_id=? AND user_id=? FOR UPDATE")) {
+                try (PreparedStatement ps = c.prepareStatement("SELECT access_token_enc FROM clever_oauth_token "
+                        + "WHERE gateway_id=? AND user_id=? FOR UPDATE")) {
                     ps.setString(1, gatewayId);
                     ps.setString(2, userId);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -151,8 +169,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     return false;
                 }
                 int deleted;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
                     ps.setString(1, gatewayId);
                     ps.setString(2, userId);
                     deleted = ps.executeUpdate();
@@ -161,6 +179,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:181", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -170,18 +190,22 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
-    public boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId,
-                                          long nowEpochSeconds, long leaseUntilEpochSeconds) throws Exception {
+    public boolean tryAcquireRefreshLease(
+            String gatewayId, String userId, String leaseId, long nowEpochSeconds, long leaseUntilEpochSeconds)
+            throws Exception {
         requireAvailable();
         if (leaseId == null || leaseId.isBlank()) throw new IllegalArgumentException("leaseId is required");
-        if (leaseUntilEpochSeconds <= nowEpochSeconds) throw new IllegalArgumentException("refresh lease must expire in the future");
-        String sql = """
+        if (leaseUntilEpochSeconds <= nowEpochSeconds)
+            throw new IllegalArgumentException("refresh lease must expire in the future");
+        String sql =
+                """
                 UPDATE clever_oauth_token
                 SET refresh_lease_id=?,refresh_lease_until=?
                 WHERE gateway_id=? AND user_id=?
                   AND (refresh_lease_until IS NULL OR refresh_lease_until<=?)
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, leaseId);
             ps.setLong(2, leaseUntilEpochSeconds);
             ps.setString(3, gatewayId);
@@ -192,45 +216,127 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
-    public boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) throws Exception {
+    public boolean refreshLeaseActive(String gatewayId, String userId, long nowEpochSeconds) throws Exception {
         requireAvailable();
-        String sql = """
-                UPDATE clever_oauth_token
-                SET issuer=?,access_token_enc=?,refresh_token_enc=?,token_type=?,expires_at=?,scopes_json=?,
-                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?
-                WHERE gateway_id=? AND user_id=? AND refresh_lease_id=? AND refresh_lease_until>?
-                """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            bindMutableToken(ps, token);
-            ps.setString(8, token.gatewayId());
-            ps.setString(9, token.userId());
-            ps.setString(10, leaseId);
-            ps.setLong(11, token.updatedAt());
-            return ps.executeUpdate() == 1;
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT refresh_lease_id,refresh_lease_until "
+                        + "FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+            ps.setString(1, gatewayId);
+            ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getString(1) != null && rs.getLong(2) > observedNow(nowEpochSeconds);
+            }
         }
     }
 
     @Override
-    public boolean deleteTokenIfRefreshLease(
-            String gatewayId, String userId, String leaseId, long nowEpochSeconds) throws Exception {
+    public boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=? "
-                        + "AND refresh_lease_id=? AND refresh_lease_until>?")) {
+        String sql =
+                """
+                UPDATE clever_oauth_token
+                SET issuer=?,access_token_enc=?,refresh_token_enc=?,token_type=?,expires_at=?,scopes_json=?,
+                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?,endpoint_binding=?
+                WHERE gateway_id=? AND user_id=? AND refresh_lease_id=? AND refresh_lease_until>?
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                long until = lockedRefreshLeaseUntil(c, token.gatewayId(), token.userId(), leaseId);
+                if (until <= observedNow(token.updatedAt())) {
+                    c.rollback();
+                    return false;
+                }
+                int changed;
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    bindMutableToken(ps, token);
+                    ps.setString(9, token.gatewayId());
+                    ps.setString(10, token.userId());
+                    ps.setString(11, leaseId);
+                    ps.setLong(12, token.updatedAt());
+                    changed = ps.executeUpdate();
+                }
+                if (changed != 1 || until <= observedNow(token.updatedAt())) {
+                    c.rollback();
+                    return false;
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:266", e);
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
+        }
+    }
+
+    @Override
+    public boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId, long nowEpochSeconds)
+            throws Exception {
+        requireAvailable();
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                long until = lockedRefreshLeaseUntil(c, gatewayId, userId, leaseId);
+                if (until <= observedNow(nowEpochSeconds)) {
+                    c.rollback();
+                    return false;
+                }
+                int changed;
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=? "
+                                + "AND refresh_lease_id=? AND refresh_lease_until>?")) {
+                    ps.setString(1, gatewayId);
+                    ps.setString(2, userId);
+                    ps.setString(3, leaseId);
+                    ps.setLong(4, nowEpochSeconds);
+                    changed = ps.executeUpdate();
+                }
+                if (changed != 1 || until <= observedNow(nowEpochSeconds)) {
+                    c.rollback();
+                    return false;
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:306", e);
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
+        }
+    }
+
+    private long observedNow(long supplied) {
+        return Math.max(supplied, clock.instant().getEpochSecond());
+    }
+
+    private long lockedRefreshLeaseUntil(Connection c, String gatewayId, String userId, String leaseId)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT refresh_lease_id,refresh_lease_until "
+                + "FROM clever_oauth_token WHERE gateway_id=? AND user_id=? FOR UPDATE")) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
-            ps.setString(3, leaseId);
-            ps.setLong(4, nowEpochSeconds);
-            return ps.executeUpdate() == 1;
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && Objects.equals(leaseId, rs.getString(1)) ? rs.getLong(2) : 0;
+            }
         }
     }
 
     @Override
     public void releaseRefreshLease(String gatewayId, String userId, String leaseId) throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_oauth_token SET refresh_lease_id=NULL,refresh_lease_until=NULL "
-                        + "WHERE gateway_id=? AND user_id=? AND refresh_lease_id=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_oauth_token SET refresh_lease_id=NULL,refresh_lease_until=NULL "
+                                + "WHERE gateway_id=? AND user_id=? AND refresh_lease_id=?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
             ps.setString(3, leaseId);
@@ -249,8 +355,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 // Starting a newer authorization transaction supersedes both unconsumed and already-consumed
                 // predecessors for this exact Gateway/user. A slow predecessor callback therefore loses its
                 // database commit capability even if its remote token exchange is already in flight.
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_oauth_state WHERE gateway_id=? AND user_id=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_state WHERE gateway_id=? AND user_id=?")) {
                     ps.setString(1, state.gatewayId());
                     ps.setString(2, state.userId());
                     ps.executeUpdate();
@@ -258,6 +364,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 insertState(c, state);
                 c.commit();
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:366", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -287,8 +395,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     return Optional.empty();
                 }
                 GatewayOAuthState state;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT * FROM clever_oauth_state WHERE state_hash=?")) {
+                try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_oauth_state WHERE state_hash=?")) {
                     ps.setString(1, stateHash);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) throw new SQLException("Consumed OAuth state disappeared before readback");
@@ -298,6 +405,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return Optional.of(state);
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:407", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -311,15 +420,15 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         requireAvailable();
         // A consumed state is intentionally retained until fenced callback publication succeeds. Removing all
         // used states here would let an unrelated beginAuthorization invalidate an in-flight callback globally.
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_state WHERE expires_at<=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM clever_oauth_state WHERE expires_at<=?")) {
             ps.setLong(1, nowEpochSeconds);
             return ps.executeUpdate();
         }
     }
 
-
-    private static final String REGISTERED_CLIENT_METADATA_COLUMNS = """
+    private static final String REGISTERED_CLIENT_METADATA_COLUMNS =
+            """
             gateway_id,issuer,client_id,redirect_uris_json,grant_types_json,response_types_json,scopes_json,
             token_endpoint_auth_method,registration_client_uri,client_secret_expires_at,created_at,updated_at,
             CASE WHEN client_secret_enc IS NULL THEN FALSE ELSE TRUE END AS client_secret_set,
@@ -329,8 +438,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public List<RegisteredOAuthClientMetadata> listRegisteredClients() throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT " + REGISTERED_CLIENT_METADATA_COLUMNS
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT " + REGISTERED_CLIENT_METADATA_COLUMNS
                         + " FROM clever_oauth_registered_client ORDER BY updated_at DESC,gateway_id,issuer_hash")) {
             try (ResultSet rs = ps.executeQuery()) {
                 List<RegisteredOAuthClientMetadata> result = new ArrayList<>();
@@ -344,9 +453,10 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     public List<RegisteredOAuthClientMetadata> listRegisteredClients(String gatewayId) throws Exception {
         requireAvailable();
         if (gatewayId == null || gatewayId.isBlank()) throw new IllegalArgumentException("gatewayId is required");
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT " + REGISTERED_CLIENT_METADATA_COLUMNS
-                        + " FROM clever_oauth_registered_client WHERE gateway_id=? ORDER BY updated_at DESC,issuer_hash")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT " + REGISTERED_CLIENT_METADATA_COLUMNS
+                                + " FROM clever_oauth_registered_client WHERE gateway_id=? ORDER BY updated_at DESC,issuer_hash")) {
             ps.setString(1, gatewayId);
             try (ResultSet rs = ps.executeQuery()) {
                 List<RegisteredOAuthClientMetadata> result = new ArrayList<>();
@@ -360,8 +470,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     public Optional<RegisteredOAuthClient> findRegisteredClient(String gatewayId, String issuer) throws Exception {
         requireAvailable();
         String hash = issuerHash(issuer);
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_oauth_registered_client WHERE gateway_id=? AND issuer_hash=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT * FROM clever_oauth_registered_client WHERE gateway_id=? AND issuer_hash=?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, hash);
             try (ResultSet rs = ps.executeQuery()) {
@@ -385,6 +496,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             insertRegisteredClient(c, client);
             return;
         } catch (SQLException insertFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:498",
+                    insertFailure);
             try (Connection c = dataSource.getConnection()) {
                 if (updateRegisteredClient(c, client) > 0) return;
             }
@@ -393,7 +507,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
-    public boolean saveRegisteredClientIfRegistrationLease(RegisteredOAuthClient client, String leaseId) throws Exception {
+    public boolean saveRegisteredClientIfRegistrationLease(RegisteredOAuthClient client, String leaseId)
+            throws Exception {
         requireAvailable();
         if (leaseId == null || leaseId.isBlank()) throw new IllegalArgumentException("leaseId is required");
         String hash = issuerHash(client.issuer());
@@ -401,7 +516,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             boolean oldAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                if (!ownsUnexpiredRegistrationLease(c, client, hash, leaseId)) {
+                long until = ownsUnexpiredRegistrationLease(c, client, hash, leaseId);
+                if (until <= observedNow(client.updatedAt())) {
                     c.commit();
                     return false;
                 }
@@ -411,11 +527,18 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     ps.setString(1, client.gatewayId());
                     ps.setString(2, hash);
                     ps.setString(3, leaseId);
-                    if (ps.executeUpdate() != 1) throw new SQLException("OAuth registration lease changed during fenced save");
+                    if (ps.executeUpdate() != 1)
+                        throw new SQLException("OAuth registration lease changed during fenced save");
+                }
+                if (until <= observedNow(client.updatedAt())) {
+                    c.rollback();
+                    return false;
                 }
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:539", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -449,6 +572,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return deleted > 0;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:574", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -458,15 +583,18 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
-    public boolean tryAcquireRegistrationLease(String gatewayId, String issuer, String leaseId,
-                                               long nowEpochSeconds, long leaseUntilEpochSeconds) throws Exception {
+    public boolean tryAcquireRegistrationLease(
+            String gatewayId, String issuer, String leaseId, long nowEpochSeconds, long leaseUntilEpochSeconds)
+            throws Exception {
         requireAvailable();
         if (leaseId == null || leaseId.isBlank()) throw new IllegalArgumentException("leaseId is required");
-        if (leaseUntilEpochSeconds <= nowEpochSeconds) throw new IllegalArgumentException("registration lease must expire in the future");
+        if (leaseUntilEpochSeconds <= nowEpochSeconds)
+            throw new IllegalArgumentException("registration lease must expire in the future");
         String issuerHash = issuerHash(issuer);
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_oauth_registration_lease SET lease_id=?,lease_until=? "
-                        + "WHERE gateway_id=? AND issuer_hash=? AND lease_until<=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_oauth_registration_lease SET lease_id=?,lease_until=? "
+                                + "WHERE gateway_id=? AND issuer_hash=? AND lease_until<=?")) {
             ps.setString(1, leaseId);
             ps.setLong(2, leaseUntilEpochSeconds);
             ps.setString(3, gatewayId);
@@ -474,8 +602,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.setLong(5, nowEpochSeconds);
             if (ps.executeUpdate() == 1) return true;
         }
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "INSERT INTO clever_oauth_registration_lease(gateway_id,issuer_hash,lease_id,lease_until) VALUES (?,?,?,?)")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO clever_oauth_registration_lease(gateway_id,issuer_hash,lease_id,lease_until) VALUES (?,?,?,?)")) {
             ps.setString(1, gatewayId);
             ps.setString(2, issuerHash);
             ps.setString(3, leaseId);
@@ -483,6 +612,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.executeUpdate();
             return true;
         } catch (SQLException insertFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:614",
+                    insertFailure);
             if (registrationLeaseExists(gatewayId, issuerHash)) return false;
             throw insertFailure;
         }
@@ -491,8 +623,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public void releaseRegistrationLease(String gatewayId, String issuer, String leaseId) throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_registration_lease WHERE gateway_id=? AND issuer_hash=? AND lease_id=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_oauth_registration_lease WHERE gateway_id=? AND issuer_hash=? AND lease_id=?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, issuerHash(issuer));
             ps.setString(3, leaseId);
@@ -511,28 +644,42 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         requireAvailable();
         String sql = "SELECT * FROM clever_oauth_exchange_token "
                 + "WHERE gateway_id=? AND user_id=? AND audience_hash=? AND exchange_key_hash=?";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             bindExchangeKey(ps, gatewayId, userId, audienceHash, exchangeKeyHash);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return Optional.empty();
                 return Optional.of(new GatewayOAuthExchangeToken(
-                        rs.getString("gateway_id"), rs.getString("user_id"), rs.getString("audience_hash"),
-                        rs.getString("exchange_key_hash"), secretCipher.decrypt(rs.getString("access_token_enc")),
-                        rs.getLong("expires_at"), rs.getLong("created_at"), rs.getLong("updated_at")));
+                        rs.getString("gateway_id"),
+                        rs.getString("user_id"),
+                        rs.getString("audience_hash"),
+                        rs.getString("exchange_key_hash"),
+                        secretCipher.decrypt(rs.getString("access_token_enc")),
+                        rs.getLong("expires_at"),
+                        rs.getLong("created_at"),
+                        rs.getLong("updated_at")));
             }
         }
     }
 
     @Override
     public boolean tryAcquireExchangeLease(
-            String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String leaseId,
-            long nowEpochSeconds, long leaseUntilEpochSeconds) throws Exception {
+            String gatewayId,
+            String userId,
+            String audienceHash,
+            String exchangeKeyHash,
+            String leaseId,
+            long nowEpochSeconds,
+            long leaseUntilEpochSeconds)
+            throws Exception {
         requireAvailable();
         if (leaseId == null || leaseId.isBlank()) throw new IllegalArgumentException("leaseId is required");
-        if (leaseUntilEpochSeconds <= nowEpochSeconds) throw new IllegalArgumentException("exchange lease must expire in the future");
+        if (leaseUntilEpochSeconds <= nowEpochSeconds)
+            throw new IllegalArgumentException("exchange lease must expire in the future");
         String update = "UPDATE clever_oauth_exchange_lease SET lease_id=?,lease_until=? "
                 + "WHERE gateway_id=? AND user_id=? AND audience_hash=? AND exchange_key_hash=? AND lease_until<=?";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(update)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(update)) {
             ps.setString(1, leaseId);
             ps.setLong(2, leaseUntilEpochSeconds);
             ps.setString(3, gatewayId);
@@ -544,7 +691,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         }
         String insert = "INSERT INTO clever_oauth_exchange_lease"
                 + "(gateway_id,user_id,audience_hash,exchange_key_hash,lease_id,lease_until) VALUES (?,?,?,?,?,?)";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(insert)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(insert)) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
             ps.setString(3, audienceHash);
@@ -554,6 +702,9 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.executeUpdate();
             return true;
         } catch (SQLException insertFailure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:704",
+                    insertFailure);
             if (exchangeLeaseExists(gatewayId, userId, audienceHash, exchangeKeyHash)) return false;
             throw insertFailure;
         }
@@ -563,26 +714,36 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     public boolean saveExchangeTokenIfLease(GatewayOAuthExchangeToken token, String leaseId) throws Exception {
         requireAvailable();
         if (leaseId == null || leaseId.isBlank()) throw new IllegalArgumentException("leaseId is required");
-        if (token.expiresAt() <= token.updatedAt()) throw new IllegalArgumentException("exchange token must expire in the future");
+        if (token.expiresAt() <= token.updatedAt())
+            throw new IllegalArgumentException("exchange token must expire in the future");
         try (Connection c = dataSource.getConnection()) {
             boolean oldAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                if (!ownsUnexpiredExchangeLease(c, token, leaseId)) {
+                long until = ownsUnexpiredExchangeLease(c, token, leaseId);
+                if (until <= observedNow(token.updatedAt())) {
                     c.commit();
                     return false;
                 }
                 if (updateExchangeToken(c, token) == 0) insertExchangeToken(c, token);
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
                                 + "AND audience_hash=? AND exchange_key_hash=? AND lease_id=?")) {
-                    bindExchangeKey(ps, token.gatewayId(), token.userId(), token.audienceHash(), token.exchangeKeyHash());
+                    bindExchangeKey(
+                            ps, token.gatewayId(), token.userId(), token.audienceHash(), token.exchangeKeyHash());
                     ps.setString(5, leaseId);
-                    if (ps.executeUpdate() != 1) throw new SQLException("OAuth exchange lease changed during fenced save");
+                    if (ps.executeUpdate() != 1)
+                        throw new SQLException("OAuth exchange lease changed during fenced save");
+                }
+                if (until <= observedNow(token.updatedAt())) {
+                    c.rollback();
+                    return false;
                 }
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:744", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -593,11 +754,13 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
 
     @Override
     public void releaseExchangeLease(
-            String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String leaseId) throws Exception {
+            String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String leaseId)
+            throws Exception {
         requireAvailable();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
-                        + "AND audience_hash=? AND exchange_key_hash=? AND lease_id=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
+                                + "AND audience_hash=? AND exchange_key_hash=? AND lease_id=?")) {
             bindExchangeKey(ps, gatewayId, userId, audienceHash, exchangeKeyHash);
             ps.setString(5, leaseId);
             ps.executeUpdate();
@@ -606,8 +769,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
 
     @Override
     public boolean deleteExchangeTokenIfAccessToken(
-            String gatewayId, String userId, String audienceHash, String exchangeKeyHash,
-            String rejectedAccessToken) throws Exception {
+            String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String rejectedAccessToken)
+            throws Exception {
         requireAvailable();
         if (rejectedAccessToken == null || rejectedAccessToken.isBlank()) return false;
         try (Connection c = dataSource.getConnection()) {
@@ -636,17 +799,18 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                     return false;
                 }
                 int deleted;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_oauth_exchange_token "
-                                + "WHERE gateway_id=? AND user_id=? AND audience_hash=? AND exchange_key_hash=?")) {
+                try (PreparedStatement ps = c.prepareStatement("DELETE FROM clever_oauth_exchange_token "
+                        + "WHERE gateway_id=? AND user_id=? AND audience_hash=? AND exchange_key_hash=?")) {
                     bindExchangeKey(ps, gatewayId, userId, audienceHash, exchangeKeyHash);
                     deleted = ps.executeUpdate();
                 }
-                if (deleted != 1) throw new SQLException(
-                        "OAuth exchange credential disappeared during fenced 401 invalidation");
+                if (deleted != 1)
+                    throw new SQLException("OAuth exchange credential disappeared during fenced 401 invalidation");
                 c.commit();
                 return true;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:811", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -680,6 +844,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 c.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:846", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -695,20 +861,22 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             boolean oldAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_oauth_exchange_lease WHERE lease_until<=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_exchange_lease WHERE lease_until<=?")) {
                     ps.setLong(1, nowEpochSeconds);
                     ps.executeUpdate();
                 }
                 int deleted;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_oauth_exchange_token WHERE expires_at<=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_exchange_token WHERE expires_at<=?")) {
                     ps.setLong(1, nowEpochSeconds);
                     deleted = ps.executeUpdate();
                 }
                 c.commit();
                 return deleted;
             } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:877", e);
                 c.rollback();
                 throw e;
             } finally {
@@ -717,25 +885,28 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         }
     }
 
-    private boolean ownsUnexpiredExchangeLease(Connection c, GatewayOAuthExchangeToken token, String leaseId)
+    private long ownsUnexpiredExchangeLease(Connection c, GatewayOAuthExchangeToken token, String leaseId)
             throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT lease_id,lease_until FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
                         + "AND audience_hash=? AND exchange_key_hash=? FOR UPDATE")) {
             bindExchangeKey(ps, token.gatewayId(), token.userId(), token.audienceHash(), token.exchangeKeyHash());
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() && leaseId.equals(rs.getString(1)) && rs.getLong(2) > token.updatedAt();
+                return rs.next() && leaseId.equals(rs.getString(1)) ? rs.getLong(2) : 0;
             }
         }
     }
 
     private boolean exchangeLeaseExists(String gatewayId, String userId, String audienceHash, String exchangeKeyHash)
             throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
-                        + "AND audience_hash=? AND exchange_key_hash=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement("SELECT 1 FROM clever_oauth_exchange_lease WHERE gateway_id=? AND user_id=? "
+                                + "AND audience_hash=? AND exchange_key_hash=?")) {
             bindExchangeKey(ps, gatewayId, userId, audienceHash, exchangeKeyHash);
-            try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 
@@ -771,40 +942,43 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         }
     }
 
-    private static void bindExchangeKey(PreparedStatement ps, String gatewayId, String userId,
-                                        String audienceHash, String exchangeKeyHash) throws Exception {
+    private static void bindExchangeKey(
+            PreparedStatement ps, String gatewayId, String userId, String audienceHash, String exchangeKeyHash)
+            throws Exception {
         ps.setString(1, gatewayId);
         ps.setString(2, userId);
         ps.setString(3, audienceHash);
         ps.setString(4, exchangeKeyHash);
     }
 
-    private boolean ownsUnexpiredRegistrationLease(
+    private long ownsUnexpiredRegistrationLease(
             Connection c, RegisteredOAuthClient client, String issuerHash, String leaseId) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT lease_id,lease_until FROM clever_oauth_registration_lease "
+        try (PreparedStatement ps =
+                c.prepareStatement("SELECT lease_id,lease_until FROM clever_oauth_registration_lease "
                         + "WHERE gateway_id=? AND issuer_hash=? FOR UPDATE")) {
             ps.setString(1, client.gatewayId());
             ps.setString(2, issuerHash);
             try (ResultSet rs = ps.executeQuery()) {
-                // registered.updatedAt is captured after the DCR response is fully validated. A response that
-                // completed at/after lease expiry is not owned even when no peer has taken the row over yet.
-                return rs.next() && leaseId.equals(rs.getString(1)) && rs.getLong(2) > client.updatedAt();
+                return rs.next() && leaseId.equals(rs.getString(1)) ? rs.getLong(2) : 0;
             }
         }
     }
 
     private boolean registrationLeaseExists(String gatewayId, String issuerHash) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_oauth_registration_lease WHERE gateway_id=? AND issuer_hash=?")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT 1 FROM clever_oauth_registration_lease WHERE gateway_id=? AND issuer_hash=?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, issuerHash);
-            try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 
     private int updateRegisteredClient(Connection c, RegisteredOAuthClient client) throws Exception {
-        String sql = """
+        String sql =
+                """
                 UPDATE clever_oauth_registered_client
                 SET issuer=?,client_id=?,client_secret_enc=?,redirect_uris_json=?,grant_types_json=?,response_types_json=?,
                     scopes_json=?,token_endpoint_auth_method=?,registration_client_uri=?,registration_access_token_enc=?,
@@ -820,7 +994,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     private void insertRegisteredClient(Connection c, RegisteredOAuthClient client) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_oauth_registered_client
                 (gateway_id,issuer_hash,issuer,client_id,client_secret_enc,redirect_uris_json,grant_types_json,response_types_json,
                  scopes_json,token_endpoint_auth_method,registration_client_uri,registration_access_token_enc,
@@ -871,8 +1046,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         }
     }
 
-    private boolean ownsConsumedAuthorizationState(
-            Connection c, String gatewayId, String userId, String stateHash) throws Exception {
+    private boolean ownsConsumedAuthorizationState(Connection c, String gatewayId, String userId, String stateHash)
+            throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT used FROM clever_oauth_state WHERE state_hash=? AND gateway_id=? AND user_id=? FOR UPDATE")) {
             ps.setString(1, stateHash);
@@ -885,7 +1060,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     private void insertState(Connection c, GatewayOAuthState state) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_oauth_state
                 (state_hash,gateway_id,gateway_version,user_id,client_id,code_verifier_enc,redirect_uri,expected_issuer,
                  authorization_response_iss_required,expires_at,used,created_at)
@@ -909,25 +1085,27 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     private int updateToken(Connection c, GatewayOAuthToken token) throws Exception {
-        String sql = """
+        String sql =
+                """
                 UPDATE clever_oauth_token
                 SET issuer=?,access_token_enc=?,refresh_token_enc=?,token_type=?,expires_at=?,scopes_json=?,
-                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?
+                    refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?,endpoint_binding=?
                 WHERE gateway_id=? AND user_id=?
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindMutableToken(ps, token);
-            ps.setString(8, token.gatewayId());
-            ps.setString(9, token.userId());
+            ps.setString(9, token.gatewayId());
+            ps.setString(10, token.userId());
             return ps.executeUpdate();
         }
     }
 
     private void insertToken(Connection c, GatewayOAuthToken token) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_oauth_token
-                (gateway_id,user_id,issuer,access_token_enc,refresh_token_enc,token_type,expires_at,scopes_json,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                (gateway_id,user_id,issuer,access_token_enc,refresh_token_enc,token_type,expires_at,scopes_json,created_at,updated_at,endpoint_binding)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, token.gatewayId());
@@ -940,6 +1118,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             ps.setString(8, JSON.writeValueAsString(token.scopes()));
             ps.setLong(9, token.createdAt());
             ps.setLong(10, token.updatedAt());
+            nullable(ps, 11, token.endpointBinding());
             ps.executeUpdate();
         }
     }
@@ -952,6 +1131,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         nullableLong(ps, 5, token.expiresAt());
         ps.setString(6, JSON.writeValueAsString(token.scopes()));
         ps.setLong(7, token.updatedAt());
+        nullable(ps, 8, token.endpointBinding());
     }
 
     private GatewayOAuthToken readToken(ResultSet rs) throws Exception {
@@ -965,7 +1145,8 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 nullableLong(rs, "expires_at"),
                 scopes(rs.getString("scopes_json")),
                 rs.getLong("created_at"),
-                rs.getLong("updated_at"));
+                rs.getLong("updated_at"),
+                rs.getString("endpoint_binding"));
     }
 
     private GatewayOAuthState readState(ResultSet rs) throws Exception {
@@ -1035,7 +1216,11 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(issuer.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
-        } catch (Exception e) { throw new IllegalStateException(e); }
+        } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayOAuthStore.java:1219", e);
+            throw new IllegalStateException(e);
+        }
     }
 
     private List<String> scopes(String raw) throws Exception {
@@ -1051,16 +1236,19 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     private void requireAvailable() {
-        if (!available()) throw new IllegalStateException(
-                "CLEVER_ENCRYPTION_KEY is required for durable OAuth state, tokens, DCR credentials and token-exchange cache");
+        if (!available())
+            throw new IllegalStateException(
+                    "CLEVER_ENCRYPTION_KEY is required for durable OAuth state, tokens, DCR credentials and token-exchange cache");
     }
 
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
-        if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
+        if (value == null) ps.setNull(index, Types.VARCHAR);
+        else ps.setString(index, value);
     }
 
     private static void nullableLong(PreparedStatement ps, int index, Long value) throws Exception {
-        if (value == null) ps.setNull(index, Types.BIGINT); else ps.setLong(index, value);
+        if (value == null) ps.setNull(index, Types.BIGINT);
+        else ps.setLong(index, value);
     }
 
     private static Long nullableLong(ResultSet rs, String column) throws Exception {

@@ -1,16 +1,25 @@
 package icu.funkye.clever.auth;
 
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerStore;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
 
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
     public static final String WORKLOAD_AUTHORIZATION_HEADER = "Clever-Workload-Authorization";
+    private static final ObjectMapper JWT_JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     private final Optional<String> bootstrapToken;
     private final LocalJwtService jwt;
@@ -21,19 +30,44 @@ public final class AuthService {
     private final boolean oidcJitProvisioning;
     private final WorkloadCredentialService workloadCredentials;
 
-    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
-                       SessionTokenService sessions) {
+    public boolean oidcConfigured() {
+        return oidc.configured();
+    }
+
+    public AuthService(
+            CleverConfig config,
+            LocalJwtService jwt,
+            ApiTokenStore tokenStore,
+            IdentityStore identities,
+            SessionTokenService sessions) {
         this(config, jwt, tokenStore, identities, sessions, null);
     }
 
-    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
-                       SessionTokenService sessions, WorkloadCredentialService workloadCredentials) {
+    public AuthService(
+            CleverConfig config,
+            LocalJwtService jwt,
+            ApiTokenStore tokenStore,
+            IdentityStore identities,
+            SessionTokenService sessions,
+            WorkloadCredentialService workloadCredentials) {
+        this(config, jwt, tokenStore, identities, sessions, workloadCredentials, new OidcAuthenticator(config));
+    }
+
+    /** Package-private verifier injection for deterministic authentication-entry tests. */
+    AuthService(
+            CleverConfig config,
+            LocalJwtService jwt,
+            ApiTokenStore tokenStore,
+            IdentityStore identities,
+            SessionTokenService sessions,
+            WorkloadCredentialService workloadCredentials,
+            OidcAuthenticator oidc) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
         this.identities = identities;
         this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
-        this.oidc = new OidcAuthenticator(config);
+        this.oidc = java.util.Objects.requireNonNull(oidc, "oidc");
         this.oidcJitProvisioning = config.oidcJitProvisioning();
         this.workloadCredentials = workloadCredentials;
     }
@@ -43,7 +77,8 @@ public final class AuthService {
         String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
         if (authorization == null || authorization.isBlank()) {
             if (workloadAuthorization != null && !workloadAuthorization.isBlank()) {
-                throw new AuthenticationException("Primary Authorization is required with delegated workload credentials");
+                throw new AuthenticationException(
+                        "Primary Authorization is required with delegated workload credentials");
             }
             return Principal.anonymous();
         }
@@ -54,37 +89,182 @@ public final class AuthService {
             throw new AuthenticationException("Multiple workload credentials are not supported");
         }
         if (primary.userIdentity() == null) {
-            throw new AuthenticationException("Delegated workload authentication requires an authoritative user identity");
+            throw new AuthenticationException(
+                    "Delegated workload authentication requires an authoritative user identity");
         }
         WorkloadRecord workload = authenticateWorkload(requireBearer(workloadAuthorization));
         return workload.authorization().restrictUser(primary, workload.identity());
+    }
+
+    /**
+     * Authenticate against a caller-provided, fresh data-plane snapshot. The caller must obtain
+     * the snapshot from the bounded snapshot provider for this request and each dispatch attempt.
+     * External OIDC requires an explicitly capable snapshot and never falls back to JDBC here.
+     */
+    public Principal authenticateMcpSnapshot(GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot)
+            throws AuthenticationException {
+        return authenticateMcpSnapshot(request, snapshot, null).principal();
+    }
+
+    /** Only the cryptographic verification is reusable; authorization is resolved from each fresh snapshot. */
+    public McpAuthentication authenticateMcpSnapshot(
+            GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
+            throws AuthenticationException {
+        java.util.Objects.requireNonNull(snapshot, "snapshot");
+        String authorization = request.header("authorization");
+        String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
+        if (authorization == null || authorization.isBlank()) {
+            if (workloadAuthorization != null && !workloadAuthorization.isBlank()) {
+                throw new AuthenticationException(
+                        "Primary Authorization is required with delegated workload credentials");
+            }
+            return new McpAuthentication(Principal.anonymous(), null);
+        }
+        String raw = requireBearer(authorization);
+        McpAuthentication authentication = authenticateSnapshotPrimary(raw, snapshot, verified);
+        Principal primary = authentication.principal();
+        if (workloadAuthorization == null || workloadAuthorization.isBlank()) return authentication;
+        if (primary.workloadIdentity() != null) {
+            throw new AuthenticationException("Multiple workload credentials are not supported");
+        }
+        if (primary.userIdentity() == null) {
+            throw new AuthenticationException(
+                    "Delegated workload authentication requires an authoritative user identity");
+        }
+        WorkloadRecord workload = snapshot.authenticateWorkload(
+                requireBearer(workloadAuthorization), Instant.now().getEpochSecond());
+        return new McpAuthentication(
+                workload.authorization().restrictUser(primary, workload.identity()), authentication.verified());
+    }
+
+    private McpAuthentication authenticateSnapshotPrimary(
+            String raw, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
+            throws AuthenticationException {
+        if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) {
+            return new McpAuthentication(Principal.bootstrap(), null);
+        }
+        if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
+            WorkloadRecord workload =
+                    snapshot.authenticateWorkload(raw, Instant.now().getEpochSecond());
+            return new McpAuthentication(
+                    new Principal(
+                            workload.id(),
+                            CredentialType.WORKLOAD_TOKEN,
+                            workload.permissions(),
+                            Map.of(),
+                            workload.teams(),
+                            false,
+                            null,
+                            workload.identity()),
+                    null);
+        }
+        // Verify credentials before reading authorization from the current snapshot.
+        // Snapshot OIDC deliberately cannot provision users or redeem invitations.
+        if (verified == null || verified.owner != this || !verified.raw.equals(raw)) {
+            try {
+                verified = new VerifiedLocalToken(this, raw, jwt.verify(raw));
+            } catch (AuthenticationException invalidLocal) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:166", invalidLocal);
+                if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw invalidLocal;
+                return new McpAuthentication(snapshot.authenticateOidc(oidc.verify(raw)), null);
+            }
+        }
+        long now = Instant.now().getEpochSecond();
+        jwt.requireCurrentLifetime(verified.claims, now);
+        return new McpAuthentication(snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent()), verified);
+    }
+
+    /** Opaque capability: only this service can create a verified token for a particular credential. */
+    public static final class VerifiedLocalToken {
+        private final AuthService owner;
+        private final String raw;
+        private final LocalJwtService.TokenClaims claims;
+
+        private VerifiedLocalToken(AuthService owner, String raw, LocalJwtService.TokenClaims claims) {
+            this.owner = owner;
+            this.raw = raw;
+            this.claims = claims;
+        }
+    }
+
+    public record McpAuthentication(Principal principal, VerifiedLocalToken verified) {}
+
+    /** Require the concrete identity and session stores to share the Server transaction domain. */
+    public boolean supportsAssociationSessionFence(ServerStore store) {
+        return store instanceof JdbcServerStore jdbc
+                && jdbc.sharesDataSource(identities)
+                && sessions.sharesDataSource(jdbc);
+    }
+
+    /** Obtain the verified local session identity for an already authenticated, unrestricted administrator. */
+    public ManagementSessionFence requireLocalAdminSession(GatewayRequest request) throws AuthenticationException {
+        Principal principal = request.principal();
+        if (principal == null
+                || principal.credentialType() != CredentialType.SESSION
+                || !principal.adminBypass()
+                || principal.userIdentity() == null
+                || principal.workloadIdentity() != null
+                || request.header(WORKLOAD_AUTHORIZATION_HEADER) != null) {
+            throw new AuthenticationException("An interactive local platform administrator session is required");
+        }
+        LocalJwtService.TokenClaims claims = jwt.verify(requireBearer(request.header("authorization")));
+        if (!"session".equals(claims.tokenUse())
+                || claims.teamsClaimPresent()
+                || !principal.subject().equals(claims.subject())) {
+            throw new AuthenticationException("An unrestricted local administrator session is required");
+        }
+        return new ManagementSessionFence(claims.subject(), claims.jti(), claims.issuedAt(), claims.expiresAt());
     }
 
     private Principal authenticatePrimary(String raw) throws AuthenticationException {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
         if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
             WorkloadRecord workload = authenticateWorkload(raw);
-            return new Principal(workload.id(), CredentialType.WORKLOAD_TOKEN, workload.permissions(), Map.of(),
-                    workload.teams(), false, null, workload.identity());
+            return new Principal(
+                    workload.id(),
+                    CredentialType.WORKLOAD_TOKEN,
+                    workload.permissions(),
+                    Map.of(),
+                    workload.teams(),
+                    false,
+                    null,
+                    workload.identity());
         }
 
         LocalJwtService.TokenClaims claims = null;
         AuthenticationException localJwtError = null;
-        try { claims = jwt.verify(raw); }
-        catch (AuthenticationException e) { localJwtError = e; }
+        try {
+            claims = jwt.verify(raw);
+        } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:239", e);
+            localJwtError = e;
+        }
         if (claims == null) {
-            if (!oidc.configured()) throw localJwtError;
+            // Locally issued tokens are HS256; external OIDC JWTs are RS256.
+            // An invalid local token must never be offered to another verifier.
+            if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw localJwtError;
             OidcAuthenticator.OidcIdentity external = oidc.verify(raw);
             try {
-                UserRecord user = identities.findOrCreateOidcUser(external.issuer(), external.subject(),
-                        external.preferredUsername(), external.email(), external.emailVerified(), external.name(),
+                UserRecord user = identities.findOrCreateOidcUser(
+                        external.issuer(),
+                        external.subject(),
+                        external.preferredUsername(),
+                        external.email(),
+                        external.emailVerified(),
+                        external.name(),
                         oidcJitProvisioning);
                 // No external roles/groups/admin claims are consulted here. JDBC is the sole authorization authority.
                 return identities.resolveOidcPrincipal(user.id()).withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:260", e);
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("OIDC identity store unavailable");
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:264", e);
+                throw new AuthenticationStoreUnavailableException("OIDC identity store unavailable");
             }
         }
         if ("session".equals(claims.tokenUse())) {
@@ -93,13 +273,18 @@ public final class AuthService {
                 sessions.requireActive(claims);
                 Principal principal = identities.resolveSessionPrincipal(
                         claims.subject(), claims.teams(), claims.teamsClaimPresent());
-                UserRecord user = identities.findUserById(principal.subject())
+                UserRecord user = identities
+                        .findUserById(principal.subject())
                         .orElseThrow(() -> new AuthenticationException("Authenticated user no longer exists"));
                 return principal.withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:280", e);
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("Session catalog or identity store unavailable");
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:284", e);
+                throw new AuthenticationStoreUnavailableException("Session catalog or identity store unavailable");
             }
         }
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");
@@ -109,26 +294,65 @@ public final class AuthService {
         try {
             record = tokenStore.find(claims.jti()).orElseThrow(() -> new AuthenticationException("Unknown API token"));
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:296", e);
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("API token catalog unavailable");
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:300", e);
+            throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
         }
         long now = Instant.now().getEpochSecond();
-        if (record.revoked() || record.expiresAt() <= now) throw new AuthenticationException("API token revoked or expired");
-        if (!record.subject().equals(claims.subject()) || record.expiresAt() != claims.expiresAt()
-                || record.issuedAt() != claims.issuedAt() || record.admin() != claims.admin()
-                || !record.permissions().equals(claims.permissions()) || !equalNullable(record.teams(), claims.teams())) {
-            throw new AuthenticationException("API token claims do not match the authoritative catalog");
-        }
+        ApiTokenValidation.requireMatchingActive(record, claims, now);
+        // Refresh human delegation against the authoritative JDBC identity, not a JWT/DB token snapshot.
+        // Transitional bootstrap-issued tokens have no database user: their continued validity is tied to
+        // the bootstrap credential still being explicitly configured by the operator.
+        requireCurrentApiTokenDelegation(record);
         boolean bypass = record.admin() && record.teams() == null;
-        // Existing API tokens are user-delegated capability tokens, not workload identities. A workload is authenticated
-        // only through the explicit workload credential catalog above.
         return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+    }
+
+    private void requireCurrentApiTokenDelegation(ApiTokenRecord record) throws AuthenticationException {
+        if ("bootstrap".equals(record.subject())) {
+            ApiTokenValidation.requireBootstrapDelegation(record, bootstrapToken.isPresent());
+            return;
+        }
+        try {
+            Principal owner = identities.resolveSessionPrincipal(record.subject(), record.teams(), true);
+            ApiTokenValidation.requireHumanDelegation(record, owner);
+        } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:323", e);
+            throw e;
+        } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:327", e);
+            throw new AuthenticationStoreUnavailableException("API token identity authorization unavailable");
+        }
     }
 
     private WorkloadRecord authenticateWorkload(String raw) throws AuthenticationException {
         if (workloadCredentials == null) throw new AuthenticationException("Workload authentication is unavailable");
         return workloadCredentials.authenticate(raw, Instant.now().getEpochSecond());
+    }
+
+    /** Only a dispatch hint: unsigned header data never authenticates or authorizes a principal. */
+    public static boolean isLocalJwtAlgorithm(String raw) {
+        if (raw == null || raw.length() > 64 * 1024) return false;
+        int dot = raw.indexOf('.');
+        if (dot <= 0 || dot > 2048) return false;
+        try {
+            byte[] bytes = Base64.getUrlDecoder().decode(raw.substring(0, dot));
+            if (bytes.length > 2048) return false;
+            JsonNode header = JWT_JSON.readTree(bytes);
+            return header != null
+                    && header.isObject()
+                    && "HS256".equals(header.path("alg").asText());
+        } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:351", ignored);
+            return false;
+        }
     }
 
     private static String requireBearer(String authorization) throws AuthenticationException {
@@ -138,10 +362,6 @@ public final class AuthService {
         String raw = authorization.substring(7).trim();
         if (raw.isEmpty()) throw new AuthenticationException("Empty bearer token");
         return raw;
-    }
-
-    private static boolean equalNullable(Object a, Object b) {
-        return a == null ? b == null : a.equals(b);
     }
 
     private static boolean constantTime(String a, String b) {

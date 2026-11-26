@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditArchiveReceipt;
 import icu.funkye.clever.audit.AuditArchiveReceiptWriteResult;
@@ -11,6 +8,9 @@ import icu.funkye.clever.audit.AuditExportQuery;
 import icu.funkye.clever.audit.AuditQuery;
 import icu.funkye.clever.audit.AuditRecord;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -18,8 +18,9 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcAuditTrailStoreTest {
     @Test
@@ -55,24 +56,22 @@ class JdbcAuditTrailStoreTest {
         store.append(record("e4", 300, AuditAction.DELETE, "gateway", "g3", "u1", true));
         store.append(record("e5", 400, AuditAction.CREATE, "gateway", "g4", "u1", true));
 
-        AuditExportPage first = store.exportPage(new AuditExportQuery(
-                null, null, null, null, null, 100L, 300L, null, null, 2));
+        AuditExportPage first =
+                store.exportPage(new AuditExportQuery(null, null, null, null, null, 100L, 300L, null, null, 2));
         assertThat(first.items()).extracting(AuditRecord::id).containsExactly("e1", "e2");
         assertThat(first.hasMore()).isTrue();
         assertThat(first.nextAfterTimestamp()).isEqualTo(100L);
         assertThat(first.nextAfterId()).isEqualTo("e2");
 
         AuditExportPage second = store.exportPage(new AuditExportQuery(
-                null, null, null, null, null, 100L, 300L,
-                first.nextAfterTimestamp(), first.nextAfterId(), 2));
+                null, null, null, null, null, 100L, 300L, first.nextAfterTimestamp(), first.nextAfterId(), 2));
         assertThat(second.items()).extracting(AuditRecord::id).containsExactly("e3", "e4");
         assertThat(second.hasMore()).isFalse();
         assertThat(second.nextAfterTimestamp()).isNull();
         assertThat(second.nextAfterId()).isNull();
 
-        AuditExportPage filtered = store.exportPage(new AuditExportQuery(
-                "u1", AuditAction.UPDATE, "gateway", null, true,
-                null, 300L, null, null, 10));
+        AuditExportPage filtered = store.exportPage(
+                new AuditExportQuery("u1", AuditAction.UPDATE, "gateway", null, true, null, 300L, null, null, 10));
         assertThat(filtered.items()).extracting(AuditRecord::id).containsExactly("e2");
     }
 
@@ -98,13 +97,13 @@ class JdbcAuditTrailStoreTest {
         assertThat(first.acknowledged()).isEqualTo(3);
         assertThat(first.existing()).isZero();
 
-        AuditArchiveReceiptWriteResult retry = store.acknowledgeArchiveReceipts(List.of(
-                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999, "archiver-b")));
+        AuditArchiveReceiptWriteResult retry = store.acknowledgeArchiveReceipts(
+                List.of(new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999, "archiver-b")));
         assertThat(retry.acknowledged()).isZero();
         assertThat(retry.existing()).isEqualTo(1);
 
         assertThatThrownBy(() -> store.acknowledgeArchiveReceipts(List.of(
-                new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000, "archiver-b"))))
+                        new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000, "archiver-b"))))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("different immutable metadata");
 
@@ -116,9 +115,9 @@ class JdbcAuditTrailStoreTest {
 
         // Archive evidence intentionally survives deletion of the source audit rows.
         try (Connection connection = ds.getConnection();
-             var statement = connection.prepareStatement(
-                     "SELECT content_sha256,archive_ref,archived_at,acknowledged_by FROM clever_audit_archive_receipt "
-                             + "WHERE destination=? AND audit_id=?")) {
+                var statement = connection.prepareStatement(
+                        "SELECT content_sha256,archive_ref,archived_at,acknowledged_by FROM clever_audit_archive_receipt "
+                                + "WHERE destination=? AND audit_id=?")) {
             statement.setString(1, "primary");
             statement.setString(2, "r1");
             try (var rows = statement.executeQuery()) {
@@ -159,24 +158,81 @@ class JdbcAuditTrailStoreTest {
         assertThat(store.deleteOlderThan(350, 2)).isZero();
     }
 
-    private static AuditRecord record(String id, long timestamp, AuditAction action, String type,
-                                      String resourceId, String userId, boolean success) {
-        return new AuditRecord(id, timestamp, "corr-" + id, action, type, resourceId, resourceId,
-                userId, userId + "@example.test", null, "127.0.0.1", "test", "/test", "POST",
-                "session", "restricted", false, success, success ? null : "failed", "{\"safe\":true}");
+    private static AuditRecord record(
+            String id,
+            long timestamp,
+            AuditAction action,
+            String type,
+            String resourceId,
+            String userId,
+            boolean success) {
+        return new AuditRecord(
+                id,
+                timestamp,
+                "corr-" + id,
+                action,
+                type,
+                resourceId,
+                resourceId,
+                userId,
+                userId + "@example.test",
+                null,
+                "127.0.0.1",
+                "test",
+                "/test",
+                "POST",
+                "session",
+                "restricted",
+                false,
+                success,
+                success ? null : "failed",
+                "{\"safe\":true}");
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
-        @Override public Connection getConnection(String username, String password) throws SQLException {
+        @Override
+        public Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(url, "sa", "");
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
             return DriverManager.getConnection(url, username, password);
         }
-        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
-        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+
+        @Override
+        public PrintWriter getLogWriter() {
+            return DriverManager.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) {
+            DriverManager.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) {
+            DriverManager.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() {
+            return DriverManager.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) {
+            return false;
+        }
     }
 }

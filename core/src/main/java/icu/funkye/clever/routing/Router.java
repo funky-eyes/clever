@@ -1,8 +1,10 @@
 package icu.funkye.clever.routing;
 
+import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.PluginPipeline;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,6 +13,22 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class Router {
+    private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
+            "host",
+            "origin",
+            "authorization",
+            "clever-workload-authorization",
+            "mcp-session-id",
+            "mcp-protocol-version",
+            "mcp-method",
+            "mcp-name",
+            "x-context-forge-gateway-id");
+    private static final List<String> MCP_REPRESENTATION_HEADERS = List.of("content-type", "accept");
+    private static final List<String> A2A_JSON_HEADERS = List.of("content-type");
+    private static final String MCP_PARAM_PREFIX = "mcp-param-";
+    private static final String SERVER_MCP_PREFIX = "/servers/";
+    private static final String SERVER_MCP_SUFFIX = "/mcp";
+
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
@@ -34,17 +52,46 @@ public final class Router {
         this.httpPlugins = Objects.requireNonNull(httpPlugins, "httpPlugins");
     }
 
-    public GatewayRequest beforeHttp(GatewayRequest request) { return httpPlugins.beforeHttp(request); }
-    public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
-        return httpPlugins.afterHttp(request, response);
+    public GatewayRequest beforeHttp(GatewayRequest request) {
+        GatewayRequest transformed = httpPlugins.beforeHttp(request);
+        return restoreRequestIntegrityHeaders(request, transformed);
     }
 
-    public void get(String path, GatewayHandler handler) { add("GET", path, handler); }
-    public void post(String path, GatewayHandler handler) { add("POST", path, handler); }
-    public void put(String path, GatewayHandler handler) { add("PUT", path, handler); }
-    public void patch(String path, GatewayHandler handler) { add("PATCH", path, handler); }
-    public void delete(String path, GatewayHandler handler) { add("DELETE", path, handler); }
-    public void options(String path, GatewayHandler handler) { add("OPTIONS", path, handler); }
+    public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
+        GatewayResponse transformed = httpPlugins.afterHttp(request, response);
+        // A post-response plugin may add ordinary headers, but must never
+        // replace or strip a route's explicit no-store confidentiality policy.
+        if (hasNoStore(response.headers())
+                && (!hasSingleHeader(transformed.headers(), "cache-control", "no-store")
+                        || !hasSingleHeader(transformed.headers(), "pragma", "no-cache"))) {
+            return transformed.withNoStore();
+        }
+        return transformed;
+    }
+
+    public void get(String path, GatewayHandler handler) {
+        add("GET", path, handler);
+    }
+
+    public void post(String path, GatewayHandler handler) {
+        add("POST", path, handler);
+    }
+
+    public void put(String path, GatewayHandler handler) {
+        add("PUT", path, handler);
+    }
+
+    public void patch(String path, GatewayHandler handler) {
+        add("PATCH", path, handler);
+    }
+
+    public void delete(String path, GatewayHandler handler) {
+        add("DELETE", path, handler);
+    }
+
+    public void options(String path, GatewayHandler handler) {
+        add("OPTIONS", path, handler);
+    }
 
     public void getPrefix(String path, GatewayHandler handler) {
         PathPattern pattern = PathPattern.prefix(path);
@@ -76,7 +123,20 @@ public final class Router {
                 span.setHttpStatus(status, false);
                 metrics.observeHttp(method, routeTemplate, status, started);
                 return response;
+            } catch (AuthenticationStoreUnavailableException unavailable) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/routing/Router.java:126", unavailable);
+                span.markError();
+                span.setHttpStatus(503, false);
+                metrics.observeHttp(method, routeTemplate, 503, started);
+                String body = tools.jackson.databind.node.JsonNodeFactory.instance
+                        .objectNode()
+                        .put("detail", unavailable.getMessage())
+                        .toString();
+                return GatewayResponse.json(503, body).withNoStore();
             } catch (Exception | Error failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/routing/Router.java:137", failure);
                 span.markError();
                 span.setHttpStatus(500, false);
                 metrics.observeHttp(method, routeTemplate, 500, started);
@@ -85,6 +145,96 @@ public final class Router {
                 span.close();
             }
         };
+    }
+
+    private static GatewayRequest restoreRequestIntegrityHeaders(GatewayRequest original, GatewayRequest transformed) {
+        Map<String, List<String>> headers = new LinkedHashMap<>(transformed.headers());
+        boolean changed = false;
+        for (String header : REQUEST_INTEGRITY_HEADERS) {
+            List<String> originalValues = original.headerValues(header);
+            List<String> transformedValues = transformed.headerValues(header);
+            if (originalValues.equals(transformedValues)) continue;
+            changed = true;
+            if (originalValues.isEmpty()) headers.remove(header);
+            else headers.put(header, originalValues);
+        }
+
+        // Content-Type selects the request representation and Accept declares the client's response capabilities.
+        // MCP protects both fields, while strict A2A JSON ingress protects its
+        // Content-Type. HTTP plugins must not repair an invalid wire value or
+        // synthesize a missing one before either protocol's validator runs.
+        boolean mcpEndpoint = mcpTransportEndpoint(original.path());
+        if (mcpEndpoint || a2aJsonEndpoint(original.method(), original.path())) {
+            for (String header : mcpEndpoint ? MCP_REPRESENTATION_HEADERS : A2A_JSON_HEADERS) {
+                List<String> originalValues = original.headerValues(header);
+                List<String> transformedValues = transformed.headerValues(header);
+                if (originalValues.equals(transformedValues)) continue;
+                changed = true;
+                if (originalValues.isEmpty()) headers.remove(header);
+                else headers.put(header, originalValues);
+            }
+        }
+
+        // Mcp-Param-* is open-ended by schema, so it cannot be protected by a fixed-name set. Existing wire values
+        // are immutable across HTTP_PRE_REQUEST and a plugin must not invent new parameter headers; otherwise the
+        // transport metadata can disagree with the JSON-RPC arguments that MCP validation/dispatch authorized.
+        for (String header : new ArrayList<>(headers.keySet())) {
+            if (!header.startsWith(MCP_PARAM_PREFIX)) continue;
+            List<String> originalValues = original.headerValues(header);
+            List<String> transformedValues = headers.get(header);
+            if (originalValues.equals(transformedValues)) continue;
+            changed = true;
+            if (originalValues.isEmpty()) headers.remove(header);
+            else headers.put(header, originalValues);
+        }
+        for (Map.Entry<String, List<String>> entry : original.headers().entrySet()) {
+            if (!entry.getKey().startsWith(MCP_PARAM_PREFIX) || headers.containsKey(entry.getKey())) continue;
+            headers.put(entry.getKey(), entry.getValue());
+            changed = true;
+        }
+        return changed ? transformed.withHeaders(headers) : transformed;
+    }
+
+    private static boolean a2aJsonEndpoint(String method, String path) {
+        if (!"POST".equals(method) && !"PUT".equals(method)) return false;
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
+        if ("POST".equals(method) && "/a2a".equals(normalized)) return true;
+        if (!normalized.startsWith("/a2a/")) return false;
+        String suffix = normalized.substring("/a2a/".length());
+        if (suffix.isEmpty()) return false;
+        int slash = suffix.indexOf('/');
+        if ("PUT".equals(method)) return slash < 0;
+        if (slash <= 0) return false;
+        String action = suffix.substring(slash + 1);
+        return "invoke".equals(action) || "jsonrpc".equals(action);
+    }
+
+    private static boolean hasNoStore(Map<String, String> headers) {
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (!"cache-control".equalsIgnoreCase(entry.getKey())) continue;
+            for (String directive : entry.getValue().split(",")) {
+                if ("no-store".equalsIgnoreCase(directive.trim())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSingleHeader(Map<String, String> headers, String name, String value) {
+        boolean found = false;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (!name.equalsIgnoreCase(entry.getKey())) continue;
+            if (found || !value.equalsIgnoreCase(entry.getValue())) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    private static boolean mcpTransportEndpoint(String path) {
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
+        if ("/mcp".equals(normalized)) return true;
+        if (!normalized.startsWith(SERVER_MCP_PREFIX) || !normalized.endsWith(SERVER_MCP_SUFFIX)) return false;
+        String id = normalized.substring(SERVER_MCP_PREFIX.length(), normalized.length() - SERVER_MCP_SUFFIX.length());
+        return !id.isBlank() && id.indexOf('/') < 0;
     }
 
     private record Route(String method, PathPattern pattern, GatewayHandler handler) {
@@ -109,8 +259,13 @@ public final class Router {
             this.segments = split(this.raw);
         }
 
-        static PathPattern exact(String raw) { return new PathPattern(raw, false); }
-        static PathPattern prefix(String raw) { return new PathPattern(raw, true); }
+        static PathPattern exact(String raw) {
+            return new PathPattern(raw, false);
+        }
+
+        static PathPattern prefix(String raw) {
+            return new PathPattern(raw, true);
+        }
 
         String metricLabel() {
             if (!prefix) return raw;
@@ -149,9 +304,7 @@ public final class Router {
         }
 
         private static String normalize(String path) {
-            if (path == null || path.isBlank()) return "/";
-            if (path.length() > 1 && path.endsWith("/")) return path.substring(0, path.length() - 1);
-            return path;
+            return RequestPathSemantics.normalizeForRouting(path);
         }
 
         private static List<String> split(String path) {

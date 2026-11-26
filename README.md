@@ -1,265 +1,66 @@
 # Clever
 
-Clever is a Java-native MCP gateway intended to replace the operational role of IBM ContextForge while using a Netty/JVM data plane and MCP `2026-07-28` natively.
+**Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-The current source is a **0.3 development line**, not a production compatibility release.
+Clever is a Java 25 / Netty-based AI and MCP gateway, with a JDBC-backed control plane and an MCP `2026-07-28` data plane. It is designed for ContextForge-style gateway use cases without a Redis runtime dependency.
 
-## Architecture
+**Release status:** the development version is `0.3.42-SNAPSHOT`; this source tree is **not a declared GA release**. Release candidates use a frozen non-SNAPSHOT version and must pass separate, exact-artifact JVM and Native Image gates; see [current state](docs/CURRENT_STATE.md) and [release runbooks](docs/README.md#release-and-validation).
 
-```text
-TCP
-  -> 1 Netty boss event loop
-  -> CPU * 2 Netty worker event loops
-  -> HTTP/1.1 / HTTP/2 codec and route lookup on I/O thread
-  -> immutable request copy
-  -> Java virtual-thread business execution
-  -> response write on the originating Netty event loop
+## Quick start
 
-UDP/QUIC
-  -> Netty HTTP/3
-  -> same immutable request/router/virtual-thread layer
-```
+Use **GraalVM JDK 25** (CI uses the GraalVM 25.4 release line) and Maven; the reactor compiles with `--release 25`.
 
-Linux transport preference is `io_uring -> epoll -> NIO`; other platforms fall back to NIO. HTTP/3 uses the selected datagram transport as well.
-
-## Modules
-
-- `dependencies`: Maven dependency-management BOM.
-- `core`: Netty networking, routing, auth/RBAC, JDBC registry, MCP data plane and management APIs.
-- `console`: React/Vite/TypeScript frontend built by `frontend-maven-plugin`.
-
-Generated console assets are never committed into `core/src`; the console JAR is unpacked into `core/target/classes/static` during the Maven build.
-
-## MCP stance
-
-The downstream data plane targets `2026-07-28` directly:
-
-- no `initialize` / `notifications/initialized` handshake;
-- no `Mcp-Session-Id` session store;
-- per-request protocol/client/capability metadata;
-- `Mcp-Method`, `Mcp-Name` and annotated `Mcp-Param-*` consistency checks;
-- Tasks extension with opaque Clever task IDs and durable JDBC routing state;
-- `subscriptions/listen` with JDBC journal fan-out and long-stream reauthorization;
-- Virtual Server scoped MCP endpoints at `/servers/{id}/mcp`.
-- JDBC-backed gRPC upstreams with bounded server-reflection discovery; fresh unary methods are projected into the same `tools/list` / `tools/call` surface and can be scoped by Virtual Server.
-
-Redis is not required. Durable control-plane and extension state use JDBC.
-
-## Build
-
-The project version is `0.3.0-SNAPSHOT`.
+To configure login without exporting variables on every start, copy `distribution/conf/clever.properties.example` to `clever.properties` in the working directory, then set `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. Environment variables override file values.
 
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.0-SNAPSHOT.jar
+java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
-Native Image is a release gate, not an optional afterthought. The strict path keeps Java source compatibility at release 21 while using a current GraalVM (JDK 23+, CI uses 25) for exact reachability diagnostics:
+The zero-configuration H2 database is for development only. For a real deployment configure a database, encryption key, authentication credentials and TLS explicitly; start with [configuration](docs/CONFIGURATION.md) and [storage](docs/STORAGE.md). Do not expose a development instance as a production service.
 
-```bash
-./scripts/build-native.sh
-```
+## What is in this repository?
 
-See `docs/NATIVE_IMAGE.md`. A source change that adds reflection, dynamic proxies, ServiceLoader use, runtime class loading, JNI or runtime bytecode generation must update/review the native reachability contract in the same change.
+| Module | Responsibility |
+| --- | --- |
+| `dependencies/` | Pinned Maven dependency management |
+| `core/` | Netty HTTP/1.1, HTTP/2, HTTP/3; MCP/REST/A2A/gRPC adapters; auth, JDBC persistence, plugins and observability |
+| `console/` | React/TypeScript/Vite management console, packaged by Maven |
+| [`examples/mcp-benchmark-server/`](examples/mcp-benchmark-server/README.md) | Spring AI MCP upstream and reproducible three-protocol diagnostic driver |
 
-## Important runtime configuration
+Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thread business execution; HTTP/3 shares routing and policy with HTTP/1.1 and HTTP/2. The data plane uses stateless MCP requests, JDBC-backed Tasks and subscriptions, Virtual Servers and governed upstream access. The gRPC-to-MCP Tool projection is **unary-only** on this baseline.
 
-Common settings include:
+## Documentation
 
-```text
-CLEVER_PORT=8080
-CLEVER_HTTP3_PORT=8443
-CLEVER_TLS_CERT=/path/server.crt
-CLEVER_TLS_KEY=/path/server.key
-CLEVER_DB_URL=jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE
-CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
-CLEVER_JWT_SECRET=<session/api JWT signing secret>
-CLEVER_UPSTREAM_MAX_RESPONSE_BYTES=16777216
-```
+**Start at [docs/README.md](docs/README.md)** for the canonical documentation map and maintenance rules.
 
-Outbound private-network access is secure-by-default. For an enterprise-internal MCP backend, either allow specific hosts:
+- [Current implemented state and remaining GA gates](docs/CURRENT_STATE.md)
+- [Architecture and protocol contracts](docs/ARCHITECTURE.md)
+- [Runtime configuration](docs/CONFIGURATION.md), [OAuth/security](docs/OAUTH_SECURITY.md) and [storage](docs/STORAGE.md)
+- [Operations and observability](docs/OPERATIONS.md), [Workload identity](docs/WORKLOAD_IDENTITY_PROPAGATION.md) and [outbox performance evidence](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
+- [Native Image engineering](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) and [Native GA](docs/release-candidate.md)
+- [ContextForge compatibility scope](docs/COMPATIBILITY.md) and [historical development archive](docs/archive/development-history.md)
 
-```text
-CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=10.101.19.151,kb.tongdun.cn,*.mcp.internal.example
-```
+For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
 
-or explicitly allow RFC1918/ULA networks:
+## MCP gateway benchmark: 2 CPU / 4 GiB (2026-11-25)
 
-```text
-CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS=true
-```
+Diagnostic comparison against AISIX and IBM Context Forge, using the same Spring AI demo upstream and four HTTP/1.1 clients. Clever and AISIX completed 500,000 calls and lists each. Context Forge performance was too poor, so its `tools/call` run was stopped after about 39,500 successful upstream calls; a separate `tools/list` run completed 10,000 measured requests after 15,000 warmup requests and a 5-second wait. The interrupted call run has no final latency or error summary.
 
-The broad private-network switch still does not implicitly allow loopback or link-local/metadata addresses; those require an explicit host allowlist entry.
+| Product / version | Method | Requests | QPS | Client mean / P99 | Avg CPU | Avg memory |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Clever `0.3.42` (`f2756fa`) | `tools/call` | 500,000 / 0 errors | 2,022.7 | 1.977 / 5.776 ms | 1.572 cores (78.6%) | 604 MiB |
+| Clever `0.3.42` (`f2756fa`) | `tools/list` | 500,000 / 0 errors | 4,451.5 | 0.898 / 2.595 ms | 1.342 cores (67.1%) | 698 MiB |
+| AISIX `1.11.0` | `tools/call` | 500,000 / 0 errors | 1,795.7 | 2.227 / 4.595 ms | 1.034 cores (51.7%) | 17.32 MiB |
+| AISIX `1.11.0` | `tools/list` | 500,000 / 0 errors | 1,724.1 | 2.320 / 5.386 ms | 1.031 cores (51.6%) | 17.09 MiB |
+| IBM Context Forge `v1.1.1` | `tools/call` (partial) | ~39,541 upstream successes / 500,000 target; errors unavailable | ~48.8 | unavailable | 1.820 cores (91.0%) | 817.7 MiB |
+| IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 0 errors | 78.878 | 50.699 / 98.203 ms | 2.024 cores (101.2%*) | 781.5 MiB |
 
-`CLEVER_ENCRYPTION_KEY` is required before Clever advertises the Tasks extension because upstream task handles and sensitive journal data must not fall back to plaintext persistence.
+These are diagnostic, not equivalent-condition capacity results: visible Tool counts and authentication paths differ; Context Forge used two Gunicorn workers, SQLite, and a benchmark-only route-rate-limit override. Memory is `memory.current` for Clever and cAdvisor working set for AISIX/Context Forge, so the memory values are not directly comparable. *The interpolated CPU counter was 2.024 cores, effectively at the configured 2-core limit; see the report for sampling details. See the [full report, version digests, CFS throttling and measurement notes](docs/benchmarks/README.md#earlier-comparison).
 
-## OpenAPI / REST Tools
+## Distributions and license
 
-OpenAPI imports produce executable Local REST Tools rather than catalog-only placeholders. Imported operations retain bounded parameter serialization, request-body/media metadata, security requirements, per-operation schema closure, SSRF/redirect/response limits, OAuth client-credentials metadata, and optional atomic JDBC batch import. Re-import updates specification-derived fields while preserving operator-owned runtime overrides where safe.
+The [distribution guide](distribution/README.md) describes the JVM and Native Image archive layouts and the checks applied to exact release candidates. The [operator guide](docs/guide/README.md) is available in five languages; the management console supports Chinese and English.
 
-Successful REST Tool responses with an `outputSchema` are validated before they are returned as MCP structured content. The validator is reflection-free and Native Image friendly, supports the JSON Schema assertions emitted by Clever's OpenAPI importer, resolves only local `$ref` values, bounds schema/value traversal, and rejects unsupported assertion keywords or high-risk backtracking regex constructs. A schema violation becomes a Tool result with `isError=true`; an upstream non-2xx error is never replaced by output-schema validation. Prometheus exposes only the low-cardinality `clever_rest_tool_output_schema_failures_total` counter for these rejections.
-
-## Frontend toolchain
-
-The build currently pins Node `v26.7.0`, TypeScript `7.0.2`, Vite `8.2.2`, React `19.2.8`, and `frontend-maven-plugin` `2.0.2`.
-
-
-## Configuration export/import
-
-Clever exposes ContextForge-shaped `GET /export` and `POST /import` management endpoints. Portable secret fields are AES-256-GCM encrypted; set `CLEVER_EXPORT_SECRET` for a dedicated migration passphrase (otherwise the configured `CLEVER_ENCRYPTION_KEY` text is used as the fallback). Secret-bearing exports fail closed when neither is available.
-
-`POST /import` supports `dry_run`, `conflict_strategy` (`skip|update|rename|fail`) and ContextForge-compatible `rekey_secret` input. Imported `visibility`, `team_id` and `owner_*` fields are never trusted as authorization policy; until personal-team semantics are implemented, imported Gateways, Virtual Servers and gRPC services default to private ownership by the authenticated importer. Federated Tool/Resource/Prompt snapshots are rediscovered from imported Gateways and are not imported as standalone configuration. Clever-native A2A and gRPC configuration is carried under the versioned `clever_extensions` envelope, with gRPC service definitions in `clever_extensions.grpc_services`. gRPC metadata is never exported in plaintext: when configured it is carried only inside the same AES-256-GCM portable secret envelope used by other secret-bearing migration fields. Virtual Server gRPC associations are exported symbolically and rebound by service name on import so source-environment UUIDs cannot silently bind the wrong target object.
-
-## gRPC upstreams
-
-Clever treats gRPC as a first-class JDBC-backed upstream provider without adding Redis or a parallel data plane. Management endpoints are exposed at `GET/POST /grpc`, `GET/PUT/DELETE /grpc/{id}`, `POST /grpc/{id}/reflect`, and `GET /grpc/{id}/methods`, protected by the dedicated `grpc.read`, `grpc.create`, `grpc.update`, `grpc.delete` and invocation permissions. Targets use a strict `host:port` form and are validated by the same outbound `UpstreamTargetPolicy` used elsewhere, so configuration import cannot bypass private-network/allowlist SSRF policy.
-
-Reflection snapshots are durable and version-bound. Only an enabled service with a reachable snapshot whose `configVersion` still matches the current service record contributes methods to MCP. Client-streaming or server-streaming methods are intentionally excluded from the Tool catalog; `0.3.33-dev` exposes unary RPCs only. The projected catalog is bounded to 4096 methods and uses deterministic `grpc_<service>_<method>_<sha256-prefix>` names; collisions fail closed rather than shadowing another Tool.
-
-The MCP surface preserves two authorization layers. Normal `tools/list` / `tools/call` authorization still applies, and the gRPC provider independently requires `grpc.read` for discovery and `grpc.invoke` for execution against the service visibility/owner/team scope. gRPC status failures are converted to Tool errors without copying upstream status descriptions, credentials, metadata values or arbitrary exception text into the downstream result.
-
-Virtual Servers persist gRPC membership through the existing server-entity association table using provider type `grpc`; no provider-specific Server table is introduced. `associated_grpc_services` is therefore resolved and validated with the same audience-containment rule used for Tools and A2A agents: a public/team Server cannot broaden a narrower gRPC service audience. Portable import/export preserves this association, encrypted metadata, bounded runtime settings and target policy; successful apply performs best-effort reflection refresh so a restored service can repopulate its unary Tool snapshot without a separate activation step.
-
-## Gateway OAuth
-
-Gateway OAuth supports both service and per-user credentials:
-
-- `client_credentials`: token acquisition at runtime, including `client_secret_basic` / `client_secret_post`, scopes, RFC 8707 `resource`, audience and bounded retry behavior.
-- `authorization_code`: per-Clever-user access/refresh tokens, PKCE S256, durable single-use state, encrypted secrets at rest and distributed refresh leases.
-- `token-exchange`: RFC 8693 On-Behalf-Of exchange. The authenticated request's verified Bearer JWT is sent only to the configured token endpoint as `subject_token`; only the exchanged Bearer token is sent to the upstream MCP server. `subject_token_source=user_oauth_token` can instead exchange a previously stored per-user OAuth access token during migration.
-- Token-exchange results use a bounded process-local L1 cache and, when the durable OAuth store is available, an encrypted JDBC L2 cache with a distributed lease/fencing protocol. Keys bind Gateway + Clever user + target audience + SHA-256 subject-token fingerprint + SHA-256 exchange-configuration fingerprint. `expires_in` controls TTL; local misses are single-flighted, cross-replica misses are lease-coordinated, and short negative caching remains process-local. Client/token-endpoint/scope/secret rotation therefore crosses a cache boundary. A downstream 401 fences in-flight durable writers, evicts the user/audience cache scope, and permits exactly one fresh exchange/retry. Raw subject tokens and client secrets are never persisted as cache keys.
-- Token-exchange Gateways are validated on create/update but are not anonymously probed at creation time. An authenticated `POST /gateways/{id}/refresh` supplies the caller JWT for discovery; `target_audience`, `token_url`, `client_id` and `client_secret` are required.
-- RFC 8414 authorization-server metadata discovery with OpenID Connect discovery fallback.
-- RFC 9728 Protected Resource Metadata (PRM) discovery for Authorization Code Gateways that do not pin an issuer/endpoints: Clever probes the path-specific `/.well-known/oauth-protected-resource{mcp-path}` location first and then the root well-known location, validates the returned `resource` by exact equality, and feeds the selected authorization-server issuer into the existing RFC 8414/OIDC + CIMD/DCR pipeline.
-- `WWW-Authenticate: Bearer ... resource_metadata="..."` on an upstream 401 is processed before JSON-RPC body parsing. Challenge-selected metadata is fetched fresh, validated against the exact MCP resource URL and invalidates the rejected per-user credential. An explicit `oauth_config.issuer` remains an operator trust pin and a challenge advertising a different issuer fails closed instead of silently switching authorization servers.
-- Per-user Authorization Code tokens are issuer-bound in durable storage. A token whose stored issuer differs from the currently resolved/pinned issuer is never reused, including refresh-lease peer/takeover paths. Legacy endpoint-only Authorization Code configurations remain compatible with nullable issuer bindings.
-- MCP 2026-07-28 Client ID Metadata Documents (CIMD) are preferred when authorization-server metadata advertises `client_id_metadata_document_supported=true`; RFC 7591 Dynamic Client Registration (DCR) remains the fallback.
-- Self-hosted CIMD is published at `/oauth/client-metadata/{gateway_id}` when `CLEVER_OAUTH_CLIENT_METADATA_BASE_URL` is configured. A Gateway may instead provide an external `client_metadata_url`. CIMD always uses `token_endpoint_auth_method=none`; no shared client secret is created.
-- RFC 9207 authorization-response `iss` is recorded with the PKCE state and validated by exact string comparison before Clever acts on success or provider error responses.
-- Authorization-server discovery requires explicit `code_challenge_methods_supported` containing `S256`, and follows the MCP 2026-07-28 RFC 8414/OIDC well-known endpoint ordering for issuer paths.
-- RFC 7591 Dynamic Client Registration (DCR) is used when an Authorization Code Gateway has an `issuer` but no pre-registered/CIMD `client_id`.
-- DCR credentials are stored in the OAuth storage capability, not written back into Gateway JSON. JDBC encrypts `client_secret` and `registration_access_token` through `SecretCipher`.
-- DCR registration uses a distributed lease so multiple Clever replicas do not intentionally register duplicate clients. Registration POST itself is not automatically retried because it is not guaranteed to be idempotent. DCR includes `application_type`, deriving `native` for loopback callbacks and `web` otherwise unless explicitly configured.
-- Registration persistence is lease-fenced: an expired/slow replica cannot overwrite credentials published by a newer lease owner.
-- DCR management is exposed at `GET /oauth/registered-clients`, `GET /oauth/registered-clients/{gateway_id}` and `DELETE /oauth/registered-clients/{client_id}` behind un-narrowed global admin permissions `admin.oauth_clients:read` / `admin.oauth_clients:delete`.
-- DCR management queries use a non-secret metadata projection. JDBC does not select or decrypt `client_secret` / `registration_access_token` merely to list clients.
-- `refresh_token` is requested during DCR only when the authorization-server metadata advertises it. `CLEVER_DCR_REQUEST_REFRESH_TOKEN_WHEN_UNSUPPORTED=true` opts into the compatibility behavior for servers that omit `grant_types_supported`.
-
-A token-exchange Gateway can be configured as:
-
-```json
-{
-  "auth_type": "oauth",
-  "oauth_config": {
-    "grant_type": "token-exchange",
-    "token_url": "https://idp.example.com/oauth/token",
-    "client_id": "clever",
-    "client_secret": "replace-me",
-    "target_audience": "https://mcp.example.com",
-    "subject_token_source": "inbound_user_jwt",
-    "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-    "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
-    "scopes": ["mcp.invoke"]
-  }
-}
-```
-
-A minimal discovery/DCR Gateway configuration can therefore be:
-
-```json
-{
-  "auth_type": "oauth",
-  "oauth_config": {
-    "grant_type": "authorization_code",
-    "issuer": "https://idp.example.com",
-    "redirect_uri": "https://clever.example.com/oauth/callback",
-    "scopes": ["mcp:read"]
-  }
-}
-```
-
-Relevant runtime settings:
-
-```text
-CLEVER_OAUTH_REQUEST_TIMEOUT_MS=30000
-CLEVER_OAUTH_MAX_RESPONSE_BYTES=1048576
-CLEVER_OAUTH_MAX_RETRIES=3
-CLEVER_OAUTH_STATE_TTL_SECONDS=300
-CLEVER_OAUTH_REFRESH_SKEW_SECONDS=60
-CLEVER_OAUTH_DISCOVERY_ENABLED=true
-CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED=true
-CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_CACHE_TTL_SECONDS=300
-CLEVER_OAUTH_TOKEN_EXCHANGE_NEGATIVE_TTL_SECONDS=5
-CLEVER_OAUTH_TOKEN_EXCHANGE_MAX_CACHE_ENTRIES=10000
-CLEVER_OAUTH_CLIENT_METADATA_BASE_URL=https://clever.example.com
-CLEVER_DCR_ENABLED=true
-CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS=true
-CLEVER_DCR_DEFAULT_SCOPES=mcp:read
-CLEVER_DCR_ALLOWED_ISSUERS=
-CLEVER_DCR_TOKEN_ENDPOINT_AUTH_METHOD=client_secret_basic
-CLEVER_DCR_REQUEST_REFRESH_TOKEN_WHEN_UNSUPPORTED=false
-CLEVER_DCR_METADATA_CACHE_TTL_SECONDS=3600
-CLEVER_DCR_CLIENT_NAME_TEMPLATE=Clever ({gateway_name})
-```
-
-For production deployments that use DCR, `CLEVER_DCR_ALLOWED_ISSUERS` should normally contain the explicitly trusted authorization-server issuers. A non-empty allowlist is checked before discovery when Clever needs to dynamically register a client.
-
-For a pre-registered `client_id` / `client_secret`, configure `oauth_config.issuer` as the authorization-server trust pin. For a Gateway whose authorization server is intentionally selected dynamically from PRM, prefer CIMD or DCR so client registration state remains issuer-scoped rather than assuming a static client identifier is portable across authorization servers.
-
-## Runtime metrics and audit
-
-Clever exposes an RBAC-protected Prometheus text endpoint at `GET /metrics`. Platform runtime metrics now cover HTTP route-template traffic and latency, logical MCP requests, actual upstream MCP HTTP attempts, A2A calls, task operations, subscription lifecycle, the virtual-thread business executor, audit-write health, JDBC connection acquisition/statement latency, Hikari pool state, Netty TCP/HTTP2/QUIC/HTTP3-stream channel lifecycle, Netty boss/worker pending tasks, and JVM/process gauges. The earlier RFC 8693 token-exchange cache/lease/exchange/401 counters are emitted in the same scrape.
-
-Metric dimensions are intentionally bounded. Concrete user/gateway/server/task/token/audience/target-URI values are not labels; Router metrics use the registered template (for example `/servers/{id}/mcp`), arbitrary MCP/A2A methods collapse to `other`, JDBC statements are classified only into fixed SQL operation families, and Netty labels are fixed channel/event-loop kinds. SQL text, table names and bind values are never exported. Logical MCP requests are counted separately from real upstream attempts so OAuth retries remain visible.
-
-Compliance audit records are durable in JDBC and readable through `GET /audit` and `GET /audit/{id}`. The audit control plane is global rather than team-addressable: reads require global `audit.read`, export requires global `audit.export`, and archive acknowledgement requires global `audit.archive.ack`. A team-scoped role never satisfies these gates, and an API token with any explicit scope (`teams != null`, including a public-only empty set) is not treated as globally authorized merely because it carries the same permission string. Wildcard platform administrators and deliberately unrestricted global API tokens retain access. Search supports user/action/resource/success/time filters plus bounded pagination. Management mutation audit coverage includes Gateways, Virtual Servers, Local Tools/Resources/Prompts, A2A Agents, users/roles, Teams/members, API Tokens, Roots, OAuth catalog refresh/revoke/DCR-client deletion, and configuration import/export. Audit context is recursively secret-redacted and bounded; management request bodies and one-time token values are never copied into audit context.
-
-A read-only compliance export API is available at `GET /audit/export`. Export is oldest-first and uses a bounded `(timestamp,id)` keyset cursor rather than offset pagination. The first request fixes a `snapshot_to` time boundary before the export request itself is audited; continuation requests must reuse the returned `to` together with `after_timestamp` and `after_id`. Continuations accept that server-returned boundary even when the next replica's wall clock is temporarily behind, while a new export still rejects a caller-supplied future `to`. Pages default to 250 records and are capped at 500. The response schema is `clever.audit.export.v1`, includes `has_more` plus a `next_cursor`, and every exported item includes a server-computed `content_sha256`. That digest is the versioned `clever.audit.record.fingerprint.v1` SHA-256 over a fixed-order, length-prefixed encoding of the immutable `AuditRecord` fields; it is deliberately independent of JSON formatting or field order.
-
-A trusted archiver can acknowledge durable external storage with bounded `POST /audit/archive/receipts` batches of 1..500 items. Each item carries `audit_id`, the exported `content_sha256`, and an optional opaque `archive_ref`. Clever batch-reads the source records and verifies every submitted fingerprint before any receipt is written. The JDBC write is atomic for the validated batch, same `(destination,audit_id,content_sha256,archive_ref)` retries are idempotent, and conflicting immutable metadata is rejected rather than overwritten. The fingerprint proves which Clever audit record was acknowledged; it is not by itself proof that an external object store is durable, so the `audit.archive.ack` credential remains part of the trust boundary.
-
-Archive receipts live in the independent `clever_audit_archive_receipt` sidecar and intentionally have no foreign key to `clever_audit_trail`. Normal audit rows remain append-only, while receipts survive later deletion of the source audit row as durable evidence of the acknowledged destination, fingerprint, archive reference, acknowledgement time, and the authenticated principal that performed the first acknowledgement. Idempotent retries never overwrite that original provenance.
-
-Audit retention is disabled by default and never deletes records unless an operator explicitly configures a retention window. Cleanup is bounded per run and uses portable select-then-delete batches rather than database-specific `DELETE ... LIMIT` syntax. Operators that require archive-before-delete semantics can additionally set `CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION`; in that mode each retention batch selects only expired audit rows that have a durable receipt for exactly that destination. Receipts for another destination never authorize deletion, records exactly at the cutoff remain, and receipt rows themselves are preserved. Leaving the required destination unset retains the earlier bounded retention behavior. For example:
-
-```text
-CLEVER_AUDIT_RETENTION_DAYS=90
-CLEVER_AUDIT_RETENTION_INTERVAL_SECONDS=300
-CLEVER_AUDIT_RETENTION_BATCH_SIZE=500
-CLEVER_AUDIT_RETENTION_MAX_BATCHES=20
-CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION=compliance-primary
-```
-
-The defaults above cap one scheduled run at 10,000 expired rows. Cleanup begins only after the server has started; failures are logged and retried on the next interval without affecting request serving. No timestamp-only archive watermark is used, so multi-replica clock skew or a late-arriving record with an older timestamp cannot be mistaken for per-record archive acknowledgement.
-
-Optional distributed tracing is available without an OpenTelemetry SDK dependency. When enabled, Clever accepts W3C `traceparent`/`tracestate`, creates route-template SERVER spans, creates one CLIENT span per actual MCP/A2A HTTP attempt, and exports bounded batches using OTLP/HTTP JSON. Invalid remote context starts a new trace; an upstream caller's sampled bit cannot override Clever's local sample-ratio cap. User IDs, Gateway IDs, task IDs, credentials, request/response bodies and target URLs are excluded from default span attributes.
-
-Span payloads now support bounded OTLP events and links without adding an SDK dependency. A span retains at most 16 events and 8 links; event/link attributes pass through the same secret/high-cardinality filtering used for span attributes. Event timestamps are derived from the span's monotonic elapsed clock and clamped into the span lifecycle rather than sampling wall clock again. Links accept only valid W3C trace context, preserve the sampled trace flag, and ignore invalid context. Unsampled/disabled spans keep propagation behavior but do not allocate event/link collections. MCP OAuth token-exchange recovery records a `retry` event only on the fresh second HTTP attempt (`retry.reason=oauth_token_exchange_401`, `retry.attempt=2`); failed HTTP attempts record only `exception.type`, never exception messages, stack traces, URLs, credentials or request/response bodies.
-
-Tracing is disabled by default. A minimal configuration is:
-
-```text
-CLEVER_OTEL_ENABLED=true
-CLEVER_OTEL_TRACES_ENDPOINT=http://otel-collector:4318/v1/traces
-CLEVER_OTEL_SERVICE_NAME=clever
-CLEVER_OTEL_TRACE_SAMPLE_RATIO=0.10
-```
-
-The dependency-free exporter supports `http/json` and optional `gzip`. It also honors `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, signal/common OTLP timeout, header and compression variables, with Clever-specific settings taking precedence. Useful bounds are:
-
-```text
-CLEVER_OTEL_QUEUE_CAPACITY=8192
-CLEVER_OTEL_BATCH_SIZE=256
-CLEVER_OTEL_FLUSH_INTERVAL_MS=1000
-CLEVER_OTEL_EXPORT_TIMEOUT_MS=5000
-CLEVER_OTEL_MAX_REQUEST_BYTES=16777216
-CLEVER_OTEL_MAX_RESPONSE_BYTES=65536
-CLEVER_OTEL_COMPRESSION=gzip
-CLEVER_OTEL_HEADERS=authorization=Bearer%20collector-token
-```
-
-Exporter queues, request/response bodies, retries and span attributes are bounded. OTLP failures are best-effort and never fail a Clever business request. Retry is limited to transient OTLP/HTTP statuses/connection failures and honors `Retry-After`; graceful shutdown drains queued spans without interrupting an already in-flight collector request.
-
-Richer database/Netty saturation diagnostics and optional deeper OpenTelemetry parity remain follow-up work.
-
+Clever-owned material is licensed under **both** [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** the [Anti-996 License 1.0 (Draft)](LICENSES/Anti-996-1.0.txt); compliance with both is required, not a license choice. See [LICENSE](LICENSE), [NOTICE](NOTICE), [licensing policy](docs/LICENSE_POLICY.md) and [third-party release integrity](docs/GA_RELEASE_LEGAL_GATE.md). Third-party dependencies retain their own terms.

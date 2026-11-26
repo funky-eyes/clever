@@ -8,8 +8,7 @@ import java.util.Set;
 
 /** Trust policy for endpoints learned dynamically from OIDC discovery metadata. */
 final class OidcEndpointPolicy {
-    private OidcEndpointPolicy() {
-    }
+    private OidcEndpointPolicy() {}
 
     static Set<String> normalizeAllowedHosts(Set<String> configured) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
@@ -27,7 +26,8 @@ final class OidcEndpointPolicy {
         if (value == null) throw new IllegalArgumentException("OIDC JWKS allowlist host must not be null");
         String host = value.trim();
         if (host.isEmpty() || host.contains("/") || host.contains("@") || host.contains("?") || host.contains("#")) {
-            throw new IllegalArgumentException("CLEVER_OIDC_ALLOWED_JWKS_HOSTS entries must be exact host names or IP literals");
+            throw new IllegalArgumentException(
+                    "CLEVER_OIDC_ALLOWED_JWKS_HOSTS entries must be exact host names or IP literals");
         }
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
         return normalizeHost(host);

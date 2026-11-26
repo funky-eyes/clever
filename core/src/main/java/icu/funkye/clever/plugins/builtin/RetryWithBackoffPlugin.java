@@ -1,12 +1,13 @@
 package icu.funkye.clever.plugins.builtin;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
 import icu.funkye.clever.plugins.ToolRetryDirective;
+import tools.jackson.databind.JsonNode;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -17,14 +18,45 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class RetryWithBackoffPlugin implements CleverPlugin {
     private static final Set<Integer> DEFAULT_RETRY_STATUS = Set.of(429, 500, 502, 503, 504);
 
-    @Override public String name() { return "RetryWithBackoffPlugin"; }
-    @Override public String kind() { return "cpex_retry_with_backoff.RetryWithBackoffPlugin"; }
-    @Override public String description() { return "Retries transient Tool failures with bounded jittered exponential backoff"; }
-    @Override public String version() { return "0.3.7-compatible"; }
-    @Override public PluginMode mode() { return PluginMode.DISABLED; }
-    @Override public int priority() { return 170; }
-    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_POST_INVOKE); }
-    @Override public Set<String> tags() { return Set.of("retry", "backoff", "resilience", "contextforge-compatible"); }
+    @Override
+    public String name() {
+        return "RetryWithBackoffPlugin";
+    }
+
+    @Override
+    public String kind() {
+        return "cpex_retry_with_backoff.RetryWithBackoffPlugin";
+    }
+
+    @Override
+    public String description() {
+        return "Retries transient Tool failures with bounded jittered exponential backoff";
+    }
+
+    @Override
+    public String version() {
+        return "0.3.7-compatible";
+    }
+
+    @Override
+    public PluginMode mode() {
+        return PluginMode.DISABLED;
+    }
+
+    @Override
+    public int priority() {
+        return 170;
+    }
+
+    @Override
+    public Set<PluginHook> hooks() {
+        return Set.of(PluginHook.TOOL_POST_INVOKE);
+    }
+
+    @Override
+    public Set<String> tags() {
+        return Set.of("retry", "backoff", "resilience", "contextforge-compatible");
+    }
 
     @Override
     public List<String> validateToolBindingConfig(JsonNode config) {
@@ -76,7 +108,8 @@ public final class RetryWithBackoffPlugin implements CleverPlugin {
         if (result == null || !result.path("isError").asBoolean(false)) return false;
         JsonNode statusNode = result.at("/_meta/httpStatus");
         if (statusNode.isIntegralNumber()) {
-            return retryStatuses(config.get("retry_on_status"), new ArrayList<>()).contains(statusNode.intValue());
+            return retryStatuses(config.get("retry_on_status"), new ArrayList<>())
+                    .contains(statusNode.intValue());
         }
         if (config.path("check_text_content").asBoolean(false)) {
             String text = result.path("content").toString();
@@ -108,21 +141,30 @@ public final class RetryWithBackoffPlugin implements CleverPlugin {
     private static int integer(JsonNode node, String field, int fallback, List<String> errors) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) return fallback;
-        if (!value.canConvertToInt()) { errors.add(field + " must be an integer"); return fallback; }
+        if (!value.canConvertToInt()) {
+            errors.add(field + " must be an integer");
+            return fallback;
+        }
         return value.intValue();
     }
 
     private static long longValue(JsonNode node, String field, long fallback, List<String> errors) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) return fallback;
-        if (!value.isIntegralNumber()) { errors.add(field + " must be an integer"); return fallback; }
+        if (!value.isIntegralNumber()) {
+            errors.add(field + " must be an integer");
+            return fallback;
+        }
         return value.longValue();
     }
 
     private static boolean booleanValue(JsonNode node, String field, boolean fallback, List<String> errors) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) return fallback;
-        if (!value.isBoolean()) { errors.add(field + " must be boolean"); return fallback; }
+        if (!value.isBoolean()) {
+            errors.add(field + " must be boolean");
+            return fallback;
+        }
         return value.booleanValue();
     }
 }

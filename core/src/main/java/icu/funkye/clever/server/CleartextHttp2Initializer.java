@@ -8,7 +8,6 @@ import icu.funkye.clever.routing.Router;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.HttpMessage;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpServerUpgradeHandler;
 import io.netty.handler.codec.http2.CleartextHttp2ServerUpgradeHandler;
@@ -32,15 +31,16 @@ final class CleartextHttp2Initializer {
         HttpServerCodec sourceCodec = new HttpServerCodec();
         HttpServerUpgradeHandler.UpgradeCodecFactory factory = protocol -> {
             if (!AsciiString.contentEquals(Http2CodecUtil.HTTP_UPGRADE_PROTOCOL_NAME, protocol)) return null;
-            Http2MultiplexCodec codec = Http2Pipeline.newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics);
+            Http2MultiplexCodec codec =
+                    Http2Pipeline.newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics);
             return new Http2ServerUpgradeCodec(codec);
         };
         HttpServerUpgradeHandler upgradeHandler = new HttpServerUpgradeHandler(sourceCodec, factory);
-        Http2MultiplexCodec priorKnowledgeCodec = Http2Pipeline.newMultiplexCodec(
-                config, businessExecutor, securityGuard, router, metrics);
+        Http2MultiplexCodec priorKnowledgeCodec =
+                Http2Pipeline.newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics);
 
-        pipeline.addLast("h2c-detect", new CleartextHttp2ServerUpgradeHandler(
-                sourceCodec, upgradeHandler, priorKnowledgeCodec));
+        pipeline.addLast(
+                "h2c-detect", new CleartextHttp2ServerUpgradeHandler(sourceCodec, upgradeHandler, priorKnowledgeCodec));
         pipeline.addLast("http1-fallback", new ChannelInboundHandlerAdapter() {
             private boolean installed;
 
@@ -48,9 +48,23 @@ final class CleartextHttp2Initializer {
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
                 if (!installed && msg instanceof HttpMessage) {
                     installed = true;
-                    ctx.pipeline().addAfter(ctx.name(), "http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
-                    ctx.pipeline().addAfter("http1-aggregate", "dispatch",
-                            new HttpRequestDispatcher(businessExecutor, securityGuard, router));
+                    ctx.pipeline()
+                            .addAfter(
+                                    ctx.name(),
+                                    "http1-timing",
+                                    new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
+                    ctx.pipeline().addAfter("http1-timing", "http1-order", new Http1PipelineGate());
+                    ctx.pipeline()
+                            .addAfter(
+                                    "http1-order",
+                                    "http1-aggregate",
+                                    new Http1RequestAggregator(config.maxRequestBytes()));
+                    ctx.pipeline()
+                            .addAfter(
+                                    "http1-aggregate",
+                                    "dispatch",
+                                    new HttpRequestDispatcher(
+                                            businessExecutor, securityGuard, router, "http", metrics));
                     ctx.pipeline().remove(this);
                 }
                 ctx.fireChannelRead(ReferenceCountUtil.retain(msg));

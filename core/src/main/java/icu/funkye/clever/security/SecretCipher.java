@@ -1,5 +1,8 @@
 package icu.funkye.clever.security;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -8,9 +11,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 /** AES-256-GCM envelope encryption with backward-compatible key rotation. */
 public final class SecretCipher {
@@ -36,12 +36,13 @@ public final class SecretCipher {
         KeyEntry active = entry(configuredKey.orElseThrow(), "CLEVER_ENCRYPTION_KEY");
         ArrayList<KeyEntry> readers = new ArrayList<>();
         readers.add(active);
-        String previous = System.getenv("CLEVER_ENCRYPTION_PREVIOUS_KEYS");
+        String previous = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_ENCRYPTION_PREVIOUS_KEYS");
         if (previous != null && !previous.isBlank()) {
             for (String raw : previous.split(",")) {
                 if (raw == null || raw.isBlank()) continue;
                 KeyEntry candidate = entry(raw.trim(), "CLEVER_ENCRYPTION_PREVIOUS_KEYS");
-                if (readers.stream().noneMatch(existing -> existing.id().equals(candidate.id()))) readers.add(candidate);
+                if (readers.stream().noneMatch(existing -> existing.id().equals(candidate.id())))
+                    readers.add(candidate);
             }
         }
         return new SecretCipher(active, readers);
@@ -55,45 +56,50 @@ public final class SecretCipher {
             for (String raw : previousKeys) {
                 if (raw == null || raw.isBlank()) continue;
                 KeyEntry candidate = entry(raw, "previousKey");
-                if (readers.stream().noneMatch(existing -> existing.id().equals(candidate.id()))) readers.add(candidate);
+                if (readers.stream().noneMatch(existing -> existing.id().equals(candidate.id())))
+                    readers.add(candidate);
             }
         }
         return new SecretCipher(active, readers);
     }
 
-    public boolean configured() { return current != null; }
+    public boolean configured() {
+        return current != null;
+    }
 
     /** Non-secret marker used by maintenance code to identify envelopes already written with the active key. */
     public String currentEnvelopePrefix() {
-        if (current == null) throw new IllegalStateException(
-                "CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        if (current == null)
+            throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
         return V2_PREFIX + current.id() + ":";
     }
 
     /** Active key fingerprint only; key material is never exposed. */
     public String currentKeyId() {
-        if (current == null) throw new IllegalStateException(
-                "CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        if (current == null)
+            throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
         return current.id();
     }
 
     /** Readable key fingerprints in deterministic current-first order; key material is never exposed. */
     public List<String> readableKeyIds() {
-        if (current == null) throw new IllegalStateException(
-                "CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        if (current == null)
+            throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
         return readers.stream().map(KeyEntry::id).toList();
     }
 
     public String encrypt(String plaintext) {
         if (plaintext == null || plaintext.isBlank()) return null;
-        if (current == null) throw new IllegalStateException(
-                "CLEVER_ENCRYPTION_KEY is required before persisting upstream credentials/headers");
+        if (current == null)
+            throw new IllegalStateException(
+                    "CLEVER_ENCRYPTION_KEY is required before persisting upstream credentials/headers");
         return V2_PREFIX + current.id() + ":" + encryptPayload(current.key(), plaintext);
     }
 
     public String decrypt(String encoded) {
         if (encoded == null || encoded.isBlank()) return null;
-        if (current == null) throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to decrypt persisted credentials");
+        if (current == null)
+            throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to decrypt persisted credentials");
         if (encoded.startsWith(V2_PREFIX)) return decryptV2(encoded);
         if (encoded.startsWith(V1_PREFIX)) return decryptV1(encoded.substring(V1_PREFIX.length()));
         throw new IllegalArgumentException("Unsupported secret envelope");
@@ -102,7 +108,8 @@ public final class SecretCipher {
     /** True when the value should be rewritten with the current active key/envelope. */
     public boolean needsReencrypt(String encoded) {
         if (encoded == null || encoded.isBlank()) return false;
-        if (current == null) throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        if (current == null)
+            throw new IllegalStateException("CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
         if (encoded.startsWith(V1_PREFIX)) return true;
         if (!encoded.startsWith(V2_PREFIX)) throw new IllegalArgumentException("Unsupported secret envelope");
         int idEnd = encoded.indexOf(':', V2_PREFIX.length());
@@ -120,16 +127,24 @@ public final class SecretCipher {
         if (idEnd <= V2_PREFIX.length() || idEnd == encoded.length() - 1)
             throw new IllegalArgumentException("Invalid secret envelope");
         String id = encoded.substring(V2_PREFIX.length(), idEnd);
-        KeyEntry key = readers.stream().filter(entry -> entry.id().equals(id)).findFirst()
-                .orElseThrow(() -> new IllegalStateException("No configured key can decrypt secret envelope key-id " + id));
+        KeyEntry key = readers.stream()
+                .filter(entry -> entry.id().equals(id))
+                .findFirst()
+                .orElseThrow(
+                        () -> new IllegalStateException("No configured key can decrypt secret envelope key-id " + id));
         return decryptPayload(key.key(), encoded.substring(idEnd + 1));
     }
 
     private String decryptV1(String payload) {
         IllegalStateException last = null;
         for (KeyEntry key : readers) {
-            try { return decryptPayload(key.key(), payload); }
-            catch (IllegalStateException e) { last = e; }
+            try {
+                return decryptPayload(key.key(), payload);
+            } catch (IllegalStateException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:143", e);
+                last = e;
+            }
         }
         throw new IllegalStateException("Unable to decrypt legacy secret with configured keyring", last);
     }
@@ -146,6 +161,8 @@ public final class SecretCipher {
             System.arraycopy(encrypted, 0, envelope, nonce.length, encrypted.length);
             return Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:163", e);
             throw new IllegalStateException("Unable to encrypt secret", e);
         }
     }
@@ -162,6 +179,8 @@ public final class SecretCipher {
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
             return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:181", e);
             throw new IllegalStateException("Unable to decrypt secret", e);
         }
     }
@@ -173,6 +192,8 @@ public final class SecretCipher {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
             id = java.util.HexFormat.of().formatHex(digest, 0, 6);
         } catch (GeneralSecurityException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:194", e);
             throw new IllegalStateException("Unable to fingerprint encryption key", e);
         }
         return new KeyEntry(id, new SecretKeySpec(bytes, "AES"));
@@ -180,10 +201,18 @@ public final class SecretCipher {
 
     private static byte[] decodeKey(String configured, String label) {
         byte[] bytes;
-        try { bytes = Base64.getDecoder().decode(configured); }
-        catch (IllegalArgumentException e) {
-            try { bytes = Base64.getUrlDecoder().decode(configured); }
-            catch (IllegalArgumentException bad) { throw new IllegalArgumentException(label + " contains invalid Base64", bad); }
+        try {
+            bytes = Base64.getDecoder().decode(configured);
+        } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:206", e);
+            try {
+                bytes = Base64.getUrlDecoder().decode(configured);
+            } catch (IllegalArgumentException bad) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/security/SecretCipher.java:211", bad);
+                throw new IllegalArgumentException(label + " contains invalid Base64", bad);
+            }
         }
         if (bytes.length != 32) throw new IllegalArgumentException(label + " must decode to exactly 32 bytes");
         return bytes;

@@ -2,14 +2,17 @@ package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.OAuthRuntimeMetrics;
+
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Bounded per-process cache for RFC 8693 token exchange results.
@@ -17,151 +20,256 @@ import java.util.concurrent.ExecutionException;
  * <p>The cache key includes a SHA-256 fingerprint of the subject token so two credentials for the same Clever
  * principal cannot accidentally share a downstream token with different effective claims. The key also fingerprints
  * the exchange configuration so a Gateway update cannot reuse a token minted under an earlier trust boundary. Raw
- * subject tokens and client secrets are never retained as map keys. Concurrent misses are single-flighted and failures
- * are negatively cached for a short
- * cooldown to avoid hammering an unavailable Authorization Server.</p>
+ * subject tokens and client secrets are never retained as map keys. Concurrent misses are single-flighted; failures
+ * are returned to their waiters and are not cached.</p>
  */
-final class GatewayOAuthTokenExchangeCache {
-    private static final long EXPIRY_SKEW_SECONDS = 5L;
+final class GatewayOAuthTokenExchangeCache implements OAuthCacheMaintenance.Cache {
+    private static final long EXPIRY_SKEW_SECONDS = 60L;
 
-    private final ConcurrentHashMap<Key, Value> positive = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Key, Long> negativeUntil = new ConcurrentHashMap<>();
+    private final AtomicReference<Map<Key, Value>> positive = new AtomicReference<>(Map.of());
     private final ConcurrentHashMap<Key, CompletableFuture<Value>> inFlight = new ConcurrentHashMap<>();
-    private final long negativeTtlMillis;
     private final int maxEntries;
     private final OAuthRuntimeMetrics metrics;
 
-    GatewayOAuthTokenExchangeCache(Duration negativeTtl, int maxEntries) {
-        this(negativeTtl, maxEntries, new OAuthRuntimeMetrics());
+    GatewayOAuthTokenExchangeCache(int maxEntries) {
+        this(maxEntries, new OAuthRuntimeMetrics());
     }
 
-    GatewayOAuthTokenExchangeCache(Duration negativeTtl, int maxEntries, OAuthRuntimeMetrics metrics) {
-        if (negativeTtl == null || negativeTtl.isNegative() || negativeTtl.isZero()) {
-            throw new IllegalArgumentException("negativeTtl must be positive");
-        }
+    GatewayOAuthTokenExchangeCache(int maxEntries, OAuthRuntimeMetrics metrics) {
         if (maxEntries <= 0) throw new IllegalArgumentException("maxEntries must be positive");
-        this.negativeTtlMillis = negativeTtl.toMillis();
         this.maxEntries = maxEntries;
         this.metrics = Objects.requireNonNull(metrics, "metrics");
+        OAuthCacheMaintenance.register(this);
     }
 
     Value getOrExchange(Key key, ExchangeOperation operation) throws Exception {
+        return getOrExchange(key, operation, () -> () -> {});
+    }
+
+    Value getOrExchange(Key key, ExchangeOperation operation, java.util.function.Supplier<AutoCloseable> retainGuard)
+            throws Exception {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(operation, "operation");
+        Objects.requireNonNull(retainGuard, "retainGuard");
         long nowMillis = System.currentTimeMillis();
         long nowSeconds = Instant.ofEpochMilli(nowMillis).getEpochSecond();
-        Value cached = positive.get(key);
+        Value cached = positive.get().get(key);
         if (cached != null) {
             if (cached.expiresAtEpochSeconds() == null
                     || cached.expiresAtEpochSeconds() > nowSeconds + EXPIRY_SKEW_SECONDS) {
                 metrics.localCacheHit();
                 return cached;
             }
-            positive.remove(key, cached);
+            Value stale = cached;
+            OAuthBackgroundWork.call(() -> {
+                removeIfSame(key, stale);
+                return null;
+            });
         }
-        Long blockedUntil = negativeUntil.get(key);
-        if (blockedUntil != null) {
-            if (blockedUntil > nowMillis) {
-                metrics.negativeCacheHit();
-                throw new McpServiceException(-32001,
-                        "OAuth token exchange is temporarily unavailable; retry shortly");
-            }
-            negativeUntil.remove(key, blockedUntil);
-        }
-
         metrics.localCacheMiss();
+        AutoCloseable retained = Objects.requireNonNull(retainGuard.get(), "retained guard");
         CompletableFuture<Value> mine = new CompletableFuture<>();
-        CompletableFuture<Value> existing = inFlight.putIfAbsent(key, mine);
+        CompletableFuture<Value> existing;
+        try {
+            existing = OAuthBackgroundWork.call(() -> inFlight.putIfAbsent(key, mine));
+        } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:75",
+                    interrupted);
+            mine.completeExceptionally(
+                    new McpServiceException(-32001, "OAuth token exchange was interrupted; retry the request"));
+            removeFlightBestEffort(key, mine);
+            closeGuard(retained);
+            throw interrupted;
+        } catch (Exception | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:84", failure);
+            closeGuard(retained);
+            throw failure;
+        }
         if (existing != null) {
+            closeGuard(retained);
             metrics.localSingleFlightWait();
             return await(existing);
         }
 
+        // A prior owner can publish and remove its flight between our first cache read and our claim.
+        // Recheck after ownership so that race cannot issue a redundant token-endpoint request.
+        long claimedAtMillis = System.currentTimeMillis();
+        Value published = positive.get().get(key);
+        if (published != null
+                && (published.expiresAtEpochSeconds() == null
+                        || published.expiresAtEpochSeconds()
+                                > Instant.ofEpochMilli(claimedAtMillis).getEpochSecond() + EXPIRY_SKEW_SECONDS)) {
+            metrics.localCacheHit();
+            mine.complete(published);
+            removeFlightBestEffort(key, mine);
+            closeGuard(retained);
+            return published;
+        }
         try {
-            Value value = operation.exchange();
-            negativeUntil.remove(key);
-            if (cacheable(value, nowSeconds)) {
-                trimIfNeeded();
-                positive.put(key, value);
-            }
-            mine.complete(value);
-            return value;
-        } catch (InterruptedException interrupted) {
-            // A local request cancellation is not evidence that the Authorization Server is unhealthy. Do not poison
-            // this trust key's negative cache. Waiters receive a retryable service failure rather than inheriting the
-            // owner thread's interruption, while the owner keeps normal Java interruption semantics.
-            mine.completeExceptionally(new McpServiceException(-32001,
-                    "OAuth token exchange was interrupted; retry the request"));
-            Thread.currentThread().interrupt();
-            throw interrupted;
-        } catch (Throwable failure) {
-            trimIfNeeded();
-            negativeUntil.put(key, safeAddMillis(nowMillis, negativeTtlMillis));
+            Thread.ofVirtual().name("clever-oauth-token-exchange").start(() -> {
+                try {
+                    Value value = operation.exchange();
+                    if (cacheable(value, Instant.now().getEpochSecond())) publish(key, value);
+                    inFlight.remove(key, mine);
+                    mine.complete(value);
+                } catch (InterruptedException interrupted) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:117",
+                            interrupted);
+                    Thread.currentThread().interrupt();
+                    inFlight.remove(key, mine);
+                    mine.completeExceptionally(
+                            new McpServiceException(-32001, "OAuth token exchange was interrupted; retry the request"));
+                } catch (Throwable failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:125",
+                            failure);
+                    inFlight.remove(key, mine);
+                    mine.completeExceptionally(failure);
+                } finally {
+                    closeGuard(retained);
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:135", failure);
+            removeFlightBestEffort(key, mine);
+            closeGuard(retained);
             mine.completeExceptionally(failure);
-            return rethrow(failure);
-        } finally {
+            throw failure;
+        }
+        return await(mine);
+    }
+
+    private static void closeGuard(AutoCloseable guard) {
+        try {
+            guard.close();
+        } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:149", ignored);
+            // Production guard release is non-throwing and must not mask the exchange outcome.
+        }
+    }
+
+    private void removeFlightBestEffort(Key key, CompletableFuture<Value> mine) {
+        try {
+            OAuthBackgroundWork.call(() -> inFlight.remove(key, mine));
+        } catch (InterruptedException interrupted) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:159",
+                    interrupted);
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:164", ignored);
+            // A failed worker must not leave waiters attached to a completed flight forever.
             inFlight.remove(key, mine);
         }
     }
 
     void invalidate(Key key) {
         if (key == null) return;
-        positive.remove(key);
-        negativeUntil.remove(key);
+        while (true) {
+            Map<Key, Value> current = positive.get();
+            if (!current.containsKey(key)) return;
+            Map<Key, Value> next = new HashMap<>(current);
+            next.remove(key);
+            if (positive.compareAndSet(current, Map.copyOf(next))) return;
+        }
     }
 
     boolean invalidateIfAccessToken(Key key, String rejectedAccessToken) {
         if (key == null || rejectedAccessToken == null || rejectedAccessToken.isBlank()) return false;
-        boolean[] removed = {false};
-        positive.computeIfPresent(key, (ignored, current) -> {
-            if (sameToken(current.accessToken(), rejectedAccessToken)) {
-                removed[0] = true;
-                return null;
-            }
-            return current;
-        });
-        return removed[0];
+        while (true) {
+            Map<Key, Value> current = positive.get();
+            Value value = current.get(key);
+            if (value == null || !sameToken(value.accessToken(), rejectedAccessToken)) return false;
+            Map<Key, Value> next = new HashMap<>(current);
+            next.remove(key);
+            if (positive.compareAndSet(current, Map.copyOf(next))) return true;
+        }
     }
 
     void invalidateScope(String gatewayId, String userId, String audience) {
-        positive.keySet().removeIf(key -> key.gatewayId().equals(gatewayId)
-                && key.userId().equals(userId) && key.audience().equals(audience));
-        negativeUntil.keySet().removeIf(key -> key.gatewayId().equals(gatewayId)
-                && key.userId().equals(userId) && key.audience().equals(audience));
+        while (true) {
+            Map<Key, Value> current = positive.get();
+            Map<Key, Value> next = new HashMap<>(current);
+            boolean changed = next.keySet()
+                    .removeIf(key -> key.gatewayId().equals(gatewayId)
+                            && key.userId().equals(userId)
+                            && key.audience().equals(audience));
+            if (!changed || positive.compareAndSet(current, Map.copyOf(next))) return;
+        }
     }
 
-    int positiveSize() { return positive.size(); }
-    int negativeSize() { return negativeUntil.size(); }
+    int positiveSize() {
+        return positive.get().size();
+    }
 
-    static Key key(String gatewayId, String userId, String audience, String subjectToken,
-                   String exchangeConfiguration) {
-        return new Key(required(gatewayId, "gatewayId"), required(userId, "userId"),
-                required(audience, "audience"), fingerprint(required(exchangeConfiguration, "exchangeConfiguration")),
+    @Override
+    public void evictExpired() {
+        cleanExpired(Instant.now().getEpochSecond());
+    }
+
+    void cleanExpired(long nowSeconds) {
+        while (true) {
+            Map<Key, Value> current = positive.get();
+            if (current.values().stream().allMatch(value -> cacheable(value, nowSeconds))) return;
+            Map<Key, Value> next = new HashMap<>(current);
+            next.values().removeIf(value -> !cacheable(value, nowSeconds));
+            if (positive.compareAndSet(current, Map.copyOf(next))) return;
+        }
+    }
+
+    static Key key(
+            String gatewayId, String userId, String audience, String subjectToken, String exchangeConfiguration) {
+        return new Key(
+                required(gatewayId, "gatewayId"),
+                required(userId, "userId"),
+                required(audience, "audience"),
+                fingerprint(required(exchangeConfiguration, "exchangeConfiguration")),
                 fingerprint(required(subjectToken, "subjectToken")));
     }
 
     static boolean cacheable(Value value, long nowSeconds) {
-        return value != null && value.accessToken() != null && !value.accessToken().isBlank()
+        return value != null
+                && value.accessToken() != null
+                && !value.accessToken().isBlank()
                 && value.expiresAtEpochSeconds() != null
                 && value.expiresAtEpochSeconds() > nowSeconds + EXPIRY_SKEW_SECONDS;
     }
 
-    private void trimIfNeeded() {
-        if (positive.size() + negativeUntil.size() < maxEntries) return;
-        long nowMillis = System.currentTimeMillis();
-        long nowSeconds = Instant.ofEpochMilli(nowMillis).getEpochSecond();
-        positive.entrySet().removeIf(entry -> entry.getValue().expiresAtEpochSeconds() != null
-                && entry.getValue().expiresAtEpochSeconds() <= nowSeconds + EXPIRY_SKEW_SECONDS);
-        negativeUntil.entrySet().removeIf(entry -> entry.getValue() <= nowMillis);
-        while (positive.size() + negativeUntil.size() >= maxEntries) {
-            Key key = positive.keySet().stream().findAny().orElse(null);
-            if (key != null) {
-                positive.remove(key);
-                continue;
+    private void removeIfSame(Key key, Value expected) {
+        while (true) {
+            Map<Key, Value> current = positive.get();
+            if (current.get(key) != expected) return;
+            Map<Key, Value> next = new HashMap<>(current);
+            next.remove(key);
+            if (positive.compareAndSet(current, Map.copyOf(next))) return;
+        }
+    }
+
+    private void publish(Key key, Value value) {
+        while (true) {
+            Map<Key, Value> current = positive.get();
+            Map<Key, Value> next = new HashMap<>(current);
+            if (!next.containsKey(key) && next.size() >= maxEntries) {
+                long now = Instant.now().getEpochSecond();
+                next.entrySet().removeIf(entry -> !cacheable(entry.getValue(), now));
+                if (next.size() >= maxEntries) {
+                    next.entrySet().stream()
+                            .sorted(java.util.Comparator.comparingLong(
+                                    entry -> entry.getValue().expiresAtEpochSeconds()))
+                            .limit((long) maxEntries / 10 + 1)
+                            .map(Map.Entry::getKey)
+                            .toList()
+                            .forEach(next::remove);
+                }
             }
-            key = negativeUntil.keySet().stream().findAny().orElse(null);
-            if (key == null) break;
-            negativeUntil.remove(key);
+            next.put(key, value);
+            if (positive.compareAndSet(current, Map.copyOf(next))) return;
         }
     }
 
@@ -169,9 +277,13 @@ final class GatewayOAuthTokenExchangeCache {
         try {
             return future.get();
         } catch (InterruptedException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:279", e);
             Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:284", e);
             return rethrow(e.getCause());
         }
     }
@@ -180,11 +292,6 @@ final class GatewayOAuthTokenExchangeCache {
         if (failure instanceof Exception exception) throw exception;
         if (failure instanceof Error error) throw error;
         throw new RuntimeException(failure);
-    }
-
-    private static long safeAddMillis(long left, long right) {
-        try { return Math.addExact(left, right); }
-        catch (ArithmeticException ignored) { return Long.MAX_VALUE; }
     }
 
     private static boolean sameToken(String left, String right) {
@@ -199,6 +306,8 @@ final class GatewayOAuthTokenExchangeCache {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(digest.digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenExchangeCache.java:308", e);
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
@@ -212,14 +321,27 @@ final class GatewayOAuthTokenExchangeCache {
         return fingerprint(required(audience, "audience"));
     }
 
-    record Key(String gatewayId, String userId, String audience, String configurationFingerprint,
-               String subjectFingerprint) {
-        String audienceFingerprint() { return fingerprint(audience); }
+    record Key(
+            String gatewayId,
+            String userId,
+            String audience,
+            String configurationFingerprint,
+            String subjectFingerprint) {
+        String audienceFingerprint() {
+            return fingerprint(audience);
+        }
+
         String exchangeKeyFingerprint() {
             return fingerprint(configurationFingerprint + "\u0000" + subjectFingerprint);
         }
     }
-    record Value(String accessToken, Long expiresAtEpochSeconds) {}
+
+    record Value(String accessToken, Long expiresAtEpochSeconds) {
+        @Override
+        public String toString() {
+            return "Value[redacted]";
+        }
+    }
 
     @FunctionalInterface
     interface ExchangeOperation {

@@ -1,0 +1,20 @@
+Clever project license
+Copyright (c) 2026 Clever contributors
+
+SPDX-License-Identifier: Apache-2.0 AND LicenseRef-Anti-996-1.0
+
+Project-owned Clever material in this repository is offered under BOTH:
+  (1) Apache License, Version 2.0; AND
+  (2) "Anti 996" License Version 1.0 (Draft).
+
+These licenses are cumulative: recipients must comply with BOTH sets of
+conditions. This is NOT a dual-license OR choice. Do not interpret the
+Apache-2.0 text as an alternative route that bypasses Anti-996 conditions.
+
+The complete license texts form part of these terms:
+  LICENSES/Apache-2.0.txt
+  LICENSES/Anti-996-1.0.txt
+
+This declaration applies to Clever-owned material only. Third-party
+components retain their own independent copyright and license grants.
+For scope, limitations and non-GA status, see docs/LICENSE_POLICY.md.

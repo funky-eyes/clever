@@ -48,7 +48,8 @@ public record TraceContext(String traceId, String spanId, byte traceFlags, Strin
         if (!isLowerHex(versionText) || "ff".equals(versionText)) return null;
         int version = Integer.parseInt(versionText, 16);
         if (version == 0 && traceparent.length() != TRACEPARENT_BASE_LENGTH) return null;
-        if (version > 0 && traceparent.length() > TRACEPARENT_BASE_LENGTH
+        if (version > 0
+                && traceparent.length() > TRACEPARENT_BASE_LENGTH
                 && traceparent.charAt(TRACEPARENT_BASE_LENGTH) != '-') return null;
 
         String traceId = traceparent.substring(3, 35);
@@ -61,6 +62,8 @@ public record TraceContext(String traceId, String spanId, byte traceFlags, Strin
         try {
             return new TraceContext(traceId, spanId, (byte) flags, tracestate);
         } catch (RuntimeException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TraceContext.java:64", e);
             return null;
         }
     }
@@ -132,7 +135,9 @@ public record TraceContext(String traceId, String spanId, byte traceFlags, Strin
     }
 
     private static boolean isValidTraceStateValue(String value) {
-        if (value.isEmpty() || value.length() > MAX_TRACESTATE_VALUE_LENGTH || value.charAt(value.length() - 1) == ' ') {
+        if (value.isEmpty()
+                || value.length() > MAX_TRACESTATE_VALUE_LENGTH
+                || value.charAt(value.length() - 1) == ' ') {
             return false;
         }
         for (int i = 0; i < value.length(); i++) {

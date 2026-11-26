@@ -7,15 +7,16 @@ import java.util.HexFormat;
 
 /** Database-independent fixed-width keys for values that are too large to index portably. */
 public final class StableKeyHash {
-    private StableKeyHash() {
-    }
+    private StableKeyHash() {}
 
     public static String sha256(String value) {
         if (value == null) throw new IllegalArgumentException("value must not be null");
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of()
+                    .formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/persistence/StableKeyHash.java:17", e);
             throw new IllegalStateException("SHA-256 is required by the Java platform", e);
         }
     }

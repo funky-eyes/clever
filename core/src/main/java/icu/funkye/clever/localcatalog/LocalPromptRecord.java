@@ -1,7 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.registry.Visibility;
+import tools.jackson.databind.JsonNode;
 
 /** Locally authored prompt template. */
 public record LocalPromptRecord(
@@ -18,5 +18,4 @@ public record LocalPromptRecord(
         String ownerId,
         long createdAt,
         long updatedAt,
-        long version) {
-}
+        long version) {}

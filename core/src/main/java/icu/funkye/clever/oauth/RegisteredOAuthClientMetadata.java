@@ -28,16 +28,26 @@ public record RegisteredOAuthClientMetadata(
         responseTypes = List.copyOf(responseTypes == null ? List.of() : responseTypes);
         scopes = List.copyOf(scopes == null ? List.of() : scopes);
         tokenEndpointAuthMethod = tokenEndpointAuthMethod == null || tokenEndpointAuthMethod.isBlank()
-                ? "client_secret_basic" : tokenEndpointAuthMethod;
+                ? "client_secret_basic"
+                : tokenEndpointAuthMethod;
     }
 
     public static RegisteredOAuthClientMetadata from(RegisteredOAuthClient client) {
         return new RegisteredOAuthClientMetadata(
-                client.gatewayId(), client.issuer(), client.clientId(),
+                client.gatewayId(),
+                client.issuer(),
+                client.clientId(),
                 client.clientSecret() != null && !client.clientSecret().isBlank(),
-                client.redirectUris(), client.grantTypes(), client.responseTypes(), client.scopes(),
-                client.tokenEndpointAuthMethod(), client.registrationClientUri(),
-                client.registrationAccessToken() != null && !client.registrationAccessToken().isBlank(),
-                client.clientSecretExpiresAt(), client.createdAt(), client.updatedAt());
+                client.redirectUris(),
+                client.grantTypes(),
+                client.responseTypes(),
+                client.scopes(),
+                client.tokenEndpointAuthMethod(),
+                client.registrationClientUri(),
+                client.registrationAccessToken() != null
+                        && !client.registrationAccessToken().isBlank(),
+                client.clientSecretExpiresAt(),
+                client.createdAt(),
+                client.updatedAt());
     }
 }

@@ -8,5 +8,7 @@ public final class RootValidationException extends IllegalArgumentException {
         this.reasonCode = reasonCode;
     }
 
-    public String reasonCode() { return reasonCode; }
+    public String reasonCode() {
+        return reasonCode;
+    }
 }

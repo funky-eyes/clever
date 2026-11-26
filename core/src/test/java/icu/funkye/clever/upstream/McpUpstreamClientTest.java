@@ -1,29 +1,345 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamClientTest {
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void preparedFederatedToolCallOwnsAnIsolatedSingleUseSnapshot() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<tools.jackson.databind.JsonNode> received = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                calls.incrementAndGet();
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                received.set(request);
+                byte[] payload = completeResponse(request.path("id").asText());
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try (var client = clientForLoopback()) {
+            ObjectNode params = JSON.createObjectNode().put("name", "echo");
+            params.putObject("arguments").put("value", "original");
+            params.putObject("extra").put("nested", "before");
+            params.putObject("_meta").put("io.clever/identity", "forged");
+            ObjectNode effective = JSON.createObjectNode();
+            effective.putObject("nested").put("value", "validated");
+            var prepared = McpUpstreamClient.prepareFederatedToolCall(params, effective);
+            ((ObjectNode) params.path("extra")).put("nested", "changed");
+            ((ObjectNode) effective.path("nested")).put("value", "changed");
+            var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+            var result = client.invokePreparedFederatedTool(
+                    gateway(server),
+                    "echo",
+                    prepared,
+                    inbound,
+                    () -> {
+                        ((ObjectNode) params.path("_meta")).put("late", true);
+                        ((ObjectNode) effective.path("nested")).put("value", "changed-again");
+                    },
+                    null);
+            assertThat(result.path("resultType").asText()).isEqualTo("complete");
+            assertThat(calls).hasValue(1);
+            var forwarded = received.get().path("params");
+            assertThat(forwarded.path("arguments").path("nested").path("value").asText())
+                    .isEqualTo("validated");
+            assertThat(forwarded.path("extra").path("nested").asText()).isEqualTo("before");
+            assertThat(forwarded.path("_meta").has("io.clever/identity")).isFalse();
+            assertThat(forwarded.path("_meta").has("late")).isFalse();
+            assertThat(params.path("_meta").path("io.clever/identity").asText()).isEqualTo("forged");
+            assertThat(params.path("_meta").has("io.modelcontextprotocol/protocolVersion"))
+                    .isFalse();
+            assertThatThrownBy(() -> client.invokePreparedFederatedTool(
+                            gateway(server), "echo", prepared, inbound, () -> {}, null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("already consumed");
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void localOAuthRevocationAfterPreparationPreventsUpstreamDispatch() throws Exception {
+        exerciseOAuthRevocationFence(false);
+    }
+
+    @Test
+    void localOAuthRevocationBeforeSingleAttemptTransportPreventsUpstreamDispatch() throws Exception {
+        exerciseOAuthRevocationFence(true);
+    }
+
+    private void exerciseOAuthRevocationFence(boolean singleAttempt) throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                calls.incrementAndGet();
+                authorization.set(exchange.getRequestHeaders().getFirst("authorization"));
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                ObjectNode response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", request.get("id"));
+                response.putObject("result").put("resultType", "complete").putArray("content");
+                byte[] payload = response.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            ObjectNode oauthConfig = JSON.createObjectNode()
+                    .put("grant_type", "authorization_code")
+                    .put("authorization_url", root + "/authorize")
+                    .put("token_url", root + "/token")
+                    .put("redirect_uri", root + "/callback")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret")
+                    .put("omit_resource", true);
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    root + "/mcp",
+                    "streamable-http",
+                    "oauth",
+                    oauthConfig,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            var store = new GatewayOAuthTokenProviderTest.InMemoryOAuthStore();
+            long now = Instant.now().getEpochSecond();
+            store.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1", "user-1", "old", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var provider = new GatewayOAuthTokenProvider(
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    store,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(60));
+            var transport = singleAttempt
+                    ? new icu.funkye.clever.localcatalog.SingleAttemptHttpClient(
+                            1, Duration.ofSeconds(2), http.sslContext(), null)
+                    : null;
+            try (var client = new McpUpstreamClient(
+                    http,
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    provider,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
+                    PerUserCredentialProvider.disabled(),
+                    icu.funkye.clever.auth.IdentityPropagationSettings.disabled(),
+                    icu.funkye.clever.auth.IdentityPropagationSigner.disabled(),
+                    null,
+                    transport)) {
+                var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+                GatewayRequest inbound =
+                        new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(user);
+                ObjectNode params = JSON.createObjectNode().putObject("arguments");
+                AtomicInteger checks = new AtomicInteger();
+                assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {
+                            if (checks.incrementAndGet() == 2) provider.revokeLocalAuthorization("g1", "user-1");
+                        }))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("snapshot");
+                assertThat(calls).hasValue(0);
+                store.saveToken(GatewayOAuthTokenProviderTest.bound(
+                        gateway,
+                        new GatewayOAuthToken(
+                                "g1", "user-1", "new", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+                assertThat(client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {})
+                                .path("resultType")
+                                .asText())
+                        .isEqualTo("complete");
+                assertThat(calls).hasValue(1);
+                assertThat(authorization.get()).isEqualTo("Bearer new");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void oauthCredentialRotationDuringPreparationRejectsTokenAndMcpDispatch() throws Exception {
+        AtomicInteger tokens = new AtomicInteger();
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokens.incrementAndGet();
+            byte[] payload = "{\"access_token\":\"fresh\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.createContext("/mcp", exchange -> {
+            calls.incrementAndGet();
+            var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+            ObjectNode response = JSON.createObjectNode().put("jsonrpc", "2.0");
+            response.set("id", request.get("id"));
+            response.putObject("result").put("resultType", "complete").putArray("content");
+            byte[] payload = response.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            ObjectNode oauth = JSON.createObjectNode()
+                    .put("grant_type", "client_credentials")
+                    .put("token_url", root + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    root + "/mcp",
+                    "streamable-http",
+                    "oauth",
+                    oauth,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            GatewayRequest inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+            ObjectNode params = JSON.createObjectNode().putObject("arguments");
+            AtomicInteger checks = new AtomicInteger();
+            var rejection = new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+            var client = clientForLoopback();
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {
+                        if (checks.incrementAndGet() == 2) throw rejection;
+                    }))
+                    .isSameAs(rejection);
+            assertThat(tokens).hasValue(0);
+            assertThat(calls).hasValue(0);
+            assertThat(client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {})
+                            .path("resultType")
+                            .asText())
+                    .isEqualTo("complete");
+            assertThat(tokens).hasValue(1);
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void preDispatchCheckRunsAfterPreparingRequestAndBeforeAnyNetworkBytes() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicInteger checks = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                network.incrementAndGet();
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
+                envelope.set("id", request.get("id").deepCopy());
+                envelope.putObject("result").put("resultType", "complete").putArray("content");
+                byte[] payload = envelope.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            McpUpstreamClient client = clientForLoopback();
+            GatewayRecord gateway = gateway(server);
+            GatewayRequest inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+            ObjectNode arguments = JSON.createObjectNode().putObject("arguments");
+
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", arguments, inbound, null, () -> {
+                        checks.incrementAndGet();
+                        throw new McpServiceException(-32003, "Federated registration revoked");
+                    }))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("revoked");
+            assertThat(checks).hasValue(1);
+            assertThat(network).hasValue(0);
+
+            assertThat(client.invoke(gateway, "tools/call", "echo", arguments, inbound, null, checks::incrementAndGet)
+                            .path("resultType")
+                            .asText())
+                    .isEqualTo("complete");
+            // The successful JDK transport checks once during preparation and again immediately before send.
+            assertThat(checks).hasValue(3);
+            assertThat(network).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void boundedReaderAcceptsExactLimitAndRejectsOverflow() throws Exception {
         byte[] exact = "12345678".getBytes(StandardCharsets.UTF_8);
@@ -33,6 +349,237 @@ class McpUpstreamClientTest {
         assertThatThrownBy(() -> McpUpstreamClient.readBounded(new ByteArrayInputStream(exact), exact.length - 1))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+    }
+
+    @Test
+    void appBridgeNonToolCallsDropMcpParameterHeadersBeforeUpstream() throws Exception {
+        AtomicReference<String> mirroredTenant = new AtomicReference<>();
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                mirroredTenant.set(exchange.getRequestHeaders().getFirst("Mcp-Param-Tenant"));
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                byte[] response = cacheableCompleteResponse("1");
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            McpUpstreamClient client = clientForLoopback();
+            GatewayRecord gateway = gateway(server);
+            GatewayRequest appBridge = new GatewayRequest(
+                    "POST",
+                    "/appbridge/sessions/bridge-1/rpc",
+                    null,
+                    Map.of(
+                            "mcp-param-tenant", List.of("caller-controlled"),
+                            "traceparent", List.of("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")),
+                    new byte[0],
+                    null);
+            ObjectNode params = JSON.createObjectNode().put("uri", "ui://widgets/main");
+
+            assertThat(client.invoke(gateway, "resources/read", "ui://widgets/main", params, appBridge))
+                    .isNotNull();
+
+            assertThat(mirroredTenant.get()).isNull();
+            assertThat(traceparent.get()).isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void appBridgeToolCallsPreserveHostDerivedMcpParameterHeaders() throws Exception {
+        AtomicReference<String> mirroredTenant = new AtomicReference<>();
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                mirroredTenant.set(exchange.getRequestHeaders().getFirst("Mcp-Param-Tenant"));
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                byte[] response = completeResponse("1");
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            McpUpstreamClient client = clientForLoopback();
+            GatewayRecord gateway = gateway(server);
+            GatewayRequest appBridge = new GatewayRequest(
+                    "POST",
+                    "/appbridge/sessions/bridge-1/rpc",
+                    null,
+                    Map.of(
+                            "mcp-param-tenant", List.of("policy-derived"),
+                            "traceparent", List.of("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")),
+                    new byte[0],
+                    null);
+            ObjectNode params = JSON.createObjectNode().put("name", "helper");
+            params.set("arguments", JSON.createObjectNode().put("tenant", "policy-derived"));
+
+            assertThat(client.invoke(gateway, "tools/call", "helper", params, appBridge))
+                    .isNotNull();
+
+            assertThat(mirroredTenant.get()).isEqualTo("policy-derived");
+            assertThat(traceparent.get()).isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void tracingOverridesInboundTraceHeadersForEachMcpHttpAttempt() throws Exception {
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        AtomicReference<String> tracestate = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                tracestate.set(exchange.getRequestHeaders().getFirst("tracestate"));
+                byte[] response =
+                        "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}}"
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            List<SpanData> spans = new ArrayList<>();
+            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
+            McpUpstreamClient client = new McpUpstreamClient(
+                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            String incomingTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST",
+                    "/mcp",
+                    null,
+                    Map.of("traceparent", List.of(incomingTraceparent), "tracestate", List.of("vendor=value")),
+                    new byte[0],
+                    null);
+
+            try (TelemetryTracer.SpanScope ignored = tracer.startServerSpan(incoming, "POST", "/mcp")) {
+                assertThat(client.invoke(gateway, "tools/list", null, null, incoming))
+                        .isNotNull();
+            }
+
+            assertThat(traceparent.get())
+                    .startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+                    .endsWith("-01");
+            assertThat(traceparent.get()).isNotEqualTo(incomingTraceparent);
+            assertThat(tracestate.get()).isEqualTo("vendor=value");
+            assertThat(spans).hasSize(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void failedHttpAttemptAddsOnlyLowCardinalityExceptionTypeEvent() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                byte[] response = ("{\"padding\":\"" + "x".repeat(256) + "\"}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64, 0, policy);
+            List<SpanData> spans = new ArrayList<>();
+            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
+            McpUpstreamClient client = new McpUpstreamClient(
+                    http, Duration.ofSeconds(5), 64, policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+
+            assertThat(spans).hasSize(1);
+            SpanData span = spans.getFirst();
+            assertThat(span.error()).isTrue();
+            assertThat(span.events()).hasSize(1);
+            assertThat(span.events().getFirst().name()).isEqualTo("exception");
+            assertThat(span.events().getFirst().attributes())
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("exception.type", McpServiceException.class.getName()));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static McpUpstreamClient clientForLoopback() {
+        HttpClient http = HttpClient.newHttpClient();
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        GatewayOAuthTokenProvider oauth =
+                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        return new McpUpstreamClient(
+                http,
+                Duration.ofSeconds(5),
+                64 * 1024,
+                policy,
+                oauth,
+                PlatformRuntimeMetrics.disabled(),
+                TelemetryTracer.disabled());
     }
 
     @Test
@@ -50,18 +597,8 @@ class McpUpstreamClientTest {
             }
         });
         server.start();
-        try {
-            HttpClient http = HttpClient.newHttpClient();
-            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-            McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
-            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
-                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
-                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
-
-            assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
+        try (McpUpstreamClient client = clientForLoopback()) {
+            assertThatThrownBy(() -> client.invoke(gateway(server), "tools/list"))
                     .isInstanceOf(McpServiceException.class)
                     .hasMessageContaining("resultType");
         } finally {
@@ -69,96 +606,36 @@ class McpUpstreamClientTest {
         }
     }
 
-    @Test
-    void tracingOverridesInboundTraceHeadersForEachMcpHttpAttempt() throws Exception {
-        AtomicReference<String> traceparent = new AtomicReference<>();
-        AtomicReference<String> tracestate = new AtomicReference<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/mcp", exchange -> {
-            try {
-                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
-                tracestate.set(exchange.getRequestHeaders().getFirst("tracestate"));
-                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}"
-                        .getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("content-type", "application/json");
-                exchange.sendResponseHeaders(200, response.length);
-                exchange.getResponseBody().write(response);
-            } finally {
-                exchange.close();
-            }
-        });
-        server.start();
-        try {
-            HttpClient http = HttpClient.newHttpClient();
-            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-            List<SpanData> spans = new ArrayList<>();
-            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
-            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024,
-                    policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
-            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
-                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
-                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
-            String incomingTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-            GatewayRequest incoming = new GatewayRequest("POST", "/mcp", null,
-                    Map.of("traceparent", List.of(incomingTraceparent), "tracestate", List.of("vendor=value")),
-                    new byte[0], null);
-
-            try (TelemetryTracer.SpanScope ignored = tracer.startServerSpan(incoming, "POST", "/mcp")) {
-                assertThat(client.invoke(gateway, "tools/list", null, null, incoming)).isNotNull();
-            }
-
-            assertThat(traceparent.get()).startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-").endsWith("-01");
-            assertThat(traceparent.get()).isNotEqualTo(incomingTraceparent);
-            assertThat(tracestate.get()).isEqualTo("vendor=value");
-            assertThat(spans).hasSize(2);
-        } finally {
-            server.stop(0);
-        }
+    private static GatewayRecord gateway(HttpServer server) {
+        return new GatewayRecord(
+                "g1",
+                "gateway",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
     }
 
-    @Test
-    void failedHttpAttemptAddsOnlyLowCardinalityExceptionTypeEvent() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/mcp", exchange -> {
-            try {
-                byte[] response = ("{\"padding\":\"" + "x".repeat(256) + "\"}")
-                        .getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("content-type", "application/json");
-                exchange.sendResponseHeaders(200, response.length);
-                exchange.getResponseBody().write(response);
-            } finally {
-                exchange.close();
-            }
-        });
-        server.start();
-        try {
-            HttpClient http = HttpClient.newHttpClient();
-            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64, 0, policy);
-            List<SpanData> spans = new ArrayList<>();
-            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
-            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64,
-                    policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
-            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
-                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
-                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+    private static byte[] cacheableCompleteResponse(String id) {
+        return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                        + "\",\"result\":{\"resultType\":\"complete\",\"contents\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+    }
 
-            assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
-                    .isInstanceOf(McpServiceException.class)
-                    .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
-
-            assertThat(spans).hasSize(1);
-            SpanData span = spans.getFirst();
-            assertThat(span.error()).isTrue();
-            assertThat(span.events()).hasSize(1);
-            assertThat(span.events().getFirst().name()).isEqualTo("exception");
-            assertThat(span.events().getFirst().attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
-                    "exception.type", McpServiceException.class.getName()));
-        } finally {
-            server.stop(0);
-        }
+    private static byte[] completeResponse(String id) {
+        return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"resultType\":\"complete\",\"content\":[]}}")
+                .getBytes(StandardCharsets.UTF_8);
     }
 }

@@ -14,25 +14,39 @@ import io.netty.channel.uring.IoUringServerSocketChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.function.BooleanSupplier;
+
 public final class TransportSelector {
     private static final Logger LOG = LoggerFactory.getLogger(TransportSelector.class);
 
     private TransportSelector() {}
 
     public static TransportSelection select() {
-        if (isLinux() && IoUring.isAvailable()) {
+        String selected = preferred(isLinux(), IoUring::isAvailable, Epoll::isAvailable);
+        if ("io_uring".equals(selected)) {
             LOG.info("Selected Netty io_uring transport");
-            return new TransportSelection("io_uring", IoUringIoHandler.newFactory(),
-                    IoUringServerSocketChannel.class, IoUringDatagramChannel.class);
+            return new TransportSelection(
+                    "io_uring",
+                    IoUringIoHandler.newFactory(),
+                    IoUringServerSocketChannel.class,
+                    IoUringDatagramChannel.class);
         }
-        if (isLinux() && Epoll.isAvailable()) {
-            LOG.info("Selected Netty epoll transport; io_uring unavailable: {}", unavailableCause(IoUring.unavailabilityCause()));
-            return new TransportSelection("epoll", EpollIoHandler.newFactory(),
-                    EpollServerSocketChannel.class, EpollDatagramChannel.class);
+        if ("epoll".equals(selected)) {
+            LOG.info(
+                    "Selected Netty epoll transport; io_uring unavailable: {}",
+                    unavailableCause(IoUring.unavailabilityCause()));
+            return new TransportSelection(
+                    "epoll", EpollIoHandler.newFactory(), EpollServerSocketChannel.class, EpollDatagramChannel.class);
         }
         LOG.info("Selected Netty NIO transport; native transports unavailable");
-        return new TransportSelection("nio", NioIoHandler.newFactory(),
-                NioServerSocketChannel.class, NioDatagramChannel.class);
+        return new TransportSelection(
+                "nio", NioIoHandler.newFactory(), NioServerSocketChannel.class, NioDatagramChannel.class);
+    }
+
+    static String preferred(boolean linux, BooleanSupplier ioUringAvailable, BooleanSupplier epollAvailable) {
+        if (linux && ioUringAvailable.getAsBoolean()) return "io_uring";
+        if (linux && epollAvailable.getAsBoolean()) return "epoll";
+        return "nio";
     }
 
     private static boolean isLinux() {

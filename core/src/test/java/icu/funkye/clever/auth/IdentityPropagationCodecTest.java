@@ -1,31 +1,40 @@
 package icu.funkye.clever.auth;
 
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.Map;
+import java.util.Set;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.util.Map;
-import java.util.Set;
-import org.junit.jupiter.api.Test;
-
 class IdentityPropagationCodecTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void emitsEffectiveUserAndWorkloadIdentityWithoutPermissions() {
-        Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of("secret.permission"), Map.of(),
-                Set.of("finance"), false,
+        Principal principal = new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of("secret.permission"),
+                Map.of(),
+                Set.of("finance"),
+                false,
                 new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
                 new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
 
-        Map<String, String> headers = IdentityPropagationCodec.headers(
-                principal, IdentityPropagationCodec.HeaderMode.BOTH, "finance");
+        Map<String, String> headers =
+                IdentityPropagationCodec.headers(principal, IdentityPropagationCodec.HeaderMode.BOTH, "finance");
         ObjectNode meta = JSON.createObjectNode();
         meta.putObject(IdentityPropagationCodec.META_KEY).put("spoofed", true);
         IdentityPropagationCodec.applyMcpMeta(meta, principal, "finance");
 
-        assertThat(headers).containsEntry("X-Clever-User-Id", "user-1")
+        assertThat(headers)
+                .containsEntry("X-Clever-User-Id", "user-1")
                 .containsEntry("X-Clever-Workload-Id", "agent-1")
                 .containsEntry("X-Clever-Workload-Kind", "agent")
                 .containsEntry("X-Clever-Identity-Team-Id", "finance")
@@ -42,12 +51,18 @@ class IdentityPropagationCodecTest {
 
     @Test
     void workloadOnlyIdentityNeverInventsForwardedUser() {
-        Principal principal = new Principal("agent-1", CredentialType.WORKLOAD_TOKEN, Set.of("tools.execute"), Map.of(),
-                Set.of("finance"), false, null,
+        Principal principal = new Principal(
+                "agent-1",
+                CredentialType.WORKLOAD_TOKEN,
+                Set.of("tools.execute"),
+                Map.of(),
+                Set.of("finance"),
+                false,
+                null,
                 new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
 
-        Map<String, String> headers = IdentityPropagationCodec.headers(
-                principal, IdentityPropagationCodec.HeaderMode.BOTH, "finance");
+        Map<String, String> headers =
+                IdentityPropagationCodec.headers(principal, IdentityPropagationCodec.HeaderMode.BOTH, "finance");
 
         assertThat(headers).containsEntry("X-Clever-Workload-Id", "agent-1");
         assertThat(headers.keySet()).noneMatch(name -> name.startsWith("X-Forwarded-User-"));
@@ -56,11 +71,18 @@ class IdentityPropagationCodecTest {
 
     @Test
     void neverAdvertisesCurrentTeamOutsideEffectiveScope() {
-        Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Map.of(), Set.of("finance"), false,
-                new UserIdentity("user-1", "alice", null, "Alice"), null);
+        Principal principal = new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of(),
+                Map.of(),
+                Set.of("finance"),
+                false,
+                new UserIdentity("user-1", "alice", null, "Alice"),
+                null);
 
-        Map<String, String> headers = IdentityPropagationCodec.headers(
-                principal, IdentityPropagationCodec.HeaderMode.BOTH, "hr");
+        Map<String, String> headers =
+                IdentityPropagationCodec.headers(principal, IdentityPropagationCodec.HeaderMode.BOTH, "hr");
         ObjectNode meta = JSON.createObjectNode();
         IdentityPropagationCodec.applyMcpMeta(meta, principal, "hr");
 
@@ -80,15 +102,25 @@ class IdentityPropagationCodecTest {
 
     @Test
     void reservesGeneratedHeadersAndRejectsHeaderInjection() {
-        assertThat(IdentityPropagationCodec.reservedHeader("X-Clever-Workload-Id")).isTrue();
-        assertThat(IdentityPropagationCodec.reservedHeader("x-clever-identity-team-id")).isTrue();
-        assertThat(IdentityPropagationCodec.reservedHeader("X-Forwarded-User-Email")).isTrue();
+        assertThat(IdentityPropagationCodec.reservedHeader("X-Clever-Workload-Id"))
+                .isTrue();
+        assertThat(IdentityPropagationCodec.reservedHeader("x-clever-identity-team-id"))
+                .isTrue();
+        assertThat(IdentityPropagationCodec.reservedHeader("X-Forwarded-User-Email"))
+                .isTrue();
         assertThat(IdentityPropagationCodec.reservedHeader("traceparent")).isFalse();
 
-        Principal unsafe = new Principal("user-1", CredentialType.SESSION, Set.of(), Map.of(), Set.of(), false,
-                new UserIdentity("user-1", "alice\r\nX-Evil: yes", null, null), null);
-        assertThatThrownBy(() -> IdentityPropagationCodec.headers(
-                unsafe, IdentityPropagationCodec.HeaderMode.CLEVER, null))
+        Principal unsafe = new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of(),
+                Map.of(),
+                Set.of(),
+                false,
+                new UserIdentity("user-1", "alice\r\nX-Evil: yes", null, null),
+                null);
+        assertThatThrownBy(() ->
+                        IdentityPropagationCodec.headers(unsafe, IdentityPropagationCodec.HeaderMode.CLEVER, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("unsafe header character");
     }

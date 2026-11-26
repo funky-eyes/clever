@@ -1,5 +1,7 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.persistence.jdbc.JdbcWorkloadCredentialStore;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -29,15 +31,36 @@ public final class WorkloadCredentialService {
     }
 
     public IssuedCredential issue(String workloadId, String name, Duration ttl, long nowEpochSecond) throws Exception {
-        if (ttl == null || ttl.isZero() || ttl.isNegative()) throw new IllegalArgumentException("credential ttl must be positive");
-        WorkloadRecord workload = workloads.get(workloadId)
-                .orElseThrow(() -> new IllegalArgumentException("workload not found"));
-        if (!workload.enabled()) throw new IllegalArgumentException("workload is disabled");
+        return issue(workloadId, name, ttl, nowEpochSecond, null);
+    }
+
+    /** Both the management view and the credential transaction must use the same authoritative store. */
+    public boolean supportsVersionedIssuance(WorkloadStore managementWorkloads) {
+        return managementWorkloads == workloads
+                && credentials instanceof JdbcWorkloadCredentialStore jdbc
+                && jdbc.sharesAuthoritativeDataSource(workloads);
+    }
+
+    public IssuedCredential issue(
+            String workloadId, String name, Duration ttl, long nowEpochSecond, Long expectedVersion) throws Exception {
+        if (expectedVersion != null && !supportsVersionedIssuance(workloads))
+            throw new UnsupportedOperationException("Versioned credential issuance unavailable");
+        if (ttl == null || ttl.isZero() || ttl.isNegative())
+            throw new IllegalArgumentException("credential ttl must be positive");
+        WorkloadRecord workload = workloads.get(workloadId).orElse(null);
+        if (workload == null || !workload.enabled()) {
+            if (expectedVersion != null) throw new IllegalStateException("Workload changed or is disabled");
+            throw new IllegalArgumentException(workload == null ? "workload not found" : "workload is disabled");
+        }
+        if (expectedVersion != null && workload.version() != expectedVersion)
+            throw new IllegalStateException("Workload changed or is disabled");
         String credentialName = required(name, "credential name");
         long expiresAt;
         try {
             expiresAt = Math.addExact(nowEpochSecond, ttl.toSeconds());
         } catch (ArithmeticException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:61", e);
             throw new IllegalArgumentException("credential lifetime overflow", e);
         }
         if (expiresAt <= nowEpochSecond) throw new IllegalArgumentException("credential ttl is too small");
@@ -48,7 +71,8 @@ public final class WorkloadCredentialService {
         String encodedSecret = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         WorkloadCredentialRecord record = new WorkloadCredentialRecord(
                 id, workload.id(), credentialName, sha256Hex(secret), nowEpochSecond, expiresAt, null);
-        credentials.create(record);
+        if (expectedVersion == null) credentials.create(record);
+        else credentials.createAtWorkloadVersion(record, expectedVersion);
         return new IssuedCredential(TOKEN_PREFIX + id + "." + encodedSecret, Metadata.from(record));
     }
 
@@ -59,19 +83,28 @@ public final class WorkloadCredentialService {
         try {
             record = credentials.find(parsed.id()).orElse(null);
         } catch (Exception e) {
-            throw new AuthenticationException("Workload credential catalog unavailable");
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:85", e);
+            throw new AuthenticationStoreUnavailableException("Workload credential catalog unavailable");
         }
-        if (record == null || !constantTimeHash(record.secretHash(), presentedHash) || !record.activeAt(nowEpochSecond)) {
+        if (record == null
+                || !constantTimeHash(record.secretHash(), presentedHash)
+                || !record.activeAt(nowEpochSecond)) {
             throw new AuthenticationException("Invalid workload credential");
         }
         try {
             WorkloadRecord workload = workloads.get(record.workloadId()).orElse(null);
-            if (workload == null || !workload.enabled()) throw new AuthenticationException("Invalid workload credential");
+            if (workload == null || !workload.enabled())
+                throw new AuthenticationException("Invalid workload credential");
             return workload;
         } catch (AuthenticationException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:100", e);
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("Workload identity catalog unavailable");
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:104", e);
+            throw new AuthenticationStoreUnavailableException("Workload identity catalog unavailable");
         }
     }
 
@@ -88,7 +121,8 @@ public final class WorkloadCredentialService {
             throw new AuthenticationException("Invalid workload credential");
         }
         int separator = token.indexOf('.', TOKEN_PREFIX.length());
-        if (separator < 0 || separator == token.length() - 1) throw new AuthenticationException("Invalid workload credential");
+        if (separator < 0 || separator == token.length() - 1)
+            throw new AuthenticationException("Invalid workload credential");
         String id = token.substring(TOKEN_PREFIX.length(), separator);
         String encodedSecret = token.substring(separator + 1);
         if (id.isBlank() || id.length() > 64 || encodedSecret.length() > 64) {
@@ -97,11 +131,16 @@ public final class WorkloadCredentialService {
         try {
             byte[] secret = Base64.getUrlDecoder().decode(encodedSecret);
             if (secret.length != SECRET_BYTES
-                    || !Base64.getUrlEncoder().withoutPadding().encodeToString(secret).equals(encodedSecret)) {
+                    || !Base64.getUrlEncoder()
+                            .withoutPadding()
+                            .encodeToString(secret)
+                            .equals(encodedSecret)) {
                 throw new AuthenticationException("Invalid workload credential");
             }
             return new ParsedToken(id, secret);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:141", e);
             throw new AuthenticationException("Invalid workload credential");
         }
     }
@@ -111,6 +150,8 @@ public final class WorkloadCredentialService {
             byte[] expected = HexFormat.of().parseHex(expectedHex);
             return expected.length == presentedHash.length && MessageDigest.isEqual(expected, presentedHash);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:152", e);
             return false;
         }
     }
@@ -123,6 +164,8 @@ public final class WorkloadCredentialService {
         try {
             return MessageDigest.getInstance("SHA-256").digest(value);
         } catch (NoSuchAlgorithmException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/WorkloadCredentialService.java:166", e);
             throw new IllegalStateException("SHA-256 is required by the Java platform", e);
         }
     }
@@ -139,7 +182,13 @@ public final class WorkloadCredentialService {
     /** Non-secret management projection. */
     public record Metadata(String id, String workloadId, String name, long issuedAt, long expiresAt, Long revokedAt) {
         static Metadata from(WorkloadCredentialRecord record) {
-            return new Metadata(record.id(), record.workloadId(), record.name(), record.issuedAt(), record.expiresAt(), record.revokedAt());
+            return new Metadata(
+                    record.id(),
+                    record.workloadId(),
+                    record.name(),
+                    record.issuedAt(),
+                    record.expiresAt(),
+                    record.revokedAt());
         }
     }
 }

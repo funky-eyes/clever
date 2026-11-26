@@ -1,10 +1,10 @@
 package icu.funkye.clever.catalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,7 +15,7 @@ import java.util.List;
 /** Local YAML catalog loader with process-local mtime/size caching; deliberately no Redis. */
 public final class CatalogService {
     private static final long MAX_CATALOG_BYTES = 4L * 1024 * 1024;
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML = new tools.jackson.dataformat.yaml.YAMLMapper();
     private final Path path;
     private volatile Cache cache;
 
@@ -33,7 +33,8 @@ public final class CatalogService {
         if (current != null && current.modified == modified && current.size == attrs.size()) return current.snapshot;
         synchronized (this) {
             current = cache;
-            if (current != null && current.modified == modified && current.size == attrs.size()) return current.snapshot;
+            if (current != null && current.modified == modified && current.size == attrs.size())
+                return current.snapshot;
             JsonNode root = YAML.readTree(path.toFile());
             CatalogSnapshot loaded = parse(root);
             cache = new Cache(modified, attrs.size(), loaded);
@@ -61,7 +62,9 @@ public final class CatalogService {
         List<ObjectNode> servers = new ArrayList<>();
         for (JsonNode value : values) {
             if (!(value instanceof ObjectNode server)) throw new IOException("catalog_servers must contain objects");
-            requireText(server, "id"); requireText(server, "name"); requireText(server, "url");
+            requireText(server, "id");
+            requireText(server, "name");
+            requireText(server, "url");
             ObjectNode copy = server.deepCopy();
             normalizeArray(copy, "tags");
             servers.add(copy);
@@ -71,7 +74,10 @@ public final class CatalogService {
 
     private static void normalizeArray(ObjectNode node, String field) throws IOException {
         JsonNode value = node.get(field);
-        if (value == null || value.isNull()) { node.set(field, node.arrayNode()); return; }
+        if (value == null || value.isNull()) {
+            node.set(field, node.arrayNode());
+            return;
+        }
         if (!(value instanceof ArrayNode array)) throw new IOException(field + " must be an array");
         for (JsonNode item : array) if (!item.isTextual()) throw new IOException(field + " must contain strings");
     }
@@ -87,7 +93,12 @@ public final class CatalogService {
     private record Cache(long modified, long size, CatalogSnapshot snapshot) {}
 
     public record CatalogSnapshot(List<ObjectNode> servers) {
-        public CatalogSnapshot { servers = List.copyOf(servers); }
-        public static CatalogSnapshot empty() { return new CatalogSnapshot(List.of()); }
+        public CatalogSnapshot {
+            servers = List.copyOf(servers);
+        }
+
+        public static CatalogSnapshot empty() {
+            return new CatalogSnapshot(List.of());
+        }
     }
 }

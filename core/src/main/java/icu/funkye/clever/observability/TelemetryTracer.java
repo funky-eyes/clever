@@ -1,6 +1,7 @@
 package icu.funkye.clever.observability;
 
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -48,8 +49,9 @@ public final class TelemetryTracer implements AutoCloseable {
 
     public SpanScope startServerSpan(GatewayRequest request, String method, String routeTemplate) {
         if (!enabled) return SpanScope.noop();
-        TraceContext remote = request == null ? null : TraceContext.parse(
-                request.header("traceparent"), request.header("tracestate"));
+        TraceContext remote = request == null
+                ? null
+                : TraceContext.parse(request.header("traceparent"), request.header("tracestate"));
         String traceId = remote == null ? randomHex(16) : remote.traceId();
         boolean sampled = remote == null ? shouldSample(traceId) : remote.sampled() && shouldSample(traceId);
         String spanId = randomHex(8);
@@ -58,8 +60,12 @@ public final class TelemetryTracer implements AutoCloseable {
         Map<String, Object> attributes = new LinkedHashMap<>();
         attributes.put("http.request.method", safeMethod(method));
         attributes.put("http.route", safeRoute(routeTemplate));
-        return start(context, remote == null ? null : remote.spanId(), "HTTP " + safeMethod(method) + " " + safeRoute(routeTemplate),
-                SPAN_KIND_SERVER, attributes);
+        return start(
+                context,
+                remote == null ? null : remote.spanId(),
+                "HTTP " + safeMethod(method) + " " + safeRoute(routeTemplate),
+                SPAN_KIND_SERVER,
+                attributes);
     }
 
     public SpanScope startClientSpan(String name, Map<String, ?> attributes) {
@@ -84,8 +90,8 @@ public final class TelemetryTracer implements AutoCloseable {
             TraceContext context = new TraceContext(traceId, randomHex(8), (byte) (sampled ? 1 : 0), null);
             return start(context, null, name, SPAN_KIND_INTERNAL, attributes);
         }
-        return start(parent.withSpan(randomHex(8), parent.sampled()), parent.spanId(), name,
-                SPAN_KIND_INTERNAL, attributes);
+        return start(
+                parent.withSpan(randomHex(8), parent.sampled()), parent.spanId(), name, SPAN_KIND_INTERNAL, attributes);
     }
 
     public String traceparent() {
@@ -102,27 +108,48 @@ public final class TelemetryTracer implements AutoCloseable {
         return current.get();
     }
 
-    private SpanScope start(TraceContext context, String parentSpanId, String name, int kind, Map<String, ?> attributes) {
+    private SpanScope start(
+            TraceContext context, String parentSpanId, String name, int kind, Map<String, ?> attributes) {
         TraceContext previous = current.get();
         current.set(context);
-        return new SpanScope(this, context, previous, parentSpanId, boundedName(name), kind,
-                nowUnixNano(), System.nanoTime(), SpanData.sanitizeAttributes(attributes));
+        return new SpanScope(
+                this,
+                context,
+                previous,
+                parentSpanId,
+                boundedName(name),
+                kind,
+                nowUnixNano(),
+                System.nanoTime(),
+                SpanData.sanitizeAttributes(attributes));
     }
 
     private void finish(SpanScope scope) {
         TraceContext active = current.get();
         if (active != null && active.equals(scope.context)) {
-            if (scope.previous == null) current.remove(); else current.set(scope.previous);
+            if (scope.previous == null) current.remove();
+            else current.set(scope.previous);
         }
         if (!scope.context.sampled()) return;
         long elapsed = Math.max(0L, System.nanoTime() - scope.startedMonotonicNanos);
         long ended = safeAdd(scope.startedUnixNanos, elapsed);
         try {
-            exporter.export(new SpanData(scope.context.traceId(), scope.context.spanId(), scope.parentSpanId,
-                    scope.context.traceState(), scope.name, scope.kind, scope.startedUnixNanos, ended,
-                    scope.attributes, scope.events == null ? List.of() : scope.events,
-                    scope.links == null ? List.of() : scope.links, scope.error));
+            exporter.export(new SpanData(
+                    scope.context.traceId(),
+                    scope.context.spanId(),
+                    scope.parentSpanId,
+                    scope.context.traceState(),
+                    scope.name,
+                    scope.kind,
+                    scope.startedUnixNanos,
+                    ended,
+                    scope.attributes,
+                    scope.events == null ? List.of() : scope.events,
+                    scope.links == null ? List.of() : scope.links,
+                    scope.error));
         } catch (RuntimeException ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java:150", ignored);
             // Export is deliberately best-effort and must never affect a business request.
         }
     }
@@ -147,7 +174,9 @@ public final class TelemetryTracer implements AutoCloseable {
 
     private static String randomHex(int byteCount) {
         byte[] bytes = new byte[byteCount];
-        do { RANDOM.nextBytes(bytes); } while (allZero(bytes));
+        do {
+            RANDOM.nextBytes(bytes);
+        } while (allZero(bytes));
         char[] chars = new char[byteCount * 2];
         final char[] hex = "0123456789abcdef".toCharArray();
         for (int i = 0; i < bytes.length; i++) {
@@ -185,7 +214,12 @@ public final class TelemetryTracer implements AutoCloseable {
     @Override
     public void close() {
         current.remove();
-        try { exporter.close(); } catch (Exception ignored) {}
+        try {
+            exporter.close();
+        } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java:219", ignored);
+        }
     }
 
     public static final class SpanScope implements AutoCloseable {
@@ -206,13 +240,28 @@ public final class TelemetryTracer implements AutoCloseable {
         private boolean closed;
 
         private SpanScope() {
-            owner = null; context = null; previous = null; parentSpanId = null; name = null; kind = 0;
-            startedUnixNanos = 0; startedMonotonicNanos = 0; attributes = Map.of(); closed = true;
+            owner = null;
+            context = null;
+            previous = null;
+            parentSpanId = null;
+            name = null;
+            kind = 0;
+            startedUnixNanos = 0;
+            startedMonotonicNanos = 0;
+            attributes = Map.of();
+            closed = true;
         }
 
-        private SpanScope(TelemetryTracer owner, TraceContext context, TraceContext previous, String parentSpanId,
-                          String name, int kind, long startedUnixNanos, long startedMonotonicNanos,
-                          Map<String, Object> attributes) {
+        private SpanScope(
+                TelemetryTracer owner,
+                TraceContext context,
+                TraceContext previous,
+                String parentSpanId,
+                String name,
+                int kind,
+                long startedUnixNanos,
+                long startedMonotonicNanos,
+                Map<String, Object> attributes) {
             this.owner = owner;
             this.context = context;
             this.previous = previous;
@@ -224,10 +273,17 @@ public final class TelemetryTracer implements AutoCloseable {
             this.attributes = new LinkedHashMap<>(attributes);
         }
 
-        static SpanScope noop() { return NOOP; }
+        static SpanScope noop() {
+            return NOOP;
+        }
 
-        public String traceparent() { return context == null ? null : context.traceparent(); }
-        public String tracestate() { return context == null ? null : context.traceState(); }
+        public String traceparent() {
+            return context == null ? null : context.traceparent();
+        }
+
+        public String tracestate() {
+            return context == null ? null : context.traceState();
+        }
 
         public void setAttribute(String key, Object value) {
             if (owner == null || closed || key == null || value == null) return;
@@ -243,8 +299,8 @@ public final class TelemetryTracer implements AutoCloseable {
             if (events != null && events.size() >= 16) return;
             long elapsed = Math.max(0L, System.nanoTime() - startedMonotonicNanos);
             long eventTime = safeAdd(startedUnixNanos, elapsed);
-            SpanEvent event = new SpanEvent(eventTime, name,
-                    eventAttributes == null ? Map.of() : new LinkedHashMap<>(eventAttributes));
+            SpanEvent event = new SpanEvent(
+                    eventTime, name, eventAttributes == null ? Map.of() : new LinkedHashMap<>(eventAttributes));
             if (events == null) events = new ArrayList<>(4);
             events.add(event);
         }
@@ -258,7 +314,10 @@ public final class TelemetryTracer implements AutoCloseable {
             if (links != null && links.size() >= 8) return;
             TraceContext linked = TraceContext.parse(traceparent, tracestate);
             if (linked == null) return;
-            SpanLink link = new SpanLink(linked.traceId(), linked.spanId(), linked.traceState(),
+            SpanLink link = new SpanLink(
+                    linked.traceId(),
+                    linked.spanId(),
+                    linked.traceState(),
                     linkAttributes == null ? Map.of() : new LinkedHashMap<>(linkAttributes),
                     linked.traceFlags() & 0x01);
             if (links == null) links = new ArrayList<>(2);
@@ -271,7 +330,9 @@ public final class TelemetryTracer implements AutoCloseable {
             if (clientSpan ? statusCode >= 400 : statusCode >= 500) error = true;
         }
 
-        public void markError() { if (owner != null && !closed) error = true; }
+        public void markError() {
+            if (owner != null && !closed) error = true;
+        }
 
         @Override
         public void close() {

@@ -47,13 +47,19 @@ public final class UpstreamTargetPolicy {
         }
         boolean explicitlyAllowed = matchesAllowedPrivateHost(value);
         InetAddress[] addresses;
-        try { addresses = InetAddress.getAllByName(unbracket(value)); }
-        catch (UnknownHostException e) { throw new IllegalArgumentException("Upstream host could not be resolved", e); }
+        try {
+            addresses = InetAddress.getAllByName(unbracket(value));
+        } catch (UnknownHostException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java:52", e);
+            throw new IllegalArgumentException("Upstream host could not be resolved", e);
+        }
         if (addresses.length == 0) throw new IllegalArgumentException("Upstream host resolved to no addresses");
         for (InetAddress address : addresses) {
             AddressClass addressClass = classify(address);
             if (addressClass == AddressClass.PUBLIC) continue;
-            if (addressClass == AddressClass.UNROUTABLE) throw new IllegalArgumentException("Upstream host resolves to an unroutable address");
+            if (addressClass == AddressClass.UNROUTABLE)
+                throw new IllegalArgumentException("Upstream host resolves to an unroutable address");
             if (addressClass == AddressClass.EXPLICIT_ONLY && !explicitlyAllowed) {
                 throw new IllegalArgumentException("Upstream host requires an exact private-host allowlist entry");
             }
@@ -65,10 +71,25 @@ public final class UpstreamTargetPolicy {
     }
 
     public URI validate(String value) {
+        return validate(value, false, -1);
+    }
+
+    /**
+     * Validates an MCP gateway endpoint, allowing loopback targets for local and sidecar gateways unless they
+     * target Clever's own TCP listener. Other upstream URL paths continue to use {@link #validate(String)} and its
+     * strict policy.
+     */
+    public URI validateMcpGatewayUrl(String value, int cleverTcpPort) {
+        return validate(value, true, cleverTcpPort);
+    }
+
+    private URI validate(String value, boolean allowLoopback, int cleverTcpPort) {
         final URI uri;
         try {
             uri = URI.create(value);
         } catch (IllegalArgumentException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java:90", e);
             throw new IllegalArgumentException("MCP gateway URL is invalid", e);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
@@ -84,6 +105,7 @@ public final class UpstreamTargetPolicy {
         if (uri.getPort() == 0 || uri.getPort() > 65535) {
             throw new IllegalArgumentException("MCP gateway URL contains an invalid port");
         }
+        int targetPort = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
 
         String host = canonicalHost(uri.getHost());
         boolean explicitlyAllowed = matchesAllowedPrivateHost(host);
@@ -91,20 +113,29 @@ public final class UpstreamTargetPolicy {
         try {
             addresses = InetAddress.getAllByName(unbracket(host));
         } catch (UnknownHostException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java:115", e);
             throw new IllegalArgumentException("MCP gateway host could not be resolved", e);
         }
         if (addresses.length == 0) throw new IllegalArgumentException("MCP gateway host resolved to no addresses");
 
         for (InetAddress address : addresses) {
+            if (allowLoopback && address.isLoopbackAddress()) {
+                if (cleverTcpPort > 0 && targetPort == cleverTcpPort) {
+                    throw new IllegalArgumentException("MCP gateway URL must not target Clever's TCP listener");
+                }
+                continue;
+            }
             AddressClass addressClass = classify(address);
             if (addressClass == AddressClass.PUBLIC) continue;
             if (addressClass == AddressClass.UNROUTABLE) {
-                throw new IllegalArgumentException("MCP gateway host resolves to an unroutable address: "
-                        + address.getHostAddress());
+                throw new IllegalArgumentException(
+                        "MCP gateway host resolves to an unroutable address: " + address.getHostAddress());
             }
             if (addressClass == AddressClass.EXPLICIT_ONLY && !explicitlyAllowed) {
-                throw new IllegalArgumentException("MCP gateway host resolves to a loopback/link-local/special address; "
-                        + "an exact private-host allowlist entry is required: " + address.getHostAddress());
+                throw new IllegalArgumentException(
+                        "MCP gateway host resolves to a loopback/link-local/special address; "
+                                + "an exact private-host allowlist entry is required: " + address.getHostAddress());
             }
             if (addressClass == AddressClass.PRIVATE && !allowPrivateNetworks && !explicitlyAllowed) {
                 throw new IllegalArgumentException("MCP gateway host resolves to a private address; "
@@ -164,7 +195,8 @@ public final class UpstreamTargetPolicy {
     }
 
     private static String canonicalHostPattern(String pattern) {
-        if (pattern == null || pattern.isBlank()) throw new IllegalArgumentException("Empty upstream private-host pattern");
+        if (pattern == null || pattern.isBlank())
+            throw new IllegalArgumentException("Empty upstream private-host pattern");
         String value = pattern.trim().toLowerCase(Locale.ROOT);
         if (value.startsWith("*.")) return "*." + canonicalHost(value.substring(2));
         return canonicalHost(value);
@@ -181,12 +213,20 @@ public final class UpstreamTargetPolicy {
 
     private static String unbracket(String host) {
         return host.length() >= 2 && host.charAt(0) == '[' && host.charAt(host.length() - 1) == ']'
-                ? host.substring(1, host.length() - 1) : host;
+                ? host.substring(1, host.length() - 1)
+                : host;
     }
 
     public record ValidatedHostPort(String host, int port, List<InetAddress> addresses) {
-        public ValidatedHostPort { addresses = List.copyOf(addresses); }
+        public ValidatedHostPort {
+            addresses = List.copyOf(addresses);
+        }
     }
 
-    enum AddressClass { PUBLIC, PRIVATE, EXPLICIT_ONLY, UNROUTABLE }
+    enum AddressClass {
+        PUBLIC,
+        PRIVATE,
+        EXPLICIT_ONLY,
+        UNROUTABLE
+    }
 }

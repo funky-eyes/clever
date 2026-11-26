@@ -1,6 +1,7 @@
 package icu.funkye.clever.tasks;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -15,10 +16,14 @@ public final class TaskStatusFingerprint {
     public static String of(JsonNode task) {
         String prefix = terminal(task.path("status").asText()) ? "T:" : "A:";
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(canonical(task).getBytes(StandardCharsets.UTF_8));
-            return prefix + HexFormat.of().formatHex(digest);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            // Stream the original canonical UTF-8 bytes directly into SHA-256.
+            // Do not materialize an additional copy of potentially large Tool results.
+            appendCanonical(digest, task, true);
+            return prefix + HexFormat.of().formatHex(digest.digest());
         } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/tasks/TaskStatusFingerprint.java:24", e);
             throw new IllegalStateException("Unable to fingerprint task state", e);
         }
     }
@@ -27,31 +32,65 @@ public final class TaskStatusFingerprint {
         return "completed".equals(status) || "failed".equals(status) || "cancelled".equals(status);
     }
 
-    private static String canonical(JsonNode node) {
-        if (node == null || node.isNull()) return "null";
+    public static boolean terminalFingerprint(String fingerprint) {
+        return fingerprint != null && fingerprint.startsWith("T:");
+    }
+
+    public static void requireNoTerminalRegression(String persistedFingerprint, String observedStatus)
+            throws icu.funkye.clever.mcp.McpServiceException {
+        if (terminalFingerprint(persistedFingerprint) && !terminal(observedStatus)) {
+            throw new icu.funkye.clever.mcp.McpServiceException(
+                    -32603, "Upstream task regressed from a persisted terminal status");
+        }
+    }
+
+    private static final byte[] JSON_NULL = "null".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] OBJECT_OPEN = "{".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] OBJECT_CLOSE = "}".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ARRAY_OPEN = "[".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ARRAY_CLOSE = "]".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] COMMA = ",".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] COLON = ":".getBytes(StandardCharsets.UTF_8);
+
+    private static void appendCanonical(MessageDigest digest, JsonNode node, boolean taskRoot) {
+        if (node == null || node.isNull()) {
+            digest.update(JSON_NULL);
+            return;
+        }
         if (node.isObject()) {
             List<String> names = new ArrayList<>();
-            node.fieldNames().forEachRemaining(names::add);
+            node.propertyNames().iterator().forEachRemaining(names::add);
             Collections.sort(names);
-            StringBuilder out = new StringBuilder("{");
+            digest.update(OBJECT_OPEN);
             boolean first = true;
             for (String name : names) {
-                if ("resultType".equals(name) || "_meta".equals(name)) continue;
-                if (!first) out.append(',');
+                // Ignore only Task envelope metadata, never nested result metadata.
+                // Changing the canonical byte contract would cause duplicate events
+                // for fingerprints already persisted by older replicas.
+                if (taskRoot && ("resultType".equals(name) || "_meta".equals(name))) continue;
+                if (!first) digest.update(COMMA);
                 first = false;
-                out.append(quote(name)).append(':').append(canonical(node.get(name)));
+                appendUtf8(digest, quote(name));
+                digest.update(COLON);
+                appendCanonical(digest, node.get(name), false);
             }
-            return out.append('}').toString();
+            digest.update(OBJECT_CLOSE);
+            return;
         }
         if (node.isArray()) {
-            StringBuilder out = new StringBuilder("[");
+            digest.update(ARRAY_OPEN);
             for (int i = 0; i < node.size(); i++) {
-                if (i != 0) out.append(',');
-                out.append(canonical(node.get(i)));
+                if (i != 0) digest.update(COMMA);
+                appendCanonical(digest, node.get(i), false);
             }
-            return out.append(']').toString();
+            digest.update(ARRAY_CLOSE);
+            return;
         }
-        return node.toString();
+        appendUtf8(digest, node.toString());
+    }
+
+    private static void appendUtf8(MessageDigest digest, String value) {
+        digest.update(value.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String quote(String value) {

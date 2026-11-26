@@ -1,6 +1,7 @@
 package icu.funkye.clever.grpc;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
+
 import java.util.Locale;
 
 /** Mutable provider state for one bounded asynchronous gRPC server-streaming task. */
@@ -29,13 +30,26 @@ public record GrpcStreamTaskState(
         result = result == null || result.isNull() ? null : result.deepCopy();
     }
 
-    @Override public JsonNode result() { return result == null ? null : result.deepCopy(); }
+    @Override
+    public JsonNode result() {
+        return result == null ? null : result.deepCopy();
+    }
 
     public enum Status {
-        WORKING("working"), COMPLETED("completed"), FAILED("failed"), CANCELLED("cancelled");
+        WORKING("working"),
+        COMPLETED("completed"),
+        FAILED("failed"),
+        CANCELLED("cancelled");
         private final String wireValue;
-        Status(String wireValue) { this.wireValue = wireValue; }
-        public String wireValue() { return wireValue; }
+
+        Status(String wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        public String wireValue() {
+            return wireValue;
+        }
+
         public static Status parse(String value) {
             if (value == null) throw new IllegalArgumentException("Task status is required");
             for (Status status : values()) if (status.wireValue.equalsIgnoreCase(value.trim())) return status;

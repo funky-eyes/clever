@@ -1,7 +1,8 @@
 package icu.funkye.clever.auth;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -31,7 +32,8 @@ public final class IdentityPropagationCodec {
 
     /** Returns immutable outbound identity headers. Anonymous principals return no identity headers. */
     public static Map<String, String> headers(Principal principal, HeaderMode mode, String resourceTeamId) {
-        if (principal == null || (principal.userIdentity() == null && principal.workloadIdentity() == null)) return Map.of();
+        if (principal == null || (principal.userIdentity() == null && principal.workloadIdentity() == null))
+            return Map.of();
         HeaderMode effectiveMode = mode == null ? HeaderMode.NONE : mode;
         if (effectiveMode == HeaderMode.NONE) return Map.of();
         UserIdentity user = principal.userIdentity();
@@ -41,7 +43,10 @@ public final class IdentityPropagationCodec {
 
         LinkedHashMap<String, String> result = new LinkedHashMap<>();
         if (effectiveMode == HeaderMode.CLEVER || effectiveMode == HeaderMode.BOTH) {
-            put(result, "X-Clever-Credential-Type", principal.credentialType().name().toLowerCase(Locale.ROOT));
+            put(
+                    result,
+                    "X-Clever-Credential-Type",
+                    principal.credentialType().name().toLowerCase(Locale.ROOT));
             putOptional(result, "X-Clever-Identity-Teams", teamIds);
             putOptional(result, "X-Clever-Identity-Team-Id", currentTeam);
             if (user != null) {
@@ -71,7 +76,8 @@ public final class IdentityPropagationCodec {
     /** Adds the Clever MCP identity extension to the existing per-request _meta object. */
     public static void applyMcpMeta(ObjectNode meta, Principal principal, String resourceTeamId) {
         if (meta == null) throw new IllegalArgumentException("MCP _meta object is required");
-        // Always clear caller-provided data first. A disabled propagation policy must not accidentally become passthrough.
+        // Always clear caller-provided data first. A disabled propagation policy must not accidentally become
+        // passthrough.
         meta.remove(META_KEY);
         if (principal == null || (principal.userIdentity() == null && principal.workloadIdentity() == null)) return;
 

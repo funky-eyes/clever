@@ -2,13 +2,17 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.persistence.jdbc.JdbcToolPluginBindingStore;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
 /** Durable ContextForge-compatible per-team/per-tool plugin binding storage. */
 public final class ToolPluginBindingJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "tool-plugin-binding"; }
+    @Override
+    public String id() {
+        return "tool-plugin-binding";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
@@ -22,7 +26,8 @@ public final class ToolPluginBindingJdbcModule implements JdbcStoreModule, JdbcM
 
     private static void createSchema(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_tool_plugin_binding (
                       id VARCHAR(64) NOT NULL PRIMARY KEY,
                       team_id VARCHAR(128) NOT NULL,
@@ -36,12 +41,23 @@ public final class ToolPluginBindingJdbcModule implements JdbcStoreModule, JdbcM
                       created_by VARCHAR(255) NOT NULL,
                       updated_at BIGINT NOT NULL,
                       updated_by VARCHAR(255) NOT NULL,
-                      version BIGINT NOT NULL,
-                      CONSTRAINT clever_tool_plugin_binding_identity UNIQUE (team_id, tool_name, plugin_id)
+                      version BIGINT NOT NULL
                     )
                     """);
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_plugin_binding_ref_idx ON clever_tool_plugin_binding(binding_reference_id)");
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_plugin_binding_resolve_idx ON clever_tool_plugin_binding(team_id,tool_name,priority)");
         }
+        JdbcSchemaMigrator.ensureIndex(
+                connection,
+                "clever_tool_plugin_binding_ref_idx",
+                "clever_tool_plugin_binding",
+                false,
+                "binding_reference_id");
+        JdbcSchemaMigrator.ensureIndex(
+                connection,
+                "clever_tool_plugin_binding_resolve_idx",
+                "clever_tool_plugin_binding",
+                false,
+                "team_id",
+                "tool_name",
+                "priority");
     }
 }

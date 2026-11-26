@@ -1,10 +1,12 @@
 package icu.funkye.clever.audit;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -12,13 +14,19 @@ import java.nio.charset.StandardCharsets;
  * and successful response projections; request bodies are never copied into audit context.
  */
 public final class ManagementAuditSupport {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_INSPECTED_RESPONSE_BYTES = 64 * 1024;
 
     private ManagementAuditSupport() {}
 
-    public static void record(AuditTrailService audit, GatewayRequest request, AuditAction action,
-                              String resourceType, String permission, GatewayResponse response) {
+    public static void record(
+            AuditTrailService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response) {
         if (audit == null || request == null || action == null || resourceType == null || response == null) return;
         String resourceId = blankToNull(request.pathParam("id"));
         if (resourceId == null) resourceId = blankToNull(request.pathParam("root_uri"));
@@ -32,12 +40,39 @@ public final class ManagementAuditSupport {
         ObjectNode context = AuditTrailService.context();
         context.put("permission", permission == null ? "" : permission);
         context.put("http_status", response.status());
-        audit.log(request, action, resourceType, resourceId, resourceName, success,
-                success ? null : "HTTP " + response.status(), context);
+        audit.log(
+                request,
+                action,
+                resourceType,
+                resourceId,
+                resourceName,
+                success,
+                success ? null : "HTTP " + response.status(),
+                context);
+    }
+
+    /** Preserve direct A2A audit metadata while persisting it on the data-plane audit worker. */
+    public static void recordDataPlane(
+            DataPlaneAuditService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response) {
+        if (audit == null || request == null || action == null || resourceType == null || response == null) return;
+        String resourceId = blankToNull(request.pathParam("id"));
+        String resourceName = blankToNull(request.pathParam("name"));
+        if (response.status() < 400) {
+            ResourceProjection projection = responseProjection(response);
+            if (resourceId == null) resourceId = projection.id();
+            if (resourceName == null) resourceName = projection.name();
+        }
+        audit.directA2A(request, action, resourceType, resourceId, resourceName, permission, response.status());
     }
 
     private static ResourceProjection responseProjection(GatewayResponse response) {
-        if (response.streaming() || response.body().length == 0
+        if (response.streaming()
+                || response.body().length == 0
                 || response.body().length > MAX_INSPECTED_RESPONSE_BYTES) {
             return ResourceProjection.EMPTY;
         }
@@ -56,6 +91,8 @@ public final class ManagementAuditSupport {
             }
             return new ResourceProjection(id, name);
         } catch (Exception ignored) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/audit/ManagementAuditSupport.java:93", ignored);
             return ResourceProjection.EMPTY;
         }
     }

@@ -1,6 +1,5 @@
 <configuration>
-  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
-    <encoder><pattern>%date %-5level [%thread] %logger{36} - %msg%n</pattern></encoder>
-  </appender>
-  <root level="INFO"><appender-ref ref="STDOUT"/></root>
+  <shutdownHook />
+  <statusListener class="ch.qos.logback.core.status.OnErrorConsoleStatusListener" />
+  <include resource="${CLEVER_LOG_CONFIGURATION:-logback-console.xml}" />
 </configuration>
