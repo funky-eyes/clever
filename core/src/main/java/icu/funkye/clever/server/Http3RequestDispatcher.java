@@ -157,26 +157,31 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.IO, ioNanos);
         }
         if (tooLarge) {
-            write(ctx, GatewayResponse.text(413, "request too large"));
+            write(
+                    ctx,
+                    GatewayResponse.problem(
+                            413, "request_too_large", "Content Too Large", "Request body is too large"));
             return;
         }
         if (method == null) {
-            write(ctx, GatewayResponse.text(400, "missing method"));
+            write(ctx, GatewayResponse.problem(400, "missing_method", "Bad Request", "Request method is required"));
             return;
         }
         // RFC 9114 regular CONNECT intentionally omits :scheme and :path. Clever does not implement tunneling, so
         // classify it as a supported HTTP method with an unavailable feature (405), not as malformed pseudo-headers.
         if (RequestMethodPolicy.unsupportedConnect(method)) {
-            write(ctx, GatewayResponse.text(405, "method not allowed"));
+            write(
+                    ctx,
+                    GatewayResponse.problem(405, "method_not_allowed", "Method Not Allowed", "CONNECT is unsupported"));
             return;
         }
         if (uri == null) {
-            write(ctx, GatewayResponse.text(400, "missing path"));
+            write(ctx, GatewayResponse.problem(400, "missing_path", "Bad Request", "Request path is required"));
             return;
         }
         String effectiveScheme = RequestSchemePolicy.normalize(requestScheme);
         if (effectiveScheme == null) {
-            write(ctx, GatewayResponse.text(400, "invalid request scheme"));
+            write(ctx, GatewayResponse.problem(400, "invalid_request_scheme", "Bad Request", "Invalid request scheme"));
             return;
         }
         byte[] requestBody = body.toByteArray();
@@ -199,8 +204,10 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                         effectiveScheme,
                         value -> upstreamNanos = value)
                 .whenComplete((response, error) -> {
-                    GatewayResponse ready =
-                            error == null ? response : GatewayResponse.text(500, "internal server error");
+                    GatewayResponse ready = error == null
+                            ? response
+                            : GatewayResponse.problem(
+                                    500, "internal_server_error", "Internal Server Error", "Request failed");
                     if (!executeOnEventLoop(ctx, () -> write(ctx, ready))) {
                         recordWrite(false);
                         StreamAbort.submit(businessExecutor, ready);

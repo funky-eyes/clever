@@ -51,7 +51,8 @@ public final class HttpSecurityGuard {
         // legacy session headers and must not gain new semantics here.
         if (appBridgeSessionEndpoint(request.path())
                 && request.headerValues("mcp-session-id").size() > 1) {
-            return GatewayResponse.text(400, "Mcp-Session-Id must appear at most once");
+            return GatewayResponse.problem(
+                    400, "duplicate_header", "Bad Request", "Mcp-Session-Id must appear at most once");
         }
 
         String host = request.header("host");
@@ -62,13 +63,14 @@ public final class HttpSecurityGuard {
         // call,
         // so require the Host/:authority view there as well.
         if (requestScheme != null && host == null) {
-            return GatewayResponse.text(400, "Host header required");
+            return GatewayResponse.problem(400, "host_required", "Bad Request", "Host header required");
         }
         if (host != null && parseHost(host) == null) {
-            return GatewayResponse.text(400, "invalid Host");
+            return GatewayResponse.problem(400, "invalid_host", "Bad Request", "Invalid Host header");
         }
         if (!allowedHosts.isEmpty() && (host == null || !hostAllowed(host))) {
-            return GatewayResponse.text(421, "misdirected request");
+            return GatewayResponse.problem(
+                    421, "misdirected_request", "Misdirected Request", "Request Host is not allowed");
         }
 
         String origin = request.header("origin");
@@ -81,18 +83,22 @@ public final class HttpSecurityGuard {
             // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to
             // compare.
             // It must remain rejected even when the administrator uses '*' for ordinary network origins.
-            if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
+            if ("null".equals(origin)) {
+                return GatewayResponse.problem(403, "origin_not_allowed", "Forbidden", "origin not allowed");
+            }
             // The policy model authorizes one origin tuple. RFC 6454 permits an Origin field to carry an origin-list,
             // but
             // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity
             // after
             // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact
             // values.
-            if (!validSerializedOrigin(origin)) return GatewayResponse.text(400, "invalid Origin");
+            if (!validSerializedOrigin(origin)) {
+                return GatewayResponse.problem(400, "invalid_origin", "Bad Request", "invalid Origin");
+            }
             if (!(allowedOrigins.contains("*")
                     || allowedOrigins.contains(origin)
                     || sameOrigin(origin, host, requestScheme))) {
-                return GatewayResponse.text(403, "origin not allowed");
+                return GatewayResponse.problem(403, "origin_not_allowed", "Forbidden", "origin not allowed");
             }
         }
 
@@ -104,7 +110,11 @@ public final class HttpSecurityGuard {
         if ("POST".equals(request.method()) && appBridgeSessionEndpoint(request.path())) {
             List<String> contentTypes = request.headerValues("content-type");
             if (contentTypes.size() != 1 || !HttpMediaTypes.isApplicationJson(contentTypes.getFirst())) {
-                return GatewayResponse.text(415, "AppBridge requests must use application/json");
+                return GatewayResponse.problem(
+                        415,
+                        "unsupported_media_type",
+                        "Unsupported Media Type",
+                        "AppBridge requests must use application/json");
             }
         }
         return null;
@@ -112,7 +122,8 @@ public final class HttpSecurityGuard {
 
     private static GatewayResponse rejectDuplicate(GatewayRequest request, String headerName, String displayName) {
         return request.headerValues(headerName).size() > 1
-                ? GatewayResponse.text(400, displayName + " must appear at most once")
+                ? GatewayResponse.problem(
+                        400, "duplicate_header", "Bad Request", displayName + " must appear at most once")
                 : null;
     }
 

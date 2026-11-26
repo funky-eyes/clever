@@ -8,11 +8,16 @@ import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
+import io.netty.handler.codec.http3.Http3DataFrame;
+import io.netty.handler.codec.http3.Http3HeadersFrame;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +26,43 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class Http3VirtualThreadTest {
+    @Test
+    void oversizedHttp3RequestUsesProblemJson() {
+        try (var business = new BusinessExecutor()) {
+            var dispatcher = new Http3RequestDispatcher(
+                    1, business, new HttpSecurityGuard(CleverConfig.fromSystem()), new Router());
+            var channel = new EmbeddedChannel(dispatcher);
+            try {
+                var context = channel.pipeline().context(dispatcher);
+                var headers = new DefaultHttp3HeadersFrame();
+                headers.headers()
+                        .method("POST")
+                        .scheme("https")
+                        .authority("localhost")
+                        .path("/mcp");
+                dispatcher.channelRead(context, headers);
+                dispatcher.channelRead(
+                        context, new DefaultHttp3DataFrame(Unpooled.copiedBuffer("too large", StandardCharsets.UTF_8)));
+                dispatcher.channelInputClosed(context);
+
+                Http3HeadersFrame responseHeaders = channel.readOutbound();
+                Http3DataFrame responseBody = channel.readOutbound();
+                try {
+                    assertThat(responseHeaders.headers().status().toString()).isEqualTo("413");
+                    assertThat(responseHeaders.headers().get("content-type"))
+                            .isEqualTo("application/problem+json; charset=utf-8");
+                    assertThat(responseBody.content().toString(StandardCharsets.UTF_8))
+                            .contains("\"code\":\"request_too_large\"")
+                            .contains("\"status\":413");
+                } finally {
+                    responseBody.release();
+                }
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        }
+    }
+
     @Test
     void failedHttp3WriteLogsPathWithoutQuery() {
         var logger = (Logger) LoggerFactory.getLogger("icu.funkye.clever.access");

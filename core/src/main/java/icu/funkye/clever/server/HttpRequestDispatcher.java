@@ -90,7 +90,11 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         // the wire-level method before request-target adaptation so a syntactically valid CONNECT cannot become a 400
         // merely because its transport intentionally has no application path. HTTP/3 follows the same ordering.
         if (RequestMethodPolicy.unsupportedConnect(nettyRequest.method().name())) {
-            respond(ctx, pending, GatewayResponse.text(405, "method not allowed"), keepAlive);
+            respond(
+                    ctx,
+                    pending,
+                    GatewayResponse.problem(405, "method_not_allowed", "Method Not Allowed", "CONNECT is unsupported"),
+                    keepAlive);
             return;
         }
         String effectiveScheme = effectiveRequestScheme(nettyRequest, requestScheme, http2Stream);
@@ -100,7 +104,11 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         // degrade
         // into scheme-less application requests. HTTP/1 has a fixed adapter-owned scheme and cannot reach this branch.
         if (http2Stream && effectiveScheme == null) {
-            respond(ctx, pending, GatewayResponse.text(400, "invalid request scheme"), keepAlive);
+            respond(
+                    ctx,
+                    pending,
+                    GatewayResponse.problem(400, "invalid_request_scheme", "Bad Request", "Invalid request scheme"),
+                    keepAlive);
             return;
         }
         // SimpleChannelInboundHandler releases its input after this method. Hold one
@@ -119,8 +127,10 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                         effectiveScheme,
                         upstreamRecorder)
                 .whenComplete((response, error) -> {
-                    GatewayResponse ready =
-                            error == null ? response : GatewayResponse.text(500, "internal server error");
+                    GatewayResponse ready = error == null
+                            ? response
+                            : GatewayResponse.problem(
+                                    500, "internal_server_error", "Internal Server Error", "Request failed");
                     if (!executeOnEventLoop(ctx, () -> respond(ctx, pending, ready, keepAlive))) {
                         StreamAbort.submit(businessExecutor, ready);
                     }

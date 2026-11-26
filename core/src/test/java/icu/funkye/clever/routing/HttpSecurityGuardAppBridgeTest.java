@@ -25,6 +25,9 @@ class HttpSecurityGuardAppBridgeTest {
 
             assertThat(response).as(path).isNotNull();
             assertThat(response.status()).as(path).isEqualTo(400);
+            assertThat(response.headers())
+                    .as(path)
+                    .containsEntry("content-type", "application/problem+json; charset=utf-8");
             assertThat(new String(response.body(), StandardCharsets.UTF_8))
                     .as(path)
                     .contains("Mcp-Session-Id");
@@ -81,6 +84,9 @@ class HttpSecurityGuardAppBridgeTest {
                 GatewayResponse response = guard.validate(unmodifiedRequest("POST", path, headers));
                 assertThat(response).as(path + " " + headers).isNotNull();
                 assertThat(response.status()).as(path + " " + headers).isEqualTo(415);
+                assertThat(response.headers())
+                        .as(path + " " + headers)
+                        .containsEntry("content-type", "application/problem+json; charset=utf-8");
             }
 
             for (String contentType :
@@ -133,7 +139,7 @@ class HttpSecurityGuardAppBridgeTest {
                 assertThat(response.status()).as(allowed + " host=" + host).isEqualTo(400);
                 assertThat(new String(response.body(), StandardCharsets.UTF_8))
                         .as(allowed + " host=" + host)
-                        .contains("invalid Host");
+                        .contains("Invalid Host header");
             }
         }
     }
@@ -221,6 +227,9 @@ class HttpSecurityGuardAppBridgeTest {
         GatewayResponse response = guard.validate(rawRequest("/mcp", Map.of(header, values)));
         assertThat(response).as(header).isNotNull();
         assertThat(response.status()).as(header).isEqualTo(400);
+        assertThat(response.headers())
+                .as(header)
+                .containsEntry("content-type", "application/problem+json; charset=utf-8");
         assertThat(new String(response.body(), StandardCharsets.UTF_8))
                 .as(header)
                 .contains(header);
