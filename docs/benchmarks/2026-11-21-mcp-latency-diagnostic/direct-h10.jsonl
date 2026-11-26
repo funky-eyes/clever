@@ -1,3 +1,0 @@
-{"requests": 2000, "concurrency": 1, "errors": 0, "elapsed_s": 2.433, "qps": 821.944, "mean_ms": 1.213, "p50_ms": 1.171, "p95_ms": 1.439, "p99_ms": 2.082, "p999_ms": 6.157}
-{"requests": 2000, "concurrency": 4, "errors": 0, "elapsed_s": 1.094, "qps": 1828.556, "mean_ms": 2.177, "p50_ms": 2.073, "p95_ms": 3.033, "p99_ms": 4.941, "p999_ms": 8.509}
-{"requests": 2000, "concurrency": 16, "errors": 0, "elapsed_s": 0.895, "qps": 2235.481, "mean_ms": 7.037, "p50_ms": 6.788, "p95_ms": 9.0, "p99_ms": 15.898, "p999_ms": 18.872}

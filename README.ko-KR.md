@@ -56,7 +56,7 @@ java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 | IBM Context Forge `v1.1.1` | `tools/call` (부분 측정) | 업스트림 성공 약 39,541회 / 목표 500,000회; 오류 수 확인 불가 | 약 48.8 | 확인 불가 | 1.820코어 (91.0%) | 817.7 MiB |
 | IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 오류 0건 | 78.878 | 50.699 / 98.203 ms | 2.024코어 (101.2%*) | 781.5 MiB |
 
-이 결과는 진단용이며 조건을 완전히 맞춘 용량 비교는 아닙니다. 노출된 Tool 수와 인증 방식이 다릅니다. Context Forge는 Gunicorn worker 2개와 SQLite를 사용했으며, 이번 부하 테스트 설정에서는 라우트 수준 속도 제한을 해제했습니다. 메모리는 Clever의 `memory.current`와 AISIX/Context Forge의 cAdvisor working set으로 측정해 직접 비교할 수 없습니다. *CPU 카운터 보간값은 2.024코어로, 설정된 2코어 한도에 거의 도달한 값입니다. 측정 방식은 [상세 보고서](docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md)를 참고하세요. 버전 식별자와 CFS 스로틀링 세부 내용도 보고서에 있습니다.
+이 결과는 진단용이며 조건을 완전히 맞춘 용량 비교는 아닙니다. 노출된 Tool 수와 인증 방식이 다릅니다. Context Forge는 Gunicorn worker 2개와 SQLite를 사용했으며, 이번 부하 테스트 설정에서는 라우트 수준 속도 제한을 해제했습니다. 메모리는 Clever의 `memory.current`와 AISIX/Context Forge의 cAdvisor working set으로 측정해 직접 비교할 수 없습니다. *CPU 카운터 보간값은 2.024코어로, 설정된 2코어 한도에 거의 도달한 값입니다. 측정 방식은 [상세 보고서](docs/benchmarks/README.ko-KR.md#earlier-comparison)를 참고하세요. 버전 식별자와 CFS 스로틀링 세부 내용도 보고서에 있습니다.
 
 ## 배포 패키지와 라이선스
 

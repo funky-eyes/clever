@@ -37,7 +37,7 @@ This is the **single navigation entry point** for active project documentation. 
 - [JVM load evidence](JVM_LOAD_EVIDENCE.md) and [dated ContextForge v1.0.11 audit](CONTEXTFORGE_V1_0_11_PARITY.md).
 - [Historical MCP diagnostics](archive/mcp-diagnostics-2026-11-21.md) — consolidated 2026-11-21 investigations and links to full reports.
 - Engineering decisions: [MCP data plane](MCP_DATA_PLANE_DESIGN_REVIEW.md), [single-dispatch transport](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md), [cross-provider association fence](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md), and [HTTP multiprotocol review](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md).
-- Performance: [benchmark baseline and GA criteria](MCP_PERFORMANCE_BASELINE_2026-11-20.md), [2 CPU / 2 GiB plan](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md), and [2026-11-24 results and profiling](benchmarks/2026-11-24-http1-api-token-2c2g/README.md). Benchmark directories contain raw evidence and scripts; read their reports first.
+- Performance: [benchmark baseline and GA criteria](MCP_PERFORMANCE_BASELINE_2026-11-20.md), [2 CPU / 2 GiB plan](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md), and [2026-11-24 results and profiling](benchmarks/README.md#historical-diagnostics). Raw benchmark captures are not included in the repository.
 - Detailed operation and scope: [metrics](GATEWAY_METRICS.md), [snapshot shadow mode](snapshot-shadow.md), [console acceptance](CONSOLE_PARITY_STATUS.md), and [external bearer profile proposal](architecture/external-bearer-auth-profiles.md).
 
 ## Documentation maintenance standard

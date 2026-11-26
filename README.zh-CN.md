@@ -56,7 +56,7 @@ java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 | IBM Context Forge `v1.1.1` | `tools/call`（部分窗口） | 约 39,541 次上游成功 / 目标 500,000；错误数不可得 | 约 48.8 | 不可得 | 1.820 核（91.0%） | 817.7 MiB |
 | IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 0 错误 | 78.878 | 50.699 / 98.203 ms | 2.024 核（101.2%*） | 781.5 MiB |
 
-这些是诊断数据，不构成严格等价的容量对比：可见 Tool 数和认证路径不同；Context Forge 使用 2 个 Gunicorn worker、SQLite，并在此次压测配置中关闭路由限流。内存指标中，Clever 使用 `memory.current`，AISIX 和 Context Forge 使用 cAdvisor working set，数值不能直接横向比较。*CPU 计数器插值为 2.024 核，实际处于配置的 2 核限额附近；详见采样说明。完整报告包含版本摘要、CFS 限流和测量口径：[基准报告](docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md)。
+这些是诊断数据，不构成严格等价的容量对比：可见 Tool 数和认证路径不同；Context Forge 使用 2 个 Gunicorn worker、SQLite，并在此次压测配置中关闭路由限流。内存指标中，Clever 使用 `memory.current`，AISIX 和 Context Forge 使用 cAdvisor working set，数值不能直接横向比较。*CPU 计数器插值为 2.024 核，实际处于配置的 2 核限额附近；详见采样说明。完整报告包含版本摘要、CFS 限流和测量口径：[基准报告](docs/benchmarks/README.zh-CN.md#earlier-comparison)。
 
 ## 发行包与许可证
 

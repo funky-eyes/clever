@@ -56,7 +56,7 @@ java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 | IBM Context Forge `v1.1.1` | `tools/call`（部分測定） | アップストリーム成功 約 39,541 回 / 目標 500,000 回；エラー数不明 | 約 48.8 | 取得できず | 1.820 コア（91.0%） | 817.7 MiB |
 | IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / エラー 0 件 | 78.878 | 50.699 / 98.203 ms | 2.024 コア（101.2%*） | 781.5 MiB |
 
-これは診断データであり、条件を完全に揃えた容量比較ではありません。公開 Tool 数と認証方式が異なります。Context Forge は Gunicorn worker を 2 個に設定し、SQLite を使用しました。また今回の測定設定ではルートレベルのレート制限を無効にしました。メモリ値は Clever が `memory.current`、AISIX と Context Forge が cAdvisor working set に基づくため、直接比較できません。*CPU カウンターの補間値は 2.024 コアで、設定された 2 コア上限付近です。詳細はサンプリング注記をご覧ください。バージョン識別子、CFS スロットリング、測定方法を含む[詳細レポート](docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md)を参照してください。
+これは診断データであり、条件を完全に揃えた容量比較ではありません。公開 Tool 数と認証方式が異なります。Context Forge は Gunicorn worker を 2 個に設定し、SQLite を使用しました。また今回の測定設定ではルートレベルのレート制限を無効にしました。メモリ値は Clever が `memory.current`、AISIX と Context Forge が cAdvisor working set に基づくため、直接比較できません。*CPU カウンターの補間値は 2.024 コアで、設定された 2 コア上限付近です。詳細はサンプリング注記をご覧ください。バージョン識別子、CFS スロットリング、測定方法を含む[詳細レポート](docs/benchmarks/README.ja-JP.md#earlier-comparison)を参照してください。
 
 ## 配布物とライセンス
 

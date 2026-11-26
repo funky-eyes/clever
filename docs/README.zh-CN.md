@@ -37,7 +37,7 @@
 - [JVM 负载测试证据](JVM_LOAD_EVIDENCE.md) / [带日期的 ContextForge v1.0.11 审计](CONTEXTFORGE_V1_0_11_PARITY.md).
 - [MCP 历史诊断](archive/mcp-diagnostics-2026-11-21.md) — 2026-11-21 调查摘要及完整报告的检索方式。
 - 工程设计：[MCP 数据面](MCP_DATA_PLANE_DESIGN_REVIEW.md)、[单次派发](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md)、[跨 Provider 关联防护](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)、[HTTP 多协议评审](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md)。
-- 性能：[基线与 GA 标准](MCP_PERFORMANCE_BASELINE_2026-11-20.md)、[2 CPU / 2 GiB 计划](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md)、[2026-11-24 测试和剖析](benchmarks/2026-11-24-http1-api-token-2c2g/README.md)。基准目录包含原始证据和脚本，应先读报告。
+- 性能：[基线与 GA 标准](MCP_PERFORMANCE_BASELINE_2026-11-20.md)、[2 CPU / 2 GiB 计划](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md)、[2026-11-24 测试和剖析](benchmarks/README.zh-CN.md#historical-diagnostics)。仓库不包含原始压测数据。
 - 操作与范围细节：[指标](GATEWAY_METRICS.md)、[快照影子模式](snapshot-shadow.md)、[控制台验收](CONSOLE_PARITY_STATUS.md)、[外部 Bearer 方案](architecture/external-bearer-auth-profiles.md)。
 
 ## 文档维护标准

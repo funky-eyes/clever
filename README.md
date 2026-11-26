@@ -57,7 +57,7 @@ Diagnostic comparison against AISIX and IBM Context Forge, using the same Spring
 | IBM Context Forge `v1.1.1` | `tools/call` (partial) | ~39,541 upstream successes / 500,000 target; errors unavailable | ~48.8 | unavailable | 1.820 cores (91.0%) | 817.7 MiB |
 | IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 0 errors | 78.878 | 50.699 / 98.203 ms | 2.024 cores (101.2%*) | 781.5 MiB |
 
-These are diagnostic, not equivalent-condition capacity results: visible Tool counts and authentication paths differ; Context Forge used two Gunicorn workers, SQLite, and a benchmark-only route-rate-limit override. Memory is `memory.current` for Clever and cAdvisor working set for AISIX/Context Forge, so the memory values are not directly comparable. *The interpolated CPU counter was 2.024 cores, effectively at the configured 2-core limit; see the report for sampling details. See the [full report, version digests, CFS throttling and measurement notes](docs/benchmarks/2026-11-25-mcp-gateway-2c4g-comparison/README.md).
+These are diagnostic, not equivalent-condition capacity results: visible Tool counts and authentication paths differ; Context Forge used two Gunicorn workers, SQLite, and a benchmark-only route-rate-limit override. Memory is `memory.current` for Clever and cAdvisor working set for AISIX/Context Forge, so the memory values are not directly comparable. *The interpolated CPU counter was 2.024 cores, effectively at the configured 2-core limit; see the report for sampling details. See the [full report, version digests, CFS throttling and measurement notes](docs/benchmarks/README.md#earlier-comparison).
 
 ## Distributions and license
 

@@ -1,4 +1,0 @@
-4232:
-Started recording 1. No limit specified, using maxsize=250MB as default.
-
-Use jcmd 4232 JFR.dump name=measure filename=FILEPATH to copy recording data to file.

@@ -18,7 +18,7 @@ Separate, differently instrumented runs observed `-32603`, outer `IOException`, 
 
 The same diagnostic JAR was used with in-memory H2 on shared hosts: generator/JVM/upstream co-located with an HTTP/1.0 implicit-close fixture, then generator on a separate host with an HTTP/1.1 TCP_NODELAY fixture. Each cell used 500 warmups and 2,000 closed-loop requests at 1, 4 or 16 workers, validated TLS and negotiated protocol. At 16 workers the split-host `tools/list` / `tools/call` results were respectively 628.380 / 583.518 req/s (HTTP/1.1), 436.049 / 413.085 (HTTP/2), and 807.413 / 746.513 (HTTP/3), with zero measured errors. Same-host calls had errors in several cells; the fixtures and topologies changed together, so this does not establish their cause. The 2,000-sample P99.9 has only about two observations above it.
 
-Direct upstream controls omitted Clever, authentication, TLS and MCP. The HTTP/1.0 and HTTP/1.1 controls changed connection reuse and TCP_NODELAY together; their percentiles cannot be subtracted from MCP latency. Sanitized aggregates and adapted driver snapshots are in [the retained evidence directory](../benchmarks/2026-11-21-mcp-latency-diagnostic/). The original report includes all per-cell percentiles, CPU, RSS, methodology and reproduction details.
+Direct upstream controls omitted Clever, authentication, TLS and MCP. The HTTP/1.0 and HTTP/1.1 controls changed connection reuse and TCP_NODELAY together; their percentiles cannot be subtracted from MCP latency. The [consolidated benchmark report](../benchmarks/README.md#historical-diagnostics) summarizes the evidence limits. The original report includes all per-cell percentiles, CPU, RSS, methodology and reproduction details.
 
 ## Local Tool upstream I/O
 

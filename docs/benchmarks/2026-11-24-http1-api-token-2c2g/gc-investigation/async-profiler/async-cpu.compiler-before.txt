@@ -1,9 +1,0 @@
-35:
-Current compiles: 
-
-C1 compile queue:
-Empty
-
-JVMCI compile queue:
-Empty
-

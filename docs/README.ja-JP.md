@@ -37,7 +37,7 @@
 - [JVM 負荷検証の根拠](JVM_LOAD_EVIDENCE.md) / [日付付き ContextForge v1.0.11 監査](CONTEXTFORGE_V1_0_11_PARITY.md).
 - [MCP の過去の診断](archive/mcp-diagnostics-2026-11-21.md) — 2026-11-21 の調査要約と完全なレポートの取得方法。
 - 設計：[MCP データプレーン](MCP_DATA_PLANE_DESIGN_REVIEW.md)、[単一ディスパッチ](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md)、[プロバイダー間関連付けの保護](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)、[HTTP マルチプロトコルのレビュー](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md)。
-- 性能：[ベースラインと GA 基準](MCP_PERFORMANCE_BASELINE_2026-11-20.md)、[2 CPU / 2 GiB 計画](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md)、[2026-11-24 の測定と分析](benchmarks/2026-11-24-http1-api-token-2c2g/README.md)。ベンチマークディレクトリには生データとスクリプトがあるため、先にレポートを参照してください。
+- 性能：[ベースラインと GA 基準](MCP_PERFORMANCE_BASELINE_2026-11-20.md)、[2 CPU / 2 GiB 計画](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md)、[2026-11-24 の測定と分析](benchmarks/README.ja-JP.md#historical-diagnostics)。ベンチマークの生データはリポジトリに含まれません。
 - 運用と対象範囲：[メトリクス](GATEWAY_METRICS.md)、[スナップショットのシャドーモード](snapshot-shadow.md)、[コンソール受け入れ](CONSOLE_PARITY_STATUS.md)、[外部 Bearer プロファイル案](architecture/external-bearer-auth-profiles.md)。
 
 ## 文書の保守基準
