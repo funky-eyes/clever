@@ -145,6 +145,8 @@ public final class RoleCatalog {
             "teams.join",
             "tools.read",
             "tools.preview",
+            "workloads.read",
+            "workloads.credentials.read",
             "resources.read",
             "prompts.read",
             "a2a.read",
