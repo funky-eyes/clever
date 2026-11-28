@@ -769,7 +769,7 @@ final class ApplicationRoutes {
                                 scopedServer.id()))
                 .register(router);
         new RootApi(auth, roots, audit).register(router);
-        new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
+        new MetricsApi(platformMetrics, oauthMetrics).register(router);
         new AuditApi(auth, auditStore, audit).register(router);
     }
 

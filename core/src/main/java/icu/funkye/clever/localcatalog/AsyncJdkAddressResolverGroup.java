@@ -8,6 +8,7 @@ import io.netty.util.concurrent.Promise;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -72,8 +73,13 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
             if (result.isDone()) return;
             try {
                 InetAddress[] addresses = lookup.resolve(address.getHostString());
-                if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
+                if (addresses.length == 0) throw new UnknownHostException("host has no addresses");
                 result.trySuccess(new InetSocketAddress(addresses[0], address.getPort()));
+            } catch (UnknownHostException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:77",
+                        failure);
+                result.tryFailure(failure);
             } catch (Exception failure) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:77",
@@ -89,10 +95,15 @@ final class AsyncJdkAddressResolverGroup extends AddressResolverGroup<InetSocket
             if (result.isDone()) return;
             try {
                 InetAddress[] addresses = lookup.resolve(address.getHostString());
-                if (addresses.length == 0) throw new java.net.UnknownHostException("host has no addresses");
+                if (addresses.length == 0) throw new UnknownHostException("host has no addresses");
                 result.trySuccess(Arrays.stream(addresses)
                         .map(value -> new InetSocketAddress(value, address.getPort()))
                         .toList());
+            } catch (UnknownHostException failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:96",
+                        failure);
+                result.tryFailure(failure);
             } catch (Exception failure) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/localcatalog/AsyncJdkAddressResolverGroup.java:96",

@@ -13,6 +13,7 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCapability;
+import icu.funkye.clever.upstream.UpstreamResolutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.DeserializationFeature;
@@ -22,6 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.UnknownHostException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -271,6 +273,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                         started,
                         subscriptions.listen(envelope.id(), envelope.params(), request, serverId));
             } catch (McpServiceException e) {
+                UpstreamResolutionException resolutionFailure = upstreamResolutionFailure(e);
+                if (resolutionFailure != null) return upstreamResolutionResponse(method, started);
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:273", e);
                 ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
@@ -278,6 +282,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                 int httpStatus = isMissingRequiredCapability(e) ? 400 : 200;
                 return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
             } catch (Exception e) {
+                UpstreamResolutionException resolutionFailure = upstreamResolutionFailure(e);
+                if (resolutionFailure != null) return upstreamResolutionResponse(method, started);
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:280", e);
                 logUnexpectedFailure(method, e);
@@ -423,6 +429,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
             return observed(method, "client_error", started, unauthorized(e.getMessage()));
         } catch (McpServiceException e) {
+            UpstreamResolutionException resolutionFailure = upstreamResolutionFailure(e);
+            if (resolutionFailure != null) return upstreamResolutionResponse(method, started);
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:425", e);
             ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
@@ -430,6 +438,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             int httpStatus =
                     (e.code() == McpRequestValidator.HEADER_MISMATCH || isMissingRequiredCapability(e)) ? 400 : 200;
             return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
+        } catch (UpstreamResolutionException e) {
+            return upstreamResolutionResponse(method, started);
         } catch (UnsupportedOperationException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:433", e);
@@ -440,6 +450,8 @@ public final class McpGatewayHandler implements GatewayHandler {
                     GatewayResponse.json(
                             404, rpcError(envelope.id(), -32601, e.getMessage()).toString()));
         } catch (Exception e) {
+            UpstreamResolutionException resolutionFailure = upstreamResolutionFailure(e);
+            if (resolutionFailure != null) return upstreamResolutionResponse(method, started);
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:442", e);
             logUnexpectedFailure(method, e);
@@ -492,6 +504,25 @@ public final class McpGatewayHandler implements GatewayHandler {
                                                                 ? "java.lang.RuntimeException"
                                                                 : "other";
         LOG.warn("MCP request failed: method={}, exceptionType={}", safeMethod, safeType);
+    }
+
+    private static UpstreamResolutionException upstreamResolutionFailure(Throwable failure) {
+        java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
+            if (current instanceof UpstreamResolutionException resolution) return resolution;
+            if (current instanceof UnknownHostException unknownHost) {
+                return UpstreamResolutionException.forUnknownHost(unknownHost.getMessage(), failure);
+            }
+        }
+        return null;
+    }
+
+    private GatewayResponse upstreamResolutionResponse(String method, long started) {
+        return observed(
+                method,
+                "upstream_error",
+                started,
+                GatewayResponse.problem(502, "bad_gateway", "Bad Gateway", "The upstream host could not be resolved"));
     }
 
     static boolean methodAdvertised(String method, JsonNode capabilities) {

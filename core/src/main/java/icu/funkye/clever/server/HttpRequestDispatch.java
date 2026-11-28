@@ -2,6 +2,7 @@ package icu.funkye.clever.server;
 
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.ForwardedForContext;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.HttpSecurityGuard;
@@ -35,6 +36,19 @@ final class HttpRequestDispatch {
             Callable<GatewayRequest> requestFactory,
             String scheme,
             java.util.function.LongConsumer upstreamNanosRecorder) {
+        return submit(executor, metrics, protocol, router, guard, requestFactory, scheme, upstreamNanosRecorder, null);
+    }
+
+    static CompletableFuture<GatewayResponse> submit(
+            BusinessExecutor executor,
+            PlatformRuntimeMetrics metrics,
+            PlatformRuntimeMetrics.Protocol protocol,
+            Router router,
+            HttpSecurityGuard guard,
+            Callable<GatewayRequest> requestFactory,
+            String scheme,
+            java.util.function.LongConsumer upstreamNanosRecorder,
+            String forwardedFor) {
         return executor.submit(() -> {
             var scope = metrics.beginBusiness(protocol);
             try (scope) {
@@ -47,7 +61,7 @@ final class HttpRequestDispatch {
                     return GatewayResponse.problem(
                             400, "invalid_request_target", "Bad Request", "Invalid request target");
                 }
-                return dispatch(router, guard, request, scheme);
+                return ForwardedForContext.call(forwardedFor, () -> dispatch(router, guard, request, scheme));
             } finally {
                 if (scope != null && upstreamNanosRecorder != null) upstreamNanosRecorder.accept(scope.upstreamNanos());
             }

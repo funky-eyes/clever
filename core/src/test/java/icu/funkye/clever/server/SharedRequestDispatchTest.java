@@ -3,12 +3,15 @@ package icu.funkye.clever.server;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.ForwardedForContext;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,10 +19,46 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SharedRequestDispatchTest {
+    @Test
+    void forwardedChainIsBoundOnTheBusinessWorkerForDownstreamRequestPreparation() throws Exception {
+        var observed = new AtomicReference<String>();
+        var router = new Router();
+        router.get("/xff", request -> {
+            HttpRequest outbound = HttpRequest.newBuilder()
+                    .uri(URI.create("http://example.test/mcp"))
+                    .header("X-Forwarded-For", "192.0.2.99")
+                    .GET()
+                    .build();
+            observed.set(ForwardedForContext.prepare(outbound)
+                    .headers()
+                    .firstValue("X-Forwarded-For")
+                    .orElse(null));
+            return GatewayResponse.text(200, "ok");
+        });
+        try (var executor = new BusinessExecutor()) {
+            var response = HttpRequestDispatch.submit(
+                            executor,
+                            PlatformRuntimeMetrics.disabled(),
+                            PlatformRuntimeMetrics.Protocol.HTTP1,
+                            router,
+                            new HttpSecurityGuard(CleverConfig.fromSystem()),
+                            () -> new GatewayRequest(
+                                    "GET", "/xff", "", Map.of("host", List.of("localhost")), new byte[0], null),
+                            "http",
+                            ignored -> {},
+                            "198.51.100.8, 10.1.0.4, 10.1.0.9")
+                    .get(5, TimeUnit.SECONDS);
+
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(observed.get()).isEqualTo("198.51.100.8, 10.1.0.4, 10.1.0.9");
+        }
+    }
+
     @Test
     void routeAndHandlerFallbacksUseProblemJson() throws Exception {
         var router = new Router();

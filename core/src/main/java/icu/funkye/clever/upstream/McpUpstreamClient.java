@@ -31,6 +31,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
@@ -721,6 +722,9 @@ public final class McpUpstreamClient implements AutoCloseable {
             try {
                 response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             } catch (IOException failure) {
+                if (hasUnknownHostCause(failure)) {
+                    throw UpstreamResolutionException.forUri(uri, failure);
+                }
                 if (BoundedHttpClient.isResponseLimitFailure(failure)) {
                     throw new McpServiceException(
                             -32001, "Gateway test response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
@@ -1408,6 +1412,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 PlatformRuntimeMetrics.UpstreamKind.MCP, roundTripStarted, fenceNanos.get());
                 }
             } catch (IOException failure) {
+                if (fenceFailure.get() == null && hasUnknownHostCause(failure)) {
+                    throw UpstreamResolutionException.forUri(request.uri(), failure);
+                }
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1054", failure);
                 if (fenceFailure.get() != null) throw failure;
@@ -1451,6 +1458,14 @@ public final class McpUpstreamClient implements AutoCloseable {
             span.close();
             throw failure;
         }
+    }
+
+    private static boolean hasUnknownHostCause(Throwable failure) {
+        Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
+            if (current instanceof UnknownHostException) return true;
+        }
+        return false;
     }
 
     private static McpServiceException transportOutcomeUnknown(boolean responseReceived, boolean oversized) {

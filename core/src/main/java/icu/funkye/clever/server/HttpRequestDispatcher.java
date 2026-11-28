@@ -2,6 +2,7 @@ package icu.funkye.clever.server;
 
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.ForwardedFor;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.HttpSecurityGuard;
@@ -24,6 +25,7 @@ import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 
 import java.io.IOException;
+import java.net.SocketAddress;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -115,6 +117,9 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         // reference until the virtual-thread conversion and dispatch have finished.
         nettyRequest.retain();
         if (pending != null) pending.request = nettyRequest;
+        SocketAddress remoteAddress = ctx.channel().remoteAddress();
+        String forwardedFor = ForwardedFor.appendImmediatePeerAddress(
+                nettyRequest.headers().getAll("x-forwarded-for"), remoteAddress);
         var upstreamRecorder = HttpTransportMetricsHandler.currentUpstreamRecorder(ctx);
         Runnable start = () -> HttpRequestDispatch.submit(
                         businessExecutor,
@@ -122,10 +127,10 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                         http2Stream ? PlatformRuntimeMetrics.Protocol.HTTP2 : PlatformRuntimeMetrics.Protocol.HTTP1,
                         router,
                         securityGuard,
-                        () -> NettyRequestAdapter.copy(
-                                nettyRequest, ctx.channel().remoteAddress()),
+                        () -> NettyRequestAdapter.copy(nettyRequest, remoteAddress),
                         effectiveScheme,
-                        upstreamRecorder)
+                        upstreamRecorder,
+                        forwardedFor)
                 .whenComplete((response, error) -> {
                     GatewayResponse ready = error == null
                             ? response

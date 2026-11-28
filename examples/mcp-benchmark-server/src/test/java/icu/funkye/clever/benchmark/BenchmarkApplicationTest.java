@@ -61,6 +61,25 @@ class BenchmarkApplicationTest {
     }
 
     @Test
+    void exposesPrometheusJvmMemoryAndBufferPoolMetrics() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var response = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/prometheus"))
+                            .GET()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue("content-type").orElse("")).contains("text/plain");
+            assertThat(response.body())
+                    .contains("jvm_memory_used_bytes")
+                    .contains("jvm_memory_committed_bytes")
+                    .contains("jvm_buffer_memory_used_bytes")
+                    .contains("jvm_gc_pause_seconds");
+        }
+    }
+
+    @Test
     void toolsRejectPlatformThreadsAndWaitAtLeastTheRequestedDuration() throws Exception {
         var tools = new BenchmarkTools();
         assertThatThrownBy(tools::immediate).isInstanceOf(IllegalStateException.class);

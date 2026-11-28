@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.LongAdder;
 
 @Component
 public class BenchmarkTools {
+    private static final System.Logger LOGGER = System.getLogger(BenchmarkTools.class.getName());
+
     private final LongAdder immediate = new LongAdder();
     private final LongAdder sleep1 = new LongAdder();
     private final LongAdder sleep5 = new LongAdder();
@@ -72,9 +74,7 @@ public class BenchmarkTools {
                 try {
                     Thread.sleep(delayMillis);
                 } catch (InterruptedException interrupted) {
-                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                            "examples/mcp-benchmark-server/src/main/java/icu/funkye/clever/benchmark/BenchmarkTools.java:60",
-                            interrupted);
+                    LOGGER.log(System.Logger.Level.WARNING, "Benchmark tool was interrupted", interrupted);
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("Benchmark tool was interrupted", interrupted);
                 }

@@ -1,5 +1,6 @@
 package icu.funkye.clever.localcatalog;
 
+import icu.funkye.clever.routing.ForwardedForContext;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.HttpMethod;
 import reactor.adapter.JdkFlowAdapter;
@@ -162,18 +163,19 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
 
     public Response send(HttpRequest request, Duration deadline, int maxBytes, BeforeDispatch check) throws Exception {
         if (maxBytes <= 0 || deadline.isNegative() || deadline.isZero()) throw new IllegalArgumentException();
+        HttpRequest outboundRequest = ForwardedForContext.prepare(request);
         var failure = new AtomicReference<Throwable>();
-        boolean secure = "https".equalsIgnoreCase(request.uri().getScheme());
+        boolean secure = "https".equalsIgnoreCase(outboundRequest.uri().getScheme());
         java.net.Proxy proxy = null;
         if (proxySelector != null) {
-            var choices = proxySelector.select(request.uri());
+            var choices = proxySelector.select(outboundRequest.uri());
             if (choices != null && !choices.isEmpty() && choices.getFirst().type() == java.net.Proxy.Type.HTTP) {
                 proxy = choices.getFirst();
             }
         }
         boolean forwarding = proxy != null && !secure;
         HttpClient selected = secure ? https : (forwarding ? forwardProxy : http);
-        String requestUri = request.uri().toASCIIString();
+        String requestUri = outboundRequest.uri().toASCIIString();
         if (proxy != null) {
             if (!(proxy.address() instanceof java.net.InetSocketAddress address)) {
                 throw new IllegalArgumentException("invalid HTTP proxy address");
@@ -187,15 +189,16 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
             }
         }
         var outbound = selected.headers(headers -> {
-                    request.headers()
+                    outboundRequest
+                            .headers()
                             .map()
                             .forEach((name, values) -> values.forEach(value -> headers.add(name, value)));
-                    if (forwarding) headers.set("Host", request.uri().getRawAuthority());
-                    request.bodyPublisher().ifPresent(body -> {
+                    if (forwarding) headers.set("Host", outboundRequest.uri().getRawAuthority());
+                    outboundRequest.bodyPublisher().ifPresent(body -> {
                         if (body.contentLength() >= 0) headers.set("Content-Length", body.contentLength());
                     });
                 })
-                .request(HttpMethod.valueOf(request.method()))
+                .request(HttpMethod.valueOf(outboundRequest.method()))
                 .uri(requestUri)
                 .send((ignored, out) -> {
                     var channel = new AtomicReference<io.netty.channel.Channel>();
@@ -220,9 +223,10 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
                             .then(Mono.defer(() -> {
                                 if (forwarding) {
                                     ForwardProxyRequestHandler.setTarget(
-                                            channel.get(), request.uri().toASCIIString());
+                                            channel.get(), outboundRequest.uri().toASCIIString());
                                 }
-                                Mono<Void> sendBody = request.bodyPublisher()
+                                Mono<Void> sendBody = outboundRequest
+                                        .bodyPublisher()
                                         .<Mono<Void>>map(body -> out.send(JdkFlowAdapter.flowPublisherToFlux(body)
                                                         .map(Unpooled::wrappedBuffer))
                                                 .then())

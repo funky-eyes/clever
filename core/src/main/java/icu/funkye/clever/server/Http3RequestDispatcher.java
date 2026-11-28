@@ -4,6 +4,7 @@ import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.Protocol;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.TransportPhase;
+import icu.funkye.clever.routing.ForwardedFor;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
@@ -22,6 +23,7 @@ import io.netty.util.ReferenceCountUtil;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -185,6 +187,9 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             return;
         }
         byte[] requestBody = body.toByteArray();
+        SocketAddress remoteAddress = ctx.channel().remoteAddress();
+        String forwardedFor = ForwardedFor.appendImmediatePeerAddress(
+                headers.getOrDefault("x-forwarded-for", List.of()), remoteAddress);
         HttpRequestDispatch.submit(
                         businessExecutor,
                         metrics,
@@ -194,15 +199,11 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                         () -> {
                             RequestTargetParser.Parsed target = RequestTargetParser.parse(uri);
                             return new GatewayRequest(
-                                    method,
-                                    target.path(),
-                                    target.query(),
-                                    headers,
-                                    requestBody,
-                                    ctx.channel().remoteAddress());
+                                    method, target.path(), target.query(), headers, requestBody, remoteAddress);
                         },
                         effectiveScheme,
-                        value -> upstreamNanos = value)
+                        value -> upstreamNanos = value,
+                        forwardedFor)
                 .whenComplete((response, error) -> {
                     GatewayResponse ready = error == null
                             ? response

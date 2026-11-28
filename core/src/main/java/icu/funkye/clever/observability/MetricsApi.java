@@ -1,40 +1,42 @@
 package icu.funkye.clever.observability;
 
-import icu.funkye.clever.auth.AuthService;
-import icu.funkye.clever.management.ApiSecurity;
+import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
-/** RBAC-protected Prometheus endpoint for bounded Clever runtime metrics. */
+/** Internal Prometheus endpoint for bounded Clever runtime metrics. */
 public final class MetricsApi {
-    private final AuthService auth;
     private final PlatformRuntimeMetrics platform;
     private final OAuthRuntimeMetrics oauth;
+    private final MetricsAccessPolicy accessPolicy;
 
-    public MetricsApi(AuthService auth, OAuthRuntimeMetrics oauth) {
-        this(auth, PlatformRuntimeMetrics.disabled(), oauth);
+    public MetricsApi(OAuthRuntimeMetrics oauth) {
+        this(PlatformRuntimeMetrics.disabled(), oauth);
     }
 
-    public MetricsApi(AuthService auth, PlatformRuntimeMetrics platform, OAuthRuntimeMetrics oauth) {
-        this.auth = auth;
+    public MetricsApi(PlatformRuntimeMetrics platform, OAuthRuntimeMetrics oauth) {
         this.platform = Objects.requireNonNull(platform, "platform");
         this.oauth = Objects.requireNonNull(oauth, "oauth");
+        this.accessPolicy = new MetricsAccessPolicy();
     }
 
     public void register(Router router) {
-        // Reuse the existing overview permission rather than silently broadening the RBAC catalog in this pass.
-        router.get(
-                "/metrics",
-                ApiSecurity.permission(
-                        auth,
-                        "admin.overview",
-                        request -> GatewayResponse.of(
-                                200,
-                                "text/plain; version=0.0.4; charset=utf-8",
-                                exposition().getBytes(StandardCharsets.UTF_8))));
+        router.get("/metrics", this::handleMetrics);
+    }
+
+    private GatewayResponse handleMetrics(GatewayRequest request) {
+        return switch (accessPolicy.check(request)) {
+            case FORBIDDEN -> GatewayResponse.empty(403);
+            case RATE_LIMITED -> GatewayResponse.empty(429).withHeaders(java.util.Map.of("retry-after", "1"));
+            case ALLOWED ->
+                GatewayResponse.of(
+                        200,
+                        "text/plain; version=0.0.4; charset=utf-8",
+                        exposition().getBytes(StandardCharsets.UTF_8));
+        };
     }
 
     String exposition() {
