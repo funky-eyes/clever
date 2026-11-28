@@ -93,6 +93,26 @@
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>remove-previous-console-assets</id>
+            <phase>prepare-package</phase>
+            <goals><goal>clean</goal></goals>
+            <configuration>
+              <excludeDefaultDirectories>true</excludeDefaultDirectories>
+              <filesets>
+                <fileset>
+                  <directory>${project.build.outputDirectory}/static</directory>
+                  <followSymlinks>false</followSymlinks>
+                </fileset>
+              </filesets>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>
         <executions>
           <execution>
@@ -107,6 +127,8 @@
                   <version>${project.version}</version>
                   <outputDirectory>${project.build.outputDirectory}</outputDirectory>
                   <includes>static/**</includes>
+                  <!-- The old files were removed even when an unpack marker still exists. -->
+                  <overWrite>true</overWrite>
                 </artifactItem>
               </artifactItems>
             </configuration>

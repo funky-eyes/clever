@@ -18,6 +18,8 @@ mvn clean package
 java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
+IDE でバックエンドを実行する場合は、リポジトリのルートを作業ディレクトリにして `icu.funkye.clever.CleverApplication` を起動します。フロントエンドの成果物がない場合もバックエンドは起動し、`/console/` は HTTP 404 を返します。`mvn package` は npm ビルドを自動実行し、コンソールを JAR に含めます。
+
 設定なしで使える H2 データベースは**開発専用**です。本番デプロイ時はデータベース、暗号化キー、認証情報、TLS を明示的に設定してください。[設定](docs/CONFIGURATION.md)と[ストレージ](docs/STORAGE.md)を参照し、開発インスタンスを本番サービスとして公開しないでください。
 
 ## リポジトリの構成

@@ -18,6 +18,8 @@ mvn clean package
 java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
+To run the backend from an IDE, start `icu.funkye.clever.CleverApplication` with the repository root as the working directory. The backend starts without a frontend build. If the console assets are missing, `/console/` returns HTTP 404. `mvn package` automatically runs npm and includes the built console in the JAR.
+
 The zero-configuration H2 database is for development only. For a real deployment configure a database, encryption key, authentication credentials and TLS explicitly; start with [configuration](docs/CONFIGURATION.md) and [storage](docs/STORAGE.md). Do not expose a development instance as a production service.
 
 ## What is in this repository?
