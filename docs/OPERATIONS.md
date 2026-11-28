@@ -2,9 +2,34 @@
 
 This page is the operational entry point. It documents **available controls**, not a production SLO or a benchmark result.
 
+## MCP startup warmup
+
+The first `GET /health` starts one warmup per process. Concurrent health checks wait for the same run.
+The default is 10,000 `tools/call` requests at a target of 1,000 requests per second. Clever sends the
+requests to its configured TCP port on `127.0.0.1`. The real `/mcp` handler resolves a temporary,
+in-memory Gateway and Tool that targets `/warm-up-mcp`. The mock returns a valid empty MCP result.
+Both routes require the process-local warmup credential for this path. The registration and credential
+are released when the run ends. The synthetic requests skip configured HTTP plugin hooks.
+
+`/health` returns its usual HTTP 200 response after the attempts finish. Individual failures are counted
+and the remaining attempts continue. Check the `MCP warmup finished` log for attempted and successful
+counts, duration, and the first failure category. A roughly ten-second run is expected at the default
+rate when the pod has enough CPU. Cold compilation, connection setup, and timeout drain can extend it.
+
+Set `CLEVER_MCP_WARMUP_REQUESTS=0` for immediate health responses, or tune the workload with
+`CLEVER_MCP_WARMUP_REQUESTS` and `CLEVER_MCP_WARMUP_QPS`. The TCP listener must be reachable at
+`127.0.0.1`. When `CLEVER_ALLOWED_HOSTS` is set, include `127.0.0.1` for the self-requests.
+When TCP TLS is enabled, the warmup clients pin the configured listener certificate.
+
+Give a Kubernetes HTTP startup probe a timeout above the measured warmup duration. For example,
+set its `httpGet.path` to `/health` and start with `timeoutSeconds: 30` for the default warmup.
+Keep the readiness probe on `/health` so the pod joins the Service after the run. Use the listener's
+actual scheme in both probes. JVM compilation is adaptive, so the request count establishes workload
+volume. Use JFR compilation events to confirm which methods reached the optimizing compiler.
+
 ## Metrics and tracing
 
-- RBAC-protected `GET /metrics` exposes bounded Prometheus families for route-template HTTP traffic, MCP logical requests vs actual upstream attempts, A2A, Task/subscription operations, OAuth exchange, JDBC/Hikari, Netty and JVM/runtime state.
+- Private-source `GET /metrics` exposes bounded Prometheus families for route-template HTTP traffic, MCP logical requests vs actual upstream attempts, A2A, Task/subscription operations, OAuth exchange, JDBC/Hikari, Netty and JVM/runtime state. It does not require `admin.overview`; each selected source IP is limited to one request per second per process. See [Gateway metrics](GATEWAY_METRICS.md) for X-Forwarded-For handling.
 - Never use User/Gateway/Task/token IDs, target URLs, SQL text or bind values as metric labels. SQL metrics classify fixed operation families.
 - Optional W3C Trace Context + bounded OTLP/HTTP JSON spans have no mandatory OpenTelemetry SDK dependency. Upstream exporter errors are best-effort and **must not** fail business requests.
 - The exporter is disabled by default. Example:

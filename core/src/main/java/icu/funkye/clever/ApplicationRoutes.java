@@ -52,6 +52,7 @@ import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.mcp.DirectProxySettings;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpSnapshotAccess;
+import icu.funkye.clever.mcp.McpWarmup;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcpapps.AppBridgeApi;
 import icu.funkye.clever.mcpapps.AppBridgeSessionService;
@@ -147,11 +148,15 @@ final class ApplicationRoutes {
         DataPlaneAuditService dataPlaneAudit = gateway.dataPlaneAudit();
         PluginPipeline pluginPipeline = plugins.pluginPipeline();
         McpAppsPolicy mcpAppsPolicy = plugins.mcpAppsPolicy();
-        Router router = new Router(platformMetrics, telemetry, pluginPipeline);
-        router.get(
-                "/health",
-                request -> GatewayResponse.json(
-                        200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
+        var warmup = lifecycle.own(
+                ApplicationLifecycle.Resource.MCP_WARMUP,
+                McpWarmup.fromSystem(config, upstream, taskStore, platformMetrics));
+        Router router = new Router(platformMetrics, telemetry, pluginPipeline, warmup::isInternalHttpRequest);
+        router.get("/health", request -> {
+            warmup.awaitCompletion();
+            return GatewayResponse.json(200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}");
+        });
+        router.post(McpWarmup.UPSTREAM_PATH, warmup::mockUpstream);
         if (directProxySettings.mrtrEnabled() && !secretCipher.configured()) {
             throw new IllegalStateException(
                     "CLEVER_DIRECT_PROXY_MRTR_ENABLED requires CLEVER_ENCRYPTION_KEY and durable JDBC storage");
@@ -218,7 +223,7 @@ final class ApplicationRoutes {
                 pluginPipeline,
                 dataPlaneAudit);
         if (snapshotAccess == null) {
-            router.post("/mcp", rootLegacy);
+            router.post("/mcp", request -> warmup.handleMcp(request, rootLegacy));
             router.post("/servers/{id}/mcp", virtualLegacy);
         } else {
             GatewayHandler rootSnapshot = new McpGatewayHandler(
@@ -457,8 +462,7 @@ final class ApplicationRoutes {
                     true);
             router.post(
                     "/mcp",
-                    request ->
-                            isResourceList(request) ? rootListRouter.handle(request) : rootToolRouter.handle(request));
+                    request -> warmup.handleMcp(request, isResourceList(request) ? rootListRouter : rootToolRouter));
             router.post(
                     "/servers/{id}/mcp",
                     request -> isResourceList(request)

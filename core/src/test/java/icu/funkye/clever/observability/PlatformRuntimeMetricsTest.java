@@ -408,6 +408,15 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_netty_channels_active{kind=\"tcp\"} 0");
         assertThat(text).contains("clever_netty_event_loop_pending_tasks{group=\"worker\"} 3");
         assertThat(text).contains("clever_jvm_memory_used_bytes");
+        assertThat(text)
+                .contains("clever_jvm_heap_used_bytes")
+                .contains("clever_jvm_nonheap_used_bytes")
+                .contains("clever_jvm_buffer_pool_used_bytes{pool=\"direct\"}")
+                .contains("clever_jvm_buffer_pool_used_bytes{pool=\"mapped\"}")
+                .contains("clever_netty_allocator_direct_used_bytes")
+                .contains("clever_jvm_jit_compilation_seconds_total")
+                .contains("clever_jvm_gc_collections_total")
+                .contains("clever_jvm_gc_collection_time_seconds_total");
         assertThat(text).contains("clever_process_uptime_seconds");
     }
 

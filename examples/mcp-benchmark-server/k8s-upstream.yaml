@@ -4,7 +4,7 @@ kind: Deployment
 metadata:
   name: clever-mcp-benchmark-upstream
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: clever-mcp-benchmark-upstream

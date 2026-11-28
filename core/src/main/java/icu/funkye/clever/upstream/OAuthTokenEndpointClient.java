@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -138,6 +139,9 @@ public final class OAuthTokenEndpointClient {
                     responseBody = readBounded(stream, maxResponseBytes);
                 }
             } catch (IOException transientFailure) {
+                if (hasUnknownHostCause(transientFailure)) {
+                    throw UpstreamResolutionException.forUri(tokenUri, transientFailure);
+                }
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java:140",
                         transientFailure);
@@ -164,6 +168,14 @@ public final class OAuthTokenEndpointClient {
     public static String basic(String clientId, String clientSecret) {
         String credentials = percentEncode(clientId) + ":" + percentEncode(clientSecret);
         return "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static boolean hasUnknownHostCause(Throwable failure) {
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+        for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
+            if (current instanceof UnknownHostException) return true;
+        }
+        return false;
     }
 
     public static String encodeForm(List<FormField> fields) {

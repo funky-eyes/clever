@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Owns startup resources and closes all acquired resources in dependency order. */
 final class ApplicationLifecycle implements AutoCloseable {
     enum Resource {
+        MCP_WARMUP,
         SHADOW_SNAPSHOT,
         PRODUCTION_SNAPSHOT,
         RESOURCE_LIST_SNAPSHOT,

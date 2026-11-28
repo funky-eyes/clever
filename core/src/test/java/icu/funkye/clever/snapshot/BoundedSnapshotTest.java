@@ -95,6 +95,33 @@ class BoundedSnapshotTest {
     }
 
     @Test
+    void failedRefreshDropsExpiredGenerationWithoutAReader() {
+        var clock = new AtomicLong();
+        var loads = new AtomicInteger();
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    if (loads.incrementAndGet() == 1) return "original";
+                    throw new IllegalStateException("unavailable");
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                clock::get,
+                () -> 1_000_000L)) {
+            snapshot.refresh();
+            clock.set(FIVE_SECONDS - 1);
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("original");
+
+            clock.set(FIVE_SECONDS);
+            snapshot.refresh();
+            // Make the old timestamps readable again in this fixture. A reader's
+            // age check can no longer be what rejects the old value.
+            clock.set(0);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
+
+    @Test
     void closingDuringComparisonCannotRepublishOldIdentity() throws Exception {
         CountDownLatch comparing = new CountDownLatch(1), release = new CountDownLatch(1);
         try (var snapshot = new BoundedSnapshot<>(

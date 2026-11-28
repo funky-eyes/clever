@@ -1,6 +1,26 @@
 # Gateway metrics
 
-The authenticated `/metrics` endpoint exports process-local metrics. All duration units are seconds.
+The `GET /metrics` endpoint exports process-local metrics and requires `admin.overview` by default.
+Set `CLEVER_METRICS_INTERNAL_SCRAPES_ENABLED=true` to allow private-network scrapers without an
+admin credential. In this mode, Clever limits each immediate socket peer to one scrape per second per
+process. X-Forwarded-For is a proxy convention distinct from the standardized `Forwarded` field in
+RFC 7239. Its common ordering is the original entry on the left, followed by proxies that append
+the address they observed on their incoming connection at the right. For `/metrics`, Clever only
+considers X-Forwarded-For when the immediate socket peer is private, then selects the first
+globally routable address from left to right; if none exists it selects the leftmost private
+address. This private-peer check is a deployment trust assumption, not proof that the peer is a
+configured proxy. Restrict direct network access to trusted ingress proxies, and configure them to
+append their observed peer address. IANA special-use ranges that are not globally reachable do not
+count as public. With no X-Forwarded-For header, the socket peer is used. Malformed or oversized
+chains are denied.
+
+For ordinary outbound MCP Gateway requests, Clever preserves a valid inbound X-Forwarded-For chain and appends the
+immediate socket peer that connected to Clever at the right. This appended entry is Clever's
+previous hop; it may be an ingress proxy and is not the original client address selected from the
+chain. Configure trusted ingress proxies to control and append the chain. Gateway header removal rules
+can suppress forwarding.
+
+All duration units are seconds.
 It emits Prometheus summaries rather than histogram buckets. Request, MCP, outbound, and transport
 latencies publish approximate client-side P95, P99 and P99.9 for a rotating five-minute window, plus
 process-lifetime `_sum` and `_count`. Values above one hour are capped at one hour **for the percentile
@@ -10,6 +30,18 @@ The percentile estimator uses three aligned 100-second windows, covering approxi
 depending on the current window boundary. Durations below one microsecond are rounded up to one
 microsecond for the estimate. Recording uses HdrHistogram's concurrent recorder; histogram
 collection and merging occur during metrics scrapes, away from the request path.
+
+JVM gauges include heap and non-heap used, committed, and maximum memory; direct and mapped buffer
+pool usage, capacity, and counts; and cumulative garbage-collection event/time totals. Buffer-pool
+labels are limited to `direct` and `mapped`, and GC values are aggregated across the JVM's collectors.
+Where the JVM supports compilation timing, `clever_jvm_jit_compilation_seconds_total` counts aggregate
+compiler-thread time. `clever_netty_allocator_direct_used_bytes` includes direct memory held by the
+default Netty allocator's pool. With the pooled allocator, `clever_netty_allocator_direct_pinned_bytes`
+measures memory held by live buffers. Use that metric across load and idle intervals alongside the JVM
+buffer-pool gauges and post-GC heap usage. Allocator and JVM measurements can overlap.
+
+The startup MCP warmup uses the real transport and contributes to process-lifetime metrics. Record
+counters after `/health` returns and use interval deltas when calculating measured traffic latency.
 
 For instance-level average over five minutes, divide `rate(..._sum[5m])` by
 `rate(..._count[5m])` with matching labels. Percentiles are selected directly using the `quantile`

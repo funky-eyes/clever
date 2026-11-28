@@ -1,6 +1,14 @@
 package icu.funkye.clever.observability;
 
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufAllocatorMetricProvider;
+import io.netty.buffer.PooledByteBufAllocator;
+
+import java.lang.management.BufferPoolMXBean;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryMXBean;
+import java.lang.management.MemoryUsage;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
 import java.util.ArrayList;
@@ -894,6 +902,7 @@ public final class PlatformRuntimeMetrics {
         appendTelemetry(out);
         appendJdbc(out);
         appendNetty(out);
+        appendNettyAllocator(out);
         appendJvm(out);
         return out.toString();
     }
@@ -1630,18 +1639,100 @@ public final class PlatformRuntimeMetrics {
         out.append(name).append("_count ").append(snapshot.count()).append('\n');
     }
 
+    private static void appendNettyAllocator(StringBuilder out) {
+        ByteBufAllocator allocator = ByteBufAllocator.DEFAULT;
+        if (allocator instanceof ByteBufAllocatorMetricProvider provider) {
+            long used = provider.metric().usedDirectMemory();
+            if (used >= 0) {
+                scalarGauge(
+                        out,
+                        "clever_netty_allocator_direct_used_bytes",
+                        "Direct memory held by the default Netty allocator, including retained pool capacity.",
+                        used);
+            }
+        }
+        if (allocator instanceof PooledByteBufAllocator pooled) {
+            scalarGauge(
+                    out,
+                    "clever_netty_allocator_direct_pinned_bytes",
+                    "Direct bytes pinned by live buffers in the default pooled Netty allocator.",
+                    pooled.pinnedDirectMemory());
+        }
+    }
+
     private static void appendJvm(StringBuilder out) {
         Runtime runtime = Runtime.getRuntime();
         RuntimeMXBean runtimeMx = ManagementFactory.getRuntimeMXBean();
         ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-        long used = runtime.totalMemory() - runtime.freeMemory();
+        MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
+        MemoryUsage heap = memory.getHeapMemoryUsage();
+        MemoryUsage nonHeap = memory.getNonHeapMemoryUsage();
+        long used = heap.getUsed();
         scalarGauge(out, "clever_jvm_memory_used_bytes", "Approximate JVM heap memory currently used.", used);
         scalarGauge(
+                out, "clever_jvm_memory_committed_bytes", "JVM heap memory currently committed.", heap.getCommitted());
+        scalarGauge(out, "clever_jvm_memory_max_bytes", "Maximum JVM heap memory.", heap.getMax());
+        scalarGauge(out, "clever_jvm_heap_used_bytes", "JVM heap memory currently used.", heap.getUsed());
+        scalarGauge(
+                out, "clever_jvm_heap_committed_bytes", "JVM heap memory currently committed.", heap.getCommitted());
+        scalarGauge(out, "clever_jvm_heap_max_bytes", "Maximum JVM heap memory.", heap.getMax());
+        scalarGauge(out, "clever_jvm_nonheap_used_bytes", "JVM non-heap memory currently used.", nonHeap.getUsed());
+        scalarGauge(
                 out,
-                "clever_jvm_memory_committed_bytes",
-                "JVM heap memory currently committed.",
-                runtime.totalMemory());
-        scalarGauge(out, "clever_jvm_memory_max_bytes", "Maximum JVM heap memory.", runtime.maxMemory());
+                "clever_jvm_nonheap_committed_bytes",
+                "JVM non-heap memory currently committed.",
+                nonHeap.getCommitted());
+        scalarGauge(out, "clever_jvm_nonheap_max_bytes", "Maximum JVM non-heap memory.", nonHeap.getMax());
+
+        long directUsed = 0;
+        long directCapacity = 0;
+        long directBuffers = 0;
+        long mappedUsed = 0;
+        long mappedCapacity = 0;
+        long mappedBuffers = 0;
+        for (BufferPoolMXBean pool : ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class)) {
+            String poolName = pool.getName().toLowerCase(Locale.ROOT);
+            if (poolName.equals("direct")) {
+                directUsed += Math.max(0, pool.getMemoryUsed());
+                directCapacity += Math.max(0, pool.getTotalCapacity());
+                directBuffers += Math.max(0, pool.getCount());
+            } else if (poolName.startsWith("mapped")) {
+                mappedUsed += Math.max(0, pool.getMemoryUsed());
+                mappedCapacity += Math.max(0, pool.getTotalCapacity());
+                mappedBuffers += Math.max(0, pool.getCount());
+            }
+        }
+        appendJvmBufferPools(out, directUsed, directCapacity, directBuffers, mappedUsed, mappedCapacity, mappedBuffers);
+
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
+            var compiler = ManagementFactory.getCompilationMXBean();
+            if (compiler != null && compiler.isCompilationTimeMonitoringSupported()) {
+                scalarCounter(
+                        out,
+                        "clever_jvm_jit_compilation_seconds_total",
+                        "Total time spent in JVM JIT compilation across compiler threads.",
+                        compiler.getTotalCompilationTime() / 1000.0);
+            }
+        }
+
+        long gcCollections = 0;
+        long gcCollectionTimeMillis = 0;
+        for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+            long count = collector.getCollectionCount();
+            long timeMillis = collector.getCollectionTime();
+            if (count > 0) gcCollections += count;
+            if (timeMillis > 0) gcCollectionTimeMillis += timeMillis;
+        }
+        scalarCounter(
+                out,
+                "clever_jvm_gc_collections_total",
+                "Number of completed JVM garbage-collection events across available collectors.",
+                gcCollections);
+        scalarCounter(
+                out,
+                "clever_jvm_gc_collection_time_seconds_total",
+                "Accumulated JVM garbage-collection time across available collectors.",
+                gcCollectionTimeMillis / 1000.0);
         scalarGauge(
                 out,
                 "clever_jvm_threads_live",
@@ -1662,6 +1753,34 @@ public final class PlatformRuntimeMetrics {
                 "clever_process_start_time_seconds",
                 "JVM process start time as Unix seconds.",
                 runtimeMx.getStartTime() / 1000.0);
+    }
+
+    private static void appendJvmBufferPools(
+            StringBuilder out,
+            long directUsed,
+            long directCapacity,
+            long directBuffers,
+            long mappedUsed,
+            long mappedCapacity,
+            long mappedBuffers) {
+        String usedName = "clever_jvm_buffer_pool_used_bytes";
+        String capacityName = "clever_jvm_buffer_pool_capacity_bytes";
+        String countName = "clever_jvm_buffer_pool_buffers";
+        helpType(out, usedName, "Bytes used by JVM direct and mapped buffer pools.", "gauge");
+        out.append(usedName).append("{pool=\"direct\"} ").append(directUsed).append('\n');
+        out.append(usedName).append("{pool=\"mapped\"} ").append(mappedUsed).append('\n');
+        helpType(out, capacityName, "Capacity of JVM direct and mapped buffer pools in bytes.", "gauge");
+        out.append(capacityName)
+                .append("{pool=\"direct\"} ")
+                .append(directCapacity)
+                .append('\n');
+        out.append(capacityName)
+                .append("{pool=\"mapped\"} ")
+                .append(mappedCapacity)
+                .append('\n');
+        helpType(out, countName, "Number of JVM direct and mapped buffers.", "gauge");
+        out.append(countName).append("{pool=\"direct\"} ").append(directBuffers).append('\n');
+        out.append(countName).append("{pool=\"mapped\"} ").append(mappedBuffers).append('\n');
     }
 
     private static <K> void histogramFamily(
@@ -1716,6 +1835,11 @@ public final class PlatformRuntimeMetrics {
     private static void scalarCounter(StringBuilder out, String name, String help, long value) {
         helpType(out, name, help, "counter");
         out.append(name).append(' ').append(value).append('\n');
+    }
+
+    private static void scalarCounter(StringBuilder out, String name, String help, double value) {
+        helpType(out, name, help, "counter");
+        out.append(name).append(' ').append(formatDouble(value)).append('\n');
     }
 
     private static void scalarGauge(StringBuilder out, String name, String help, long value) {

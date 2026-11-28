@@ -31,6 +31,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
@@ -72,6 +73,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int cleverTcpPort;
+    private final String warmupEndpoint;
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthTokenProvider oauthTokenProvider;
     private final PerUserCredentialProvider perUserCredentialProvider;
@@ -121,6 +123,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         this.requestTimeout = config.upstreamRequestTimeout();
         this.maxResponseBytes = config.upstreamMaxResponseBytes();
         this.cleverTcpPort = config.tcpPort();
+        this.warmupEndpoint = null;
         this.targetPolicy =
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
@@ -303,6 +306,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
         this.cleverTcpPort = -1;
+        this.warmupEndpoint = null;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.perUserCredentialProvider =
@@ -326,6 +330,35 @@ public final class McpUpstreamClient implements AutoCloseable {
 
     public GatewayGovernanceService governanceService() {
         return governance;
+    }
+
+    /** Isolated transport limited to the synthetic warmup registry's single loopback target. */
+    public McpUpstreamClient forLoopbackWarmup(HttpClient loopbackClient, boolean tls, boolean h2c, int port) {
+        if (port < 1 || port > 65535) throw new IllegalArgumentException("Warmup requires a fixed TCP port");
+        return new McpUpstreamClient(this, loopbackClient, tls, h2c, port);
+    }
+
+    private McpUpstreamClient(McpUpstreamClient normal, HttpClient loopbackClient, boolean tls, boolean h2c, int port) {
+        client = loopbackClient;
+        requestTimeout = loopbackClient.connectTimeout().orElseThrow();
+        maxResponseBytes = normal.maxResponseBytes;
+        cleverTcpPort = -1;
+        warmupEndpoint =
+                (tls ? "https" : "http") + "://127.0.0.1:" + port + icu.funkye.clever.mcp.McpWarmup.UPSTREAM_PATH;
+        targetPolicy = new UpstreamTargetPolicy(Set.of(), false);
+        oauthTokenProvider = normal.oauthTokenProvider;
+        metrics = normal.metrics;
+        tracer = TelemetryTracer.disabled();
+        perUserCredentialProvider = PerUserCredentialProvider.disabled();
+        identityPropagation = IdentityPropagationSettings.disabled();
+        identitySigner = IdentityPropagationSigner.disabled();
+        governance = null;
+        transport = new SingleAttemptHttpClient(
+                Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())),
+                requestTimeout,
+                loopbackClient.sslContext(),
+                HttpClient.Builder.NO_PROXY,
+                h2c ? reactor.netty.http.HttpProtocol.H2C : reactor.netty.http.HttpProtocol.HTTP11);
     }
 
     /** Static credentials may use a coherent snapshot only without per-user overrides. */
@@ -721,6 +754,9 @@ public final class McpUpstreamClient implements AutoCloseable {
             try {
                 response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             } catch (IOException failure) {
+                if (hasUnknownHostCause(failure)) {
+                    throw UpstreamResolutionException.forUri(uri, failure);
+                }
                 if (BoundedHttpClient.isResponseLimitFailure(failure)) {
                     throw new McpServiceException(
                             -32001, "Gateway test response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
@@ -806,11 +842,13 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (fastPath != null && fastPath.replicaGovernance() && !governance.localEnabled()) {
             throw new IllegalStateException("Configured governance requires replica policy snapshots");
         }
-        URI uri = targetPolicy.validateMcpGatewayUrl(
-                diagnosticOptions != null && diagnosticOptions.targetUrl() != null
-                        ? diagnosticOptions.targetUrl()
-                        : gateway.url(),
-                cleverTcpPort);
+        String target = diagnosticOptions != null && diagnosticOptions.targetUrl() != null
+                ? diagnosticOptions.targetUrl()
+                : gateway.url();
+        if (warmupEndpoint != null && !warmupEndpoint.equals(target)) {
+            throw new IllegalArgumentException("Warmup upstream target differs from the configured loopback endpoint");
+        }
+        URI uri = targetPolicy.validateMcpGatewayUrl(target, cleverTcpPort);
         Principal upstreamPrincipal =
                 inbound == null || inbound.principal() == null ? Principal.anonymous() : inbound.principal();
         boolean identityDisclosureAllowed = identitySigner.disclosureAllowed(uri);
@@ -895,7 +933,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
-                if (removed.contains(lower)) return;
+                if (removed.contains(lower) || "x-forwarded-for".equals(lower)) return;
                 // AppBridge is a View-to-Host JSON-RPC boundary, not a raw MCP HTTP transport. Parameter headers have
                 // no legitimate source on non-tool operations. For tools/call RegistryMcpGatewayService strips all
                 // caller values and supplies only the schema-derived trusted set after TOOL_PRE_INVOKE transforms.
@@ -935,6 +973,10 @@ public final class McpUpstreamClient implements AutoCloseable {
             // override the freshly acquired token.
             if (oauth && "authorization".equals(lower)) continue;
             builder.header(entry.getKey(), entry.getValue());
+        }
+        if (diagnosticOptions == null && inbound != null && !removed.contains("x-forwarded-for")) {
+            String forwardedFor = icu.funkye.clever.routing.ForwardedForContext.current();
+            if (forwardedFor != null) builder.setHeader("X-Forwarded-For", forwardedFor);
         }
         if (diagnosticOptions == null
                 && identityPropagation.headerMode() != IdentityPropagationCodec.HeaderMode.NONE
@@ -1242,10 +1284,6 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (!result.path("resultType").isTextual()) {
             throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
         }
-        String resultType = result.path("resultType").asText();
-        if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
-            throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
-        }
         McpResultSemantics.validateResultMeta(result);
         McpResultSemantics.validateCacheableResult(method, result);
         McpResultSemantics.validateMethodResultShape(method, result);
@@ -1408,6 +1446,9 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 PlatformRuntimeMetrics.UpstreamKind.MCP, roundTripStarted, fenceNanos.get());
                 }
             } catch (IOException failure) {
+                if (fenceFailure.get() == null && hasUnknownHostCause(failure)) {
+                    throw UpstreamResolutionException.forUri(request.uri(), failure);
+                }
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1054", failure);
                 if (fenceFailure.get() != null) throw failure;
@@ -1451,6 +1492,14 @@ public final class McpUpstreamClient implements AutoCloseable {
             span.close();
             throw failure;
         }
+    }
+
+    private static boolean hasUnknownHostCause(Throwable failure) {
+        Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
+            if (current instanceof UnknownHostException) return true;
+        }
+        return false;
     }
 
     private static McpServiceException transportOutcomeUnknown(boolean responseReceived, boolean oversized) {

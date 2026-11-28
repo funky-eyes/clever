@@ -215,6 +215,14 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     }
 
     private void recordFailure() {
+        Value<T> previous = current.get();
+        if (previous != null
+                && previous != closedValue
+                && expired(
+                        previous.startedNanos(), previous.startedMillis(), ticker.getAsLong(), wallClock.getAsLong())) {
+            // Idle instances must release expired generations even without a reader.
+            current.compareAndSet(previous, null);
+        }
         refreshFailures.incrementAndGet();
         if (failed.compareAndSet(false, true)) {
             LOG.warn("Snapshot refresh failed or exceeded its freshness limit; background refresh will retry");

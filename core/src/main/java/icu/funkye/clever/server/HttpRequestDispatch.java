@@ -2,6 +2,7 @@ package icu.funkye.clever.server;
 
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.ForwardedForContext;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.HttpSecurityGuard;
@@ -35,6 +36,19 @@ final class HttpRequestDispatch {
             Callable<GatewayRequest> requestFactory,
             String scheme,
             java.util.function.LongConsumer upstreamNanosRecorder) {
+        return submit(executor, metrics, protocol, router, guard, requestFactory, scheme, upstreamNanosRecorder, null);
+    }
+
+    static CompletableFuture<GatewayResponse> submit(
+            BusinessExecutor executor,
+            PlatformRuntimeMetrics metrics,
+            PlatformRuntimeMetrics.Protocol protocol,
+            Router router,
+            HttpSecurityGuard guard,
+            Callable<GatewayRequest> requestFactory,
+            String scheme,
+            java.util.function.LongConsumer upstreamNanosRecorder,
+            String forwardedFor) {
         return executor.submit(() -> {
             var scope = metrics.beginBusiness(protocol);
             try (scope) {
@@ -47,7 +61,7 @@ final class HttpRequestDispatch {
                     return GatewayResponse.problem(
                             400, "invalid_request_target", "Bad Request", "Invalid request target");
                 }
-                return dispatch(router, guard, request, scheme);
+                return ForwardedForContext.call(forwardedFor, () -> dispatch(router, guard, request, scheme));
             } finally {
                 if (scope != null && upstreamNanosRecorder != null) upstreamNanosRecorder.accept(scope.upstreamNanos());
             }
@@ -56,21 +70,29 @@ final class HttpRequestDispatch {
 
     private static GatewayResponse dispatch(
             Router router, HttpSecurityGuard guard, GatewayRequest original, String scheme) throws Exception {
+        // Keep the decision through response dispatch even if the warmup session closes in the meantime.
+        boolean internal = router.isInternalRequest(original);
         // Check the original wire state before plugins, and check the transformed state again.
         GatewayResponse rejected = guard.validate(original, scheme);
-        if (rejected != null) return router.afterHttp(original, rejected);
-        GatewayRequest request = router.beforeHttp(original);
-        rejected = guard.validate(request, scheme);
-        if (rejected != null) return router.afterHttp(request, rejected);
+        if (rejected != null) return internal ? rejected : router.afterHttp(original, rejected);
+        GatewayRequest request = internal ? original : router.beforeHttp(original);
+        if (request != original) {
+            rejected = guard.validate(request, scheme);
+            if (rejected != null) return router.afterHttp(request, rejected);
+        }
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) {
-            return router.afterHttp(
-                    request, GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched"));
+            GatewayResponse missing = GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched");
+            return internal ? missing : router.afterHttp(request, missing);
         }
-        GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
+        GatewayResponse response = route.handler()
+                .handle(
+                        route.pathParams().isEmpty() && request.pathParams().isEmpty()
+                                ? request
+                                : request.withPathParams(route.pathParams()));
         if (response == null) {
             response = GatewayResponse.problem(500, "internal_server_error", "Internal Server Error", "Request failed");
         }
-        return router.afterHttp(request, response);
+        return internal ? response : router.afterHttp(request, response);
     }
 }

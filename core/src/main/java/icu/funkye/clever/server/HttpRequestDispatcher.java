@@ -2,6 +2,8 @@ package icu.funkye.clever.server;
 
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.ForwardedFor;
+import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.HttpSecurityGuard;
@@ -24,8 +26,10 @@ import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 
 import java.io.IOException;
+import java.net.SocketAddress;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
@@ -44,13 +48,39 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     private static final class PendingResponse {
         final boolean keepAlive;
         GatewayResponse response;
-        FullHttpRequest request;
+        RetainedRequest request;
         Runnable start;
         boolean started;
         final java.util.concurrent.atomic.AtomicBoolean aborted = new java.util.concurrent.atomic.AtomicBoolean();
 
         PendingResponse(boolean keepAlive) {
             this.keepAlive = keepAlive;
+        }
+    }
+
+    private static final class RetainedRequest implements Callable<GatewayRequest> {
+        private FullHttpRequest request;
+        private final SocketAddress remoteAddress;
+
+        RetainedRequest(FullHttpRequest request, SocketAddress remoteAddress) {
+            this.request = request.retain();
+            this.remoteAddress = remoteAddress;
+        }
+
+        @Override
+        public GatewayRequest call() {
+            try {
+                return NettyRequestAdapter.copy(request, remoteAddress);
+            } finally {
+                release();
+            }
+        }
+
+        void release() {
+            if (request != null) {
+                request.release();
+                request = null;
+            }
         }
     }
 
@@ -111,22 +141,28 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                     keepAlive);
             return;
         }
-        // SimpleChannelInboundHandler releases its input after this method. Hold one
-        // reference until the virtual-thread conversion and dispatch have finished.
-        nettyRequest.retain();
-        if (pending != null) pending.request = nettyRequest;
+        SocketAddress remoteAddress = ctx.channel().remoteAddress();
+        String forwardedFor = ForwardedFor.appendImmediatePeerAddress(
+                nettyRequest.headers().getAll("x-forwarded-for"), remoteAddress);
         var upstreamRecorder = HttpTransportMetricsHandler.currentUpstreamRecorder(ctx);
+        // SimpleChannelInboundHandler releases its own reference after this method.
+        // The worker only needs the retained reference through request adaptation.
+        var retained = new RetainedRequest(nettyRequest, remoteAddress);
+        if (pending != null) pending.request = retained;
         Runnable start = () -> HttpRequestDispatch.submit(
                         businessExecutor,
                         metrics,
                         http2Stream ? PlatformRuntimeMetrics.Protocol.HTTP2 : PlatformRuntimeMetrics.Protocol.HTTP1,
                         router,
                         securityGuard,
-                        () -> NettyRequestAdapter.copy(
-                                nettyRequest, ctx.channel().remoteAddress()),
+                        retained,
                         effectiveScheme,
-                        upstreamRecorder)
+                        upstreamRecorder,
+                        forwardedFor)
                 .whenComplete((response, error) -> {
+                    // Also covers executor rejection, when adaptation never ran. On a
+                    // disconnect, channelInactive releases only requests not yet submitted.
+                    retained.release();
                     GatewayResponse ready = error == null
                             ? response
                             : GatewayResponse.problem(
@@ -134,8 +170,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                     if (!executeOnEventLoop(ctx, () -> respond(ctx, pending, ready, keepAlive))) {
                         StreamAbort.submit(businessExecutor, ready);
                     }
-                })
-                .whenComplete((ignored, failure) -> nettyRequest.release());
+                });
         if (pending == null) {
             start.run();
         } else {
@@ -187,7 +222,10 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         if (pending.response == null) {
             if (!pending.started && pending.start != null) {
                 pending.started = true;
-                pending.start.run();
+                Runnable start = pending.start;
+                pending.start = null;
+                pending.request = null;
+                start.run();
             }
             return;
         }

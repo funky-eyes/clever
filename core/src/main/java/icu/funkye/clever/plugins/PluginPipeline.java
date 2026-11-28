@@ -697,11 +697,13 @@ public final class PluginPipeline implements AutoCloseable {
     public GatewayRequest beforeHttp(GatewayRequest request) {
         Objects.requireNonNull(request, "request");
         if (executor == null) return request;
-        Map<String, List<String>> original = request.headers();
-        ObjectNode current = headerNode(original, false);
         long stageDeadline = deadlineAfter(stageTimeout);
         try {
-            for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST)) {
+            var selected = registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST);
+            if (selected.isEmpty()) return request;
+            Map<String, List<String>> original = request.headers();
+            ObjectNode current = headerNode(original, false);
+            for (PluginRegistry.RuntimePlugin runtime : selected) {
                 ClientAddress client = clientAddress(request);
                 HttpPreRequestContext context = new HttpPreRequestContext(
                         request.path(), request.method(), current, client.host(), client.port());
@@ -728,11 +730,13 @@ public final class PluginPipeline implements AutoCloseable {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(response, "response");
         if (executor == null) return response;
-        Map<String, String> original = response.headers();
-        ObjectNode current = responseHeaderNode(original, false);
         long stageDeadline = deadlineAfter(stageTimeout);
         try {
-            for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST)) {
+            var selected = registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST);
+            if (selected.isEmpty()) return response;
+            Map<String, String> original = response.headers();
+            ObjectNode current = responseHeaderNode(original, false);
+            for (PluginRegistry.RuntimePlugin runtime : selected) {
                 ClientAddress client = clientAddress(request);
                 HttpPostRequestContext context = new HttpPostRequestContext(
                         request.path(),
