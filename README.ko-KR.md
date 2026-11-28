@@ -18,6 +18,8 @@ mvn clean package
 java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
+IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리로 지정하고 `icu.funkye.clever.CleverApplication`을 실행하세요. 프런트엔드 빌드 결과물이 없어도 백엔드는 시작되며 `/console/`은 HTTP 404를 반환합니다. `mvn package`는 npm 빌드를 자동으로 실행하고 콘솔을 JAR에 포함합니다.
+
 설정 없이 사용할 수 있는 H2 데이터베이스는 **개발 전용**입니다. 실제 배포에서는 데이터베이스, 암호화 키, 인증 자격 증명 및 TLS를 명시적으로 구성하세요. [설정](docs/CONFIGURATION.md)과 [스토리지](docs/STORAGE.md)를 먼저 읽고, 개발 인스턴스를 운영 서비스로 외부에 노출하지 마세요.
 
 ## 저장소 구성

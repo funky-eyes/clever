@@ -18,6 +18,8 @@ mvn clean package
 java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
+只运行后端时，可以在 IDE 中以仓库根目录为工作目录，直接启动 `icu.funkye.clever.CleverApplication`。缺少前端构建产物时，后端照常运行，`/console/` 返回 HTTP 404。`mvn package` 会自动执行 npm 构建，并将控制台打包进 JAR。
+
 零配置的 H2 数据库**仅用于开发环境**。实际部署必须明确配置数据库、加密密钥、认证凭证和 TLS；请阅读[配置](docs/CONFIGURATION.md)和[存储](docs/STORAGE.md)。不要将开发实例直接暴露为生产服务。
 
 ## 仓库包含哪些模块？

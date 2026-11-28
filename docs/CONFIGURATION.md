@@ -17,6 +17,8 @@ mvn clean package
 java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 ```
 
+The Maven build runs the pinned npm toolchain and packages the generated React console at `/console/`.
+
 For a manually provisioned MySQL database on the JVM, use the [storage runbook](STORAGE.md). Native Image supports PostgreSQL only; configure PostgreSQL explicitly when running the bare executable, or use the distribution launcher, which defaults to PostgreSQL. PostgreSQL acceptance tests are available in the [Storage Matrix](../.github/workflows/storage-matrix.yml); do not treat H2 as a production database.
 
 ## Properties and environment
@@ -25,7 +27,7 @@ For a manually provisioned MySQL database on the JVM, use the [storage runbook](
 
 Direct IDE, JAR and Native launches select exactly one file: `CLEVER_CONFIG_FILE` when set; otherwise `conf/clever.properties`, then `clever.properties` in the working directory. For IDE runs from a source checkout, `core/src/main/resources/clever.properties` is a final fallback. A missing or unreadable explicitly selected file prevents startup. The source-tree `clever.properties` is ignored by Git and excluded from packaged JARs, including stale incremental output, because it can contain local secrets. It is read from the source tree for local development, never bundled into a release.
 
-For local IDE runs, select GraalVM JDK 25 and main class `icu.funkye.clever.CleverApplication`, use the repository root as working directory, and copy either example to an ignored `clever.properties` location. Set a stable random JWT secret and bootstrap administrator credentials in that private file. Run `mvn package` to build the console resources. Existing `application.properties` users must rename it to `clever.properties`, move it to `conf/clever.properties`, or explicitly set `CLEVER_CONFIG_FILE`; if it is the only automatically discoverable file, startup fails with a migration message instead of silently ignoring it. Never commit credentials to the example.
+For local IDE runs, select GraalVM JDK 25 and main class `icu.funkye.clever.CleverApplication`, use the repository root as working directory, and copy either example to an ignored `clever.properties` location. Set a stable random JWT secret and bootstrap administrator credentials in that private file. The IDE can run the backend before the Maven frontend build. When console resources are absent, `/console/` returns HTTP 404. Run `mvn package` when you need the console. Existing `application.properties` users must rename it to `clever.properties`, move it to `conf/clever.properties`, or explicitly set `CLEVER_CONFIG_FILE`; if it is the only automatically discoverable file, startup fails with a migration message instead of silently ignoring it. Never commit credentials to the example.
 
 ## JVM and Native distributions
 
