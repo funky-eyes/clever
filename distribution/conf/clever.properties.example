@@ -155,6 +155,14 @@ clever.port=6011
 # Network worker thread count. Default: max(2, CPU count * 2). Environment: CLEVER_WORKER_THREADS.
 # clever.worker.threads=
 
+# === Startup warmup and metrics ===
+# Number of loopback MCP requests before the first health response. Default: 10000. Use 0 to disable. Environment: CLEVER_MCP_WARMUP_REQUESTS.
+# clever.mcp.warmup.requests=
+# Target loopback warmup requests per second. Default: 1000. Environment: CLEVER_MCP_WARMUP_QPS.
+# clever.mcp.warmup.qps=
+# Allow unauthenticated metrics scrapes from the private network. Default: false. Environment: CLEVER_METRICS_INTERNAL_SCRAPES_ENABLED.
+# clever.metrics.internal.scrapes.enabled=
+
 # === HTTP/3 ===
 # Enable HTTP/3. Default: enabled only when both TLS certificate and key are configured. Environment: CLEVER_HTTP3_ENABLED.
 # clever.http3.enabled=

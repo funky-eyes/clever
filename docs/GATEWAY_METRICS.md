@@ -1,8 +1,9 @@
 # Gateway metrics
 
-The `GET /metrics` endpoint exports process-local metrics and is not gated by `admin.overview`.
-It allows private source addresses and limits each selected source to one scrape per second per
-process. X-Forwarded-For is a de-facto proxy convention, not the standardized `Forwarded` field in
+The `GET /metrics` endpoint exports process-local metrics and requires `admin.overview` by default.
+Set `CLEVER_METRICS_INTERNAL_SCRAPES_ENABLED=true` to allow private-network scrapers without an
+admin credential. In this mode, Clever limits each immediate socket peer to one scrape per second per
+process. X-Forwarded-For is a proxy convention distinct from the standardized `Forwarded` field in
 RFC 7239. Its common ordering is the original entry on the left, followed by proxies that append
 the address they observed on their incoming connection at the right. For `/metrics`, Clever only
 considers X-Forwarded-For when the immediate socket peer is private, then selects the first
@@ -13,11 +14,11 @@ append their observed peer address. IANA special-use ranges that are not globall
 count as public. With no X-Forwarded-For header, the socket peer is used. Malformed or oversized
 chains are denied.
 
-For outbound HTTP requests, Clever preserves a valid inbound X-Forwarded-For chain and appends the
+For ordinary outbound MCP Gateway requests, Clever preserves a valid inbound X-Forwarded-For chain and appends the
 immediate socket peer that connected to Clever at the right. This appended entry is Clever's
 previous hop; it may be an ingress proxy and is not the original client address selected from the
-chain. X-Forwarded-For does not prove the original client address by itself: the proxy chain must
-be controlled and appended by trusted ingress proxies.
+chain. Configure trusted ingress proxies to control and append the chain. Gateway header removal rules
+can suppress forwarding.
 
 All duration units are seconds.
 It emits Prometheus summaries rather than histogram buckets. Request, MCP, outbound, and transport

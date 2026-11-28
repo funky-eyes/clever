@@ -1,7 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import icu.funkye.clever.routing.ForwardedForContext;
-
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -29,8 +27,6 @@ public final class BoundedHttpClient {
         Objects.requireNonNull(deadline, "deadline");
         if (deadline.isZero() || deadline.isNegative()) throw new IllegalArgumentException("deadline must be positive");
         if (maxBytes <= 0) throw new IllegalArgumentException("maxBytes must be positive");
-
-        request = ForwardedForContext.prepare(request);
 
         CompletableFuture<HttpResponse<byte[]>> future =
                 client.sendAsync(request, ignored -> new LimitingSubscriber(maxBytes));

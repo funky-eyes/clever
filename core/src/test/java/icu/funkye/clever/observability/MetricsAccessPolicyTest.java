@@ -30,7 +30,7 @@ class MetricsAccessPolicyTest {
     }
 
     @Test
-    void usesLeftmostInternalAddressWhenForwardedChainHasNoExternalAddress() {
+    void rateLimitsBySocketPeerEvenWhenTheForwardedChainChanges() {
         AtomicLong clock = new AtomicLong();
         MetricsAccessPolicy policy = new MetricsAccessPolicy(clock::get);
 
@@ -38,7 +38,9 @@ class MetricsAccessPolicyTest {
                 .isEqualTo(MetricsAccessPolicy.Decision.ALLOWED);
         assertThat(policy.check(request("10.0.0.8", "10.1.2.3, 172.16.1.4")))
                 .isEqualTo(MetricsAccessPolicy.Decision.RATE_LIMITED);
-        assertThat(policy.check(request("10.0.0.8", "172.16.1.4"))).isEqualTo(MetricsAccessPolicy.Decision.ALLOWED);
+        assertThat(policy.check(request("10.0.0.8", "172.16.1.4")))
+                .isEqualTo(MetricsAccessPolicy.Decision.RATE_LIMITED);
+        assertThat(policy.check(request("10.0.0.9", "172.16.1.4"))).isEqualTo(MetricsAccessPolicy.Decision.ALLOWED);
 
         clock.addAndGet(1_000_000_000L);
         assertThat(policy.check(request("10.0.0.8", "10.1.2.3, 172.16.1.4")))

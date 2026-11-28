@@ -3,6 +3,15 @@ package icu.funkye.clever.server;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.HttpPostRequestContext;
+import icu.funkye.clever.plugins.HttpPreRequestContext;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.routing.ForwardedForContext;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -10,34 +19,110 @@ import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
 import org.junit.jupiter.api.Test;
 
-import java.net.URI;
-import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SharedRequestDispatchTest {
     @Test
+    void internalTrafficSkipsConfiguredHttpHooksButStillChecksWireSecurity() throws Exception {
+        var calls = new AtomicInteger();
+        var plugin = new CleverPlugin() {
+            @Override
+            public String name() {
+                return "http-observer";
+            }
+
+            @Override
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+            }
+
+            @Override
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                calls.incrementAndGet();
+                return PluginDecision.allow(context.headers());
+            }
+
+            @Override
+            public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                calls.incrementAndGet();
+                return PluginDecision.allow(context.responseHeaders());
+            }
+        };
+        var metrics = PlatformRuntimeMetrics.disabled();
+        try (var pipeline = new PluginPipeline(
+                        new PluginRegistry(true, List.of(plugin)),
+                        new PluginExecutionSettings(Duration.ofSeconds(1), Duration.ofSeconds(2), 2));
+                var executor = new BusinessExecutor()) {
+            var router = new Router(metrics, TelemetryTracer.disabled(), pipeline, request -> "internal"
+                    .equals(request.header("authorization")));
+            router.post("/mcp", request -> GatewayResponse.empty(204));
+            var guard = new HttpSecurityGuard(CleverConfig.fromSystem());
+            var accepted = new GatewayRequest(
+                    "POST",
+                    "/mcp",
+                    null,
+                    Map.of("host", List.of("localhost"), "authorization", List.of("internal")),
+                    new byte[0],
+                    null);
+            var badHost = accepted.withHeaders(
+                    Map.of("host", List.of("localhost", "localhost"), "authorization", List.of("internal")));
+            var ordinary = accepted.withHeaders(Map.of("host", List.of("localhost")));
+            assertThat(HttpRequestDispatch.submit(
+                                    executor,
+                                    metrics,
+                                    PlatformRuntimeMetrics.Protocol.HTTP1,
+                                    router,
+                                    guard,
+                                    () -> accepted,
+                                    "http")
+                            .get(5, TimeUnit.SECONDS)
+                            .status())
+                    .isEqualTo(204);
+            assertThat(HttpRequestDispatch.submit(
+                                    executor,
+                                    metrics,
+                                    PlatformRuntimeMetrics.Protocol.HTTP1,
+                                    router,
+                                    guard,
+                                    () -> badHost,
+                                    "http")
+                            .get(5, TimeUnit.SECONDS)
+                            .status())
+                    .isEqualTo(400);
+            assertThat(calls).hasValue(0);
+            assertThat(HttpRequestDispatch.submit(
+                                    executor,
+                                    metrics,
+                                    PlatformRuntimeMetrics.Protocol.HTTP1,
+                                    router,
+                                    guard,
+                                    () -> ordinary,
+                                    "http")
+                            .get(5, TimeUnit.SECONDS)
+                            .status())
+                    .isEqualTo(204);
+            assertThat(calls).hasValue(2);
+        }
+    }
+
+    @Test
     void forwardedChainIsBoundOnTheBusinessWorkerForDownstreamRequestPreparation() throws Exception {
         var observed = new AtomicReference<String>();
         var router = new Router();
         router.get("/xff", request -> {
-            HttpRequest outbound = HttpRequest.newBuilder()
-                    .uri(URI.create("http://example.test/mcp"))
-                    .header("X-Forwarded-For", "192.0.2.99")
-                    .GET()
-                    .build();
-            observed.set(ForwardedForContext.prepare(outbound)
-                    .headers()
-                    .firstValue("X-Forwarded-For")
-                    .orElse(null));
+            observed.set(ForwardedForContext.current());
             return GatewayResponse.text(200, "ok");
         });
         try (var executor = new BusinessExecutor()) {

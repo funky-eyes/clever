@@ -70,18 +70,20 @@ final class HttpRequestDispatch {
 
     private static GatewayResponse dispatch(
             Router router, HttpSecurityGuard guard, GatewayRequest original, String scheme) throws Exception {
+        // Keep the decision through response dispatch even if the warmup session closes in the meantime.
+        boolean internal = router.isInternalRequest(original);
         // Check the original wire state before plugins, and check the transformed state again.
         GatewayResponse rejected = guard.validate(original, scheme);
-        if (rejected != null) return router.afterHttp(original, rejected);
-        GatewayRequest request = router.beforeHttp(original);
+        if (rejected != null) return internal ? rejected : router.afterHttp(original, rejected);
+        GatewayRequest request = internal ? original : router.beforeHttp(original);
         if (request != original) {
             rejected = guard.validate(request, scheme);
             if (rejected != null) return router.afterHttp(request, rejected);
         }
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) {
-            return router.afterHttp(
-                    request, GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched"));
+            GatewayResponse missing = GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched");
+            return internal ? missing : router.afterHttp(request, missing);
         }
         GatewayResponse response = route.handler()
                 .handle(
@@ -91,6 +93,6 @@ final class HttpRequestDispatch {
         if (response == null) {
             response = GatewayResponse.problem(500, "internal_server_error", "Internal Server Error", "Request failed");
         }
-        return router.afterHttp(request, response);
+        return internal ? response : router.afterHttp(request, response);
     }
 }

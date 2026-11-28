@@ -69,7 +69,7 @@ func TestWarmupCountsProbeAndStopsOnRejectedCredentials(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"immediate"}]}}`, request.ID)
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[{"name":"immediate"}]}}`, request.ID)
 	}))
 	defer server.Close()
 	clients := []*http.Client{server.Client()}
@@ -81,5 +81,12 @@ func TestWarmupCountsProbeAndStopsOnRejectedCredentials(t *testing.T) {
 	if result, ok := warmup(clients, server.URL, "expired", "tools/list", "immediate", 17, time.Second); ok ||
 		result.statuses["401"] != 1 || calls.Load() != 1 {
 		t.Fatalf("expired session requests=%d statuses=%v", calls.Load(), result.statuses)
+	}
+}
+
+func TestRejectsToolResultWithoutResultType(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"immediate"}]}}`)
+	if validResponse(200, "application/json", body, 1, "tools/list", "immediate") {
+		t.Fatal("result without resultType was counted as successful")
 	}
 }

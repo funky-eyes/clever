@@ -34,10 +34,11 @@ final class MetricsAccessPolicy {
     Decision check(GatewayRequest request) {
         String sourceIp = ForwardedFor.clientAddress(request);
         if (sourceIp == null || !ForwardedFor.isInternalAddress(sourceIp)) return Decision.FORBIDDEN;
+        String socketPeer = ForwardedFor.socketPeerAddress(request.remoteAddress());
 
         long now = nanoTime.getAsLong();
         synchronized (lastAcceptedByClient) {
-            Long lastAccepted = lastAcceptedByClient.get(sourceIp);
+            Long lastAccepted = lastAcceptedByClient.get(socketPeer);
             if (lastAccepted != null && now - lastAccepted < MIN_INTERVAL_NANOS) {
                 return Decision.RATE_LIMITED;
             }
@@ -47,7 +48,7 @@ final class MetricsAccessPolicy {
                 if (lastAcceptedByClient.size() >= MAX_TRACKED_CLIENTS) return Decision.RATE_LIMITED;
             }
 
-            lastAcceptedByClient.put(sourceIp, now);
+            lastAcceptedByClient.put(socketPeer, now);
             return Decision.ALLOWED;
         }
     }

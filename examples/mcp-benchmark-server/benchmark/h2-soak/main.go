@@ -167,9 +167,10 @@ type toolContent struct {
 }
 
 type toolResult struct {
-	Tools   []toolItem    `json:"tools"`
-	IsError bool          `json:"isError"`
-	Content []toolContent `json:"content"`
+	ResultType string        `json:"resultType"`
+	Tools      []toolItem    `json:"tools"`
+	IsError    bool          `json:"isError"`
+	Content    []toolContent `json:"content"`
 }
 
 func validResponse(status int, contentType string, body []byte, requestID int, method, tool string) bool {
@@ -189,7 +190,7 @@ func validResponse(status int, contentType string, body []byte, requestID int, m
 		return false
 	}
 	var result toolResult
-	if json.Unmarshal(envelope.Result, &result) != nil {
+	if json.Unmarshal(envelope.Result, &result) != nil || result.ResultType != "complete" {
 		return false
 	}
 	if method == "tools/list" {

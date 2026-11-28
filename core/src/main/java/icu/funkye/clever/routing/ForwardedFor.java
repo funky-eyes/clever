@@ -106,7 +106,7 @@ public final class ForwardedFor {
         return socketPeerAddress(request.remoteAddress());
     }
 
-    private static String socketPeerAddress(SocketAddress remoteAddress) {
+    public static String socketPeerAddress(SocketAddress remoteAddress) {
         if (!(remoteAddress instanceof InetSocketAddress socketAddress)) return null;
         InetAddress address = socketAddress.getAddress();
         return address == null ? null : canonicalAddress(address);

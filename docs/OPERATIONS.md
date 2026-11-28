@@ -9,7 +9,7 @@ The default is 10,000 `tools/call` requests at a target of 1,000 requests per se
 requests to its configured TCP port on `127.0.0.1`. The real `/mcp` handler resolves a temporary,
 in-memory Gateway and Tool that targets `/warm-up-mcp`. The mock returns a valid empty MCP result.
 Both routes require the process-local warmup credential for this path. The registration and credential
-are released when the run ends.
+are released when the run ends. The synthetic requests skip configured HTTP plugin hooks.
 
 `/health` returns its usual HTTP 200 response after the attempts finish. Individual failures are counted
 and the remaining attempts continue. Check the `MCP warmup finished` log for attempted and successful

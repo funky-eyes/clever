@@ -33,6 +33,7 @@ public final class Router {
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final PluginPipeline httpPlugins;
+    private final java.util.function.Predicate<GatewayRequest> internalRequest;
 
     public Router() {
         this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), PluginPipeline.disabled());
@@ -47,9 +48,22 @@ public final class Router {
     }
 
     public Router(PlatformRuntimeMetrics metrics, TelemetryTracer tracer, PluginPipeline httpPlugins) {
+        this(metrics, tracer, httpPlugins, request -> false);
+    }
+
+    public Router(
+            PlatformRuntimeMetrics metrics,
+            TelemetryTracer tracer,
+            PluginPipeline httpPlugins,
+            java.util.function.Predicate<GatewayRequest> internalRequest) {
         this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.tracer = Objects.requireNonNull(tracer, "tracer");
         this.httpPlugins = Objects.requireNonNull(httpPlugins, "httpPlugins");
+        this.internalRequest = Objects.requireNonNull(internalRequest, "internalRequest");
+    }
+
+    public boolean isInternalRequest(GatewayRequest request) {
+        return internalRequest.test(request);
     }
 
     public GatewayRequest beforeHttp(GatewayRequest request) {

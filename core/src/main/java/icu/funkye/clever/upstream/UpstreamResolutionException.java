@@ -7,7 +7,7 @@ import java.net.URI;
 import java.util.Locale;
 
 /** Server-side failure raised when DNS cannot resolve an outbound target. */
-public final class UpstreamResolutionException extends RuntimeException {
+public final class UpstreamResolutionException extends IllegalArgumentException {
     private static final Logger LOG = LoggerFactory.getLogger(UpstreamResolutionException.class);
 
     private final String address;

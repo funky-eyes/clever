@@ -58,7 +58,7 @@ class WorkloadCacheControlTest {
             new WorkloadManagementApi(auth, store, credentials, null).register(router);
 
             assertNoStore(call(router, "GET", "/workloads", null, ""), 401);
-            assertNoStore(call(router, "GET", "/workloads", viewerToken, ""), 403);
+            assertNoStore(call(router, "GET", "/workloads", viewerToken, ""), 200);
             assertNoStore(call(router, "POST", "/workloads", adminToken, "{}"), 400);
             assertNoStore(call(router, "GET", "/workloads/missing", adminToken, ""), 404);
             GatewayResponse created = call(

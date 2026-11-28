@@ -148,10 +148,10 @@ final class ApplicationRoutes {
         DataPlaneAuditService dataPlaneAudit = gateway.dataPlaneAudit();
         PluginPipeline pluginPipeline = plugins.pluginPipeline();
         McpAppsPolicy mcpAppsPolicy = plugins.mcpAppsPolicy();
-        Router router = new Router(platformMetrics, telemetry, pluginPipeline);
         var warmup = lifecycle.own(
                 ApplicationLifecycle.Resource.MCP_WARMUP,
                 McpWarmup.fromSystem(config, upstream, taskStore, platformMetrics));
+        Router router = new Router(platformMetrics, telemetry, pluginPipeline, warmup::isInternalHttpRequest);
         router.get("/health", request -> {
             warmup.awaitCompletion();
             return GatewayResponse.json(200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}");
@@ -773,7 +773,7 @@ final class ApplicationRoutes {
                                 scopedServer.id()))
                 .register(router);
         new RootApi(auth, roots, audit).register(router);
-        new MetricsApi(platformMetrics, oauthMetrics).register(router);
+        new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
         new AuditApi(auth, auditStore, audit).register(router);
     }
 

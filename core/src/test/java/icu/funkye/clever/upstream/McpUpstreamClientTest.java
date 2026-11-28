@@ -10,6 +10,7 @@ import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.ForwardedForContext;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -580,6 +581,62 @@ class McpUpstreamClientTest {
                 oauth,
                 PlatformRuntimeMetrics.disabled(),
                 TelemetryTracer.disabled());
+    }
+
+    @Test
+    void addsCapturedForwardingChainOnlyWhenGatewayAllowsIt() throws Exception {
+        var seen = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try (exchange) {
+                String forwarded = exchange.getRequestHeaders().getFirst("X-Forwarded-For");
+                seen.add(forwarded == null ? "" : forwarded);
+                var input = JSON.readTree(exchange.getRequestBody());
+                var response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", input.get("id"));
+                response.putObject("result")
+                        .put("resultType", "complete")
+                        .put("ttlMs", 0)
+                        .putArray("tools");
+                byte[] bytes = JSON.writeValueAsBytes(response);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try (var netty = new McpUpstreamClient(icu.funkye.clever.config.CleverConfig.fromSystem());
+                var jdk = clientForLoopback()) {
+            var gateway = gateway(server);
+            var removed = new GatewayRecord(
+                    gateway.id(),
+                    gateway.name(),
+                    gateway.url(),
+                    gateway.transport(),
+                    gateway.authType(),
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of("X-Forwarded-For"),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0);
+            var inbound = new GatewayRequest(
+                    "POST", "/mcp", null, Map.of("X-Forwarded-For", List.of("192.0.2.250")), new byte[0], null);
+            for (var client : List.of(netty, jdk)) {
+                ForwardedForContext.call("8.8.8.8, 127.0.0.1", () -> client.invoke(gateway, "tools/list", inbound));
+                ForwardedForContext.call("8.8.8.8, 127.0.0.1", () -> client.invoke(removed, "tools/list", inbound));
+            }
+            assertThat(seen).containsExactly("8.8.8.8, 127.0.0.1", "", "8.8.8.8, 127.0.0.1", "");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

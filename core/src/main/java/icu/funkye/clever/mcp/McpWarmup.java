@@ -152,6 +152,15 @@ public final class McpWarmup implements AutoCloseable {
         return session.handler().handle(request);
     }
 
+    /** Prevent synthetic traffic from reaching user-configured HTTP hooks. */
+    public boolean isInternalHttpRequest(GatewayRequest request) {
+        Session session = active;
+        return session != null
+                && "POST".equals(request.method())
+                && ("/mcp".equals(request.path()) || UPSTREAM_PATH.equals(request.path()))
+                && session.accepts(request);
+    }
+
     public GatewayResponse mockUpstream(GatewayRequest request) {
         Session session = active;
         if (session == null || !session.accepts(request)) return GatewayResponse.empty(404);

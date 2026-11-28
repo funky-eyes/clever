@@ -87,6 +87,8 @@ def response_is_valid(status: int, content_type: str, body: bytes, request_id: i
             or "error" in value or not isinstance(value.get("result"), dict)):
         return False
     result = value["result"]
+    if result.get("resultType") != "complete":
+        return False
     if method == "tools/list":
         tools = result.get("tools")
         return isinstance(tools, list) and any(isinstance(entry, dict) and entry.get("name") == tool for entry in tools)
@@ -117,6 +119,24 @@ async def request_once(
     started = time.perf_counter()
     error_kind = None
     status = None
+
+    async def receive(headers: dict) -> str | None:
+        nonlocal status
+        body = bytearray()
+        async with client.stream(
+            "POST", url, headers=headers, json=payload(method, request_id, tool), timeout=timeout_seconds
+        ) as response:
+            status = response.status_code
+            async for chunk in response.aiter_bytes():
+                if len(body) > MAX_RESPONSE_BYTES - len(chunk):
+                    return "oversized_response"
+                body.extend(chunk)
+            if not response_is_valid(
+                status, response.headers.get("content-type", ""), bytes(body), request_id, method, tool
+            ):
+                return "invalid_mcp_response" if status == 200 else "http_status"
+        return None
+
     try:
         headers = {
             "Authorization": "Bearer " + token,
@@ -127,23 +147,8 @@ async def request_once(
         }
         if method == "tools/call":
             headers["MCP-Name"] = tool
-        body = bytearray()
-        async with client.stream(
-            "POST", url, headers=headers, json=payload(method, request_id, tool), timeout=timeout_seconds
-        ) as response:
-            status = response.status_code
-            async for chunk in response.aiter_bytes():
-                if len(body) > MAX_RESPONSE_BYTES - len(chunk):
-                    error_kind = "oversized_response"
-                    break
-                body.extend(chunk)
-            if error_kind is None and not response_is_valid(
-                status, response.headers.get("content-type", ""), bytes(body), request_id, method, tool
-            ):
-                error_kind = "invalid_mcp_response" if status == 200 else "http_status"
-        if error_kind is not None and error_kind != "oversized_response":
-            error_kind = "invalid_mcp_response" if status == 200 else "http_status"
-    except httpx.TimeoutException:
+        error_kind = await asyncio.wait_for(receive(headers), timeout_seconds)
+    except (asyncio.TimeoutError, httpx.TimeoutException):
         error_kind = "timeout"
     except httpx.HTTPError:
         error_kind = "transport_error"
@@ -179,11 +184,12 @@ async def generate(
     loop = asyncio.get_running_loop()
     total_requests = math.ceil(qps * duration)
     for request_id in range(1, total_requests + 1):
-        due = start + (request_id - 1) / qps
+        offset = (request_id - 1) / qps
+        due = start + offset
         delay = due - loop.time()
         if delay > 0:
             await asyncio.sleep(delay)
-        window_index = min(int((due - start) // 60), len(windows) - 1)
+        window_index = min(int(offset // 60), len(windows) - 1)
         window = windows[window_index]
         window.scheduled += 1
         # Never discard a scheduled request. If the bounded in-flight set is
@@ -263,7 +269,7 @@ async def run(args: argparse.Namespace, token: str) -> int:
             handle.write(line + "\n")
             handle.flush()
 
-    async with httpx.AsyncClient(http1=True, http2=False, limits=limits, timeout=timeout) as client:
+    async with httpx.AsyncClient(http1=True, http2=False, limits=limits, timeout=timeout, trust_env=False) as client:
         start_utc = datetime.now(timezone.utc) + timedelta(seconds=3)
         start = asyncio.get_running_loop().time() + 3.0
         emit(json.dumps({
@@ -291,7 +297,12 @@ async def run(args: argparse.Namespace, token: str) -> int:
                 await asyncio.sleep(max(0.0, due - loop.time()))
                 for method, windows in (("tools/list", list_windows), ("tools/call", call_windows)):
                     record = window_record(method, index, windows[index], args.duration_seconds, start_utc)
-                    record["target_qps"] = args.list_qps if method == "tools/list" else args.call_qps
+                    qps = args.list_qps if method == "tools/list" else args.call_qps
+                    record["target_qps"] = qps
+                    expected = math.ceil(qps * min(args.duration_seconds, (index + 1) * 60)) - math.ceil(qps * index * 60)
+                    record["expected"] = expected
+                    if not (record["scheduled"] == record["submitted"] == record["completed"] == expected):
+                        record["errors"]["incomplete_window"] = 1
                     line = json.dumps(record, sort_keys=True, separators=(",", ":"))
                     emit(line)
                     if (record["dropped_inflight_cap"] or record["scheduler_late_over_5ms"]

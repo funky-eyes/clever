@@ -33,7 +33,7 @@ class ForwardedForPropagationTest {
     }
 
     @Test
-    void sharedJdkTransportReplacesSpoofedOutboundHeaderAndPreservesRequest() throws Exception {
+    void sharedJdkTransportKeepsTheHeaderChosenByItsCaller() throws Exception {
         AtomicReference<String> observedForwardedFor = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/probe", exchange -> {
@@ -60,28 +60,12 @@ class ForwardedForPropagationTest {
                     () -> BoundedHttpClient.send(HttpClient.newHttpClient(), outbound, Duration.ofSeconds(3), 128));
 
             assertThat(response.statusCode()).isEqualTo(200);
-            assertThat(observedForwardedFor.get()).isEqualTo("8.8.8.8, 10.1.0.4, 10.1.0.9");
+            assertThat(observedForwardedFor.get()).isEqualTo("192.0.2.250");
             assertThat(response.request().method()).isEqualTo("POST");
             assertThat(response.request().headers().firstValue("X-Request-Id")).contains("request-7");
-            assertThat(ForwardedForContext.prepare(outbound).headers().firstValue("X-Forwarded-For"))
-                    .contains("192.0.2.250");
+            assertThat(ForwardedForContext.current()).isNull();
         } finally {
             server.stop(0);
         }
-    }
-
-    @Test
-    void dropsCallerSuppliedForwardedForWhenCapturedChainIsUnavailable() {
-        HttpRequest outbound = HttpRequest.newBuilder()
-                .uri(URI.create("http://127.0.0.1/probe"))
-                .header("X-Forwarded-For", "192.0.2.250")
-                .header("X-Request-Id", "request-8")
-                .GET()
-                .build();
-
-        HttpRequest prepared = ForwardedForContext.prepare(outbound, null);
-
-        assertThat(prepared.headers().firstValue("X-Forwarded-For")).isEmpty();
-        assertThat(prepared.headers().firstValue("X-Request-Id")).contains("request-8");
     }
 }

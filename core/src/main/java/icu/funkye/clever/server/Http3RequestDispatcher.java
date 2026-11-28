@@ -202,7 +202,9 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             return;
         }
         byte[] requestBody = buffered == null ? new byte[0] : buffered.toByteArray();
-        SocketAddress remoteAddress = ctx.channel().remoteAddress();
+        SocketAddress remoteAddress = ctx.channel() instanceof QuicStreamChannel stream
+                ? stream.parent().remoteSocketAddress()
+                : ctx.channel().remoteAddress();
         String forwardedFor = ForwardedFor.appendImmediatePeerAddress(
                 headers.getOrDefault("x-forwarded-for", List.of()), remoteAddress);
         HttpRequestDispatch.submit(

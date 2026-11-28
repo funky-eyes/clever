@@ -933,7 +933,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
-                if (removed.contains(lower)) return;
+                if (removed.contains(lower) || "x-forwarded-for".equals(lower)) return;
                 // AppBridge is a View-to-Host JSON-RPC boundary, not a raw MCP HTTP transport. Parameter headers have
                 // no legitimate source on non-tool operations. For tools/call RegistryMcpGatewayService strips all
                 // caller values and supplies only the schema-derived trusted set after TOOL_PRE_INVOKE transforms.
@@ -973,6 +973,10 @@ public final class McpUpstreamClient implements AutoCloseable {
             // override the freshly acquired token.
             if (oauth && "authorization".equals(lower)) continue;
             builder.header(entry.getKey(), entry.getValue());
+        }
+        if (diagnosticOptions == null && inbound != null && !removed.contains("x-forwarded-for")) {
+            String forwardedFor = icu.funkye.clever.routing.ForwardedForContext.current();
+            if (forwardedFor != null) builder.setHeader("X-Forwarded-For", forwardedFor);
         }
         if (diagnosticOptions == null
                 && identityPropagation.headerMode() != IdentityPropagationCodec.HeaderMode.NONE
@@ -1279,10 +1283,6 @@ public final class McpUpstreamClient implements AutoCloseable {
             throws McpServiceException {
         if (!result.path("resultType").isTextual()) {
             throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
-        }
-        String resultType = result.path("resultType").asText();
-        if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
-            throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
         }
         McpResultSemantics.validateResultMeta(result);
         McpResultSemantics.validateCacheableResult(method, result);

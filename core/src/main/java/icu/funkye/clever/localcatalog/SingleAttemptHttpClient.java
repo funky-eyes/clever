@@ -1,6 +1,5 @@
 package icu.funkye.clever.localcatalog;
 
-import icu.funkye.clever.routing.ForwardedForContext;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.HttpMethod;
 import reactor.adapter.JdkFlowAdapter;
@@ -172,7 +171,7 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
 
     public Response send(HttpRequest request, Duration deadline, int maxBytes, BeforeDispatch check) throws Exception {
         if (maxBytes <= 0 || deadline.isNegative() || deadline.isZero()) throw new IllegalArgumentException();
-        HttpRequest outboundRequest = ForwardedForContext.prepare(request);
+        HttpRequest outboundRequest = request;
         var failure = new AtomicReference<Throwable>();
         boolean secure = "https".equalsIgnoreCase(outboundRequest.uri().getScheme());
         java.net.Proxy proxy = null;
