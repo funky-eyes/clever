@@ -124,7 +124,9 @@ class Http1PipeliningVirtualThreadTest {
             }
             socket.setSoTimeout(5000);
             assertThat(readResponse(in)).isEqualTo(new Response(200, "first"));
-            assertThat(readResponse(in)).isEqualTo(new Response(405, "method not allowed"));
+            Response rejected = readResponse(in);
+            assertThat(rejected.status()).isEqualTo(405);
+            assertThat(rejected.body()).contains("\"code\":\"method_not_allowed\"");
         }
     }
 

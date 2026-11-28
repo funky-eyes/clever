@@ -33,6 +33,14 @@ collection and merging occur during metrics scrapes, away from the request path.
 JVM gauges include heap and non-heap used, committed, and maximum memory; direct and mapped buffer
 pool usage, capacity, and counts; and cumulative garbage-collection event/time totals. Buffer-pool
 labels are limited to `direct` and `mapped`, and GC values are aggregated across the JVM's collectors.
+Where the JVM supports compilation timing, `clever_jvm_jit_compilation_seconds_total` counts aggregate
+compiler-thread time. `clever_netty_allocator_direct_used_bytes` includes direct memory held by the
+default Netty allocator's pool. With the pooled allocator, `clever_netty_allocator_direct_pinned_bytes`
+measures memory held by live buffers. Use that metric across load and idle intervals alongside the JVM
+buffer-pool gauges and post-GC heap usage. Allocator and JVM measurements can overlap.
+
+The startup MCP warmup uses the real transport and contributes to process-lifetime metrics. Record
+counters after `/health` returns and use interval deltas when calculating measured traffic latency.
 
 For instance-level average over five minutes, divide `rate(..._sum[5m])` by
 `rate(..._count[5m])` with matching labels. Percentiles are selected directly using the `quantile`

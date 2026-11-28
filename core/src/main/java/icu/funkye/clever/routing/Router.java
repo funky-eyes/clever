@@ -54,7 +54,7 @@ public final class Router {
 
     public GatewayRequest beforeHttp(GatewayRequest request) {
         GatewayRequest transformed = httpPlugins.beforeHttp(request);
-        return restoreRequestIntegrityHeaders(request, transformed);
+        return transformed == request ? request : restoreRequestIntegrityHeaders(request, transformed);
     }
 
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
@@ -99,9 +99,10 @@ public final class Router {
     }
 
     public RouteMatch lookup(String method, String path) {
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
         for (Route route : routes) {
             if (!route.method.equals(method)) continue;
-            Map<String, String> params = route.pattern.match(path);
+            Map<String, String> params = route.pattern.match(normalized);
             if (params != null) return new RouteMatch(route.handler, params);
         }
         return null;
@@ -248,6 +249,7 @@ public final class Router {
     private static final class PathPattern {
         private final String raw;
         private final boolean prefix;
+        private final boolean parameterized;
         private final List<String> segments;
 
         private PathPattern(String raw, boolean prefix) {
@@ -257,6 +259,7 @@ public final class Router {
             this.raw = normalize(raw);
             this.prefix = prefix;
             this.segments = split(this.raw);
+            this.parameterized = segments.stream().anyMatch(PathPattern::isParameter);
         }
 
         static PathPattern exact(String raw) {
@@ -272,10 +275,10 @@ public final class Router {
             return "/".equals(raw) ? "/{*path}" : raw + "/{*path}";
         }
 
-        Map<String, String> match(String requestPath) {
-            String normalized = normalize(requestPath);
+        Map<String, String> match(String normalized) {
             if (prefix && !(normalized.equals(raw) || normalized.startsWith(raw + "/"))) return null;
             if (prefix) return Map.of();
+            if (!parameterized && normalized.startsWith("/")) return normalized.equals(raw) ? Map.of() : null;
 
             List<String> requestSegments = split(normalized);
             boolean wildcard = !segments.isEmpty() && isWildcard(segments.getLast());
@@ -290,7 +293,7 @@ public final class Router {
                     break;
                 }
                 String actual = requestSegments.get(i);
-                if (expected.startsWith("{") && expected.endsWith("}") && expected.length() > 2) {
+                if (isParameter(expected)) {
                     params.put(expected.substring(1, expected.length() - 1), actual);
                 } else if (!expected.equals(actual)) {
                     return null;
@@ -301,6 +304,10 @@ public final class Router {
 
         private static boolean isWildcard(String segment) {
             return segment.startsWith("{*") && segment.endsWith("}") && segment.length() > 3;
+        }
+
+        private static boolean isParameter(String segment) {
+            return segment.startsWith("{") && segment.endsWith("}") && segment.length() > 2;
         }
 
         private static String normalize(String path) {

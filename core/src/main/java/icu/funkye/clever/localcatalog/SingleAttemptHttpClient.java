@@ -125,6 +125,15 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
             Duration connectTimeout,
             javax.net.ssl.SSLContext sslContext,
             java.net.ProxySelector proxySelector) {
+        this(threads, connectTimeout, sslContext, proxySelector, HttpProtocol.HTTP11, HttpProtocol.H2C);
+    }
+
+    public SingleAttemptHttpClient(
+            int threads,
+            Duration connectTimeout,
+            javax.net.ssl.SSLContext sslContext,
+            java.net.ProxySelector proxySelector,
+            HttpProtocol... cleartextProtocols) {
         this.proxySelector = proxySelector;
         resolver = new AsyncJdkAddressResolverGroup(connectTimeout);
         loops = new SelectedClientLoops(threads);
@@ -147,7 +156,7 @@ public final class SingleAttemptHttpClient implements AutoCloseable {
                 .option(
                         io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS,
                         Math.toIntExact(Math.min(Integer.MAX_VALUE, connectTimeout.toMillis())));
-        http = base.protocol(HttpProtocol.HTTP11, HttpProtocol.H2C);
+        http = base.protocol(cleartextProtocols);
         var handler = new ForwardProxyRequestHandler();
         forwardProxy = base.protocol(HttpProtocol.HTTP11)
                 .doOnConnected(connection -> connection.addHandlerLast("forward-proxy-target", handler));

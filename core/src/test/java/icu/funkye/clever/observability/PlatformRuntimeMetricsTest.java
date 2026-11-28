@@ -413,6 +413,8 @@ class PlatformRuntimeMetricsTest {
                 .contains("clever_jvm_nonheap_used_bytes")
                 .contains("clever_jvm_buffer_pool_used_bytes{pool=\"direct\"}")
                 .contains("clever_jvm_buffer_pool_used_bytes{pool=\"mapped\"}")
+                .contains("clever_netty_allocator_direct_used_bytes")
+                .contains("clever_jvm_jit_compilation_seconds_total")
                 .contains("clever_jvm_gc_collections_total")
                 .contains("clever_jvm_gc_collection_time_seconds_total");
         assertThat(text).contains("clever_process_uptime_seconds");

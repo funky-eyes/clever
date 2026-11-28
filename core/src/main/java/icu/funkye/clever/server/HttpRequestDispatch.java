@@ -74,14 +74,20 @@ final class HttpRequestDispatch {
         GatewayResponse rejected = guard.validate(original, scheme);
         if (rejected != null) return router.afterHttp(original, rejected);
         GatewayRequest request = router.beforeHttp(original);
-        rejected = guard.validate(request, scheme);
-        if (rejected != null) return router.afterHttp(request, rejected);
+        if (request != original) {
+            rejected = guard.validate(request, scheme);
+            if (rejected != null) return router.afterHttp(request, rejected);
+        }
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) {
             return router.afterHttp(
                     request, GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched"));
         }
-        GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
+        GatewayResponse response = route.handler()
+                .handle(
+                        route.pathParams().isEmpty() && request.pathParams().isEmpty()
+                                ? request
+                                : request.withPathParams(route.pathParams()));
         if (response == null) {
             response = GatewayResponse.problem(500, "internal_server_error", "Internal Server Error", "Request failed");
         }

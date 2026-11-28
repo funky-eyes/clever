@@ -46,7 +46,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private int responseStatus;
     private final java.util.concurrent.atomic.AtomicBoolean writeObserved =
             new java.util.concurrent.atomic.AtomicBoolean();
-    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+    private ByteArrayOutputStream body;
     private final Map<String, List<String>> headers = new LinkedHashMap<>();
     private String method;
     private String uri;
@@ -79,14 +79,17 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             started = began == 0 ? System.nanoTime() : began;
             if (started != 0) metrics.transportRequestStarted(Protocol.HTTP3);
         }
-        Http3Headers source = frame.headers();
-        if (mergeInitialRequestHeaders(headers, source, initialHeadersReceived)) {
-            initialHeadersReceived = true;
-            if (source.method() != null) method = source.method().toString();
-            if (source.path() != null) uri = source.path().toString();
-            if (source.scheme() != null) requestScheme = source.scheme().toString();
+        try {
+            Http3Headers source = frame.headers();
+            if (mergeInitialRequestHeaders(headers, source, initialHeadersReceived)) {
+                initialHeadersReceived = true;
+                if (source.method() != null) method = source.method().toString();
+                if (source.path() != null) uri = source.path().toString();
+                if (source.scheme() != null) requestScheme = source.scheme().toString();
+            }
+        } finally {
+            ReferenceCountUtil.release(frame);
         }
-        ReferenceCountUtil.release(frame);
         if (began != 0) ioNanos += Math.max(0, System.nanoTime() - began);
     }
 
@@ -139,21 +142,33 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     @Override
     protected void channelRead(ChannelHandlerContext ctx, Http3DataFrame frame) {
         long began = metrics.startTimer();
-        int readable = frame.content().readableBytes();
-        metrics.transportBytesRead(Protocol.HTTP3, readable);
-        if (body.size() + readable > maxRequestBytes) {
-            tooLarge = true;
-        } else {
-            byte[] bytes = new byte[readable];
-            frame.content().getBytes(frame.content().readerIndex(), bytes);
-            body.writeBytes(bytes);
+        try {
+            var content = frame.content();
+            int readable = content.readableBytes();
+            metrics.transportBytesRead(Protocol.HTTP3, readable);
+            if (!tooLarge && readable > 0) {
+                int buffered = body == null ? 0 : body.size();
+                if (readable > maxRequestBytes - buffered) {
+                    tooLarge = true;
+                    body = null;
+                } else {
+                    if (body == null) body = new ByteArrayOutputStream(readable);
+                    content.getBytes(content.readerIndex(), body, readable);
+                }
+            }
+        } catch (IOException impossible) {
+            // The destination is a ByteArrayOutputStream and performs no I/O.
+            throw new IllegalStateException("Unable to buffer the HTTP/3 request body", impossible);
+        } finally {
+            ReferenceCountUtil.release(frame);
         }
-        ReferenceCountUtil.release(frame);
         if (began != 0) ioNanos += Math.max(0, System.nanoTime() - began);
     }
 
     @Override
     protected void channelInputClosed(ChannelHandlerContext ctx) {
+        ByteArrayOutputStream buffered = body;
+        body = null;
         if (started != 0) {
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.READ, System.nanoTime() - started);
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.IO, ioNanos);
@@ -186,7 +201,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.problem(400, "invalid_request_scheme", "Bad Request", "Invalid request scheme"));
             return;
         }
-        byte[] requestBody = body.toByteArray();
+        byte[] requestBody = buffered == null ? new byte[0] : buffered.toByteArray();
         SocketAddress remoteAddress = ctx.channel().remoteAddress();
         String forwardedFor = ForwardedFor.appendImmediatePeerAddress(
                 headers.getOrDefault("x-forwarded-for", List.of()), remoteAddress);
@@ -265,6 +280,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        body = null;
         if (started != 0) recordWrite(false);
         super.channelInactive(ctx);
     }

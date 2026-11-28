@@ -1,5 +1,9 @@
 package icu.funkye.clever.observability;
 
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufAllocatorMetricProvider;
+import io.netty.buffer.PooledByteBufAllocator;
+
 import java.lang.management.BufferPoolMXBean;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
@@ -898,6 +902,7 @@ public final class PlatformRuntimeMetrics {
         appendTelemetry(out);
         appendJdbc(out);
         appendNetty(out);
+        appendNettyAllocator(out);
         appendJvm(out);
         return out.toString();
     }
@@ -1634,6 +1639,27 @@ public final class PlatformRuntimeMetrics {
         out.append(name).append("_count ").append(snapshot.count()).append('\n');
     }
 
+    private static void appendNettyAllocator(StringBuilder out) {
+        ByteBufAllocator allocator = ByteBufAllocator.DEFAULT;
+        if (allocator instanceof ByteBufAllocatorMetricProvider provider) {
+            long used = provider.metric().usedDirectMemory();
+            if (used >= 0) {
+                scalarGauge(
+                        out,
+                        "clever_netty_allocator_direct_used_bytes",
+                        "Direct memory held by the default Netty allocator, including retained pool capacity.",
+                        used);
+            }
+        }
+        if (allocator instanceof PooledByteBufAllocator pooled) {
+            scalarGauge(
+                    out,
+                    "clever_netty_allocator_direct_pinned_bytes",
+                    "Direct bytes pinned by live buffers in the default pooled Netty allocator.",
+                    pooled.pinnedDirectMemory());
+        }
+    }
+
     private static void appendJvm(StringBuilder out) {
         Runtime runtime = Runtime.getRuntime();
         RuntimeMXBean runtimeMx = ManagementFactory.getRuntimeMXBean();
@@ -1677,6 +1703,17 @@ public final class PlatformRuntimeMetrics {
             }
         }
         appendJvmBufferPools(out, directUsed, directCapacity, directBuffers, mappedUsed, mappedCapacity, mappedBuffers);
+
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
+            var compiler = ManagementFactory.getCompilationMXBean();
+            if (compiler != null && compiler.isCompilationTimeMonitoringSupported()) {
+                scalarCounter(
+                        out,
+                        "clever_jvm_jit_compilation_seconds_total",
+                        "Total time spent in JVM JIT compilation across compiler threads.",
+                        compiler.getTotalCompilationTime() / 1000.0);
+            }
+        }
 
         long gcCollections = 0;
         long gcCollectionTimeMillis = 0;

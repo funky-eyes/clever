@@ -73,6 +73,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int cleverTcpPort;
+    private final String warmupEndpoint;
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthTokenProvider oauthTokenProvider;
     private final PerUserCredentialProvider perUserCredentialProvider;
@@ -122,6 +123,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         this.requestTimeout = config.upstreamRequestTimeout();
         this.maxResponseBytes = config.upstreamMaxResponseBytes();
         this.cleverTcpPort = config.tcpPort();
+        this.warmupEndpoint = null;
         this.targetPolicy =
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
@@ -304,6 +306,7 @@ public final class McpUpstreamClient implements AutoCloseable {
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
         this.cleverTcpPort = -1;
+        this.warmupEndpoint = null;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.perUserCredentialProvider =
@@ -327,6 +330,35 @@ public final class McpUpstreamClient implements AutoCloseable {
 
     public GatewayGovernanceService governanceService() {
         return governance;
+    }
+
+    /** Isolated transport limited to the synthetic warmup registry's single loopback target. */
+    public McpUpstreamClient forLoopbackWarmup(HttpClient loopbackClient, boolean tls, boolean h2c, int port) {
+        if (port < 1 || port > 65535) throw new IllegalArgumentException("Warmup requires a fixed TCP port");
+        return new McpUpstreamClient(this, loopbackClient, tls, h2c, port);
+    }
+
+    private McpUpstreamClient(McpUpstreamClient normal, HttpClient loopbackClient, boolean tls, boolean h2c, int port) {
+        client = loopbackClient;
+        requestTimeout = loopbackClient.connectTimeout().orElseThrow();
+        maxResponseBytes = normal.maxResponseBytes;
+        cleverTcpPort = -1;
+        warmupEndpoint =
+                (tls ? "https" : "http") + "://127.0.0.1:" + port + icu.funkye.clever.mcp.McpWarmup.UPSTREAM_PATH;
+        targetPolicy = new UpstreamTargetPolicy(Set.of(), false);
+        oauthTokenProvider = normal.oauthTokenProvider;
+        metrics = normal.metrics;
+        tracer = TelemetryTracer.disabled();
+        perUserCredentialProvider = PerUserCredentialProvider.disabled();
+        identityPropagation = IdentityPropagationSettings.disabled();
+        identitySigner = IdentityPropagationSigner.disabled();
+        governance = null;
+        transport = new SingleAttemptHttpClient(
+                Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())),
+                requestTimeout,
+                loopbackClient.sslContext(),
+                HttpClient.Builder.NO_PROXY,
+                h2c ? reactor.netty.http.HttpProtocol.H2C : reactor.netty.http.HttpProtocol.HTTP11);
     }
 
     /** Static credentials may use a coherent snapshot only without per-user overrides. */
@@ -810,11 +842,13 @@ public final class McpUpstreamClient implements AutoCloseable {
         if (fastPath != null && fastPath.replicaGovernance() && !governance.localEnabled()) {
             throw new IllegalStateException("Configured governance requires replica policy snapshots");
         }
-        URI uri = targetPolicy.validateMcpGatewayUrl(
-                diagnosticOptions != null && diagnosticOptions.targetUrl() != null
-                        ? diagnosticOptions.targetUrl()
-                        : gateway.url(),
-                cleverTcpPort);
+        String target = diagnosticOptions != null && diagnosticOptions.targetUrl() != null
+                ? diagnosticOptions.targetUrl()
+                : gateway.url();
+        if (warmupEndpoint != null && !warmupEndpoint.equals(target)) {
+            throw new IllegalArgumentException("Warmup upstream target differs from the configured loopback endpoint");
+        }
+        URI uri = targetPolicy.validateMcpGatewayUrl(target, cleverTcpPort);
         Principal upstreamPrincipal =
                 inbound == null || inbound.principal() == null ? Principal.anonymous() : inbound.principal();
         boolean identityDisclosureAllowed = identitySigner.disclosureAllowed(uri);
