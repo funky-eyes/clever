@@ -597,6 +597,7 @@ class McpUpstreamClientTest {
                 response.putObject("result")
                         .put("resultType", "complete")
                         .put("ttlMs", 0)
+                        .put("cacheScope", "private")
                         .putArray("tools");
                 byte[] bytes = JSON.writeValueAsBytes(response);
                 exchange.getResponseHeaders().set("content-type", "application/json");
