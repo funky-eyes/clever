@@ -232,3 +232,7 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+
+## LLM providers and model aliases
+
+Team administrators can configure providers, rotate shared keys and bind several model aliases to the same credential through the management API. [Registry API and examples](../../llm-registry.md)

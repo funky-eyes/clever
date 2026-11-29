@@ -1,0 +1,51 @@
+package icu.funkye.clever.persistence;
+
+import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+
+public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule {
+    @Override
+    public String id() {
+        return "llm";
+    }
+
+    @Override
+    public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
+        stores.add(LlmRegistry.class, new JdbcLlmRegistry(context.dataSource(), context.secretCipher()));
+    }
+
+    @Override
+    public List<JdbcMigration> migrations(DatabaseDialect dialect) {
+        return List.of(new JdbcMigration(1, "Team LLM providers and model aliases", LlmJdbcModule::createTables));
+    }
+
+    private static void createTables(Connection connection) throws SQLException {
+        try (Statement sql = connection.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_provider (
+                      id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) NOT NULL,
+                      name VARCHAR(128) NOT NULL, base_url VARCHAR(2048) NOT NULL,
+                      adapter VARCHAR(32) NOT NULL, secret_enc TEXT, enabled BOOLEAN NOT NULL,
+                      version BIGINT NOT NULL, UNIQUE(team_id,id), UNIQUE(team_id,name),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_model (
+                      id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) NOT NULL,
+                      name VARCHAR(128) NOT NULL, provider_id VARCHAR(36) NOT NULL,
+                      provider_model VARCHAR(255) NOT NULL, enabled BOOLEAN NOT NULL, version BIGINT NOT NULL,
+                      UNIQUE(team_id,name), UNIQUE(team_id,id),
+                      FOREIGN KEY(team_id,provider_id) REFERENCES clever_llm_provider(team_id,id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+    }
+}

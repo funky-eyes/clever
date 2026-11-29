@@ -1,0 +1,76 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+
+import java.net.URI;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Optional;
+
+/** Team-scoped registry. Management projections never contain credential material. */
+public interface LlmRegistry {
+    record Provider(
+            String id,
+            String teamId,
+            String name,
+            String baseUrl,
+            String adapter,
+            boolean enabled,
+            boolean hasSecret,
+            long version) {}
+
+    record Model(
+            String id,
+            String teamId,
+            String name,
+            String providerId,
+            String providerModel,
+            boolean enabled,
+            long version) {}
+
+    List<Provider> providers(String team, String after, int limit) throws SQLException;
+
+    Optional<Provider> provider(String team, String id) throws SQLException;
+
+    void createProvider(Provider provider, String secret) throws SQLException;
+
+    void updateProvider(Provider provider, boolean replaceSecret, String secret) throws SQLException;
+
+    void deleteProvider(String team, String id, long version) throws SQLException;
+
+    List<Model> models(String team, String after, int limit) throws SQLException;
+
+    Optional<Model> model(String team, String id) throws SQLException;
+
+    void createModel(Model model) throws SQLException;
+
+    void updateModel(Model model) throws SQLException;
+
+    void deleteModel(String team, String id, long version) throws SQLException;
+
+    /** A secret-free selection that can be authorized by stable model ID before dispatch. */
+    record Route(
+            String teamId,
+            String alias,
+            String modelId,
+            long modelVersion,
+            String providerId,
+            long providerVersion,
+            String baseUrl) {}
+
+    Route resolve(String team, String alias) throws SQLException;
+
+    /** Revalidate the selected registration after caller authorization, immediately before each attempt. */
+    <T> T dispatchCurrent(Route route, UpstreamTargetPolicy policy, Dispatch<T> dispatch) throws Exception;
+
+    @FunctionalInterface
+    interface Dispatch<T> {
+        T send(Model model, String adapter, URI baseUrl, String secret) throws Exception;
+    }
+
+    final class Conflict extends RuntimeException {
+        public Conflict() {
+            super("LLM registry resource changed or conflicts with an existing resource");
+        }
+    }
+}

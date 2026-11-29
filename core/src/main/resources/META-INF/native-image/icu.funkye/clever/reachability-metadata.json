@@ -1,5 +1,7 @@
 {
   "reflection" : [ {
+    "type" : "icu.funkye.clever.persistence.LlmJdbcModule"
+  }, {
     "condition" : {
       "typeReached" : "ch.qos.logback.classic.LoggerContext"
     },

@@ -232,3 +232,7 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+
+## LLM 供应商与模型别名
+
+团队管理员可通过管理 API 配置供应商、轮换共享密钥，并将多个模型别名绑定到同一凭证。 [接口与操作示例](../../llm-registry.md)

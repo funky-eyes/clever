@@ -232,3 +232,7 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+
+## LLM 공급자 및 모델 별칭
+
+팀 관리자는 관리 API로 공급자를 설정하고 공유 키를 교체할 수 있습니다. 여러 모델 별칭이 같은 자격 증명을 참조할 수 있습니다. [API 및 사용 예시](../../llm-registry.md)

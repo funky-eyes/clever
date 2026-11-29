@@ -232,3 +232,7 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+
+## LLM 供應商與模型別名
+
+團隊管理員可透過管理 API 設定供應商、輪替共用金鑰，並將多個模型別名繫結至同一憑證。 [介面與操作範例](../../llm-registry.md)

@@ -236,10 +236,18 @@ final class JdbcSecretReencryptionServiceTest {
         insertGateway(ds, "gateway-1", rotated.encrypt("current-secret"), null);
         JdbcSecretReencryptionService service = new JdbcSecretReencryptionService(ds, rotated);
 
+        var team = new icu.funkye.clever.persistence.jdbc.JdbcIdentityStore(ds)
+                .createTeam("llm-rotation", null, null, List.of());
+        var registry = new icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry(ds, oldCipher);
+        registry.createProvider(
+                new icu.funkye.clever.llm.LlmRegistry.Provider(
+                        "provider", team.id(), "shared", "https://example.org", "openai", true, true, 0),
+                "provider-key");
+
         SecretMaintenance.WriteFenceResult wide = service.widenWriteFenceToConfiguredKeyring();
         assertThat(wide.mode()).isEqualTo("keyring");
         assertThat(wide.legacyV1Allowed()).isTrue();
-        assertThat(wide.protectedColumns()).isEqualTo(21);
+        assertThat(wide.protectedColumns()).isEqualTo(22);
         assertThat(wide.retirementReady()).isFalse();
         setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("historical-v2"));
         setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "historical-v1"));
@@ -249,7 +257,9 @@ final class JdbcSecretReencryptionServiceTest {
         assertThat(narrow.mode()).isEqualTo("current");
         assertThat(narrow.allowedKeyIds()).containsExactly(rotated.currentKeyId());
         assertThat(narrow.legacyV1Allowed()).isFalse();
-        assertThat(narrow.protectedColumns()).isEqualTo(21);
+        assertThat(narrow.protectedColumns()).isEqualTo(22);
+        assertEncryptedValue(
+                ds, rotated, "SELECT secret_enc FROM clever_llm_provider WHERE id='provider'", "provider-key");
         assertThat(narrow.retirementReady()).isTrue();
 
         assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("blocked-old-v2")))
