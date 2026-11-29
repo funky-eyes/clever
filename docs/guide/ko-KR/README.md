@@ -240,3 +240,5 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 대화형 세션에서 호출자 API 토큰을 발급할 때 팀 하나와 `llm.invoke`, 허용할 모델 ID를 지정합니다. 기본 모델 권한은 비어 있습니다. 교체 시 새 토큰을 발급하고 클라이언트를 전환한 다음 이전 토큰을 폐기합니다.
 
 OpenAI SDK의 기본 URL을 Clever의 `/v1`으로 설정하고 호출자 토큰과 공개 모델 별칭으로 텍스트 대화를 요청합니다. `stream=true`로 응답을 순차적으로 받고, `stream_options={"include_usage": true}`로 공급자가 보고한 사용량을 받을 수 있습니다.
+
+팀의 `llm.read` 권한으로 `GET /teams/{team}/llm/usage`에서 사용량을 조회합니다. `caller_id`와 `model_id`로 필터링할 수 있습니다. 입력 토큰에는 캐시 토큰이 포함됩니다. 보고되지 않은 값은 null이며 중단된 시도는 `incomplete`입니다.

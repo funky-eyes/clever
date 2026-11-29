@@ -115,6 +115,15 @@ public final class PlatformRuntimeMetrics {
     }
 
     private final Map<LlmStreamOutcome, LongAdder> llmStreams = new EnumMap<>(LlmStreamOutcome.class);
+    private final Map<LlmStreamOutcome, LongAdder> llmOutcomes = new EnumMap<>(LlmStreamOutcome.class);
+    private final LongAdder llmRequests = new LongAdder();
+    private final LongAdder llmAttempts = new LongAdder();
+    private final LongAdder llmUsageFailures = new LongAdder();
+    private final LongAdder llmInput = new LongAdder(),
+            llmOutput = new LongAdder(),
+            llmCached = new LongAdder(),
+            llmTotal = new LongAdder();
+    private final Histogram llmFirstContent = new Histogram(), llmDuration = new Histogram();
     private final LongAdder llmStreamTokens = new LongAdder();
     private final boolean enabled;
     private final ThreadLocal<BusinessScope> businessScope = new ThreadLocal<>();
@@ -222,7 +231,10 @@ public final class PlatformRuntimeMetrics {
     }
 
     private PlatformRuntimeMetrics(boolean enabled) {
-        for (var outcome : LlmStreamOutcome.values()) llmStreams.put(outcome, new LongAdder());
+        for (var outcome : LlmStreamOutcome.values()) {
+            llmStreams.put(outcome, new LongAdder());
+            llmOutcomes.put(outcome, new LongAdder());
+        }
         this.enabled = enabled;
         this.pluginDuration = new Histogram(enabled);
         if (enabled) {
@@ -864,6 +876,66 @@ public final class PlatformRuntimeMetrics {
         if (enabled) nettyEventLoopSnapshotSupplier = supplier;
     }
 
+    public void llmAttemptStarted(int ordinal) {
+        if (!enabled) return;
+        llmAttempts.increment();
+        if (ordinal == 1) llmRequests.increment();
+    }
+
+    public void llmUsageWriteFailed() {
+        if (enabled) llmUsageFailures.increment();
+    }
+
+    public void llmAttemptFinished(LlmStreamOutcome outcome, long duration, Long first) {
+        if (!enabled) return;
+        llmOutcomes.get(outcome).increment();
+        llmDuration.observe(duration / 1e9);
+        if (first != null) llmFirstContent.observe(first / 1e9);
+    }
+
+    public void llmKnownTokens(long input, long output, Long cached, long total) {
+        if (!enabled) return;
+        llmInput.add(input);
+        llmOutput.add(output);
+        if (cached != null) llmCached.add(cached);
+        llmTotal.add(total);
+    }
+
+    private void appendLlmUsage(StringBuilder out) {
+        scalarCounter(out, "clever_llm_requests_total", "Admitted client chat requests.", llmRequests.sum());
+        scalarCounter(out, "clever_llm_attempts_total", "Admitted provider attempts.", llmAttempts.sum());
+        scalarCounter(
+                out,
+                "clever_llm_usage_write_failures_total",
+                "Failed durable usage finalizations.",
+                llmUsageFailures.sum());
+        scalarCounter(
+                out,
+                "clever_llm_input_tokens_total",
+                "Known provider input tokens, including cached input.",
+                llmInput.sum());
+        scalarCounter(out, "clever_llm_output_tokens_total", "Known provider output tokens.", llmOutput.sum());
+        scalarCounter(out, "clever_llm_cached_tokens_total", "Known provider cached input tokens.", llmCached.sum());
+        scalarCounter(out, "clever_llm_total_tokens_total", "Known provider total tokens.", llmTotal.sum());
+        histogram(
+                out,
+                "clever_llm_first_content_seconds",
+                "Time until first validated nonempty provider content.",
+                llmFirstContent);
+        histogram(
+                out, "clever_llm_attempt_duration_seconds", "Time to provider attempt terminal outcome.", llmDuration);
+        helpType(
+                out,
+                "clever_llm_terminal_attempts_total",
+                "Recorded provider attempts by terminal outcome.",
+                "counter");
+        llmOutcomes.forEach((outcome, count) -> out.append("clever_llm_terminal_attempts_total{outcome=\"")
+                .append(outcome.name().toLowerCase(Locale.ROOT))
+                .append("\"} ")
+                .append(count.sum())
+                .append('\n'));
+    }
+
     public void llmStreamFinished(LlmStreamOutcome outcome, long reportedTotalTokens) {
         if (!enabled) return;
         llmStreams.get(outcome).increment();
@@ -874,6 +946,7 @@ public final class PlatformRuntimeMetrics {
     public String prometheus() {
         if (!enabled) return "";
         StringBuilder out = new StringBuilder(16 * 1024);
+        appendLlmUsage(out);
         helpType(out, "clever_llm_streams_total", "Terminal outcomes of streaming chat attempts.", "counter");
         llmStreams.forEach((outcome, count) -> out.append("clever_llm_streams_total{outcome=\"")
                 .append(outcome.name().toLowerCase(Locale.ROOT))

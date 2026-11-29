@@ -15,8 +15,12 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
+
 /** One managed OpenAI-compatible upstream attempt. Caller headers and provider error bodies stay on their own side. */
 public final class OpenAiChatAdapter implements AutoCloseable {
+    private final icu.funkye.clever.observability.PlatformRuntimeMetrics metrics;
+    private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
     private final HttpClient http;
     private final Duration timeout;
@@ -38,6 +42,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             int maxRequestBytes,
             int maxResponseBytes,
             icu.funkye.clever.observability.PlatformRuntimeMetrics metrics) {
+        this(http, timeout, maxRequestBytes, maxResponseBytes, metrics, null);
+    }
+
+    public OpenAiChatAdapter(
+            HttpClient http,
+            Duration timeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            icu.funkye.clever.observability.PlatformRuntimeMetrics metrics,
+            LlmUsageStore usageStore) {
+        this.metrics = metrics;
+        this.usageStore = usageStore;
         if (http.followRedirects() != HttpClient.Redirect.NEVER)
             throw new IllegalArgumentException("Redirects must be disabled");
         this.streams = new OpenAiStreams(http, timeout, maxResponseBytes, metrics);
@@ -49,6 +65,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
 
     GatewayResponse complete(
             ObjectNode body, LlmRegistry.Model model, URI base, String secret, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        return complete(body, model, base, secret, abort, null, null);
+    }
+
+    GatewayResponse complete(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential)
             throws IOException, InterruptedException {
         if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
             throw Failure.provider();
@@ -72,7 +100,32 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         } catch (IllegalArgumentException e) {
             throw Failure.provider();
         }
-        if (streaming) return streams.open(request, model.name(), includeUsage, abort);
+        var usage = usageStore == null
+                ? null
+                : LlmUsageAttempt.begin(usageStore, key, credential, model, streaming, metrics);
+        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage);
+        try {
+            var result = buffered(request, abort, model.name());
+            if (usage != null) {
+                var msg = result.path("choices").path(0).path("message");
+                if (OpenAiChatJson.hasContent(msg)) usage.content();
+                usage.finish(SUCCESS, OpenAiChatJson.reported(result.get("usage")), null);
+            }
+            return OpenAiApi.json(200, result);
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            if (usage != null)
+                usage.finish(
+                        abort.isAborted()
+                                ? CLIENT_CLOSED
+                                : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR,
+                        null,
+                        null);
+            throw e;
+        }
+    }
+
+    private ObjectNode buffered(HttpRequest request, RequestAbortSignal abort, String alias)
+            throws IOException, InterruptedException {
         HttpResponse<byte[]> response;
         try {
             response = BoundedHttpClient.send(http, request, timeout, maxResponseBytes, abort);
@@ -89,7 +142,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         checkStatus(response.statusCode());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-        return OpenAiApi.json(200, OpenAiChatJson.response(response.body(), model.name()));
+        return OpenAiChatJson.response(response.body(), alias);
     }
 
     @Override

@@ -87,6 +87,27 @@ class OpenAiStreamTest {
     }
 
     @Test
+    void accountsOnlyFinalUsageAndValidatesCachedInput() {
+        var chunks = new OpenAiStreamChunks("chat", false);
+        var delta = OpenAiChatJson.object(bytes(DELTA));
+        var report = OpenAiChatJson.object(bytes(USAGE));
+        delta.set("usage", report.get("usage"));
+        chunks.project(OpenAiChatJson.JSON.writeValueAsBytes(delta));
+        assertThat(chunks.counts).isNull();
+        chunks.project(bytes(FINISH));
+        var usage = (tools.jackson.databind.node.ObjectNode) report.get("usage");
+        usage.putObject("prompt_tokens_details")
+                .put("cached_tokens", usage.get("prompt_tokens").longValue() + 1);
+        assertThatThrownBy(() -> chunks.project(OpenAiChatJson.JSON.writeValueAsBytes(report)))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(chunks.counts).isNull();
+        usage.putObject("prompt_tokens_details").put("cached_tokens", 0);
+        assertThat(chunks.project(OpenAiChatJson.JSON.writeValueAsBytes(report)))
+                .isNull();
+        assertThat(chunks.counts.cached()).isZero();
+    }
+
+    @Test
     void validatesChunkOrderAndSeparatesAccountingFromCallerProjection() {
         for (boolean show : List.of(true, false)) {
             var chunks = new OpenAiStreamChunks("public", show);
@@ -101,7 +122,7 @@ class OpenAiStreamTest {
             byte[] frame = chunks.project(bytes(USAGE));
             if (show) assertThat(new String(frame, StandardCharsets.UTF_8)).contains("\"total_tokens\":6");
             else assertThat(frame).isNull();
-            assertThat(chunks.totalTokens).isEqualTo(6);
+            assertThat(chunks.totalTokens()).isEqualTo(6);
             assertThat(chunks.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
         }
     }

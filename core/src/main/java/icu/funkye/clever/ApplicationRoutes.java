@@ -44,6 +44,7 @@ import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.llm.OpenAiApi;
 import icu.funkye.clever.llm.OpenAiChatAdapter;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
@@ -495,7 +496,8 @@ final class ApplicationRoutes {
                             config.upstreamRequestTimeout(),
                             requestLimit,
                             config.upstreamMaxResponseBytes(),
-                            platformMetrics));
+                            platformMetrics,
+                            stores.require(LlmUsageStore.class)));
             new OpenAiApi(new LlmCallerAccess(auth, llm, targets), adapter, requestLimit).register(router);
         }
         GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);
@@ -663,7 +665,7 @@ final class ApplicationRoutes {
                         new UpstreamTargetPolicy(
                                 config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
                         audit)
-                .register(router));
+                .register(router, core.stores().require(LlmUsageStore.class)));
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());

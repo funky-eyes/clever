@@ -1,0 +1,68 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+
+import java.sql.SQLException;
+import java.util.concurrent.Executor;
+
+/** Only the gateway key and numeric measurements survive transport completion. */
+final class LlmUsageAttempt {
+    private static final System.Logger LOG = System.getLogger(LlmUsageAttempt.class.getName());
+    private final LlmUsageStore store;
+    private final LlmUsageStore.Key key;
+    private final PlatformRuntimeMetrics metrics;
+    private final long started = System.nanoTime();
+    private volatile Long firstContent;
+
+    private LlmUsageAttempt(LlmUsageStore store, LlmUsageStore.Key key, PlatformRuntimeMetrics metrics) {
+        this.store = store;
+        this.key = key;
+        this.metrics = metrics;
+    }
+
+    static LlmUsageAttempt begin(
+            LlmUsageStore store,
+            LlmUsageStore.Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean stream,
+            PlatformRuntimeMetrics metrics) {
+        try {
+            if (!store.begin(key, credential, model, stream, System.currentTimeMillis())) throw unavailable();
+        } catch (SQLException e) {
+            throw unavailable();
+        }
+        metrics.llmAttemptStarted(key.attempt());
+        return new LlmUsageAttempt(store, key, metrics);
+    }
+
+    private static OpenAiApi.Failure unavailable() {
+        return new OpenAiApi.Failure(
+                503, "server_error", "usage_unavailable", null, "Usage accounting is temporarily unavailable.");
+    }
+
+    void content() {
+        if (firstContent == null) firstContent = System.nanoTime() - started;
+    }
+
+    void finish(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, Executor executor) {
+        long duration = System.nanoTime() - started;
+        Long first = firstContent;
+        if (executor == null) persist(outcome, counts, duration, first);
+        else executor.execute(() -> persist(outcome, counts, duration, first));
+    }
+
+    private void persist(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, long duration, Long first) {
+        try {
+            if (store.finish(key, outcome, counts, duration, first)) {
+                metrics.llmAttemptFinished(outcome, duration, first);
+                if (counts != null)
+                    metrics.llmKnownTokens(counts.input(), counts.output(), counts.cached(), counts.total());
+            }
+        } catch (SQLException e) {
+            metrics.llmUsageWriteFailed();
+            LOG.log(System.Logger.Level.ERROR, "LLM usage finalization failed; attempt remains pending");
+        }
+    }
+}

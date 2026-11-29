@@ -15,9 +15,21 @@ final class OpenAiStreamChunks {
     private final boolean includeUsage;
     private String id;
     private boolean finished;
-    volatile long totalTokens = -1;
+    private boolean sawContent;
+    private final LlmUsageAttempt attempt;
+    volatile LlmUsageStore.Counts counts;
+
+    long totalTokens() {
+        var known = counts;
+        return known == null ? -1 : known.total();
+    }
 
     OpenAiStreamChunks(String alias, boolean includeUsage) {
+        this(alias, includeUsage, null);
+    }
+
+    OpenAiStreamChunks(String alias, boolean includeUsage, LlmUsageAttempt attempt) {
+        this.attempt = attempt;
         this.alias = alias;
         this.includeUsage = includeUsage;
     }
@@ -82,12 +94,19 @@ final class OpenAiStreamChunks {
         }
         if (hasUsage) {
             OpenAiChatJson.copyUsage(usage, result);
-            totalTokens = usage.get("total_tokens").longValue();
+            if (finished) counts = OpenAiChatJson.reported(result.get("usage"));
             if (!includeUsage) {
                 if (choices.isEmpty()) return null;
                 result.remove("usage");
             }
         } else if (includeUsage && usage != null) result.putNull("usage");
+        if (!sawContent
+                && attempt != null
+                && !output.isEmpty()
+                && OpenAiChatJson.hasContent(output.get(0).path("delta"))) {
+            sawContent = true;
+            attempt.content();
+        }
         return frame(OpenAiChatJson.JSON.writeValueAsBytes(result));
     }
 

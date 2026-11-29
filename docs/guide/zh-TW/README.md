@@ -240,3 +240,5 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 在互動式工作階段簽發呼叫端 API Token，指定單一團隊、`llm.invoke` 與允許的模型 ID。預設不授權任何模型。輪替時簽發新 Token，切換用戶端後撤銷舊 Token。
 
 將 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，以呼叫端權杖和公開模型別名進行文字對話。設定 `stream=true` 可逐塊接收內容，設定 `stream_options={"include_usage": true}` 可接收供應商回報的用量。
+
+擁有該團隊 `llm.read` 權限的成員可透過 `GET /teams/{team}/llm/usage` 查詢用量，並按 `caller_id` 和 `model_id` 篩選。輸入已包含快取 token。未知計數為 null，中斷的嘗試標記為 `incomplete`。
