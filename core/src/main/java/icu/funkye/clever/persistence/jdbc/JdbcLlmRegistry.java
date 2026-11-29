@@ -31,12 +31,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             SELECT id, team_id, name, provider_id, provider_model, enabled, version
             FROM clever_llm_model WHERE team_id=?
             """;
-    private static final String ELIGIBLE =
-            """
-            FROM clever_llm_model m JOIN clever_llm_provider p ON m.provider_id=p.id AND m.team_id=p.team_id
-            WHERE m.team_id=? AND m.enabled=TRUE AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
-            """;
-
+    private static final String PRIMARY =
+            " FROM clever_llm_model m JOIN clever_llm_provider p" + " ON p.team_id=m.team_id AND p.id=m.provider_id";
+    private static final String BACKUP = " FROM clever_llm_model m JOIN clever_llm_fallback f"
+            + " ON f.team_id=m.team_id AND f.model_id=m.id JOIN clever_llm_provider p"
+            + " ON p.team_id=f.team_id AND p.id=f.provider_id";
+    private static final String ELIGIBLE = " WHERE m.team_id=? AND m.enabled=TRUE AND p.enabled=TRUE"
+            + " AND p.secret_enc IS NOT NULL AND p.adapter='openai'";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """
@@ -44,12 +45,19 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                          WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
                            AND t.revoked_at IS NULL AND t.expires_at>?)
             """;
-    private static final String ROUTE = "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name " + BY_ALIAS;
+    private static final String ROUTE_COLUMNS = "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name,";
+    private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority" + PRIMARY + BY_ALIAS;
+    private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority" + BACKUP + BY_ALIAS;
+    private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
+    private static final String GRANTED_ROUTES =
+            ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
+    private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
+    private static final String VERIFY_META = ",m.enabled,m.version,p.adapter,p.secret_enc,p.base_url";
+    private static final String VERSIONS = " AND m.id=? AND m.version=? AND p.id=? AND p.version=?";
     private static final String VERIFIED =
-            """
-            SELECT m.id,m.team_id,m.name,m.provider_id,m.provider_model,m.enabled,m.version,p.adapter,p.secret_enc,p.base_url
-            """
-                    + BY_ALIAS + " AND m.id=? AND m.version=? AND p.id=? AND p.version=?";
+            VERIFY_COLUMNS + "m.provider_model" + VERIFY_META + PRIMARY + BY_ALIAS + VERSIONS;
+    private static final String VERIFIED_BACKUP =
+            VERIFY_COLUMNS + "f.provider_model" + VERIFY_META + BACKUP + BY_ALIAS + VERSIONS;
 
     private final DataSource db;
     private final SecretCipher cipher;
@@ -149,13 +157,23 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         c,
                         """
                         DELETE FROM clever_llm_provider WHERE team_id=? AND id=? AND NOT EXISTS
-                        (SELECT 1 FROM clever_llm_model WHERE team_id=? AND provider_id=?)
+                        (SELECT 1 FROM clever_llm_model WHERE team_id=? AND provider_id=?) AND NOT EXISTS
+                        (SELECT 1 FROM clever_llm_fallback WHERE team_id=? AND provider_id=?)
                         """,
+                        team,
+                        id,
                         team,
                         id,
                         team,
                         id)) {
                     if (delete.executeUpdate() != 1) throw new Conflict();
+                }
+                try (var quota = prepare(
+                        c,
+                        "DELETE FROM clever_llm_quota WHERE team_id=? AND scope_kind='TARGET' AND target_id=?",
+                        team,
+                        id)) {
+                    quota.executeUpdate();
                 }
                 c.commit();
             } catch (SQLException | RuntimeException e) {
@@ -207,14 +225,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         write(
                 """
                 UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,version=version+1
-                WHERE team_id=? AND id=? AND version=?
+                WHERE team_id=? AND id=? AND version=? AND NOT EXISTS
+                  (SELECT 1 FROM clever_llm_fallback WHERE team_id=? AND model_id=? AND provider_id=?)
                 """,
                 m.providerId(),
                 m.providerModel(),
                 m.enabled(),
                 m.teamId(),
                 m.id(),
-                m.version());
+                m.version(),
+                m.teamId(),
+                m.id(),
+                m.providerId());
     }
 
     @Override
@@ -233,26 +255,46 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private Route resolveRoute(String tokenId, String team, String alias) throws SQLException {
-        try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(tokenId == null ? ROUTE : ROUTE + GRANTED)) {
-            ps.setString(1, team);
-            ps.setString(2, alias);
-            if (tokenId != null) bindGrant(ps, 3, tokenId);
-            try (var rows = ps.executeQuery()) {
-                if (!rows.next()
-                        || !team.equals(rows.getString(6))
-                        || !rows.getString(7).equals(alias)) {
-                    if (tokenId != null) throw new LlmCallerAccess.Denied();
-                    throw new Conflict();
+        var candidates = loadRoutes(tokenId, team, alias);
+        if (!candidates.isEmpty()) return candidates.getFirst();
+        if (tokenId != null) throw new LlmCallerAccess.Denied();
+        throw new Conflict();
+    }
+
+    @Override
+    public List<Route> candidates(String tokenId, String team, String alias) throws SQLException {
+        return loadRoutes(java.util.Objects.requireNonNull(tokenId), team, alias);
+    }
+
+    private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
+        try (var c = db.getConnection();
+                var ps = c.prepareStatement(tokenId == null ? ROUTES : GRANTED_ROUTES)) {
+            int i = 1;
+            long now = Instant.now().getEpochSecond();
+            for (int branch = 0; branch < 2; branch++) {
+                ps.setString(i++, team);
+                ps.setString(i++, alias);
+                if (tokenId != null) {
+                    ps.setString(i++, tokenId);
+                    ps.setLong(i++, now);
                 }
-                return new Route(
-                        team,
-                        alias,
-                        rows.getString(1),
-                        rows.getLong(2),
-                        rows.getString(3),
-                        rows.getLong(4),
-                        rows.getString(5));
+            }
+            ps.setMaxRows(1 + MAX_FALLBACKS);
+            try (var rows = ps.executeQuery()) {
+                var result = new java.util.ArrayList<Route>(1 + MAX_FALLBACKS);
+                while (rows.next()) {
+                    if (team.equals(rows.getString(6)) && alias.equals(rows.getString(7)))
+                        result.add(new Route(
+                                team,
+                                alias,
+                                rows.getString(1),
+                                rows.getLong(2),
+                                rows.getString(3),
+                                rows.getLong(4),
+                                rows.getString(5),
+                                rows.getInt(8)));
+                }
+                return result;
             }
         }
     }
@@ -280,8 +322,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         Model model;
         String adapter;
         String secret;
+        String verify = selected.priority() == 0 ? VERIFIED : VERIFIED_BACKUP;
         try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(tokenId == null ? VERIFIED : VERIFIED + GRANTED)) {
+                var ps = c.prepareStatement(tokenId == null ? verify : verify + GRANTED)) {
             ps.setString(1, selected.teamId());
             ps.setString(2, selected.alias());
             ps.setString(3, selected.modelId());
@@ -311,8 +354,12 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     @Override
     public List<Alias> discover(String tokenId, String team) throws SQLException {
         return query(
-                "SELECT m.id,m.name " + ELIGIBLE + GRANTED + " ORDER BY m.name",
+                "SELECT m.id,m.name " + PRIMARY + ELIGIBLE + GRANTED + " UNION SELECT m.id,m.name " + BACKUP + ELIGIBLE
+                        + GRANTED + " ORDER BY 2",
                 row -> new Alias(row.getString(1), row.getString(2)),
+                team,
+                tokenId,
+                Instant.now().getEpochSecond(),
                 team,
                 tokenId,
                 Instant.now().getEpochSecond());
@@ -354,6 +401,77 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 c.commit();
             } catch (Exception e) {
                 c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public Fallbacks fallbacks(String team, String modelId) throws SQLException {
+        try (var c = db.getConnection();
+                var s = prepare(
+                        c,
+                        """
+                SELECT m.version,f.provider_id,f.provider_model FROM clever_llm_model m LEFT JOIN clever_llm_fallback f
+                  ON m.team_id=f.team_id AND m.id=f.model_id WHERE m.team_id=? AND m.id=? ORDER BY f.priority
+                """,
+                        team,
+                        modelId);
+                var r = s.executeQuery()) {
+            if (!r.next()) throw new java.util.NoSuchElementException();
+            long version = r.getLong(1);
+            var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
+            do {
+                if (r.getString(2) != null) targets.add(new Target(r.getString(2), r.getString(3)));
+            } while (r.next());
+            return new Fallbacks(version, targets);
+        }
+    }
+
+    @Override
+    public void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {
+        if (targets.size() > MAX_FALLBACKS) throw new IllegalArgumentException("Too many fallback targets");
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (var s = prepare(
+                                c,
+                                "SELECT provider_id FROM clever_llm_model WHERE team_id=? AND id=? AND version=? FOR UPDATE",
+                                team,
+                                modelId,
+                                version);
+                        var r = s.executeQuery()) {
+                    if (!r.next()) throw new Conflict();
+                    String primary = r.getString(1);
+                    if (targets.stream().anyMatch(t -> primary.equals(t.providerId()))) throw new Conflict();
+                }
+                try (var s =
+                        prepare(c, "DELETE FROM clever_llm_fallback WHERE team_id=? AND model_id=?", team, modelId)) {
+                    s.executeUpdate();
+                }
+                int priority = 0;
+                for (var t : targets) {
+                    try (var s = prepare(
+                            c,
+                            "INSERT INTO clever_llm_fallback(team_id,model_id,priority,provider_id,provider_model) VALUES(?,?,?,?,?)",
+                            team,
+                            modelId,
+                            ++priority,
+                            t.providerId(),
+                            t.providerModel())) {
+                        s.executeUpdate();
+                    }
+                }
+                try (var s = prepare(
+                        c, "UPDATE clever_llm_model SET version=version+1 WHERE team_id=? AND id=?", team, modelId)) {
+                    s.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                if (e instanceof SQLException sql
+                        && sql.getSQLState() != null
+                        && sql.getSQLState().startsWith("23")) throw new Conflict();
                 throw e;
             }
         }

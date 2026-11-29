@@ -95,6 +95,19 @@ def verify(jar):
         actor, session = configure(first, admin, secrets.token_hex(6))
         other, second_session = configure(first, admin, secrets.token_hex(6))
         original, rotated = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        root = f"/teams/{actor['team']}/llm/"
+        status, standby = api(
+            first,
+            "POST",
+            root + "providers",
+            {
+                "name": "Standby",
+                "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+                "secret": secrets.token_urlsafe(32),
+            },
+            session,
+        )
+        assert status == 201
         issued = browser(
             first,
             actor,
@@ -103,12 +116,11 @@ def verify(jar):
             oldKey=original,
             newKey=rotated,
         )
-        root = f"/teams/{actor['team']}/llm/"
         status, providers = api(second, "GET", root + "providers", bearer=session)
         assert (
-            status == 200 and providers["can_manage"] and len(providers["items"]) == 1
+            status == 200 and providers["can_manage"] and len(providers["items"]) == 2
         )
-        (provider,) = providers["items"]
+        (provider,) = [p for p in providers["items"] if p["name"] == "Primary"]
         assert (
             provider["has_secret"]
             and original not in str(providers)
@@ -117,6 +129,15 @@ def verify(jar):
         status, models = api(second, "GET", root + "models", bearer=session)
         assert status == 200
         (model,) = models["items"]
+        status, policy = api(
+            second, "GET", root + "models/" + model["id"] + "/fallbacks", bearer=session
+        )
+        assert status == 200 and policy == {
+            "version": model["version"],
+            "targets": [
+                {"provider_id": standby["id"], "provider_model": "standby-native"}
+            ],
+        }
         status, tokens = api(
             second, "GET", "/tokens?team_id=" + actor["team"], bearer=session
         )
@@ -155,6 +176,8 @@ def verify(jar):
                 "models",
                 "models/" + model["id"],
                 "usage",
+                "models/" + model["id"] + "/fallbacks",
+                "quotas/targets/" + provider["id"],
                 "quotas/models/" + model["id"],
                 "quotas/callers/" + caller["id"],
             ):
@@ -169,6 +192,10 @@ def verify(jar):
                 (
                     "models/" + model["id"],
                     {"version": model["version"], "enabled": False},
+                ),
+                (
+                    "models/" + model["id"] + "/fallbacks",
+                    {"version": model["version"], "targets": []},
                 ),
                 ("quotas/models/" + model["id"], {"version": 1}),
             ):
@@ -258,7 +285,7 @@ def verify(jar):
             for _, headers, body in server.calls
         )
         print(
-            "PASS Chromium console setup, key rotation, caller grants and revocation, model quota and usage; "
+            "PASS Chromium console setup, ordered fallback editor, key rotation, caller grants and revocation, model quota and usage; "
             "two team admins, two PostgreSQL-backed JVMs, SDK discovery/JSON/SSE, two upstream calls, 10 tokens"
         )
 

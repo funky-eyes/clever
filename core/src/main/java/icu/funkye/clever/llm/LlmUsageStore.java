@@ -50,5 +50,9 @@ public interface LlmUsageStore {
             BigDecimal cached,
             BigDecimal total) {}
 
-    Aggregate aggregate(String team, String caller, String model) throws SQLException;
+    default Aggregate aggregate(String team, String caller, String model) throws SQLException {
+        return aggregate(team, caller, model, null);
+    }
+
+    Aggregate aggregate(String team, String caller, String model, String provider) throws SQLException;
 }

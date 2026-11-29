@@ -60,7 +60,15 @@ try {
     await select(dialog.getByLabel('Provider', { exact: true }), 'Primary');
     await dialog.getByLabel('Provider model ID').fill('vendor-native');
     await ok();
-    await page.getByRole('row').filter({ hasText: 'vendor-native' }).waitFor();
+    const modelRow = page.getByRole('row').filter({ hasText: 'vendor-native' });
+    await modelRow.getByRole('button', { name: 'Fallback targets' }).click();
+    await dialog.getByRole('button', { name: 'Add fallback target' }).click();
+    await select(dialog.getByLabel('Provider', { exact: true }), 'Standby');
+    await dialog.getByLabel('Provider model ID').fill('standby-native');
+    const savedTargets = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/fallbacks'));
+    await ok();
+    assert.equal((await savedTargets).status(), 200);
+    await dialog.waitFor({ state: 'hidden' });
     await tab('Caller tokens');
     await button('Create token').click();
     await dialog.getByLabel('Name', { exact: true }).fill('acceptance-client');

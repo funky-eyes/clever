@@ -34,7 +34,34 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(1, "Team LLM providers and model aliases", LlmJdbcModule::createTables),
                 new JdbcMigration(2, "API token model grants", LlmJdbcModule::createGrants),
                 new JdbcMigration(3, "Attributed LLM usage attempts", LlmJdbcModule::createUsage),
-                new JdbcMigration(4, "Shared LLM quota windows and expiring leases", LlmJdbcModule::createQuotas));
+                new JdbcMigration(4, "Shared LLM quota windows and expiring leases", LlmJdbcModule::createQuotas),
+                new JdbcMigration(
+                        5, "Ordered LLM fallback targets and provider quota leases", LlmJdbcModule::createTargets));
+    }
+
+    private static void createTargets(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_fallback (
+                      team_id VARCHAR(36) NOT NULL, model_id VARCHAR(36) NOT NULL, priority INTEGER NOT NULL,
+                      provider_id VARCHAR(36) NOT NULL, provider_model VARCHAR(255) NOT NULL,
+                      PRIMARY KEY(team_id,model_id,priority), UNIQUE(team_id,model_id,provider_id),
+                      FOREIGN KEY(team_id,model_id) REFERENCES clever_llm_model(team_id,id) ON DELETE CASCADE,
+                      FOREIGN KEY(team_id,provider_id) REFERENCES clever_llm_provider(team_id,id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "provider_lease_ms", "BIGINT");
+        JdbcSchemaMigrator.ensureIndex(
+                c,
+                "idx_llm_lease_provider",
+                "clever_llm_usage",
+                false,
+                "team_id",
+                "provider_id",
+                "outcome",
+                "provider_lease_ms");
     }
 
     private static void createTables(Connection connection) throws SQLException {

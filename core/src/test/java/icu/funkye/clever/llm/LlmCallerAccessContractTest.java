@@ -218,7 +218,25 @@ class LlmCallerAccessContractTest {
                 assertThatThrownBy(() -> caller.invoke(request(replacement.bearer()), "chat", send))
                         .isInstanceOf(AuthenticationException.class);
                 identities.addTeamMembers(team, List.of(new MemberSeed(owner.id(), "developer")));
-                registry.deleteModel(team, model.id(), 2);
+                var standby = new LlmRegistry.Provider(id(), team, "standby", endpoint, "openai", true, true, 0);
+                registry.createProvider(standby, "standby-key");
+                var fallback = new LlmRegistry.Target(standby.id(), "backup-native");
+                registry.replaceFallbacks(team, model.id(), 2, List.of(fallback));
+                assertThat(grantReader.candidates(replacement.id(), team, "chat"))
+                        .extracting(LlmRegistry.Route::providerId)
+                        .containsExactly(enabled.id(), standby.id());
+                assertThatThrownBy(() -> registry.replaceFallbacks(
+                                team, model.id(), 3, List.of(new LlmRegistry.Target(outside.id(), "foreign"))))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThat(registry.fallbacks(team, model.id()))
+                        .isEqualTo(new LlmRegistry.Fallbacks(3, List.of(fallback)));
+                assertThatThrownBy(() -> registry.deleteProvider(team, standby.id(), 0))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThatThrownBy(() -> registry.updateModel(new LlmRegistry.Model(
+                                model.id(), team, "chat", standby.id(), "backup-native", true, 3)))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                registry.deleteModel(team, model.id(), 3);
+                registry.deleteProvider(team, standby.id(), 0);
                 registry.createModel(model(team, enabled.id(), "chat"));
                 assertThat(caller.discover(request(replacement.bearer()))).isEmpty();
                 assertThatThrownBy(() -> caller.invoke(request(replacement.bearer()), "chat", send))

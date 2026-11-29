@@ -61,11 +61,16 @@ final class OpenAiStreams implements AutoCloseable {
 
     GatewayResponse open(HttpRequest request, String alias, boolean includeUsage, RequestAbortSignal abort)
             throws IOException, InterruptedException {
-        return open(request, alias, includeUsage, abort, null);
+        return open(request, alias, includeUsage, abort, null, System.nanoTime() + overallNanos);
     }
 
     GatewayResponse open(
-            HttpRequest request, String alias, boolean includeUsage, RequestAbortSignal abort, LlmUsageAttempt usage)
+            HttpRequest request,
+            String alias,
+            boolean includeUsage,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
             throws IOException, InterruptedException {
         var attempt = new Attempt(alias, includeUsage, usage);
         synchronized (this) {
@@ -75,7 +80,8 @@ final class OpenAiStreams implements AutoCloseable {
             }
             active.add(attempt);
             synchronized (attempt) {
-                attempt.timer = deadlines.schedule(() -> attempt.finish(TIMEOUT), overallNanos, TimeUnit.NANOSECONDS);
+                attempt.timer = deadlines.schedule(
+                        () -> attempt.finish(TIMEOUT), deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             }
         }
         try {
@@ -83,12 +89,13 @@ final class OpenAiStreams implements AutoCloseable {
                 if (abort.isAborted()) attempt.finish(CLIENT_CLOSED);
                 else abort.whenAborted().thenRun(() -> attempt.finish(CLIENT_CLOSED));
             }
+            if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
             return attempt.open(request);
         } catch (HttpTimeoutException e) {
-            attempt.finish(TIMEOUT);
+            attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(e));
             throw e;
         } catch (InterruptedException | IOException | RuntimeException e) {
-            attempt.finish(UPSTREAM_ERROR);
+            attempt.finish(UPSTREAM_ERROR, OpenAiApi.safeToRetry(e));
             if (attempt.outcome == TIMEOUT) throw new HttpTimeoutException("Provider stream timed out");
             throw e;
         }
@@ -147,6 +154,7 @@ final class OpenAiStreams implements AutoCloseable {
             } catch (TimeoutException e) {
                 throw new HttpTimeoutException("Provider stream timed out");
             } catch (ExecutionException | CancellationException e) {
+                if (e.getCause() instanceof java.net.ConnectException connect) throw connect;
                 if (e.getCause() instanceof HttpTimeoutException timeout) throw timeout;
                 throw new IOException("Provider stream unavailable");
             } finally {
@@ -236,6 +244,10 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         void finish(LlmStreamOutcome reason) {
+            finish(reason, false);
+        }
+
+        private void finish(LlmStreamOutcome reason, boolean beforeRetry) {
             synchronized (this) {
                 if (outcome != null) return;
                 // A client may close immediately on reading [DONE] or an error. Let the terminal write
@@ -246,12 +258,14 @@ final class OpenAiStreams implements AutoCloseable {
                 if (exchange != null) exchange.cancel(true);
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (usage != null) usage.finish(reason, chunks.counts, usageWrites);
+                if (usage != null && !beforeRetry) usage.finish(reason, chunks.counts, usageWrites);
             }
             synchronized (OpenAiStreams.this) {
                 active.remove(this);
             }
             metrics.llmStreamFinished(reason, chunks.totalTokens());
+            // Release the shared caller/alias lease on the request thread before the next admission.
+            if (beforeRetry && usage != null) usage.finishBeforeRetry(reason);
         }
     }
 }

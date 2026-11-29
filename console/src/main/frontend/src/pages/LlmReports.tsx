@@ -12,11 +12,12 @@ import {
   type LlmApi,
   type Limits,
   type Model,
+  type Provider,
   type NumericReport,
   type Policy,
 } from '../llm-data';
 
-type Props = { api: LlmApi; t: (key: MessageKey) => string; team: string; models: Model[] };
+type Props = { api: LlmApi; t: (key: MessageKey) => string; team: string; models: Model[]; providers: Provider[] };
 const quotaLabels = {
   rpm: 'llmRpm',
   concurrency: 'llmConcurrency',
@@ -43,8 +44,8 @@ const usageLabels = {
 } as const;
 const modelOptions = (models: Model[]) => models.map((m) => ({ label: m.name, value: m.id }));
 
-export function LlmQuotaPanel({ api, t, team, models, manage }: Props & { manage: boolean }) {
-  const [scope, setScope] = useState<'models' | 'callers'>('models');
+export function LlmQuotaPanel({ api, t, team, models, providers, manage }: Props & { manage: boolean }) {
+  const [scope, setScope] = useState<'models' | 'callers' | 'targets'>('models');
   const [id, setId] = useState('');
   const [caller, setCaller] = useState('');
   return (
@@ -60,19 +61,20 @@ export function LlmQuotaPanel({ api, t, team, models, manage }: Props & { manage
           }}
           options={[
             { value: 'models', label: t('llmModel') },
+            { value: 'targets', label: t('llmProvider') },
             { value: 'callers', label: t('llmCallerId') },
           ]}
         />
-        {scope === 'models' ? (
+        {scope !== 'callers' ? (
           <Select
             style={{ minWidth: 240 }}
-            aria-label={t('llmModel')}
-            placeholder={t('llmModel')}
+            aria-label={t(scope === 'models' ? 'llmModel' : 'llmProvider')}
+            placeholder={t(scope === 'models' ? 'llmModel' : 'llmProvider')}
             showSearch
             optionFilterProp="label"
             value={id || undefined}
             onChange={setId}
-            options={modelOptions(models)}
+            options={scope === 'models' ? modelOptions(models) : providers.map((p) => ({ label: p.name, value: p.id }))}
           />
         ) : (
           <Input.Search
@@ -183,10 +185,11 @@ function QuotaEditor({ api, t, manage, path }: { api: LlmApi; t: Props['t']; man
     </Form>
   );
 }
-export function LlmUsagePanel({ api, t, team, models }: Props) {
+export function LlmUsagePanel({ api, t, team, models, providers }: Props) {
   const [model, setModel] = useState<string>();
   const [caller, setCaller] = useState('');
-  const [query, setQuery] = useState({ model: '', caller: '', revision: 0 });
+  const [provider, setProvider] = useState<string>();
+  const [query, setQuery] = useState({ model: '', caller: '', provider: '', revision: 0 });
   const [report, setReport] = useState<NumericReport>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -195,6 +198,7 @@ export function LlmUsagePanel({ api, t, team, models }: Props) {
     setError('');
     const q = new URLSearchParams();
     if (query.model) q.set('model_id', query.model);
+    if (query.provider) q.set('provider_id', query.provider);
     if (query.caller) q.set('caller_id', query.caller);
     void api(llmPath(team) + 'usage' + (q.size ? '?' + q : ''), { signal: c.signal, cache: 'no-store' })
       .then((raw) => {
@@ -219,6 +223,17 @@ export function LlmUsagePanel({ api, t, team, models }: Props) {
           style={{ minWidth: 200 }}
           options={modelOptions(models)}
         />
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          aria-label={t('llmProvider')}
+          placeholder={t('llmProvider')}
+          value={provider}
+          onChange={setProvider}
+          options={providers.map((p) => ({ label: p.name, value: p.id }))}
+          style={{ minWidth: 180 }}
+        />
         <Input
           aria-label={t('llmCallerId')}
           placeholder={t('llmCallerId')}
@@ -226,7 +241,14 @@ export function LlmUsagePanel({ api, t, team, models }: Props) {
           onChange={(e) => setCaller(e.target.value)}
         />
         <Button
-          onClick={() => setQuery((q) => ({ model: model ?? '', caller: caller.trim(), revision: q.revision + 1 }))}
+          onClick={() =>
+            setQuery((q) => ({
+              model: model ?? '',
+              caller: caller.trim(),
+              provider: provider ?? '',
+              revision: q.revision + 1,
+            }))
+          }
         >
           {t('llmQuery')}
         </Button>

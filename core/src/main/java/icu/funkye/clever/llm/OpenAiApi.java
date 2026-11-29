@@ -48,6 +48,7 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse chat(GatewayRequest request) throws Exception {
+        long deadline = adapter.deadline();
         var caller = callers.verify(request);
         if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
         var types = request.headerValues("content-type");
@@ -56,11 +57,36 @@ public final class OpenAiApi {
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
         ObjectNode body = OpenAiChatJson.request(request.body());
         String alias = body.get("model").textValue();
-        var usageKey = new LlmUsageStore.Key(java.util.UUID.randomUUID().toString(), 1);
-        return callers.invoke(caller, alias, (credentialId, model, wire, base, key) -> {
-            if (!"openai".equals(wire)) throw Failure.provider();
-            return adapter.complete(body, model, base, key, request.requestAborted(), usageKey, credentialId);
-        });
+        var routes = callers.candidates(caller, alias);
+        String requestId = java.util.UUID.randomUUID().toString();
+        int attempt = 1;
+        for (int index = 0; index < routes.size(); index++) {
+            var route = routes.get(index);
+            boolean last = index + 1 == routes.size();
+            var key = new LlmUsageStore.Key(requestId, attempt);
+            adapter.remaining(deadline);
+            if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
+            try {
+                return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
+                    if (!"openai".equals(wire)) throw Failure.provider();
+                    return adapter.complete(
+                            body, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                });
+            } catch (LlmQuotaStore.Exceeded e) {
+                if (!e.targetOnly() || last) throw e;
+                // No admission row or provider attempt was committed.
+            } catch (IOException | Failure e) {
+                if (last || !safeToRetry(e)) throw e;
+                attempt++;
+            }
+        }
+        throw new LlmCallerAccess.Denied();
+    }
+
+    static boolean safeToRetry(Throwable e) {
+        return e instanceof java.net.ConnectException
+                || e instanceof java.net.http.HttpConnectTimeoutException
+                || (e instanceof Failure failure && "upstream_rate_limit".equals(failure.code));
     }
 
     private static GatewayHandler guarded(GatewayHandler handler) {

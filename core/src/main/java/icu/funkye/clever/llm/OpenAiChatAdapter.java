@@ -63,6 +63,16 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.maxResponseBytes = maxResponseBytes;
     }
 
+    long deadline() {
+        return System.nanoTime() + timeout.toNanos();
+    }
+
+    Duration remaining(long deadline) throws HttpTimeoutException {
+        long nanos = deadline - System.nanoTime();
+        if (nanos <= 0) throw new HttpTimeoutException("LLM request deadline expired");
+        return Duration.ofNanos(nanos);
+    }
+
     GatewayResponse complete(
             ObjectNode body, LlmRegistry.Model model, URI base, String secret, RequestAbortSignal abort)
             throws IOException, InterruptedException {
@@ -78,20 +88,35 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             LlmUsageStore.Key key,
             String credential)
             throws IOException, InterruptedException {
+        return complete(body, model, base, secret, abort, key, credential, deadline());
+    }
+
+    GatewayResponse complete(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
         if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
             throw Failure.provider();
         String prefix = base.toASCIIString();
         URI target = URI.create(prefix + (prefix.endsWith("/") ? "" : "/") + "chat/completions");
-        body.put("model", model.providerModel());
+        // The public request remains unchanged across targets, including the client's usage preference.
+        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(body);
+        upstream.put("model", model.providerModel());
         boolean streaming = body.path("stream").asBoolean(false);
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
-        if (streaming) body.putObject("stream_options").put("include_usage", true);
-        byte[] payload = OpenAiChatJson.JSON.writeValueAsBytes(body);
+        if (streaming) upstream.putObject("stream_options").put("include_usage", true);
+        byte[] payload = OpenAiChatJson.JSON.writeValueAsBytes(upstream);
         if (payload.length > maxRequestBytes) throw Failure.tooLarge();
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder(target)
-                    .timeout(timeout)
+                    .timeout(remaining(deadline))
                     .header("Accept", streaming ? "text/event-stream" : "application/json")
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + secret)
@@ -104,9 +129,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
-        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage);
+        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage, deadline);
         try {
-            var result = buffered(request, abort, model.name());
+            var result = buffered(request, abort, model.name(), remaining(deadline));
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
@@ -114,22 +139,22 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             }
             return OpenAiApi.json(200, result);
         } catch (IOException | InterruptedException | RuntimeException e) {
-            if (usage != null)
-                usage.finish(
-                        abort.isAborted()
-                                ? CLIENT_CLOSED
-                                : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR,
-                        null,
-                        null);
+            if (usage != null) {
+                var outcome = abort.isAborted()
+                        ? CLIENT_CLOSED
+                        : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR;
+                if (OpenAiApi.safeToRetry(e)) usage.finishBeforeRetry(outcome);
+                else usage.finish(outcome, null, null);
+            }
             throw e;
         }
     }
 
-    private ObjectNode buffered(HttpRequest request, RequestAbortSignal abort, String alias)
+    private ObjectNode buffered(HttpRequest request, RequestAbortSignal abort, String alias, Duration budget)
             throws IOException, InterruptedException {
         HttpResponse<byte[]> response;
         try {
-            response = BoundedHttpClient.send(http, request, timeout, maxResponseBytes, abort);
+            response = BoundedHttpClient.send(http, request, budget, maxResponseBytes, abort);
         } catch (IOException e) {
             if (BoundedHttpClient.isResponseLimitFailure(e))
                 throw new Failure(

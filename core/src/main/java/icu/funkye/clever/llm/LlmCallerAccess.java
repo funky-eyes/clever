@@ -35,15 +35,20 @@ public final class LlmCallerAccess {
     }
 
     <T> T invoke(AuthService.ApiCaller caller, String alias, Dispatch<T> transport) throws Exception {
-        String id = caller.credentialId();
-        LlmRegistry.Route route;
-        try {
-            route = store.resolveGranted(id, singleTeam(caller.teams()), alias);
-        } catch (Denied denied) {
-            // An inactive token or a revoked owner must still get an authentication failure on a miss.
+        return dispatch(caller, candidates(caller, alias).getFirst(), transport);
+    }
+
+    List<LlmRegistry.Route> candidates(AuthService.ApiCaller caller, String alias) throws Exception {
+        var routes = store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias);
+        if (routes.isEmpty()) {
             caller.current();
-            throw denied;
+            throw new Denied();
         }
+        return routes;
+    }
+
+    <T> T dispatch(AuthService.ApiCaller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {
+        String id = caller.credentialId();
         return store.dispatchGranted(
                 id,
                 route,
