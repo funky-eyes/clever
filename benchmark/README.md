@@ -2,6 +2,17 @@
 
 Use this Java module for new Clever MCP performance measurements. It runs on GraalVM JDK 25 and uses the same Reactor Netty 1.3.7 client for cleartext HTTP/1.1, h2c prior knowledge, and certificate-verified HTTP/3. The [Spring AI fixture](../examples/mcp-benchmark-server/README.md) provides the synthetic tools and upstream counters.
 
+## Gateway JVM configuration
+
+For new Clever Gateway JVM benchmarks, default to G1 on GraalVM JDK 25. Use `-Xmx1300m` and omit `-Xms`, as in the [G1 and ZGC retest](../docs/benchmarks/README.md#clever-g1-zgc-xmx). Start the Gateway process with these flags.
+
+```sh
+java --enable-native-access=ALL-UNNAMED -XX:+UseG1GC -Xmx1300m \
+  -jar /path/to/clever-core.jar
+```
+
+Record the effective Gateway collector and heap settings with the results. Use the recorded settings when reproducing a published run.
+
 ## Build and run
 
 ```sh

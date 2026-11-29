@@ -61,6 +61,44 @@ Clever 使用委派 Bearer Token 和内存 H2。AISIX 使用 API Key 和独立�
 
 Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080d696e21`
 
+<a id="clever-zgc-xms-ab"></a>
+
+### Clever ZGC 只设置最大堆的对照复测
+
+复测时间为 2026-11-29 21:45:57 至 2026-11-29 22:05:02（UTC+8）。每个测量窗口都在节点 B 新建一个 Clever Gateway Pod。节点 A 上的同一个 Java 负载器以 HTTP/1.1 访问 Gateway ClusterIP，call 直连节点 C 上同一个 Spring AI Pod。Clever `87adbaeb` JAR、上游 JAR、benchmark 归档、GraalVM CE 25.4.4.1.1、ZGC、Gateway 的 2 CPU / 4 GiB 限额及内存 H2 配置沿用原对比。每轮 4 并发闭环，list 和 call 各成功预热 15,000 次，等 5 秒后正式测量 50 万次。顺序为固定堆 list、省略 `-Xms` list、省略 `-Xms` call、固定堆 call。
+
+两组均设置 `-Xmx1300m`，固定堆额外设置 `-Xms1300m`。省略 `-Xms` 时，JVM 实际初始堆为 64 MiB、最小堆为 8 MiB。ZGC 可将未用堆内存归还给系统，最低降至最小堆。JVM 实测固定堆为 `ZUncommit=false`，省略 `-Xms` 时为 `ZUncommit=true`。已提交堆表示 JVM 可使用的堆容量，容器 cgroup 用量还包括容器内其他计费内存。省略初始堆参数时，JVM 报告的 ZGC 归还延迟为 300 秒。以下数据来自压测窗口。 [Oracle JDK 25 ZGC 指南](https://docs.oracle.com/javase/jp/25/gctuning/z-garbage-collector.html)
+
+| Gateway JVM | 方法 | 成功 / 错误 | QPS | 平均 RT / P99 / P99.9 | 平均 CPU（核） | 容器内存均值 / 峰值 | CFS 限流 | 已提交堆均值 / 峰值 | 已用堆均值 / 峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `-Xms1300m -Xmx1300m` | `tools/list` | 500,000 / 0 | 4,919.4 | 0.804 / 2.296 / 11.640 ms | 1.566 | 1,622 / 1,658 MiB | 12.403% | 1,300 / 1,300 MiB | 636 / 1,168 MiB |
+| `-Xmx1300m` | `tools/list` | 500,000 / 0 | 4,674.9 | 0.845 / 3.542 / 10.739 ms | 1.449 | 1,543 / 1,585 MiB | 5.744% | 1,217 / 1,220 MiB | 557 / 1,202 MiB |
+| `-Xms1300m -Xmx1300m` | `tools/call` | 500,000 / 0 | 1,722.5 | 2.314 / 13.049 / 23.058 ms | 1.336 | 1,626 / 1,679 MiB | 5.966% | 1,300 / 1,300 MiB | 533 / 1,140 MiB |
+| `-Xmx1300m` | `tools/call` | 500,000 / 0 | 1,578.2 | 2.521 / 12.558 / 22.149 ms | 1.225 | 1,538 / 1,585 MiB | 4.324% | 1,216 / 1,216 MiB | 565 / 1,140 MiB |
+
+省略 `-Xms` 后，与固定堆相比，本轮 Clever 容器平均内存下降 4.9%（list）和 5.4%（call），同轮吞吐分别下降 5.0% 和 8.4%。
+
+容器内存沿用原对比的 cAdvisor cgroup 用量口径，堆取自 Gateway 的 Prometheus 指标。省略 `-Xms` 时，平均已提交堆仍达到上限的 93.6%（list）和 93.5%（call）。每种方法与 JVM 配置在共享节点上各测一个正式窗口。固定堆 call 的 cAdvisor 计数覆盖到该窗口结束前约 3 秒。AISIX 为原对比批次。
+
+<a id="clever-g1-zgc-xmx"></a>
+
+### 仅设置最大堆时的 G1 与 ZGC 对照
+
+正式窗口为 2026-11-29 22:17:05 至 2026-11-29 22:34:10（UTC+8）。两组均使用 Clever `87adbaeb`，沿用同一批产物、节点、直连上游 Pod 的路径、HTTP/1.1 Gateway ClusterIP、GraalVM CE 25.4.4.1.1 和 2 CPU / 4 GiB Gateway 限额。每个窗口启动新的 Gateway JVM，先为两种 MCP 方法各成功预热 15,000 次，等待 5 秒，正式测量 50 万次。顺序为 G1 list、ZGC list、ZGC call、G1 call。
+
+Gateway 分别使用 `-XX:+UseG1GC -Xmx1300m` 和 `-XX:+UseZGC -Xmx1300m`。JVM 报告的初始堆 / 最小堆分别为 G1 64/8 MiB、ZGC 64/8 MiB。G1 的暂停时间目标为 200 ms。G1 可以在 GC 时调整已提交堆容量，以下数据记录带载窗口。 [Oracle JDK 25 G1 指南](https://docs.oracle.com/en/java/javase/25/gctuning/garbage-first-g1-garbage-collector1.html)
+
+| 收集器 | 方法 | 成功 / 错误 | QPS | 平均 RT / P99 / P99.9 | 平均 CPU（核） | 容器内存均值 / 峰值 | CFS 限流 | 已提交堆均值 / 峰值 | 已用堆均值 / 峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| G1 | `tools/list` | 500,000 / 0 | 4,998.5 | 0.797 / 2.251 / 7.724 ms | 1.469 | 400 / 445 MiB | 6.682% | 108 / 112 MiB | 53 / 88 MiB |
+| ZGC | `tools/list` | 500,000 / 0 | 4,469.1 | 0.879 / 4.078 / 10.781 ms | 1.354 | 1,545 / 1,579 MiB | 6.627% | 1,219 / 1,220 MiB | 649 / 1,196 MiB |
+| G1 | `tools/call` | 500,000 / 0 | 2,177.9 | 1.833 / 4.744 / 22.825 ms | 1.597 | 415 / 452 MiB | 13.844% | 118 / 118 MiB | 72 / 103 MiB |
+| ZGC | `tools/call` | 500,000 / 0 | 2,141.8 | 1.865 / 4.710 / 24.802 ms | 1.619 | 1,543 / 1,579 MiB | 13.532% | 1,217 / 1,218 MiB | 608 / 1,214 MiB |
+
+以 ZGC 为基准，G1 的平均容器内存变化为 -74.1%（list）和 -73.1%（call），吞吐变化为 +11.8% 和 +1.7%。
+
+内存沿用 cAdvisor 容器 cgroup 用量口径，堆取自 Gateway 的 Prometheus 指标。每种收集器和方法各在共享节点上测量一个窗口。上游计数确认每种收集器均正式调用 50 万次。
+
 ### Clever 上一轮 Java 结果 · 各协议各方法 50 万次
 
 以下为 2026-11-29 合并前的三协议参考值。本次同批对比使用 HTTP/1.1，并以合并后的版本补跑 Clever。

@@ -91,6 +91,28 @@ Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次�
 
 [完整对比、Clever 历史 Java 数据与测量口径](docs/benchmarks/README.zh-CN.md#java-comparison-500k) · [对比拓扑与资源配置](docs/benchmarks/README.zh-CN.md#java-comparison-topology) · [11 月 25 日历史对比](docs/benchmarks/README.zh-CN.md#earlier-comparison)
 
+### Clever ZGC 只设置最大堆的对照复测
+
+这轮 HTTP/1.1 复测只改 Gateway 的 `-Xms`。每组以 4 并发分别测 50 万次 list 和 call。表中为 QPS / 容器平均内存（MiB）。AISIX 列沿用原对比数据。
+
+| 方法 | Clever · 固定堆 | Clever · 省略 `-Xms` | AISIX 1.11.0 · 原对比 |
+| --- | ---: | ---: | ---: |
+| `tools/list` | 4,919.4 / 1,622 | 4,674.9 / 1,543 | 1,337.2 / 52 |
+| `tools/call` | 1,722.5 / 1,626 | 1,578.2 / 1,538 | 1,480.0 / 53 |
+
+省略 `-Xms` 后，与固定堆相比，本轮 Clever 容器平均内存下降 4.9%（list）和 5.4%（call），同轮吞吐分别下降 5.0% 和 8.4%。 [完整 ZGC 复测，包括延迟、CPU 和堆采样](docs/benchmarks/README.zh-CN.md#clever-zgc-xms-ab)
+
+### 仅设置最大堆时的 G1 与 ZGC 对照
+
+两组都只指定 `-Xmx1300m`，省略 `-Xms`。同批 HTTP/1.1 复测以 4 并发对每种方法各测 50 万次，零错误。表中为 QPS / 容器平均内存（MiB）/ P99.9（ms）。
+
+| 方法 | G1 | ZGC |
+| --- | ---: | ---: |
+| `tools/list` | 4,998.5 / 400 / 7.724 | 4,469.1 / 1,545 / 10.781 |
+| `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
+
+以 ZGC 为基准，G1 的平均容器内存变化为 -74.1%（list）和 -73.1%（call），吞吐变化为 +11.8% 和 +1.7%。 [完整 G1 与 ZGC 复测](docs/benchmarks/README.zh-CN.md#clever-g1-zgc-xmx)
+
 ## 发行包与许可证
 
 [发行包指南](distribution/README.md)说明 JVM 与 Native Image 的压缩包结构及精确候选产物的校验方式。[中文部署与使用指南](docs/guide/zh-CN/README.md)已提供，操作指南另有英文、繁体中文、日文和韩文版本；管理控制台 UI 目前只支持简体中文和英文。

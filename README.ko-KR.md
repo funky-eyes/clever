@@ -91,6 +91,28 @@ IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리�
 
 [전체 비교, 이전 Java 결과 및 측정 기준](docs/benchmarks/README.ko-KR.md#java-comparison-500k) · [비교 시험 토폴로지와 리소스 설정](docs/benchmarks/README.ko-KR.md#java-comparison-topology) · [11월 25일 비교](docs/benchmarks/README.ko-KR.md#earlier-comparison)
 
+### 최대 힙만 명시한 Clever ZGC 재측정
+
+HTTP/1.1 재측정에서 Gateway의 `-Xms` 설정만 변경했습니다. 각 설정으로 메서드별 50만 건을 동시성 4에서 측정했습니다. 표의 값은 QPS / 평균 컨테이너 메모리(MiB)이며, AISIX는 이전 비교 결과입니다.
+
+| 메서드 | Clever · 고정 힙 | Clever · `-Xms` 생략 | AISIX 1.11.0 · 이전 비교 |
+| --- | ---: | ---: | ---: |
+| `tools/list` | 4,919.4 / 1,622 | 4,674.9 / 1,543 | 1,337.2 / 52 |
+| `tools/call` | 1,722.5 / 1,626 | 1,578.2 / 1,538 | 1,480.0 / 53 |
+
+`-Xms`를 생략했을 때 Clever 평균 컨테이너 메모리는 고정 힙 대비 list에서 4.9%, call에서 5.4% 감소했습니다. 같은 재측정에서 처리량은 각각 5.0%와 8.4% 낮아졌습니다. [지연, CPU 및 힙 샘플을 포함한 ZGC 재측정 상세](docs/benchmarks/README.ko-KR.md#clever-zgc-xms-ab)
+
+### 최대 힙만 지정한 G1과 ZGC 비교
+
+두 설정 모두 `-Xmx1300m`만 지정하고 `-Xms`는 생략했습니다. 같은 배치의 HTTP/1.1 재측정에서 메서드별로 동시성 4로 50만 건을 오류 없이 완료했습니다. 표는 QPS / 평균 컨테이너 메모리(MiB) / P99.9(ms)입니다.
+
+| 메서드 | G1 | ZGC |
+| --- | ---: | ---: |
+| `tools/list` | 4,998.5 / 400 / 7.724 | 4,469.1 / 1,545 / 10.781 |
+| `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
+
+ZGC 대비 G1의 평균 컨테이너 메모리는 list -74.1%, call -73.1% 변했고 처리량은 각각 +11.8%, +1.7% 변했습니다. [G1과 ZGC 재측정 상세](docs/benchmarks/README.ko-KR.md#clever-g1-zgc-xmx)
+
 ## 배포 패키지와 라이선스
 
 [배포 패키지 가이드](distribution/README.md)에 JVM 및 Native Image 아카이브 구조와 정확한 릴리스 후보의 검증 방법이 설명되어 있습니다. [한국어 운영 가이드](docs/guide/ko-KR/README.md)를 이용할 수 있으며, 운영 가이드는 영어, 중국어 간체/번체, 일본어로도 제공됩니다. 관리 콘솔 UI는 중국어 간체와 영어만 지원합니다.

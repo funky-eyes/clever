@@ -91,6 +91,28 @@ IDE でバックエンドを実行する場合は、リポジトリのルート�
 
 [比較の詳細、過去の Java 結果、測定条件](docs/benchmarks/README.ja-JP.md#java-comparison-500k) · [比較試験の構成とリソース設定](docs/benchmarks/README.ja-JP.md#java-comparison-topology) · [11 月 25 日の比較](docs/benchmarks/README.ja-JP.md#earlier-comparison)
 
+### 最大ヒープのみを明示した Clever ZGC の再測定
+
+この HTTP/1.1 再測定では Gateway の `-Xms` 設定だけを変えました。各設定でメソッドごとに 4 並列で 50 万件を測定しました。表は QPS / 平均コンテナメモリ（MiB）です。AISIX の列は以前の比較結果です。
+
+| メソッド | Clever · 固定ヒープ | Clever · `-Xms` 省略 | AISIX 1.11.0 · 前回比較 |
+| --- | ---: | ---: | ---: |
+| `tools/list` | 4,919.4 / 1,622 | 4,674.9 / 1,543 | 1,337.2 / 52 |
+| `tools/call` | 1,722.5 / 1,626 | 1,578.2 / 1,538 | 1,480.0 / 53 |
+
+`-Xms` を省略すると、Clever の平均コンテナメモリは固定ヒープより list で 4.9%、call で 5.4% 減りました。同じ再測定のスループットは list で 5.0%、call で 8.4% 低下しました。 [遅延、CPU、ヒープサンプルを含む ZGC 再測定の詳細](docs/benchmarks/README.ja-JP.md#clever-zgc-xms-ab)
+
+### 最大ヒープのみを指定した G1 と ZGC の比較
+
+両設定で `-Xmx1300m` を指定し、`-Xms` は省略しました。同一バッチの HTTP/1.1 再測定で、各コレクタはメソッドごとに 4 並列で 50 万件をエラーなしで処理しました。表は QPS / 平均コンテナメモリ（MiB）/ P99.9（ms）です。
+
+| メソッド | G1 | ZGC |
+| --- | ---: | ---: |
+| `tools/list` | 4,998.5 / 400 / 7.724 | 4,469.1 / 1,545 / 10.781 |
+| `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
+
+ZGC に対し、G1 の平均コンテナメモリは list で -74.1%、call で -73.1%、スループットはそれぞれ +11.8% と +1.7% 変化しました。 [G1 と ZGC の再測定の詳細](docs/benchmarks/README.ja-JP.md#clever-g1-zgc-xmx)
+
 ## 配布物とライセンス
 
 [配布ガイド](distribution/README.md)には JVM と Native Image のアーカイブ構成、および正確なリリース候補の検証方法が記載されています。[日本語運用ガイド](docs/guide/ja-JP/README.md)を利用できます。運用ガイドは英語、簡体字／繁体字中国語、韓国語にも対応しています。管理コンソールの UI は簡体字中国語と英語のみをサポートします。

@@ -61,6 +61,44 @@ Memory uses the same cAdvisor container cgroup-usage series for all products, in
 
 Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080d696e21`
 
+<a id="clever-zgc-xms-ab"></a>
+
+### Clever ZGC retest with only an explicit maximum heap
+
+The retest ran 2026-11-29 21:45:57 to 2026-11-29 22:05:02 (UTC+8). Each cell used a fresh Clever Gateway Pod on Node B. The same Java load-generator Pod on Node A sent HTTP/1.1 through the Gateway ClusterIP. Call requests reached the same Spring AI Pod on Node C directly. The Clever `87adbaeb` JAR, upstream JAR, benchmark archive, GraalVM CE 25.4.4.1.1, ZGC, 2 CPU / 4 GiB Gateway limit, and in-memory H2 configuration matched the earlier comparison. The load generator used four closed-loop workers, 15,000 successful warmups for each method and a five-second settle before each 500,000-request measured window. The run order was fixed-list, automatic-list, automatic-call, fixed-call.
+
+Both configurations used `-Xmx1300m`. The fixed-heap cells also set `-Xms1300m`. With `-Xms` omitted, the JVM reported an initial heap of 64 MiB and a minimum heap of 8 MiB. ZGC can uncommit unused heap down to its minimum. The JVM reported `ZUncommit=false` with the fixed heap and `ZUncommit=true` with `-Xms` omitted. Committed Java heap measures JVM capacity and container cgroup usage includes all charged memory. ZGC reported a 300-second uncommit delay with the initial-size flag omitted. These measurements cover load windows. [Oracle JDK 25 ZGC guide](https://docs.oracle.com/javase/jp/25/gctuning/z-garbage-collector.html)
+
+| Gateway JVM | Method | Success / error | QPS | Mean RT / P99 / P99.9 | Mean CPU (cores) | Container mean / peak | CFS throttling | Heap committed mean / peak | Heap used mean / peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `-Xms1300m -Xmx1300m` | `tools/list` | 500,000 / 0 | 4,919.4 | 0.804 / 2.296 / 11.640 ms | 1.566 | 1,622 / 1,658 MiB | 12.403% | 1,300 / 1,300 MiB | 636 / 1,168 MiB |
+| `-Xmx1300m` | `tools/list` | 500,000 / 0 | 4,674.9 | 0.845 / 3.542 / 10.739 ms | 1.449 | 1,543 / 1,585 MiB | 5.744% | 1,217 / 1,220 MiB | 557 / 1,202 MiB |
+| `-Xms1300m -Xmx1300m` | `tools/call` | 500,000 / 0 | 1,722.5 | 2.314 / 13.049 / 23.058 ms | 1.336 | 1,626 / 1,679 MiB | 5.966% | 1,300 / 1,300 MiB | 533 / 1,140 MiB |
+| `-Xmx1300m` | `tools/call` | 500,000 / 0 | 1,578.2 | 2.521 / 12.558 / 22.149 ms | 1.225 | 1,538 / 1,585 MiB | 4.324% | 1,216 / 1,216 MiB | 565 / 1,140 MiB |
+
+With no explicit `-Xms`, mean container memory fell by 4.9% for list and 5.4% for call relative to the fixed heap. Throughput was 5.0% lower for list and 8.4% lower for call in these windows.
+
+Container memory uses the same cAdvisor usage series as the original comparison. Heap gauges use the Gateway's Prometheus metrics. Each method and configuration ran in one formal window on shared nodes. For fixed-heap call, cAdvisor counters cover the window through approximately three seconds before it ended. With no explicit `-Xms`, the mean committed heap still reached 93.6% of the maximum for list and 93.5% for call. The AISIX figures come from the earlier comparison.
+
+<a id="clever-g1-zgc-xmx"></a>
+
+### Clever G1 and ZGC retest with only an explicit maximum heap
+
+The measurement windows ran 2026-11-29 22:17:05 to 2026-11-29 22:34:10 (UTC+8). Clever `87adbaeb`, the same artifacts, nodes, direct upstream Pod path, HTTP/1.1 Gateway ClusterIP, GraalVM CE 25.4.4.1.1, and 2 CPU / 4 GiB Gateway limit were reused. Each window started a fresh Gateway JVM, warmed up both MCP methods with 15,000 successful requests each, and waited five seconds before 500,000 measured requests. Run order was G1 list, ZGC list, ZGC call, G1 call.
+
+The Gateway used `-XX:+UseG1GC -Xmx1300m` or `-XX:+UseZGC -Xmx1300m`. JVM flags showed initial/minimum heaps of 64/8 MiB for G1 and 64/8 MiB for ZGC. G1's pause-time target was 200 ms. G1 can resize committed heap during GC, so the results below describe the heap under load. [Oracle JDK 25 G1 guide](https://docs.oracle.com/en/java/javase/25/gctuning/garbage-first-g1-garbage-collector1.html)
+
+| Collector | Method | Success / error | QPS | Mean RT / P99 / P99.9 | Mean CPU (cores) | Container mean / peak | CFS throttling | Heap committed mean / peak | Heap used mean / peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| G1 | `tools/list` | 500,000 / 0 | 4,998.5 | 0.797 / 2.251 / 7.724 ms | 1.469 | 400 / 445 MiB | 6.682% | 108 / 112 MiB | 53 / 88 MiB |
+| ZGC | `tools/list` | 500,000 / 0 | 4,469.1 | 0.879 / 4.078 / 10.781 ms | 1.354 | 1,545 / 1,579 MiB | 6.627% | 1,219 / 1,220 MiB | 649 / 1,196 MiB |
+| G1 | `tools/call` | 500,000 / 0 | 2,177.9 | 1.833 / 4.744 / 22.825 ms | 1.597 | 415 / 452 MiB | 13.844% | 118 / 118 MiB | 72 / 103 MiB |
+| ZGC | `tools/call` | 500,000 / 0 | 2,141.8 | 1.865 / 4.710 / 24.802 ms | 1.619 | 1,543 / 1,579 MiB | 13.532% | 1,217 / 1,218 MiB | 608 / 1,214 MiB |
+
+Relative to ZGC, G1's mean container memory changed by -74.1% for list and -73.1% for call. Throughput changed by +11.8% and +1.7%, respectively.
+
+The table uses the previous cAdvisor cgroup memory and Gateway Prometheus heap metrics. Each collector and method ran once on shared nodes. Upstream counters confirmed 500,000 formal calls per collector.
+
 ### Earlier Clever Java run, 500,000 per method and protocol
 
 Earlier figures come from the 2026-11-29 three-protocol run before the final merge. They provide the requested Clever reference. The same-batch comparison above uses HTTP/1.1 and includes a new Clever run on the merged tree.

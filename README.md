@@ -92,6 +92,28 @@ In this batch, Clever reached 3.83× AISIX list throughput and 1.33× AISIX call
 
 [Full comparison, previous Java runs, and measurement notes](docs/benchmarks/README.md#java-comparison-500k) · [Comparison topology and resource settings](docs/benchmarks/README.md#java-comparison-topology) · [November 25 comparison](docs/benchmarks/README.md#earlier-comparison)
 
+### Clever ZGC retest with only an explicit maximum heap
+
+This HTTP/1.1 retest varied only the Gateway's `-Xms` setting. Each configuration ran 500,000 measured requests per method with four concurrent workers. Each cell shows QPS / mean container memory in MiB. The AISIX column uses the earlier comparison results.
+
+| Method | Clever · fixed heap | Clever · no explicit `-Xms` | AISIX 1.11.0 · earlier comparison |
+| --- | ---: | ---: | ---: |
+| `tools/list` | 4,919.4 / 1,622 | 4,674.9 / 1,543 | 1,337.2 / 52 |
+| `tools/call` | 1,722.5 / 1,626 | 1,578.2 / 1,538 | 1,480.0 / 53 |
+
+With no explicit `-Xms`, mean container memory fell by 4.9% for list and 5.4% for call relative to the fixed heap. Throughput was 5.0% lower for list and 8.4% lower for call in these windows. [Full ZGC retest with latency, CPU, and heap samples](docs/benchmarks/README.md#clever-zgc-xms-ab)
+
+### Clever G1 and ZGC retest with only an explicit maximum heap
+
+Both collectors used `-Xmx1300m` with `-Xms` omitted. In this same-session HTTP/1.1 retest, each collector completed 500,000 requests per method with four concurrent workers and zero errors. Values are QPS / mean container memory (MiB) / P99.9 (ms).
+
+| Method | G1 | ZGC |
+| --- | ---: | ---: |
+| `tools/list` | 4,998.5 / 400 / 7.724 | 4,469.1 / 1,545 / 10.781 |
+| `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
+
+Relative to ZGC, G1's mean container memory changed by -74.1% for list and -73.1% for call. Throughput changed by +11.8% and +1.7%, respectively. [Full G1 and ZGC retest](docs/benchmarks/README.md#clever-g1-zgc-xmx)
+
 ## Distributions and license
 
 The [distribution guide](distribution/README.md) describes the JVM and Native Image archive layouts and the checks applied to exact release candidates. The [operator guide](docs/guide/README.md) is available in five languages; the management console supports Chinese and English.
