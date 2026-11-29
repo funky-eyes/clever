@@ -135,3 +135,13 @@ RPM and TPM use fixed UTC minutes. Daily tokens reset at UTC midnight. Window at
 Buffered and streaming requests hold a concurrency slot until the terminal database write on success, disconnect, upstream failure or timeout. The lease expires after the configured upstream request timeout plus one second. A dead replica needs no connection or cleanup job to release capacity. Lease expiry bounds time spent waiting for a crashed replica. An unusually long process pause can outlive a lease. A failed terminal write leaves the usage attempt pending for inspection.
 
 A quota refusal returns HTTP 429 with OpenAI error code `quota_exceeded`. The `Retry-After` header contains seconds to the latest known exhausted window reset. A concurrency-only refusal omits the header because another stream can finish earlier. An admission-store failure returns HTTP 503 before upstream dispatch. Usage aggregates retain the provider's actual or unknown counts independently of quota reservations.
+
+## Console acceptance
+
+On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.
+
+```sh
+python3 scripts/smoke_llm_console.py core/target/clever-core-*.jar
+```
+
+The script starts two gateways and a local provider. It uses real browser sessions for two distinct team administrators, issues a one-time caller token, checks JSON and SSE with the SDK, verifies cross-team denials and revokes the caller. `CLEVER_PLAYWRIGHT_MODULE` may point to an installed Playwright module and `CLEVER_CHROMIUM_EXECUTABLE` to its Chromium binary. The fixture leaves its test teams and accounting rows in the disposable database. Destroy that database after the run.

@@ -1,0 +1,137 @@
+export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
+export type Provider = {
+  id: string;
+  team_id: string;
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  has_secret: boolean;
+  version: number;
+};
+export type Model = {
+  id: string;
+  team_id: string;
+  name: string;
+  provider_id: string;
+  provider_model: string;
+  enabled: boolean;
+  version: number;
+};
+export type RegistryRow = Provider | Model;
+export type Collection = 'providers' | 'models';
+export type RegistryFields = {
+  name: string;
+  base_url?: string;
+  provider_id?: string;
+  provider_model?: string;
+  enabled: boolean;
+  secretMode?: 'keep' | 'replace' | 'clear';
+  secret?: string;
+};
+export const quotaFields = ['rpm', 'concurrency', 'tpm', 'daily_tokens'] as const;
+export type Limits = Record<(typeof quotaFields)[number], string | null>;
+export type Policy = Limits & { version: string };
+export type NumericReport = Record<string, string | null>;
+
+export function llmPath(team: string) {
+  return '/teams/' + encodeURIComponent(team) + '/llm/';
+}
+
+function record(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+export function registryPage(kind: Collection, team: string, raw: unknown) {
+  if (
+    !record(raw) ||
+    !Array.isArray(raw.items) ||
+    raw.items.length > 100 ||
+    !(raw.next === undefined || (typeof raw.next === 'string' && /^[a-f0-9-]{36}$/.test(raw.next)))
+  )
+    throw new Error('invalid_registry_page');
+  const rows: RegistryRow[] = raw.items.map((v) => {
+    if (
+      !record(v) ||
+      v.team_id !== team ||
+      typeof v.id !== 'string' ||
+      !v.id ||
+      typeof v.name !== 'string' ||
+      typeof v.enabled !== 'boolean' ||
+      typeof v.version !== 'number' ||
+      !Number.isSafeInteger(v.version) ||
+      v.version < 0
+    )
+      throw new Error('invalid_registry_row');
+    const common = { team_id: team, id: v.id, name: v.name, enabled: v.enabled, version: v.version };
+    if (kind === 'providers' && typeof v.base_url === 'string' && typeof v.has_secret === 'boolean')
+      return { ...common, base_url: v.base_url, has_secret: v.has_secret };
+    if (kind === 'models' && typeof v.provider_model === 'string' && typeof v.provider_id === 'string')
+      return { ...common, provider_id: v.provider_id, provider_model: v.provider_model };
+    throw new Error('invalid_registry_row');
+  });
+  return { rows, next: raw.next as string | undefined, canManage: raw.can_manage === true };
+}
+
+export function registryPayload(kind: Collection, values: RegistryFields, old?: RegistryRow) {
+  const common = { name: values.name, enabled: values.enabled, ...(old ? { version: old.version } : {}) };
+  if (kind === 'models') return { ...common, provider_model: values.provider_model, provider_id: values.provider_id };
+  const secret =
+    values.secretMode === 'replace'
+      ? { secret: values.secret }
+      : values.secretMode === 'clear'
+        ? { secret: null }
+        : {};
+  return { ...common, base_url: values.base_url, ...secret };
+}
+
+// Database BIGINT limits and DECIMAL usage totals must survive JSON parsing without rounding.
+function numbers(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string') throw new Error('invalid_llm_response');
+  const value = JSON.parse(raw, (_key: string, v: unknown, context?: { source?: string }) => {
+    if (typeof v !== 'number') return v;
+    const digits = context?.source ?? (Number.isSafeInteger(v) ? String(v) : '');
+    if (!/^(0|[1-9]\d*)$/.test(digits)) throw new Error('invalid_llm_number');
+    return digits;
+  });
+  if (!record(value)) throw new Error('invalid_llm_response');
+  return value;
+}
+function decimal(v: unknown): v is string {
+  return typeof v === 'string' && /^(0|[1-9]\d*)$/.test(v);
+}
+export function readPolicy(raw: unknown): Policy {
+  const p = numbers(raw);
+  if (!decimal(p.version) || !quotaFields.every((k) => p[k] === null || decimal(p[k])))
+    throw new Error('invalid_llm_quota');
+  return p as Policy;
+}
+export function policyBody(version: string, limits: Partial<Limits>): string {
+  if (!decimal(version) || BigInt(version) > 9223372036854775807n) throw new Error('invalid_llm_version');
+  const fields = quotaFields.map((k) => {
+    const v = limits[k];
+    if (v == null || v === '') return JSON.stringify(k) + ':null';
+    if (!/^[1-9]\d{0,18}$/.test(v) || BigInt(v) > 9223372036854775807n) throw new Error('invalid_llm_quota');
+    return JSON.stringify(k) + ':' + v;
+  });
+  return '{"version":' + version + ',' + fields.join(',') + '}';
+}
+export const usageGroups = {
+  counts: ['requests', 'attempts', 'first_content_events'],
+  usage_states: ['pending', 'provider_reported', 'unavailable', 'incomplete'],
+  outcomes: ['success', 'client_closed', 'timeout', 'upstream_error', 'shutdown'],
+  tokens: ['input', 'output', 'cached', 'total'],
+} as const;
+export function readUsage(raw: unknown): NumericReport {
+  const parsed = numbers(raw);
+  const result: NumericReport = {};
+  for (const [name, fields] of Object.entries(usageGroups)) {
+    const group = name === 'counts' ? parsed : parsed[name];
+    if (!record(group)) throw new Error('invalid_llm_usage');
+    for (const key of fields) {
+      const value = group[key];
+      if (!decimal(value) && !(name === 'tokens' && value === null)) throw new Error('invalid_llm_usage');
+      result[key] = value;
+    }
+  }
+  return result;
+}

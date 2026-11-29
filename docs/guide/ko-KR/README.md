@@ -233,14 +233,42 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
 
-## LLM 공급자 및 모델 별칭
+## LLM 게이트웨이 설정
 
-팀 관리자는 관리 API로 공급자를 설정하고 공유 키를 교체할 수 있습니다. 여러 모델 별칭이 같은 자격 증명을 참조할 수 있습니다. [API 및 사용 예시](../../llm-registry.md)
+1. 두 복제본에 같은 기본 데이터베이스, JWT 서명 키, 암호화 키를 설정합니다. 팀 관리자로 `/console/`에 로그인하고 **LLM gateway**에서 팀을 선택하거나 ID를 입력합니다.
+2. **Providers**에서 이름, API 접두사를 포함한 기본 URL(예: `https://api.openai.com/v1`), 키를 등록합니다. **Model aliases**에서 `chat`을 만들고 공급자와 실제 모델 ID를 지정한 뒤 둘 다 활성화합니다. 키 교체는 공급자 편집에서 수행합니다. 저장된 키가 있으면 목적지 변경과 함께 키를 교체하거나 지워야 합니다.
+3. **Caller tokens**에서 이름을 지정하고 `chat`을 선택합니다. 한 번만 표시되는 토큰을 비밀 관리 도구에 저장합니다. 토큰은 해당 팀의 `llm.invoke` 권한을 가지며 모델 목록이 비어 있으면 호출할 수 없습니다. 교체할 때 새 토큰 발급, 클라이언트 전환, 기존 토큰 폐기 순서를 따릅니다. **Granted models**에서 현재 권한을 확인합니다.
+4. **Quotas**에서 모델을 선택하거나 호출자 토큰 ID를 입력한 후 RPM, 동시 실행 수, TPM, UTC 일일 토큰 한도를 양의 정수로 지정합니다. 빈 값은 한도를 해제합니다. **Usage**에서 모델과 호출자로 조회합니다. 읽기에는 `llm.read`, 변경에는 `llm.manage`, 토큰 관리에는 권한 있는 대화형 세션이 필요합니다.
 
-대화형 세션에서 호출자 API 토큰을 발급할 때 팀 하나와 `llm.invoke`, 허용할 모델 ID를 지정합니다. 기본 모델 권한은 비어 있습니다. 교체 시 새 토큰을 발급하고 클라이언트를 전환한 다음 이전 토큰을 폐기합니다.
+OpenAI Python SDK를 설치하고 `CLEVER_BASE_URL`에 게이트웨이 기본 주소, `CLEVER_CALLER_TOKEN`에 호출자 토큰을 설정합니다.
 
-OpenAI SDK의 기본 URL을 Clever의 `/v1`으로 설정하고 호출자 토큰과 공개 모델 별칭으로 텍스트 대화를 요청합니다. `stream=true`로 응답을 순차적으로 받고, `stream_options={"include_usage": true}`로 공급자가 보고한 사용량을 받을 수 있습니다.
+```python
+import os
+from openai import OpenAI
 
-팀의 `llm.read` 권한으로 `GET /teams/{team}/llm/usage`에서 사용량을 조회합니다. `caller_id`와 `model_id`로 필터링할 수 있습니다. 입력 토큰에는 캐시 토큰이 포함됩니다. 보고되지 않은 값은 null이며 중단된 시도는 `incomplete`입니다.
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
 
-여러 복제본이 공유하는 한도는 `GET` 및 `PUT /teams/{team}/llm/quotas/models/{model_id}` 또는 `/teams/{team}/llm/quotas/callers/{token_id}`로 조회하고 교체합니다. 현재 `version`과 적용할 `rpm`, `concurrency`, `tpm`, `daily_tokens`의 양의 정숫값을 보냅니다. 생략한 한도는 해제됩니다. [집계 기간 및 임대 규칙](../../llm-registry.md#shared-caller-and-model-quotas)
+| 엔드포인트 또는 필드 | 지원 범위 |
+| --- | --- |
+| `GET /v1/models` | 권한이 있고 활성 상태이며 라우팅 가능한 별칭 |
+| `POST /v1/chat/completions` | 공개 별칭을 사용한 단일 JSON 또는 SSE 텍스트 응답 |
+| `messages` | 비어 있지 않은 배열, developer/system/user/assistant 역할과 문자열 본문 |
+| `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 순서대로 0–2, 0–1, −2–2, −2–2 |
+| `max_tokens` 또는 `max_completion_tokens`, `n`, `stop` | 양의 32비트 상한 하나, 후보 하나, 문자열 하나 또는 1–4개 |
+| `stream`, `stream_options.include_usage` | 불리언. 최종 사용량은 공급자 보고에 따름 |
+
+호출자와 모델 한도를 모두 통과해야 합니다. RPM/TPM은 UTC 분 단위로, 일일 한도는 UTC 자정에 초기화됩니다. 승인 시 토큰 하나를 예약하고 최초 시간대에 실제 사용량을 한 번 반영합니다. 처리 중인 요청은 한도를 넘길 수 있습니다. 사용량이 없으면 예약량 하나를 유지합니다. 캐시 입력은 입력 합계에 포함되며 알 수 없는 값은 0과 구분합니다. 완료, 연결 해제 또는 시간 초과 시 동시 실행 슬롯을 반환합니다. 복제본 장애 시 업스트림 요청 제한 시간에 1초를 더한 뒤 임대가 만료됩니다.
+
+**401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

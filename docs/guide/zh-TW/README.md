@@ -233,14 +233,42 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
 
-## LLM 供應商與模型別名
+## LLM 閘道快速入門
 
-團隊管理員可透過管理 API 設定供應商、輪替共用金鑰，並將多個模型別名繫結至同一憑證。 [介面與操作範例](../../llm-registry.md)
+1. 兩個副本使用同一主資料庫、JWT 簽章金鑰和加密金鑰。團隊管理員登入 `/console/`，開啟 **LLM 網關**，選取團隊或輸入 ID。
+2. 在供應商分頁新增名稱、含 API 前綴的基礎網址（例如 `https://api.openai.com/v1`）和金鑰。在模型別名分頁新增 `chat`，選擇供應商並填入其實際模型 ID，啟用兩筆設定。編輯供應商可輪替憑證。已有金鑰時，變更目的網址須同步替換或清除金鑰。
+3. 在呼叫方權杖分頁建立具名權杖並選取 `chat`，將僅顯示一次的值複製到祕密管理工具。此權杖具有該團隊的 `llm.invoke` 權限。空清單無法使用任何模型。輪替時先簽發替代權杖、切換用戶端，再撤銷舊權杖。授權模型按鈕可查看目前授權。
+4. 在配額分頁選擇模型或輸入權杖 ID，以正整數設定 RPM、並行數、TPM 和 UTC 每日 token 上限。留白會清除該限制。用量可依模型與呼叫方篩選。讀取需要 `llm.read`，寫入需要 `llm.manage`，權杖管理需要已授權的互動式工作階段。
 
-在互動式工作階段簽發呼叫端 API Token，指定單一團隊、`llm.invoke` 與允許的模型 ID。預設不授權任何模型。輪替時簽發新 Token，切換用戶端後撤銷舊 Token。
+安裝 OpenAI Python SDK，將閘道根網址設為 `CLEVER_BASE_URL`，將權杖設為 `CLEVER_CALLER_TOKEN`。
 
-將 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，以呼叫端權杖和公開模型別名進行文字對話。設定 `stream=true` 可逐塊接收內容，設定 `stream_options={"include_usage": true}` 可接收供應商回報的用量。
+```python
+import os
+from openai import OpenAI
 
-擁有該團隊 `llm.read` 權限的成員可透過 `GET /teams/{team}/llm/usage` 查詢用量，並按 `caller_id` 和 `model_id` 篩選。輸入已包含快取 token。未知計數為 null，中斷的嘗試標記為 `incomplete`。
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
 
-透過 `GET` 和 `PUT /teams/{team}/llm/quotas/models/{model_id}` 或 `/teams/{team}/llm/quotas/callers/{token_id}` 讀取或取代跨副本配額。寫入時帶上目前的 `version`，按需為 `rpm`、`concurrency`、`tpm`、`daily_tokens` 指定正整數。省略的限制會清除。[計費視窗與租約規則](../../llm-registry.md#shared-caller-and-model-quotas)
+| 端點或欄位 | 支援範圍 |
+| --- | --- |
+| `GET /v1/models` | 已授權、啟用且可路由的別名 |
+| `POST /v1/chat/completions` | 以公開別名取得一筆 JSON 或 SSE 文字回覆 |
+| `messages` | 非空陣列，角色為 developer、system、user、assistant，內容為字串 |
+| `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依序為 0–2、0–1、−2–2、−2–2 |
+| `max_tokens` 或 `max_completion_tokens`、`n`、`stop` | 一個正 32 位元上限、一個候選、一個字串或 1–4 個字串 |
+| `stream`、`stream_options.include_usage` | 布林值，最終用量取決於供應商回報 |
+
+呼叫方與模型都必須有配額。RPM/TPM 以 UTC 自然分鐘計算，每日配額於 UTC 午夜重設。每次放行先預扣一個 token，依原始時段結算一次，已放行的要求可能超額。未回報用量時保留一個單位。快取輸入已計入輸入總數，未知用量與零分開顯示。完成、用戶端斷線或逾時時釋放並行名額。副本當機後，租約於上游要求逾時再加一秒時到期。
+
+**401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)
