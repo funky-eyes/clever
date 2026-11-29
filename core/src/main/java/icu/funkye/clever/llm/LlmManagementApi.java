@@ -1,0 +1,323 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.ManagementAuditSupport;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayHandler;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.JsonContentType;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.UUID;
+
+public final class LlmManagementApi {
+    private static final JsonMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+    private static final ObjectReader INPUT = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
+    private static final String BASE = "/teams/{team}/llm/";
+    private static final String ADAPTER = "openai";
+    private final AuthService auth;
+    private final LlmRegistry registry;
+    private final UpstreamTargetPolicy targets;
+    private final AuditTrailService audit;
+
+    public LlmManagementApi(
+            AuthService auth, LlmRegistry registry, UpstreamTargetPolicy targets, AuditTrailService audit) {
+        this.auth = auth;
+        this.registry = registry;
+        this.targets = targets;
+        this.audit = audit;
+    }
+
+    public void register(Router router) {
+        String providers = BASE + "providers";
+        String models = BASE + "models";
+        router.get(providers, secure("llm_provider", AuditAction.READ, this::listProviders));
+        router.get(
+                providers + "/{id}",
+                secure(
+                        "llm_provider",
+                        AuditAction.READ,
+                        r -> json(200, view(registry.provider(team(r), id(r)).orElseThrow()))));
+        router.post(providers, secure("llm_provider", AuditAction.CREATE, this::saveProvider));
+        router.put(providers + "/{id}", secure("llm_provider", AuditAction.UPDATE, this::saveProvider));
+        router.delete(providers + "/{id}", secure("llm_provider", AuditAction.DELETE, r -> {
+            registry.deleteProvider(team(r), id(r), deleteVersion(r));
+            return GatewayResponse.empty(204);
+        }));
+        router.get(models, secure("llm_model", AuditAction.READ, this::listModels));
+        router.get(
+                models + "/{id}",
+                secure(
+                        "llm_model",
+                        AuditAction.READ,
+                        r -> json(200, view(registry.model(team(r), id(r)).orElseThrow()))));
+        router.post(models, secure("llm_model", AuditAction.CREATE, this::saveModel));
+        router.put(models + "/{id}", secure("llm_model", AuditAction.UPDATE, this::saveModel));
+        router.delete(models + "/{id}", secure("llm_model", AuditAction.DELETE, r -> {
+            registry.deleteModel(team(r), id(r), deleteVersion(r));
+            return GatewayResponse.empty(204);
+        }));
+    }
+
+    private GatewayHandler secure(String resource, AuditAction action, GatewayHandler handler) {
+        boolean read = action == AuditAction.READ;
+        String permission = read ? "llm.read" : "llm.manage";
+        return request -> {
+            GatewayResponse response;
+            try {
+                Principal who = auth.authenticate(request);
+                request = request.withPrincipal(who);
+                if (!who.authenticated()) response = error(401, "Authentication required");
+                else if (who.workloadIdentity() != null
+                        || !PermissionPolicy.can(who, permission, Visibility.TEAM, team(request), null))
+                    response = error(403, "Team permission required");
+                else if ((action == AuditAction.CREATE || action == AuditAction.UPDATE) && !jsonContent(request))
+                    response = error(415, "Expected application/json");
+                else response = handler.handle(request);
+            } catch (AuthenticationException e) {
+                response = error(401, "Invalid credential");
+            } catch (BadInput e) {
+                response = error(400, e.getMessage());
+            } catch (NoSuchElementException e) {
+                response = error(404, "LLM registry resource not found");
+            } catch (LlmRegistry.Conflict e) {
+                response = error(409, e.getMessage());
+            } catch (Exception e) {
+                // JDBC and parser exception details can include bound request values.
+                icu.funkye.clever.logging.CaughtExceptionLogger.error("LlmManagementApi.operation", e);
+                response = error(503, "LLM registry operation unavailable");
+            }
+            if (response.status() == 401)
+                response = response.withHeaders(
+                        java.util.Map.of("content-type", "application/json", "www-authenticate", "Bearer"));
+            if (!read) ManagementAuditSupport.record(audit, request, action, resource, permission, response);
+            return response.withNoStore();
+        };
+    }
+
+    private GatewayResponse listProviders(GatewayRequest request) throws Exception {
+        var providers = registry.providers(team(request), after(request), PAGE_SIZE + 1);
+        var page = JSON.createObjectNode();
+        var rows = page.putArray("items");
+        for (int i = 0; i < Math.min(PAGE_SIZE, providers.size()); i++) rows.add(view(providers.get(i)));
+        if (providers.size() > PAGE_SIZE)
+            page.put("next", providers.get(PAGE_SIZE - 1).id());
+        return json(200, page);
+    }
+
+    private GatewayResponse listModels(GatewayRequest request) throws Exception {
+        var models = registry.models(team(request), after(request), PAGE_SIZE + 1);
+        var page = JSON.createObjectNode();
+        var rows = page.putArray("items");
+        for (int i = 0; i < Math.min(PAGE_SIZE, models.size()); i++) rows.add(view(models.get(i)));
+        if (models.size() > PAGE_SIZE)
+            page.put("next", models.get(PAGE_SIZE - 1).id());
+        return json(200, page);
+    }
+
+    private static final int PAGE_SIZE = 100;
+
+    private static String after(GatewayRequest request) {
+        var values = request.queryParams().get("after");
+        if (values == null) return "";
+        if (values.size() != 1 || !values.getFirst().matches("[0-9a-f-]{36}")) throw new BadInput("Invalid cursor");
+        return values.getFirst();
+    }
+
+    private GatewayResponse saveProvider(GatewayRequest r) throws Exception {
+        boolean create = id(r) == null;
+        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version");
+        LlmRegistry.Provider old =
+                create ? null : registry.provider(team(r), id(r)).orElseThrow();
+        long version = version(b, create);
+        if (!create && old.version() != version) throw new LlmRegistry.Conflict();
+        String name = field(b, "name", 128, create ? null : old.name());
+        String base = field(b, "base_url", 2048, create ? null : old.baseUrl());
+        String adapter = field(b, "adapter", 32, ADAPTER);
+        if (!ADAPTER.equals(adapter)) throw new BadInput("Unsupported adapter");
+        boolean replace = b.has("secret");
+        String secret = replace && !b.get("secret").isNull() ? field(b, "secret", 8192, null) : null;
+        if (secret != null && !secret.chars().allMatch(c -> c >= 33 && c <= 126))
+            throw new BadInput("Invalid provider secret");
+        boolean changedUrl = create || !base.equals(old.baseUrl());
+        if (changedUrl) validateBase(base);
+        if (!create && changedUrl && old.hasSecret() && !replace)
+            throw new BadInput("Changing base_url requires a replacement secret or an explicit clear");
+        boolean hasSecret = replace ? secret != null : !create && old.hasSecret();
+        var p = new LlmRegistry.Provider(
+                create ? newId() : old.id(),
+                team(r),
+                name,
+                base,
+                adapter,
+                enabled(b, create || old.enabled()),
+                hasSecret,
+                version);
+        if (create) registry.createProvider(p, secret);
+        else registry.updateProvider(p, replace, secret);
+        return json(create ? 201 : 200, view(p).put("version", create ? 0 : version + 1));
+    }
+
+    private void validateBase(String base) {
+        try {
+            URI uri = new URI(base);
+            if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
+                throw new BadInput("Invalid provider base URL");
+            targets.validate(base);
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            throw new BadInput("Invalid or disallowed provider base URL");
+        }
+    }
+
+    private GatewayResponse saveModel(GatewayRequest r) throws Exception {
+        boolean create = id(r) == null;
+        ObjectNode b = body(r, "name", "provider_id", "provider_model", "enabled", "version");
+        LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
+        long version = version(b, create);
+        if (!create && old.version() != version) throw new LlmRegistry.Conflict();
+        String name = field(b, "name", 128, create ? null : old.name());
+        if (!name.matches("[a-z0-9][a-z0-9._-]{0,127}") || (!create && !name.equals(old.name())))
+            throw new BadInput("Expected a stable lowercase model alias");
+        String provider = field(b, "provider_id", 36, create ? null : old.providerId());
+        if (registry.provider(team(r), provider).isEmpty()) throw new NoSuchElementException();
+        String upstream = field(b, "provider_model", 255, create ? null : old.providerModel());
+        var m = new LlmRegistry.Model(
+                create ? newId() : old.id(),
+                team(r),
+                name,
+                provider,
+                upstream,
+                enabled(b, create || old.enabled()),
+                version);
+        if (create) registry.createModel(m);
+        else registry.updateModel(m);
+        return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
+    }
+
+    private static ObjectNode view(LlmRegistry.Provider p) {
+        return JSON.createObjectNode()
+                .put("id", p.id())
+                .put("team_id", p.teamId())
+                .put("name", p.name())
+                .put("base_url", p.baseUrl())
+                .put("adapter", p.adapter())
+                .put("enabled", p.enabled())
+                .put("has_secret", p.hasSecret())
+                .put("version", p.version());
+    }
+
+    private static ObjectNode view(LlmRegistry.Model m) {
+        return JSON.createObjectNode()
+                .put("id", m.id())
+                .put("team_id", m.teamId())
+                .put("name", m.name())
+                .put("provider_id", m.providerId())
+                .put("provider_model", m.providerModel())
+                .put("enabled", m.enabled())
+                .put("version", m.version());
+    }
+
+    private static boolean jsonContent(GatewayRequest r) {
+        var headers = r.headerValues("content-type");
+        return headers.size() == 1 && JsonContentType.matches(headers.getFirst());
+    }
+
+    private static ObjectNode body(GatewayRequest r, String... fields) {
+        try (var reader =
+                new InputStreamReader(new ByteArrayInputStream(r.body()), StandardCharsets.UTF_8.newDecoder())) {
+            JsonNode input = INPUT.readValue(reader);
+            if (!(input instanceof ObjectNode object) || !Set.of(fields).containsAll(object.propertyNames()))
+                throw new BadInput("Expected an object with supported fields");
+            return object;
+        } catch (IOException | tools.jackson.core.JacksonException e) {
+            throw new BadInput("Invalid JSON object");
+        }
+    }
+
+    private static String field(ObjectNode b, String key, int max, String fallback) {
+        JsonNode n = b.get(key);
+        if (n == null && fallback != null) return fallback;
+        if (n == null
+                || !n.isTextual()
+                || n.asText().isBlank()
+                || n.asText().length() > max
+                || n.asText().chars().anyMatch(Character::isISOControl)) throw new BadInput("Invalid " + key);
+        return n.asText();
+    }
+
+    private static boolean enabled(ObjectNode b, boolean fallback) {
+        if (!b.has("enabled")) return fallback;
+        if (!b.get("enabled").isBoolean()) throw new BadInput("Expected boolean enabled");
+        return b.get("enabled").booleanValue();
+    }
+
+    private static long version(ObjectNode b, boolean create) {
+        if (create && !b.has("version")) return 0;
+        var n = b.get("version");
+        if (create || n == null || !n.isIntegralNumber() || !n.canConvertToLong() || n.longValue() < 0)
+            throw new BadInput("Updates require an integer version");
+        return n.longValue();
+    }
+
+    private static long deleteVersion(GatewayRequest r) {
+        List<String> values = r.queryParams().get("version");
+        if (values == null || values.size() != 1 || !values.getFirst().matches("[0-9]{1,19}"))
+            throw new BadInput("Delete requires an integer version");
+        try {
+            return Long.parseLong(values.getFirst());
+        } catch (NumberFormatException e) {
+            throw new BadInput("Invalid version");
+        }
+    }
+
+    private static String id(GatewayRequest r) {
+        return r.pathParam("id");
+    }
+
+    private static String team(GatewayRequest r) {
+        return r.pathParam("team");
+    }
+
+    private static String newId() {
+        return UUID.randomUUID().toString();
+    }
+
+    private static GatewayResponse json(int status, JsonNode value) {
+        return GatewayResponse.json(status, value.toString());
+    }
+
+    private static GatewayResponse error(int status, String message) {
+        return json(status, JSON.createObjectNode().put("detail", message));
+    }
+
+    private static final class BadInput extends RuntimeException {
+        BadInput(String message) {
+            super(message);
+        }
+    }
+}

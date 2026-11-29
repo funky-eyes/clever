@@ -40,6 +40,8 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmManagementApi;
+import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
@@ -628,6 +630,13 @@ final class ApplicationRoutes {
                             localCatalog, store, serverStore, auth, mcpAppsPolicy, pluginPipeline, a2aAgents, grpcTools)
                     .register(router);
         }
+        core.stores().find(LlmRegistry.class).ifPresent(registry -> new LlmManagementApi(
+                        auth,
+                        registry,
+                        new UpstreamTargetPolicy(
+                                config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
+                        audit)
+                .register(router));
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());

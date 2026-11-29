@@ -232,3 +232,7 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+
+## LLM プロバイダーとモデルの別名
+
+チーム管理者は管理 API でプロバイダーを設定し、共有キーを更新できます。複数のモデルの別名で同じ認証情報を使用できます。 [API と操作例](../../llm-registry.md)

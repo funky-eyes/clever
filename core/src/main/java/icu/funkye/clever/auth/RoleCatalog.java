@@ -59,6 +59,7 @@ public final class RoleCatalog {
             "grpc.update",
             "grpc.delete",
             "grpc.invoke",
+            "llm.manage",
             "llm.read",
             "llm.invoke",
             "plugins.read",
