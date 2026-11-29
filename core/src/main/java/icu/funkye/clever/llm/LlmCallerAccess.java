@@ -1,0 +1,70 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+
+import java.net.URI;
+import java.util.List;
+
+/** Shared data-plane authorization for model discovery and each outbound LLM attempt. */
+public final class LlmCallerAccess {
+    private final AuthService auth;
+    private final LlmCallerStore store;
+    private final UpstreamTargetPolicy targets;
+
+    public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
+        this.auth = auth;
+        this.store = store;
+        this.targets = targets;
+    }
+
+    public List<LlmCallerStore.Alias> discover(GatewayRequest request) throws Exception {
+        var record = auth.verifyApiCaller(request).current();
+        return store.discover(record.jti(), team(record));
+    }
+
+    public <T> T invoke(GatewayRequest request, String alias, Dispatch<T> transport) throws Exception {
+        var caller = auth.verifyApiCaller(request);
+        String id = caller.credentialId();
+        LlmRegistry.Route route;
+        try {
+            route = store.resolveGranted(id, singleTeam(caller.teams()), alias);
+        } catch (Denied denied) {
+            // An inactive token or a revoked owner must still get an authentication failure on a miss.
+            caller.current();
+            throw denied;
+        }
+        return store.dispatchGranted(
+                id,
+                route,
+                targets,
+                () -> {
+                    if (!route.teamId().equals(team(caller.current()))) throw new Denied();
+                },
+                (model, adapter, uri, key) -> transport.send(id, model, adapter, uri, key));
+    }
+
+    private static String team(ApiTokenRecord token) {
+        if (!(token.permissions().contains("llm.invoke") || token.permissions().contains("*"))) throw new Denied();
+        return singleTeam(token.teams());
+    }
+
+    private static String singleTeam(java.util.Set<String> teams) {
+        if (teams == null || teams.size() != 1) throw new Denied();
+        return teams.iterator().next();
+    }
+
+    @FunctionalInterface
+    public interface Dispatch<T> {
+        T send(String credentialId, LlmRegistry.Model model, String adapter, URI endpoint, String providerSecret)
+                throws Exception;
+    }
+
+    public static final class Denied extends RuntimeException {
+        public Denied() {
+            super("Model access denied");
+        }
+    }
+}

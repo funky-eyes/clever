@@ -3,12 +3,16 @@ package icu.funkye.clever.auth;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
+import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -23,6 +27,11 @@ import java.util.UUID;
 public final class TokenApi {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+    private static final java.util.regex.Pattern MODEL_ID =
+            java.util.regex.Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final ObjectReader INPUT = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     // JWT numeric dates, JSON numbers and browser Date must all represent the exact value.
     private static final long MAX_EXPIRY_EPOCH_SECONDS = 8_640_000_000_000L;
     private final AuthService auth;
@@ -30,11 +39,23 @@ public final class TokenApi {
     private final LocalJwtService jwt;
     private final AuditTrailService audit;
 
+    private final LlmCallerStore modelGrants;
+
     public TokenApi(AuthService auth, ApiTokenStore store, LocalJwtService jwt) {
         this(auth, store, jwt, null);
     }
 
     public TokenApi(AuthService auth, ApiTokenStore store, LocalJwtService jwt, AuditTrailService audit) {
+        this(auth, store, jwt, audit, null);
+    }
+
+    public TokenApi(
+            AuthService auth,
+            ApiTokenStore store,
+            LocalJwtService jwt,
+            AuditTrailService audit,
+            LlmCallerStore modelGrants) {
+        this.modelGrants = modelGrants;
         this.auth = auth;
         this.store = store;
         this.jwt = jwt;
@@ -58,6 +79,8 @@ public final class TokenApi {
             Principal principal;
             try {
                 principal = auth.authenticate(request);
+            } catch (AuthenticationStoreUnavailableException e) {
+                return error(503, "Authentication store unavailable").withNoStore();
             } catch (AuthenticationException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:61", e);
@@ -67,7 +90,7 @@ public final class TokenApi {
                 return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             // Critical token-chaining defense: permissions alone are insufficient.
-            if (!principal.managementSession()) {
+            if (!principal.managementSession() || principal.workloadIdentity() != null) {
                 GatewayResponse denied = error(
                         403, "Token management requires an interactive session; API tokens cannot manage other tokens");
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
@@ -97,7 +120,12 @@ public final class TokenApi {
 
     private GatewayResponse create(GatewayRequest request) throws Exception {
         if (!jwt.configured()) return error(503, "CLEVER_JWT_SECRET is required before API tokens can be issued");
-        JsonNode body = JSON.readTree(request.body());
+        JsonNode body;
+        try {
+            body = INPUT.readValue(request.body());
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new IllegalArgumentException("Invalid token request JSON");
+        }
         if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON object body required");
         JsonNode nameNode = body.get("name");
         if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
@@ -146,8 +174,12 @@ public final class TokenApi {
         boolean admin = caller.adminBypass();
         ApiTokenRecord record =
                 new ApiTokenRecord(jti, caller.subject(), name, permissions, teams, admin, now, expires, null);
+        Set<String> ids = modelIds(body);
+        String bearer = jwt.issueApiToken(record);
         try {
-            store.create(record);
+            if (ids.isEmpty()) store.create(record);
+            else if (modelGrants == null) return error(503, "LLM model grants unavailable");
+            else modelGrants.issue(record, ids);
         } catch (Exception e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/auth/TokenApi.java:151", e);
@@ -156,9 +188,24 @@ public final class TokenApi {
             throw e;
         }
         ObjectNode response = JSON.createObjectNode();
-        response.set("token", tokenJson(record));
-        response.put("access_token", jwt.issueApiToken(record));
+        ObjectNode metadata = tokenJson(record);
+        if (body.has("allowed_model_ids")) metadata.set("allowed_model_ids", JSON.valueToTree(ids));
+        response.set("token", metadata);
+        response.put("access_token", bearer);
         return GatewayResponse.json(201, response.toString());
+    }
+
+    private static Set<String> modelIds(JsonNode body) {
+        JsonNode values = body.get("allowed_model_ids");
+        if (values == null) return Set.of();
+        if (!values.isArray() || values.size() > LlmCallerStore.MAX_GRANTS)
+            throw new IllegalArgumentException("allowed_model_ids must be an array of at most 100 model IDs");
+        Set<String> ids = new HashSet<>();
+        for (JsonNode value : values) {
+            if (!value.isTextual() || !MODEL_ID.matcher(value.asText()).matches() || !ids.add(value.asText()))
+                throw new IllegalArgumentException("Expected unique canonical model IDs");
+        }
+        return ids;
     }
 
     private static long checkedDuration(JsonNode node, String field) {
@@ -188,7 +235,10 @@ public final class TokenApi {
         ApiTokenRecord record = store.find(request.pathParam("id")).orElse(null);
         if (record == null || (!caller.adminBypass() && !caller.subject().equals(record.subject())))
             return error(404, "Token not found");
-        return GatewayResponse.json(200, tokenJson(record).toString());
+        ObjectNode metadata = tokenJson(record);
+        if (modelGrants != null)
+            metadata.set("allowed_model_ids", JSON.valueToTree(modelGrants.grantedIds(record.jti())));
+        return GatewayResponse.json(200, metadata.toString());
     }
 
     private GatewayResponse revoke(GatewayRequest request) throws Exception {

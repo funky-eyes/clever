@@ -40,6 +40,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
@@ -696,7 +697,13 @@ final class ApplicationRoutes {
         GatewayOAuthStore gatewayOAuthStore = gateway.gatewayOAuthStore();
         GatewayOAuthTokenProvider gatewayOAuth = gateway.gatewayOAuth();
         GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
-        new TokenApi(auth, tokenStore, jwt, audit).register(router);
+        new TokenApi(
+                        auth,
+                        tokenStore,
+                        jwt,
+                        audit,
+                        core.stores().find(LlmCallerStore.class).orElse(null))
+                .register(router);
         new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy)
                 .register(router);

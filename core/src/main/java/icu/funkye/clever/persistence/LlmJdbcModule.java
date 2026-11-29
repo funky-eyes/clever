@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence;
 
+import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 
@@ -16,12 +17,16 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
-        stores.add(LlmRegistry.class, new JdbcLlmRegistry(context.dataSource(), context.secretCipher()));
+        var registry = new JdbcLlmRegistry(context.dataSource(), context.secretCipher());
+        stores.add(LlmRegistry.class, registry);
+        stores.add(LlmCallerStore.class, registry);
     }
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "Team LLM providers and model aliases", LlmJdbcModule::createTables));
+        return List.of(
+                new JdbcMigration(1, "Team LLM providers and model aliases", LlmJdbcModule::createTables),
+                new JdbcMigration(2, "API token model grants", LlmJdbcModule::createGrants));
     }
 
     private static void createTables(Connection connection) throws SQLException {
@@ -44,6 +49,20 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                       provider_model VARCHAR(255) NOT NULL, enabled BOOLEAN NOT NULL, version BIGINT NOT NULL,
                       UNIQUE(team_id,name), UNIQUE(team_id,id),
                       FOREIGN KEY(team_id,provider_id) REFERENCES clever_llm_provider(team_id,id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+    }
+
+    private static void createGrants(Connection c) throws SQLException {
+        try (Statement sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_token_model (
+                      token_id VARCHAR(64) NOT NULL, team_id VARCHAR(36) NOT NULL, model_id VARCHAR(36) NOT NULL,
+                      PRIMARY KEY(token_id, model_id),
+                      FOREIGN KEY(token_id) REFERENCES clever_api_token(jti) ON DELETE CASCADE,
+                      FOREIGN KEY(team_id,model_id) REFERENCES clever_llm_model(team_id,id) ON DELETE CASCADE
                     )
                     """);
         }
