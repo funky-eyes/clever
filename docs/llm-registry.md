@@ -92,10 +92,22 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
-| `n`, `stream` | Omit them or use `1` and `false` respectively. |
+| `n` | One choice (default). |
+| `stream`, `stream_options` | Boolean, defaults to false. Streaming accepts the optional boolean `include_usage`. |
 
-Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content, tools and streaming requests return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
+Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and tools return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
 
 A provider rate limit returns 429. A provider timeout or expiration of the full-body deadline returns 504. Other upstream failures, redirects, malformed completions and responses exceeding `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` return 502. Upstream error text and response headers stay private. Configure the connection and request deadlines with `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` and `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`.
 
 The SDK acceptance script launches the packaged JVM server with a temporary H2 database and a loopback provider. With GraalVM JDK 25 and the OpenAI Python SDK installed, run `python3 scripts/smoke_llm_openai_sdk.py core/target/clever-core-<version>.jar`.
+
+
+### Streaming chat
+
+Use `stream=True` with the Python SDK and iterate over the response. Each text delta carries the public model alias. The finish chunk precedes `data: [DONE]`. Clever requests usage from the provider on every stream. To receive its reported usage, pass `stream_options={"include_usage": True}`. A provider may omit usage.
+
+The gateway validates the first event before sending HTTP 200. Provider errors before that point use the ordinary JSON error response. A malformed event, premature EOF or idle timeout after the first chunk produces an SSE error and ends the stream. Expiration of the overall deadline or a failed downstream write closes the stream. Treat a stream missing `[DONE]` as incomplete.
+
+The first-event deadline is 10 seconds, the idle deadline between complete events is 30 seconds, and both are capped by `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`, which also bounds the entire attempt. While waiting for another event, Clever sends an SSE comment halfway through the idle interval. HTTP/1.1 disconnect, HTTP/2 reset and QUIC connection close cancel the provider request. An isolated HTTP/3 STOP_SENDING can leave Netty’s write pending on an otherwise live connection. The overall deadline releases that attempt and records a timeout if the transport has not reported a close. The provider event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. The relay requests one delivery of up to 64 KiB at a time and waits for the downstream write before reading the next event.
+
+The SDK smoke covers incremental delivery and cancellation over HTTP/1.1. Run `python3 scripts/smoke_llm_stream_transports.py <jar>` with OpenSSL, h2 and aioquic for the HTTP/2 and HTTP/3 socket checks.

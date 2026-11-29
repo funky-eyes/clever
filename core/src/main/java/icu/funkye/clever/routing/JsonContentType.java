@@ -11,6 +11,14 @@ public final class JsonContentType {
     private static final String JSON_MEDIA_TYPE = "application/json";
 
     public static boolean matches(String value) {
+        return matches(value, JSON_MEDIA_TYPE);
+    }
+
+    public static boolean matchesEventStream(String value) {
+        return matches(value, "text/event-stream");
+    }
+
+    private static boolean matches(String value, String mediaType) {
         if (value == null) return false;
         int delimiter = value.indexOf(';');
         if (delimiter < 0) delimiter = value.length();
@@ -21,12 +29,12 @@ public final class JsonContentType {
         while (start < delimiter && ows(value.charAt(start))) start++;
         int end = delimiter;
         while (end > start && ows(value.charAt(end - 1))) end--;
-        if (end - start != JSON_MEDIA_TYPE.length()) return false;
-        for (int index = 0; index < JSON_MEDIA_TYPE.length(); index++) {
+        if (end - start != mediaType.length()) return false;
+        for (int index = 0; index < mediaType.length(); index++) {
             char ch = value.charAt(start + index);
             // HTTP tokens use ASCII case-insensitivity, not Unicode folding.
             if (ch >= 'A' && ch <= 'Z') ch = (char) (ch + ('a' - 'A'));
-            if (ch != JSON_MEDIA_TYPE.charAt(index)) return false;
+            if (ch != mediaType.charAt(index)) return false;
         }
         int offset = delimiter;
         while (offset < value.length()) {

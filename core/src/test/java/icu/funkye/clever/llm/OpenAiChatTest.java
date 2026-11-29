@@ -34,7 +34,8 @@ class OpenAiChatTest {
     @Test
     void rejectsMalformedOrUnsupportedInputs() {
         for (String field : List.of(
-                "\"stream\":true",
+                "\"stream_options\":{}",
+                "\"stream\":true,\"stream_options\":{\"include_usage\":3}",
                 "\"stream\":null",
                 "\"n\":2",
                 "\"tools\":[]",

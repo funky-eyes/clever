@@ -31,14 +31,15 @@ final class OpenAiChatJson {
             "presence_penalty",
             "frequency_penalty",
             "stream",
+            "stream_options",
             "n");
     private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
     private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
-    private static final Set<String> FINISH = Set.of("stop", "length", "content_filter");
+    static final Set<String> FINISH = Set.of("stop", "length", "content_filter");
 
     private OpenAiChatJson() {}
 
-    private static ObjectNode object(byte[] bytes) {
+    static ObjectNode object(byte[] bytes) {
         try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder())) {
             JsonNode node = READER.readValue(reader);
             return node instanceof ObjectNode o ? o : null;
@@ -66,9 +67,18 @@ final class OpenAiChatJson {
                     || !m.path("content").isTextual())
                 throw Failure.invalid("messages", "Each message requires a supported role and text content.");
         }
-        if (body.has("stream")
-                && (!body.get("stream").isBoolean() || body.get("stream").booleanValue()))
-            throw Failure.invalid("stream", "Only non-streaming completions are supported.");
+        if (body.has("stream") && !body.get("stream").isBoolean())
+            throw Failure.invalid("stream", "Expected a boolean.");
+        if (body.has("stream_options")) {
+            JsonNode options = body.get("stream_options");
+            if (!body.path("stream").asBoolean(false)
+                    || !options.isObject()
+                    || !Set.of("include_usage").containsAll(options.propertyNames())
+                    || (options.has("include_usage")
+                            && !options.get("include_usage").isBoolean()))
+                throw Failure.invalid(
+                        "stream_options", "Expected streaming options with an optional boolean include_usage.");
+        }
         if (body.has("n") && !(whole(body.get("n")) && body.get("n").longValue() == 1))
             throw Failure.invalid("n", "Only one choice is supported.");
         if (body.has("max_tokens") && body.has("max_completion_tokens"))
@@ -93,7 +103,7 @@ final class OpenAiChatJson {
             throw Failure.invalid("stop", "Expected one to four nonempty stop strings.");
     }
 
-    private static boolean whole(JsonNode n) {
+    static boolean whole(JsonNode n) {
         return n.isIntegralNumber() && n.canConvertToLong() && n.longValue() >= 0;
     }
 
@@ -143,19 +153,23 @@ final class OpenAiChatJson {
         if (refusal.isTextual()) message.set("refusal", refusal);
         var usage = src.get("usage");
         if (usage != null && !usage.isNull()) {
-            var counts = result.putObject("usage");
-            for (String name : USAGE_FIELDS) {
-                var count = usage.path(name);
-                if (!whole(count)) throw Failure.provider();
-                counts.put(name, count.longValue());
-            }
+            copyUsage(usage, result);
         }
         return result;
     }
 
+    static void copyUsage(JsonNode usage, ObjectNode result) {
+        var counts = result.putObject("usage");
+        for (String name : USAGE_FIELDS) {
+            var count = usage.path(name);
+            if (!whole(count)) throw Failure.provider();
+            counts.put(name, count.longValue());
+        }
+    }
+
     private static final Set<String> USAGE_FIELDS = Set.of("prompt_tokens", "completion_tokens", "total_tokens");
 
-    private static boolean nonempty(JsonNode node) {
+    static boolean nonempty(JsonNode node) {
         return node.isTextual() && !node.textValue().isBlank();
     }
 }

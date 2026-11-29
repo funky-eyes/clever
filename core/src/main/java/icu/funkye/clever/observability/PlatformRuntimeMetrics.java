@@ -106,6 +106,16 @@ public final class PlatformRuntimeMetrics {
     private static final List<String> STATUS_CLASSES =
             List.of("1xx", "2xx", "3xx", "4xx", "5xx", "6xx", "7xx", "8xx", "9xx", "other");
 
+    public enum LlmStreamOutcome {
+        SUCCESS,
+        UPSTREAM_ERROR,
+        TIMEOUT,
+        CLIENT_CLOSED,
+        SHUTDOWN
+    }
+
+    private final Map<LlmStreamOutcome, LongAdder> llmStreams = new EnumMap<>(LlmStreamOutcome.class);
+    private final LongAdder llmStreamTokens = new LongAdder();
     private final boolean enabled;
     private final ThreadLocal<BusinessScope> businessScope = new ThreadLocal<>();
     private final Map<Protocol, Map<TransportPhase, Histogram>> transportDurations = new EnumMap<>(Protocol.class);
@@ -212,6 +222,7 @@ public final class PlatformRuntimeMetrics {
     }
 
     private PlatformRuntimeMetrics(boolean enabled) {
+        for (var outcome : LlmStreamOutcome.values()) llmStreams.put(outcome, new LongAdder());
         this.enabled = enabled;
         this.pluginDuration = new Histogram(enabled);
         if (enabled) {
@@ -853,10 +864,27 @@ public final class PlatformRuntimeMetrics {
         if (enabled) nettyEventLoopSnapshotSupplier = supplier;
     }
 
+    public void llmStreamFinished(LlmStreamOutcome outcome, long reportedTotalTokens) {
+        if (!enabled) return;
+        llmStreams.get(outcome).increment();
+        if (reportedTotalTokens >= 0) llmStreamTokens.add(reportedTotalTokens);
+    }
+
     /** Prometheus text exposition format. */
     public String prometheus() {
         if (!enabled) return "";
         StringBuilder out = new StringBuilder(16 * 1024);
+        helpType(out, "clever_llm_streams_total", "Terminal outcomes of streaming chat attempts.", "counter");
+        llmStreams.forEach((outcome, count) -> out.append("clever_llm_streams_total{outcome=\"")
+                .append(outcome.name().toLowerCase(Locale.ROOT))
+                .append("\"} ")
+                .append(count.sum())
+                .append('\n'));
+        scalarCounter(
+                out,
+                "clever_llm_stream_reported_tokens_total",
+                "Provider-reported total tokens on streaming attempts.",
+                llmStreamTokens.sum());
         appendTransport(out);
         appendHttp(out);
         appendMcp(out);

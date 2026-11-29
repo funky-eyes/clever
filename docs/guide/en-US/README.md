@@ -239,4 +239,4 @@ Team administrators can configure providers, rotate shared keys and bind several
 
 Issue caller API tokens from an interactive session with one team, `llm.invoke` and explicit model IDs. Model access defaults to empty. To rotate, issue a replacement, switch the client and revoke the old token.
 
-Set the OpenAI SDK base URL to Clever’s `/v1`. Use the caller token to list its granted models and request a non-streaming text completion by public alias.
+Set the OpenAI SDK base URL to Clever’s `/v1`. Use a caller token and public model alias for text chat. Set `stream=true` to receive incremental chunks and `stream_options={"include_usage": true}` to receive provider-reported usage.

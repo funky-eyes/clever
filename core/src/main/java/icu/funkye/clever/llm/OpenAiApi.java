@@ -15,7 +15,7 @@ import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
 import java.util.Map;
 
-/** OpenAI-compatible buffered data plane. All public model names come from the caller's registry grants. */
+/** OpenAI-compatible chat data plane. All public model names come from the caller's registry grants. */
 public final class OpenAiApi {
     private static final Map<String, String> JSON_HEADERS = Map.of(
             "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
