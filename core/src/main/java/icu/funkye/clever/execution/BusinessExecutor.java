@@ -25,7 +25,7 @@ public final class BusinessExecutor implements AutoCloseable {
         CompletableFuture<T> future = new CompletableFuture<>();
         metrics.executorSubmitted();
         try {
-            executor.submit(() -> {
+            executor.execute(() -> {
                 metrics.executorStarted();
                 try {
                     future.complete(task.call());

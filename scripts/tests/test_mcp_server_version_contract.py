@@ -16,7 +16,7 @@ class McpServerVersionContractTest(unittest.TestCase):
         self.assertEqual(version_expression, "${revision}")
         self.assertRegex(version or "", r"^\d+\.\d+\.\d+(?:-SNAPSHOT)?$")
         modules = tuple(node.text for node in root_pom.findall("m:modules/m:module", NS))
-        self.assertEqual(modules, ("dependencies", "console", "core", "examples/mcp-benchmark-server"))
+        self.assertEqual(modules, ("dependencies", "console", "core", "benchmark", "examples/mcp-benchmark-server"))
         for module in modules:
             with self.subTest(module=module):
                 pom = ET.parse(ROOT / module / "pom.xml").getroot()

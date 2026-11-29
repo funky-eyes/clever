@@ -20,7 +20,8 @@ public record GatewayRequest(
         byte[] body,
         SocketAddress remoteAddress,
         Map<String, String> pathParams,
-        Principal principal) {
+        Principal principal,
+        RequestAbortSignal requestAborted) {
 
     public GatewayRequest(
             String method,
@@ -43,6 +44,18 @@ public record GatewayRequest(
         this(method, path, query, headers, body, remoteAddress, pathParams, Principal.anonymous());
     }
 
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress,
+            Map<String, String> pathParams,
+            Principal principal) {
+        this(method, path, query, headers, body, remoteAddress, pathParams, principal, RequestAbortSignal.NONE);
+    }
+
     public GatewayRequest {
         // Different-cased spellings of one HTTP field name are still the same field.
         // Never overwrite an earlier spelling: doing so hides duplicate Authorization,
@@ -57,18 +70,20 @@ public record GatewayRequest(
         body = body.clone();
         pathParams = Map.copyOf(pathParams);
         principal = principal == null ? Principal.anonymous() : principal;
+        requestAborted = requestAborted == null ? RequestAbortSignal.NONE : requestAborted;
     }
 
     public GatewayRequest withPathParams(Map<String, String> params) {
-        return new GatewayRequest(method, path, query, headers, body, remoteAddress, params, principal);
+        return new GatewayRequest(method, path, query, headers, body, remoteAddress, params, principal, requestAborted);
     }
 
     public GatewayRequest withPrincipal(Principal value) {
-        return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, value);
+        return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, value, requestAborted);
     }
 
     public GatewayRequest withHeaders(Map<String, List<String>> value) {
-        return new GatewayRequest(method, path, query, value, body, remoteAddress, pathParams, principal);
+        return new GatewayRequest(
+                method, path, query, value, body, remoteAddress, pathParams, principal, requestAborted);
     }
 
     public String header(String name) {

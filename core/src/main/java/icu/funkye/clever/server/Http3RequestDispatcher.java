@@ -21,10 +21,10 @@ import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.ReferenceCountUtil;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -46,7 +46,9 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private int responseStatus;
     private final java.util.concurrent.atomic.AtomicBoolean writeObserved =
             new java.util.concurrent.atomic.AtomicBoolean();
-    private ByteArrayOutputStream body;
+    private byte[] body;
+    private int bodyBytes;
+    private TransportRequestAbort requestAbort;
     private final Map<String, List<String>> headers = new LinkedHashMap<>();
     private String method;
     private String uri;
@@ -147,18 +149,22 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             int readable = content.readableBytes();
             metrics.transportBytesRead(Protocol.HTTP3, readable);
             if (!tooLarge && readable > 0) {
-                int buffered = body == null ? 0 : body.size();
-                if (readable > maxRequestBytes - buffered) {
+                if (readable > maxRequestBytes - bodyBytes) {
                     tooLarge = true;
                     body = null;
+                    bodyBytes = 0;
                 } else {
-                    if (body == null) body = new ByteArrayOutputStream(readable);
-                    content.getBytes(content.readerIndex(), body, readable);
+                    int required = bodyBytes + readable;
+                    if (body == null) {
+                        body = new byte[required];
+                    } else if (required > body.length) {
+                        int capacity = (int) Math.min(maxRequestBytes, Math.max(required, 2L * body.length));
+                        body = Arrays.copyOf(body, capacity);
+                    }
+                    content.getBytes(content.readerIndex(), body, bodyBytes, readable);
+                    bodyBytes = required;
                 }
             }
-        } catch (IOException impossible) {
-            // The destination is a ByteArrayOutputStream and performs no I/O.
-            throw new IllegalStateException("Unable to buffer the HTTP/3 request body", impossible);
         } finally {
             ReferenceCountUtil.release(frame);
         }
@@ -167,8 +173,10 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     @Override
     protected void channelInputClosed(ChannelHandlerContext ctx) {
-        ByteArrayOutputStream buffered = body;
+        byte[] buffered = body;
+        int receivedBytes = bodyBytes;
         body = null;
+        bodyBytes = 0;
         if (started != 0) {
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.READ, System.nanoTime() - started);
             metrics.observeTransport(Protocol.HTTP3, TransportPhase.IO, ioNanos);
@@ -201,7 +209,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.problem(400, "invalid_request_scheme", "Bad Request", "Invalid request scheme"));
             return;
         }
-        byte[] requestBody = buffered == null ? new byte[0] : buffered.toByteArray();
+        var abort = new TransportRequestAbort();
+        requestAbort = abort;
         SocketAddress remoteAddress = ctx.channel() instanceof QuicStreamChannel stream
                 ? stream.parent().remoteSocketAddress()
                 : ctx.channel().remoteAddress();
@@ -215,8 +224,20 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                         securityGuard,
                         () -> {
                             RequestTargetParser.Parsed target = RequestTargetParser.parse(uri);
+                            byte[] requestBody = buffered == null ? new byte[0] : buffered;
+                            if (receivedBytes != requestBody.length) {
+                                requestBody = Arrays.copyOf(requestBody, receivedBytes);
+                            }
                             return new GatewayRequest(
-                                    method, target.path(), target.query(), headers, requestBody, remoteAddress);
+                                    method,
+                                    target.path(),
+                                    target.query(),
+                                    headers,
+                                    requestBody,
+                                    remoteAddress,
+                                    Map.of(),
+                                    null,
+                                    abort);
                         },
                         effectiveScheme,
                         value -> upstreamNanos = value,
@@ -250,17 +271,21 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         headersFrame.headers().status(Integer.toString(response.status()));
         response.headers().forEach((k, v) -> headersFrame.headers().add(k.toLowerCase(Locale.ROOT), v));
         headersFrame.headers().setInt("content-length", response.body().length);
-        ctx.write(headersFrame);
+        var head = ctx.write(headersFrame);
         ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(response.body())))
                 .addListener(written -> {
                     if (written.isSuccess()) metrics.transportBytesWritten(Protocol.HTTP3, response.body().length);
-                    recordWrite(written.isSuccess());
+                    recordWrite(head.isSuccess() && written.isSuccess());
                 })
                 .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
     }
 
     private void recordWrite(boolean success) {
         if (!writeObserved.compareAndSet(false, true)) return;
+        if (requestAbort != null) {
+            if (success) requestAbort.finish();
+            else requestAbort.abort();
+        }
         if (!success && started != 0) {
             metrics.transportWriteFailed(Protocol.HTTP3);
             long now = System.nanoTime();
@@ -283,6 +308,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         body = null;
+        bodyBytes = 0;
         if (started != 0) recordWrite(false);
         super.channelInactive(ctx);
     }

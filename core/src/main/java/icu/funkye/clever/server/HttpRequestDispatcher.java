@@ -22,6 +22,7 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http2.Http2ResetFrame;
 import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 
@@ -40,13 +41,15 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     private final Router router;
     private final String requestScheme;
     private final PlatformRuntimeMetrics metrics;
-    private final ArrayDeque<PendingResponse> pendingResponses = new ArrayDeque<>();
+    private ArrayDeque<PendingResponse> pendingResponses;
+    private TransportRequestAbort http2RequestAbort;
     private boolean responseInProgress;
     private boolean readsPaused;
     private boolean closingAfterRequest;
 
     private static final class PendingResponse {
         final boolean keepAlive;
+        final TransportRequestAbort requestAbort = new TransportRequestAbort();
         GatewayResponse response;
         RetainedRequest request;
         Runnable start;
@@ -61,16 +64,18 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     private static final class RetainedRequest implements Callable<GatewayRequest> {
         private FullHttpRequest request;
         private final SocketAddress remoteAddress;
+        private final TransportRequestAbort requestAbort;
 
-        RetainedRequest(FullHttpRequest request, SocketAddress remoteAddress) {
+        RetainedRequest(FullHttpRequest request, SocketAddress remoteAddress, TransportRequestAbort requestAbort) {
             this.request = request.retain();
             this.remoteAddress = remoteAddress;
+            this.requestAbort = requestAbort;
         }
 
         @Override
         public GatewayRequest call() {
             try {
-                return NettyRequestAdapter.copy(request, remoteAddress);
+                return NettyRequestAdapter.copy(request, remoteAddress, requestAbort);
             } finally {
                 release();
             }
@@ -112,6 +117,13 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
         if (!http2Stream && closingAfterRequest) return;
         PendingResponse pending = http2Stream ? null : enqueue(ctx, keepAlive);
+        TransportRequestAbort requestAbort;
+        if (http2Stream) {
+            requestAbort = new TransportRequestAbort();
+            http2RequestAbort = requestAbort;
+        } else {
+            requestAbort = pending.requestAbort;
+        }
         if (!http2Stream && !keepAlive) {
             closingAfterRequest = true;
             ctx.channel().config().setAutoRead(false);
@@ -147,7 +159,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         var upstreamRecorder = HttpTransportMetricsHandler.currentUpstreamRecorder(ctx);
         // SimpleChannelInboundHandler releases its own reference after this method.
         // The worker only needs the retained reference through request adaptation.
-        var retained = new RetainedRequest(nettyRequest, remoteAddress);
+        var retained = new RetainedRequest(nettyRequest, remoteAddress, requestAbort);
         if (pending != null) pending.request = retained;
         Runnable start = () -> HttpRequestDispatch.submit(
                         businessExecutor,
@@ -190,6 +202,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     }
 
     private PendingResponse enqueue(ChannelHandlerContext ctx, boolean keepAlive) {
+        if (pendingResponses == null) pendingResponses = new ArrayDeque<>();
         var pending = new PendingResponse(keepAlive);
         pendingResponses.addLast(pending);
         if (pendingResponses.size() >= 64 && ctx.channel().config().isAutoRead()) {
@@ -207,7 +220,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         }
         if (pending == null) {
             var aborted = new java.util.concurrent.atomic.AtomicBoolean();
-            write(ctx, response, keepAlive, () -> {}, () -> {
+            write(ctx, response, keepAlive, http2RequestAbort, () -> {}, () -> {
                 if (aborted.compareAndSet(false, true)) StreamAbort.submit(businessExecutor, response);
             });
             return;
@@ -234,6 +247,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                 ctx,
                 pending.response,
                 pending.keepAlive,
+                pending.requestAbort,
                 () -> {
                     pendingResponses.remove(pending);
                     responseInProgress = false;
@@ -262,12 +276,22 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        for (PendingResponse pending : pendingResponses) {
-            abortPending(pending);
-            if (!pending.started && pending.request != null) pending.request.release();
+        if (http2RequestAbort != null) http2RequestAbort.abort();
+        if (pendingResponses != null) {
+            for (PendingResponse pending : pendingResponses) {
+                pending.requestAbort.abort();
+                abortPending(pending);
+                if (!pending.started && pending.request != null) pending.request.release();
+            }
+            pendingResponses.clear();
         }
-        pendingResponses.clear();
         super.channelInactive(ctx);
+    }
+
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object event) throws Exception {
+        if (event instanceof Http2ResetFrame && http2RequestAbort != null) http2RequestAbort.abort();
+        super.userEventTriggered(ctx, event);
     }
 
     private void abortPending(PendingResponse pending) {
@@ -280,12 +304,14 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
             ChannelHandlerContext ctx,
             GatewayResponse response,
             boolean keepAlive,
+            TransportRequestAbort requestAbort,
             Runnable completed,
             Runnable abort) {
         if (response.streaming()) {
-            writeStream(ctx, response, keepAlive, completed, abort);
+            writeStream(ctx, response, keepAlive, requestAbort, completed, abort);
             return;
         }
+        requestAbort.finish();
         FullHttpResponse nettyResponse = new DefaultFullHttpResponse(
                 HttpVersion.HTTP_1_1,
                 HttpResponseStatus.valueOf(response.status()),
@@ -304,8 +330,13 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
             ChannelHandlerContext ctx,
             GatewayResponse response,
             boolean keepAlive,
+            TransportRequestAbort requestAbort,
             Runnable completed,
-            Runnable abort) {
+            Runnable releaseStream) {
+        Runnable abort = () -> {
+            requestAbort.abort();
+            releaseStream.run();
+        };
         ChannelFutureListener onClose = ignored -> abort.run();
         ctx.channel().closeFuture().addListener(onClose);
         DefaultHttpResponse head =
@@ -331,17 +362,22 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                     })
                     .whenComplete((ignored, error) -> {
                         if (!executeOnEventLoop(ctx, () -> {
-                            if (error != null) abort.run();
+                            if (error != null) {
+                                abort.run();
+                                ctx.close();
+                                completed.run();
+                                return;
+                            }
                             if (!ctx.channel().isActive()) {
                                 completed.run();
                                 return;
                             }
+                            requestAbort.finish();
                             var end = ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
                             end.addListener(written -> {
                                 if (!written.isSuccess()) abort.run();
-                                else if (error == null)
-                                    ctx.channel().closeFuture().removeListener(onClose);
-                                if (error != null || !keepAlive || !written.isSuccess()) ctx.close();
+                                else ctx.channel().closeFuture().removeListener(onClose);
+                                if (!keepAlive || !written.isSuccess()) ctx.close();
                                 completed.run();
                             });
                         })) abort.run();

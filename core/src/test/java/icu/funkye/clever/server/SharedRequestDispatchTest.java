@@ -68,6 +68,8 @@ class SharedRequestDispatchTest {
             var router = new Router(metrics, TelemetryTracer.disabled(), pipeline, request -> "internal"
                     .equals(request.header("authorization")));
             router.post("/mcp", request -> GatewayResponse.empty(204));
+            router.get("/health", request -> GatewayResponse.text(200, "UP"));
+            router.get("/healthz", request -> GatewayResponse.empty(204));
             var guard = new HttpSecurityGuard(CleverConfig.fromSystem());
             var accepted = new GatewayRequest(
                     "POST",
@@ -101,6 +103,33 @@ class SharedRequestDispatchTest {
                             .get(5, TimeUnit.SECONDS)
                             .status())
                     .isEqualTo(400);
+            for (String path : List.of("/health", "/health/")) {
+                var health =
+                        new GatewayRequest("GET", path, null, Map.of("host", List.of("localhost")), new byte[0], null);
+                var badHealthHost = health.withHeaders(Map.of("host", List.of("localhost", "localhost")));
+                assertThat(HttpRequestDispatch.submit(
+                                        executor,
+                                        metrics,
+                                        PlatformRuntimeMetrics.Protocol.HTTP1,
+                                        router,
+                                        guard,
+                                        () -> health,
+                                        "http")
+                                .get(5, TimeUnit.SECONDS)
+                                .status())
+                        .isEqualTo(200);
+                assertThat(HttpRequestDispatch.submit(
+                                        executor,
+                                        metrics,
+                                        PlatformRuntimeMetrics.Protocol.HTTP1,
+                                        router,
+                                        guard,
+                                        () -> badHealthHost,
+                                        "http")
+                                .get(5, TimeUnit.SECONDS)
+                                .status())
+                        .isEqualTo(400);
+            }
             assertThat(calls).hasValue(0);
             assertThat(HttpRequestDispatch.submit(
                                     executor,
@@ -114,6 +143,20 @@ class SharedRequestDispatchTest {
                             .status())
                     .isEqualTo(204);
             assertThat(calls).hasValue(2);
+            var healthLookalike = new GatewayRequest(
+                    "GET", "/healthz", null, Map.of("host", List.of("localhost")), new byte[0], null);
+            assertThat(HttpRequestDispatch.submit(
+                                    executor,
+                                    metrics,
+                                    PlatformRuntimeMetrics.Protocol.HTTP1,
+                                    router,
+                                    guard,
+                                    () -> healthLookalike,
+                                    "http")
+                            .get(5, TimeUnit.SECONDS)
+                            .status())
+                    .isEqualTo(204);
+            assertThat(calls).hasValue(4);
         }
     }
 

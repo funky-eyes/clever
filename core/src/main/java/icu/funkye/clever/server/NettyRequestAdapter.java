@@ -1,6 +1,7 @@
 package icu.funkye.clever.server;
 
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.RequestAbortSignal;
 import io.netty.handler.codec.http.FullHttpRequest;
 
 import java.net.SocketAddress;
@@ -14,6 +15,11 @@ final class NettyRequestAdapter {
     private NettyRequestAdapter() {}
 
     static GatewayRequest copy(FullHttpRequest request, SocketAddress remoteAddress) {
+        return copy(request, remoteAddress, RequestAbortSignal.NONE);
+    }
+
+    static GatewayRequest copy(
+            FullHttpRequest request, SocketAddress remoteAddress, RequestAbortSignal requestAborted) {
         RequestTargetParser.Parsed target = RequestTargetParser.parse(request.uri());
         Map<String, List<String>> headers = new LinkedHashMap<>();
         request.headers().forEach(entry -> {
@@ -27,6 +33,15 @@ final class NettyRequestAdapter {
         });
         byte[] body = new byte[request.content().readableBytes()];
         request.content().getBytes(request.content().readerIndex(), body);
-        return new GatewayRequest(request.method().name(), target.path(), target.query(), headers, body, remoteAddress);
+        return new GatewayRequest(
+                request.method().name(),
+                target.path(),
+                target.query(),
+                headers,
+                body,
+                remoteAddress,
+                Map.of(),
+                null,
+                requestAborted);
     }
 }

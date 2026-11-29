@@ -10,7 +10,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
-MODULES = ("dependencies", "console", "core", "examples/mcp-benchmark-server")
+MODULES = ("dependencies", "console", "core", "benchmark", "examples/mcp-benchmark-server")
 
 
 class IdentityError(ValueError):
