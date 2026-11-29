@@ -16,6 +16,8 @@ import io.netty.handler.codec.http2.Http2Settings;
 import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 
 final class Http2Pipeline {
+    private static final Http2StreamFrameToHttpObjectCodec STREAM_CODEC = new Http2StreamFrameToHttpObjectCodec(true);
+
     private Http2Pipeline() {}
 
     static Http2MultiplexCodec newMultiplexCodec(
@@ -32,7 +34,7 @@ final class Http2Pipeline {
                     protected void initChannel(Channel ch) {
                         ch.pipeline()
                                 .addLast("stream-metrics", new NettyChannelMetricsHandler(metrics, "http2_stream"));
-                        ch.pipeline().addLast("h2-to-http", new Http2StreamFrameToHttpObjectCodec(true));
+                        ch.pipeline().addLast("h2-to-http", STREAM_CODEC);
                         ch.pipeline()
                                 .addLast(
                                         "h2-timing",

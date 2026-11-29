@@ -14,11 +14,14 @@ import io.netty.handler.codec.http.LastHttpContent;
 import java.util.ArrayDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Per-request metrics after decoding; the FIFO also accounts for pipelined HTTP/1 requests. */
+/** Per-request metrics after decoding, with a FIFO only when HTTP/1 requests overlap. */
 final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
+    private static final int MAX_TRACKED_REQUESTS = 4096;
+
     private final PlatformRuntimeMetrics metrics;
     private final Protocol protocol;
-    private final ArrayDeque<Timing> requests = new ArrayDeque<>();
+    private Timing oldest;
+    private ArrayDeque<Timing> pipelined;
     private Timing reading;
     private boolean recording = true;
 
@@ -59,21 +62,20 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
         if (msg instanceof HttpRequest request) {
             // The adjacent pipeline gate bounds buffered objects at 4096. Stop measuring rather than
             // retaining an unbounded per-connection queue if a future pipeline removes that fence.
-            if (requests.size() >= 4096) {
+            if (pipelined != null && pipelined.size() >= MAX_TRACKED_REQUESTS - 1) {
                 recording = false;
-                for (Timing timing : requests) {
-                    if (timing.completed.compareAndSet(false, true)) {
-                        metrics.transportTimingDropped(protocol);
-                        metrics.accessLogDropped();
-                    }
-                }
+                clearPending(true);
                 metrics.accessLogDropped();
-                requests.clear();
                 reading = null;
             } else if (recording && began != 0) {
                 reading = new Timing(
                         began, AccessLog.safeMethod(request.method().name()), AccessLog.safeUri(request.uri()));
-                requests.addLast(reading);
+                if (oldest == null) {
+                    oldest = reading;
+                } else {
+                    if (pipelined == null) pipelined = new ArrayDeque<>();
+                    pipelined.addLast(reading);
+                }
                 metrics.transportRequestStarted(protocol);
             } else if (!recording) {
                 metrics.accessLogDropped();
@@ -99,7 +101,7 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise originalPromise) {
-        Timing current = requests.peekFirst();
+        Timing current = oldest;
         if (current != null
                 && msg instanceof HttpResponse response
                 && (response.status().code() >= 200 || response.status().code() == 101)) {
@@ -132,11 +134,11 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
                                 current.status,
                                 true,
                                 now - current.started);
-                        requests.remove(current);
+                        removeCompleted(current);
                     }
                 } else if (last && current.completed.compareAndSet(false, true)) {
                     recordFailure(current);
-                    requests.remove(current);
+                    removeCompleted(current);
                 }
             });
         }
@@ -145,12 +147,33 @@ final class HttpTransportMetricsHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        for (Timing request : requests) {
-            if (request.completed.compareAndSet(false, true)) recordFailure(request);
-        }
-        requests.clear();
+        clearPending(false);
         reading = null;
         super.channelInactive(ctx);
+    }
+
+    private void removeCompleted(Timing request) {
+        // Only the oldest response can acquire a final-write listener while this channel is open.
+        if (oldest == request) oldest = pipelined == null ? null : pipelined.pollFirst();
+    }
+
+    private void clearPending(boolean dropped) {
+        if (oldest != null) finishUnwritten(oldest, dropped);
+        oldest = null;
+        if (pipelined != null) {
+            for (Timing request : pipelined) finishUnwritten(request, dropped);
+            pipelined.clear();
+        }
+    }
+
+    private void finishUnwritten(Timing request, boolean dropped) {
+        if (!request.completed.compareAndSet(false, true)) return;
+        if (dropped) {
+            metrics.transportTimingDropped(protocol);
+            metrics.accessLogDropped();
+        } else {
+            recordFailure(request);
+        }
     }
 
     private void recordFailure(Timing request) {

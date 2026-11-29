@@ -15,9 +15,12 @@ import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import io.netty.handler.codec.http3.Http3DataFrame;
 import io.netty.handler.codec.http3.Http3HeadersFrame;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -26,11 +29,57 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class Http3VirtualThreadTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void requestBodyPreservesExactBytesAcrossDataFrames(boolean split) throws Exception {
+        byte[] expected = {0, 1, (byte) 0x80, 3, (byte) 0xff, 5, 6};
+        var received = new CompletableFuture<byte[]>();
+        var router = new Router();
+        router.post("/mcp", request -> {
+            received.complete(request.body());
+            return GatewayResponse.text(200, "ok");
+        });
+        try (var business = new BusinessExecutor()) {
+            var dispatcher =
+                    new Http3RequestDispatcher(8, business, new HttpSecurityGuard(CleverConfig.fromSystem()), router);
+            var channel = new EmbeddedChannel(dispatcher);
+            try {
+                var context = channel.pipeline().context(dispatcher);
+                var head = new DefaultHttp3HeadersFrame();
+                head.headers()
+                        .method("POST")
+                        .scheme("https")
+                        .authority("localhost")
+                        .path("/mcp");
+                dispatcher.channelRead(context, head);
+                if (split) {
+                    var first =
+                            new DefaultHttp3DataFrame(Unpooled.directBuffer(4).writeBytes(expected, 0, 4));
+                    dispatcher.channelRead(context, first);
+                    assertThat(first.refCnt()).isZero();
+                }
+                int offset = split ? 4 : 0;
+                int remaining = expected.length - offset;
+                var last = new DefaultHttp3DataFrame(Unpooled.directBuffer(remaining + 1)
+                        .writeByte(0x55)
+                        .writeBytes(expected, offset, remaining)
+                        .skipBytes(1));
+                dispatcher.channelRead(context, last);
+                assertThat(last.refCnt()).isZero();
+                assertThat(received).isNotDone();
+                dispatcher.channelInputClosed(context);
+                assertThat(received.get(3, TimeUnit.SECONDS)).containsExactly(expected);
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        }
+    }
+
     @Test
     void oversizedHttp3RequestUsesProblemJson() {
         try (var business = new BusinessExecutor()) {
             var dispatcher = new Http3RequestDispatcher(
-                    1, business, new HttpSecurityGuard(CleverConfig.fromSystem()), new Router());
+                    8, business, new HttpSecurityGuard(CleverConfig.fromSystem()), new Router());
             var channel = new EmbeddedChannel(dispatcher);
             try {
                 var context = channel.pipeline().context(dispatcher);
@@ -42,7 +91,9 @@ class Http3VirtualThreadTest {
                         .path("/mcp");
                 dispatcher.channelRead(context, headers);
                 dispatcher.channelRead(
-                        context, new DefaultHttp3DataFrame(Unpooled.copiedBuffer("too large", StandardCharsets.UTF_8)));
+                        context, new DefaultHttp3DataFrame(Unpooled.copiedBuffer("1234", StandardCharsets.UTF_8)));
+                dispatcher.channelRead(
+                        context, new DefaultHttp3DataFrame(Unpooled.copiedBuffer("56789", StandardCharsets.UTF_8)));
                 dispatcher.channelInputClosed(context);
 
                 Http3HeadersFrame responseHeaders = channel.readOutbound();

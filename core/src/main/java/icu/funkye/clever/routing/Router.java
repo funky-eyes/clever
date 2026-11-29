@@ -62,8 +62,10 @@ public final class Router {
         this.internalRequest = Objects.requireNonNull(internalRequest, "internalRequest");
     }
 
+    /** Identifies traffic that skips HTTP plugin hooks after wire security validation. */
     public boolean isInternalRequest(GatewayRequest request) {
-        return internalRequest.test(request);
+        return "/health".equals(RequestPathSemantics.normalizeForRouting(request.path()))
+                || internalRequest.test(request);
     }
 
     public GatewayRequest beforeHttp(GatewayRequest request) {

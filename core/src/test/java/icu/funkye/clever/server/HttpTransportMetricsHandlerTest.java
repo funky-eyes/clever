@@ -178,6 +178,28 @@ class HttpTransportMetricsHandlerTest {
         }
     }
 
+    @Test
+    void closingHttp2StreamRecordsOneFailureEvenWhenFinalWriteCompletesLater() {
+        var metrics = new PlatformRuntimeMetrics();
+        var writes = new DelayedWrites();
+        var channel = new EmbeddedChannel(
+                writes, new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP2));
+        try {
+            channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp"));
+            ReferenceCountUtil.release(channel.readInbound());
+            channel.writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK));
+            channel.close().syncUninterruptibly();
+            writes.complete(false);
+            channel.runPendingTasks();
+            assertThat(metrics.prometheus())
+                    .contains("clever_transport_duration_seconds_count{protocol=\"http2\",phase=\"request_failed\"} 1")
+                    .contains("clever_transport_duration_seconds_count{protocol=\"http2\",phase=\"request\"} 0")
+                    .contains("clever_transport_requests_in_flight{protocol=\"http2\"} 0");
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
     private static final class DelayedWrites extends ChannelOutboundHandlerAdapter {
         private final ArrayDeque<Pending> pending = new ArrayDeque<>();
 

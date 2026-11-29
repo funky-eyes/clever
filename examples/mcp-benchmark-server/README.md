@@ -37,59 +37,11 @@ For a local run, both processes can share loopback. Allowlist `127.0.0.1` and re
 
 ## Run the load driver
 
-The `benchmark/` directory contains the diagnostic driver's source and its dependencies so this example remains runnable even on branches with older benchmark scripts. Install the Python dependencies on the load generator:
+Use the [Java benchmark module](../../benchmark/README.md) for new HTTP/1.1, h2c, and HTTP/3 measurements. It uses a shared workload runner for `tools/list` and `tools/call` and defaults to 15,000 warmup requests per method, a 5-second pause, and 500,000 measured requests. Keep gateway and upstream measurements alongside its client summary.
 
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r examples/mcp-benchmark-server/benchmark/requirements.txt
-```
+Configure `CLEVER_TCP_TLS_ENABLED=false`, `CLEVER_H2C_ENABLED=true`, `CLEVER_HTTP3_ENABLED=true`, and a TLS certificate/key for HTTP/3. By default the HTTP/3 UDP port follows `CLEVER_PORT`. HTTP/1.1 and h2c use TCP; HTTP/3 uses UDP and includes TLS costs.
 
-Put the test token in `CLEVER_MCP_BENCH_TOKEN`; the driver does not write it into its output. The following runs **only the immediate scenario**, one protocol at a time. The exact approved host must match the URL; omit `--approved-host` for loopback. Run HTTP/1.1 and HTTP/2 as cleartext on the isolated test network; use certificate-verified TLS for HTTP/3. The HTTP/2 driver uses h2c prior knowledge, and the gateway must have `CLEVER_H2C_ENABLED=true`.
-
-Configure `CLEVER_TCP_TLS_ENABLED=false`, `CLEVER_H2C_ENABLED=true`, `CLEVER_HTTP3_ENABLED=true`, and a certificate/key for HTTP/3. Unless explicitly overridden, `CLEVER_HTTP3_PORT` follows `CLEVER_PORT`. One gateway process then serves cleartext HTTP/1.1 and h2c on TCP and HTTP/3 with TLS on UDP at the same port number. TCP TLS remains enabled by default when a certificate/key is configured. Do not interpret the differences as protocol-only comparisons, because HTTP/3 includes TLS costs while the other two do not.
-
-After registering the demo upstream, the following opt-in smoke checks all three protocols on the same port using a small number of requests. It requires the benchmark dependencies, the test token, and a CA file matching the HTTP/3 certificate:
-
-```sh
-export CLEVER_MCP_SAME_PORT_SMOKE=1
-export CLEVER_MCP_SAME_PORT_HOST='gateway.example.test'
-export CLEVER_MCP_SAME_PORT_PORT=6011
-export CLEVER_MCP_SAME_PORT_CA='/path/to/test-ca.pem'
-python -m unittest discover -v -s examples/mcp-benchmark-server/benchmark/tests -p test_same_port_e2e.py
-```
-
-This is a functional smoke, not a performance acceptance run. The `immediate` Tool is used by default; override it with `CLEVER_MCP_SAME_PORT_TOOL` if needed.
-
-```sh
-export CLEVER_MCP_BENCH_TOKEN='YOUR_TEST_TOKEN'
-export CLEVER_BENCH_HOST='gateway.example.test'
-mkdir -p benchmark-results
-
-for protocol in h1 h2; do
-  python examples/mcp-benchmark-server/benchmark/benchmark_mcp_protocols.py \
-    --url "http://${CLEVER_BENCH_HOST}:6011/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
-    --protocol "$protocol" --method tools/call --tool immediate \
-    --warmup 2000 --requests 500000 --concurrency 16 --processes 4 \
-    --raw-out "benchmark-results/${protocol}-immediate.samples.gz" \
-    > "benchmark-results/${protocol}-immediate.json" || break
-done
-
-export CLEVER_BENCH_CA='/path/to/test-ca.pem'
-python examples/mcp-benchmark-server/benchmark/benchmark_mcp_protocols.py \
-  --url "https://${CLEVER_BENCH_HOST}:6011/mcp" --approved-host "${CLEVER_BENCH_HOST}" \
-  --ca-file "${CLEVER_BENCH_CA}" --protocol h3 --method tools/call --tool immediate \
-  --warmup 2000 --requests 500000 --concurrency 16 --processes 4 \
-  --raw-out benchmark-results/h3-immediate.samples.gz > benchmark-results/h3-immediate.json
-```
-
-Choose the actual gateway port; HTTP/3 uses UDP, while HTTP/1.1 and HTTP/2 use TCP. The driver verifies TLS certificates when TLS is used, the negotiated HTTP version or `h3` ALPN, response content and JSON-RPC IDs. It reports successful requests per second, mean, P95/P99/P99.9, error counts and failed-request latency separately. Signed per-request nanoseconds and their SHA-256 are saved when `--raw-out` is used. The driver is closed-loop and permits at most 64 total concurrent workers. `--processes` defaults to 1; when greater than 1, requests, warmups and concurrency are divided across processes, which finish warming before a shared start. Multiprocess samples are ordered by process and then local request ID. The reported client CPU percentage uses 100% for one logical CPU and includes only the measured client processes. Independently verify client CPU quota and throttling and confirm that the generator has spare capacity before interpreting throughput. Failed requests are excluded from successful-request latency percentiles but included in elapsed measurement time.
-
-In multiprocess mode, `client.process_peak_rss_kib` is the lifetime high-water RSS of each client process, including setup and warmup. If `--pid` is supplied, `resources_by_process` contains each worker's separate samples of that PID; these overlapping observations must not be added together.
-
-Before running any sleep scenario, verify that **each** immediate run completed 500,000 requests with zero errors and a gateway-local mean below 2 ms, that neither service was CPU-throttled, and that the load generator had capacity. The per-protocol `clever_transport_duration_seconds` summary with `phase="request_local"` provides a diagnostic mean: divide the measurement-interval `_sum` delta by the corresponding `_count` delta. Its request-local interval excludes that request's observed upstream wait, but starts after request headers have been decoded and therefore does not include all protocol and TLS/QUIC processing. Additional evidence covering that omitted gateway work is required to establish the full gate; the exact definition and limits are in [Gateway metrics](../../docs/GATEWAY_METRICS.md). The example commands above include warmup within the driver process, so an external metric scrape around the whole command also includes warmup. To isolate the measurement, first run a separate 2,000-request warmup, scrape the metrics, then run 500,000 requests with `--warmup 0` and scrape again; record that the driver reconnected between runs. Capture an idle-bounded interval and account for any other requests, including metrics scrapes, on the same protocol. For example, scrape over HTTP/2 while measuring HTTP/1, and over HTTP/1 while measuring HTTP/2 or HTTP/3. The driver's raw samples measure end-to-end client latency and cannot establish this gateway-only gate. Prometheus summary quantiles cover a rolling window rather than the entire benchmark; do not describe them as whole-run percentiles. Only after that gate passes, repeat the same command with `--tool sleep_1ms`, `sleep_5ms`, then `sleep_10ms`, using distinct output names. For `tools/list`, use `--method tools/list` and omit `--tool`.
-
-Record the exact Clever commit and JAR checksum, demo source and image digests, Java/Python dependency versions, client and server limits, placement, TLS/protocol settings, warmup, concurrency, raw sample checksums, timing and error definitions alongside the results. Repeat runs and use a fixed-arrival-rate workload before drawing capacity conclusions. These scripts reproduce a diagnostic workload; they do not establish a GA comparison with a different mixed workload.
+The older Python driver in `benchmark/` remains available for reproducing historical runs and using its existing smoke tests. Use that same version and driver when comparing to its historical numbers. The Go driver below implements the separate fixed-rate soak workload.
 
 ### Fixed-rate HTTP/2 preflight
 
