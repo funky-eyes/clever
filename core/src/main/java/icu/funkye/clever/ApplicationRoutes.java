@@ -488,8 +488,14 @@ final class ApplicationRoutes {
                             .followRedirects(HttpClient.Redirect.NEVER)
                             .build());
             int requestLimit = Math.min(config.maxRequestBytes(), 1024 * 1024);
-            var adapter = new OpenAiChatAdapter(
-                    client, config.upstreamRequestTimeout(), requestLimit, config.upstreamMaxResponseBytes());
+            var adapter = lifecycle.own(
+                    ApplicationLifecycle.Resource.LLM_STREAMS,
+                    new OpenAiChatAdapter(
+                            client,
+                            config.upstreamRequestTimeout(),
+                            requestLimit,
+                            config.upstreamMaxResponseBytes(),
+                            platformMetrics));
             new OpenAiApi(new LlmCallerAccess(auth, llm, targets), adapter, requestLimit).register(router);
         }
         GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);

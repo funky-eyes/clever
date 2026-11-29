@@ -17,7 +17,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from openai import APIStatusError, OpenAI
+from openai import APIError, APIStatusError, OpenAI
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -31,6 +31,9 @@ class Provider(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append((self.path, self.headers, body))
         mode = body["messages"][-1]["content"]
+        if body.get("stream"):
+            self.stream_reply(mode, body)
+            return
         reply = {
             "id": "chatcmpl-smoke", "object": "chat.completion", "created": 1,
             "model": "vendor-native", "choices": [{
@@ -62,6 +65,44 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+    def stream_reply(self, mode, body):
+        assert self.headers.get("Accept") == "text/event-stream"
+        assert body["stream_options"]["include_usage"] is True
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def chunk(choices, **extra):
+            value = {"id": "chatcmpl-stream", "object": "chat.completion.chunk", "created": 1,
+                     "model": "vendor-native", "choices": choices, **extra}
+            return b"data: " + json.dumps(value, ensure_ascii=False).encode() + b"\r\n\r\n"
+
+        first = chunk([{"index": 0, "delta": {"role": "assistant", "content": "你好"}, "finish_reason": None}])
+        split = first.index("你".encode()) + 1
+        self.wfile.write(first[:split])
+        self.wfile.flush()
+        self.wfile.write(first[split:])
+        self.wfile.flush()
+        if mode == "gated":
+            if not self.server.release_tail.wait(5):
+                return
+        if mode == "partial":
+            return
+        if mode == "abort":
+            self.connection.settimeout(8)
+            try:
+                if self.connection.recv(1) == b"":
+                    self.server.cancelled.set()
+            except ConnectionResetError:
+                self.server.cancelled.set()
+            return
+        self.wfile.write(chunk([{"index": 0, "delta": {}, "finish_reason": "stop"}]))
+        self.wfile.write(chunk([], usage={"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}))
+        self.wfile.write(b"data: [DONE]\n\n")
 
 
 def api(base, method, path, data=None, bearer=None):
@@ -160,6 +201,8 @@ def expect_error(action, status, code):
 def exercise(jar):
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as upstream, tempfile.TemporaryDirectory() as root:
         upstream.calls = []
+        upstream.release_tail = threading.Event()
+        upstream.cancelled = threading.Event()
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
         thread.start()
         try:
@@ -185,7 +228,7 @@ def exercise(jar):
                     assert payload["model"] == "vendor-native" and payload["temperature"] == 0.25
                     assert payload["max_completion_tokens"] == 8 and payload["stop"] == ["END"]
                     expect_error(lambda: chat("denied", model="hidden"), 403, "model_access_denied")
-                    expect_error(lambda: chat("stream", stream=True), 400, "invalid_request")
+                    expect_error(lambda: chat("stream", stream=False, stream_options={"include_usage": True}), 400, "invalid_request")
                     expect_error(lambda: chat("tools", extra_body={"unsupported": True}), 400, "invalid_request")
                     expect_error(lambda: chat("x" * (1024 * 1024)), 413, "request_too_large")
                     for invalid in (b'{"model":"chat","model":"hidden"}', b'{}{}',
@@ -200,15 +243,38 @@ def exercise(jar):
                     ]:
                         expect_error(lambda: chat(mode), status, code)
                     assert len(upstream.calls) == 7
+                    with chat("gated", stream=True, stream_options={"include_usage": True}) as stream:
+                        try:
+                            first = next(stream)
+                            assert first.model == "chat" and first.choices[0].delta.content == "你好"
+                        finally:
+                            upstream.release_tail.set()
+                        finish, usage = list(stream)
+                        assert finish.choices[0].finish_reason == "stop"
+                        assert usage.choices == [] and usage.usage.total_tokens == 5
+                    with chat("hidden-usage", stream=True, stream_options={"include_usage": False}) as stream:
+                        chunks = list(stream)
+                        assert len(chunks) == 2 and all(chunk.usage is None for chunk in chunks)
+                    with chat("partial", stream=True) as stream:
+                        assert next(stream).choices[0].delta.content == "你好"
+                        try:
+                            list(stream)
+                        except APIError as exc:
+                            assert exc.code == "upstream_error"
+                        else:
+                            raise AssertionError("Missing terminal marker accepted")
+                    with chat("abort", stream=True) as stream:
+                        assert next(stream).choices[0].delta.content == "你好"
+                    assert upstream.cancelled.wait(1), "provider did not observe client disconnect"
                     status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
                     assert status == 204
                     expect_error(client.models.list, 401, "invalid_api_key")
                     expect_error(lambda: chat("revoked"), 401, "invalid_api_key")
-                    assert len(upstream.calls) == 7
+                    assert len(upstream.calls) == 11
         finally:
             upstream.shutdown()
             thread.join()
-    print("OpenAI SDK smoke passed: discovery, completion, authorization, header isolation, size limits, timeout and provider errors.")
+    print("OpenAI SDK smoke passed: discovery, completion, authorization, header isolation, size limits, timeout, provider errors, incremental SSE, final usage and disconnect.")
 
 
 if __name__ == "__main__":

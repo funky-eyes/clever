@@ -239,4 +239,4 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 
 在交互会话中创建调用方 API Token，指定单个团队、`llm.invoke` 和允许的模型 ID。默认授权为空。轮换时签发新 Token，切换客户端后撤销旧 Token。
 
-将 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，使用调用方令牌列出已授权模型，并通过公开别名请求非流式文本对话。
+将 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，使用调用方令牌和公开模型别名发起文本对话。设置 `stream=true` 可逐块接收内容，设置 `stream_options={"include_usage": true}` 可接收供应商上报的用量。

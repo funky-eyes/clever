@@ -1,0 +1,102 @@
+package icu.funkye.clever.llm;
+
+import tools.jackson.databind.JsonNode;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+
+/** State for one text completion, including usage the caller chose to omit from its stream. */
+final class OpenAiStreamChunks {
+    private static final byte[] MARKER = "[DONE]".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] DONE = "data: [DONE]\n\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] PREFIX = "data: ".getBytes(StandardCharsets.US_ASCII);
+    private final String alias;
+    private final boolean includeUsage;
+    private String id;
+    private boolean finished;
+    volatile long totalTokens = -1;
+
+    OpenAiStreamChunks(String alias, boolean includeUsage) {
+        this.alias = alias;
+        this.includeUsage = includeUsage;
+    }
+
+    byte[] project(byte[] data) {
+        if (Arrays.equals(data, MARKER)) {
+            if (!finished) throw OpenAiApi.Failure.provider();
+            return DONE;
+        }
+        var src = OpenAiChatJson.object(data);
+        if (src == null
+                || !"chat.completion.chunk".equals(src.path("object").textValue())
+                || !OpenAiChatJson.nonempty(src.path("id"))
+                || !OpenAiChatJson.whole(src.path("created"))
+                || !OpenAiChatJson.nonempty(src.path("model"))
+                || !src.path("choices").isArray()) throw OpenAiApi.Failure.provider();
+        String chunkId = src.get("id").textValue();
+        if (id != null && !id.equals(chunkId)) throw OpenAiApi.Failure.provider();
+        id = chunkId;
+        var result = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("id", id)
+                .put("object", "chat.completion.chunk")
+                .put("created", src.get("created").longValue())
+                .put("model", alias);
+        var output = result.putArray("choices");
+        var choices = src.get("choices");
+        var usage = src.get("usage");
+        boolean hasUsage = usage != null && !usage.isNull();
+        if (choices.isEmpty()) {
+            if (!finished || !hasUsage) throw OpenAiApi.Failure.provider();
+        } else {
+            if (finished || choices.size() != 1) throw OpenAiApi.Failure.provider();
+            var choice = choices.get(0);
+            var delta = choice.path("delta");
+            if (!OpenAiChatJson.whole(choice.path("index"))
+                    || choice.get("index").longValue() != 0
+                    || !delta.isObject()
+                    || delta.has("tool_calls")
+                    || delta.has("function_call")) throw OpenAiApi.Failure.provider();
+            var item = output.addObject().put("index", 0);
+            var target = item.putObject("delta");
+            var role = delta.get("role");
+            if (role != null && !role.isNull()) {
+                if (!"assistant".equals(role.textValue())) throw OpenAiApi.Failure.provider();
+                target.set("role", role);
+            }
+            for (String key : DELTA_TEXT) {
+                JsonNode value = delta.get(key);
+                if (value == null) continue;
+                if (!value.isNull() && !value.isTextual()) throw OpenAiApi.Failure.provider();
+                target.set(key, value);
+            }
+            var finish = choice.get("finish_reason");
+            if (finish == null || finish.isNull()) item.putNull("finish_reason");
+            else {
+                if (!finish.isTextual() || !OpenAiChatJson.FINISH.contains(finish.textValue()))
+                    throw OpenAiApi.Failure.provider();
+                item.set("finish_reason", finish);
+                finished = true;
+            }
+        }
+        if (hasUsage) {
+            OpenAiChatJson.copyUsage(usage, result);
+            totalTokens = usage.get("total_tokens").longValue();
+            if (!includeUsage) {
+                if (choices.isEmpty()) return null;
+                result.remove("usage");
+            }
+        } else if (includeUsage && usage != null) result.putNull("usage");
+        return frame(OpenAiChatJson.JSON.writeValueAsBytes(result));
+    }
+
+    private static final List<String> DELTA_TEXT = List.of("content", "refusal");
+
+    static byte[] frame(byte[] json) {
+        byte[] frame = Arrays.copyOf(PREFIX, PREFIX.length + json.length + 2);
+        System.arraycopy(json, 0, frame, PREFIX.length, json.length);
+        frame[frame.length - 2] = frame[frame.length - 1] = '\n';
+        return frame;
+    }
+}
