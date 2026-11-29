@@ -98,7 +98,7 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                          hashlib.sha256(b"changed retained notice").hexdigest())
         self.assertNotIn("sources", present[0])
 
-    def write_original_inventory(self):
+    def write_original_inventory(self, version="0.3.41"):
         def record(group, name, version, legal, classifier=""):
             return {"group": group, "name": name, "version": version,
                     "type": "jar", "classifier": classifier,
@@ -122,7 +122,7 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
         ]
         report = {
             "format_version": 1, "verdict": "INVENTORY_ONLY_NOT_LEGAL_APPROVAL",
-            "project": "icu.funkye.clever:clever-core:0.3.41",
+            "project": "icu.funkye.clever:clever-core:" + version,
             "maven": {"original_license_sources": sources},
         }
         inventory = self.root / "third-party-inventory.json"
@@ -289,6 +289,26 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                 self.log.write_text(HEADER + warn + DONE)
                 with self.assertRaises(ShadeEvidenceError):
                     audit(self.log, self.jar, SHA)
+
+    def test_snapshot_audit_binds_the_full_version_to_the_inventory(self):
+        snapshot = self.jar.with_name("clever-core-0.3.41-SNAPSHOT.jar")
+        self.jar.rename(snapshot)
+        inventory, _ = self.write_original_inventory("0.3.41-SNAPSHOT")
+        report = audit(self.log, snapshot, SHA, inventory)
+        self.assertEqual(report["shaded_jar"]["filename"], snapshot.name)
+        self.assertEqual(report["summary"]["overlap_groups"], 2)
+        release_inventory, _ = self.write_original_inventory("0.3.41")
+        with self.assertRaises(ShadeEvidenceError):
+            audit(self.log, snapshot, SHA, release_inventory)
+
+    def test_rejects_noncanonical_snapshot_filenames(self):
+        for name in ("original-clever-core-0.3.41-SNAPSHOT.jar", "clever-core-0.3.41-snapshot.jar",
+                     "clever-core-0.3.41-SNAPSHOT-sources.jar"):
+            with self.subTest(name=name):
+                candidate = self.root / name
+                candidate.write_bytes(self.jar.read_bytes())
+                with self.assertRaisesRegex(ShadeEvidenceError, "exact-version"):
+                    audit(self.log, candidate, SHA)
 
     def test_rejects_wrong_candidate_sha_noncanonical_jar_and_symlinked_log(self):
         with self.assertRaisesRegex(ShadeEvidenceError, "candidate SHA"):
