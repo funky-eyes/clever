@@ -233,14 +233,42 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
 
-## LLM providers and model aliases
+## LLM gateway quick start
 
-Team administrators can configure providers, rotate shared keys and bind several model aliases to the same credential through the management API. [Registry API and examples](../../llm-registry.md)
+1. Use a shared primary database, JWT signing secret and encryption key on both replicas. Sign in to `/console/` as a team administrator. Open **LLM gateway**, select your team or enter its ID.
+2. Under **Providers**, add a name, the provider's API base URL (including its API prefix, e.g. `https://api.openai.com/v1`) and key. Under **Model aliases**, add `chat`, select that provider and enter its actual upstream model ID. Keep both enabled. To rotate a provider key, edit the provider and select **Set a new credential**. Changing a destination with a stored key requires replacing or clearing it.
+3. Under **Caller tokens**, create a named token, select `chat` and copy the one-time value into your secret manager. The console issues `llm.invoke` for this team. Empty grants allow zero aliases. To rotate, issue a replacement, switch the client, then revoke the old token. **Granted models** shows the current grants.
+4. Under **Quotas**, select a model or enter the caller token ID. Save any positive RPM, concurrency, TPM and UTC daily token limits. Blank fields clear limits. **Usage** accepts model and caller filters. Reads require `llm.read`, configuration changes require `llm.manage`, and token administration requires an authorized interactive session.
 
-Issue caller API tokens from an interactive session with one team, `llm.invoke` and explicit model IDs. Model access defaults to empty. To rotate, issue a replacement, switch the client and revoke the old token.
+Install the OpenAI Python SDK. Set `CLEVER_BASE_URL` to the gateway origin and `CLEVER_CALLER_TOKEN` to the caller token.
 
-Set the OpenAI SDK base URL to Clever’s `/v1`. Use a caller token and public model alias for text chat. Set `stream=true` to receive incremental chunks and `stream_options={"include_usage": true}` to receive provider-reported usage.
+```python
+import os
+from openai import OpenAI
 
-Team members with `llm.read` can query `GET /teams/{team}/llm/usage` and filter by `caller_id` and `model_id`. Cached tokens are included in input. Unknown counts are null; interrupted attempts are marked `incomplete`.
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
 
-Use `GET` and `PUT /teams/{team}/llm/quotas/models/{model_id}` or `/teams/{team}/llm/quotas/callers/{token_id}` to read and replace shared limits. Supply the current `version` and positive `rpm`, `concurrency`, `tpm` or `daily_tokens` values. Omitted limits are cleared. See the [quota and lease semantics](../../llm-registry.md#shared-caller-and-model-quotas).
+| Endpoint or field | Supported values |
+| --- | --- |
+| `GET /v1/models` | Enabled, routable aliases granted to this caller |
+| `POST /v1/chat/completions` | One buffered or SSE text completion; use the public alias |
+| `messages` | Nonempty array, string content, developer/system/user/assistant roles |
+| `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 0–2, 0–1, −2–2, −2–2 |
+| `max_tokens` or `max_completion_tokens`, `n`, `stop` | One positive 32-bit limit, one choice, one string or 1–4 strings |
+| `stream`, `stream_options.include_usage` | Boolean. Final counts depend on the provider |
+
+Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tokens reset at UTC midnight. Each admission reserves one token. Reported usage settles once against the original window, so in-flight requests can overrun. Missing usage retains one unit. Cached tokens count within input. Unknown usage is displayed separately from zero. Concurrency is released on completion, disconnect or timeout. A crashed replica’s lease expires after the upstream request timeout plus one second.
+
+For **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)

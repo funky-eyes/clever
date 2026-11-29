@@ -1,0 +1,114 @@
+// Browser half of smoke_llm_console.py. Credentials travel over the parent's private pipes.
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.CLEVER_PLAYWRIGHT_MODULE || 'playwright');
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.CLEVER_CHROMIUM_EXECUTABLE || undefined,
+  args: process.env.CLEVER_CHROMIUM_EXECUTABLE ? ['--no-sandbox', '--disable-dev-shm-usage'] : [],
+});
+try {
+  const page = await browser.newPage({ locale: 'en-US' });
+  page.setDefaultTimeout(10000);
+  await page.goto(input.base + '/console/');
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const tab = (name) => page.getByRole('tab', { name, exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const ok = () => dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  async function select(control, label) {
+    await control.click();
+    await page
+      .locator('.ant-select-dropdown:visible .ant-select-item-option')
+      .filter({ hasText: label })
+      .first()
+      .click();
+  }
+  await page.getByLabel('Username / email').fill(input.username);
+  await page.getByLabel('Password', { exact: true }).fill(input.password);
+  await button('Sign in').click();
+  await page.getByRole('menuitem', { name: 'LLM gateway' }).click();
+  const team = page.getByRole('combobox', { name: 'Team name or ID' });
+  await team.fill(input.team);
+  await button('Open team').click();
+  if (input.phase === 'foreign') {
+    await page.getByRole('alert').filter({ hasText: 'Team permission required' }).waitFor();
+    assert.equal(await button('Add provider').count(), 0);
+  } else if (input.phase === 'reader') {
+    await page.getByRole('row').filter({ hasText: 'Primary' }).waitFor();
+    assert.equal(await button('Add provider').count(), 0);
+    assert.equal(await button('Edit').count(), 0);
+  } else if (input.phase === 'configure') {
+    await button('Add provider').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('Primary');
+    await dialog.getByLabel('Provider API base URL').fill(input.provider);
+    await dialog.getByLabel('New provider key').fill(input.oldKey);
+    await ok();
+    let row = page.getByRole('row').filter({ hasText: 'Primary' });
+    await row.getByText('Configured', { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Edit' }).click();
+    await select(dialog.getByLabel('Provider credential'), 'Set a new credential');
+    await dialog.getByLabel('New provider key').fill(input.newKey);
+    await ok();
+    await dialog.waitFor({ state: 'hidden' });
+    await tab('Model aliases');
+    await button('Add model alias').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('chat');
+    await select(dialog.getByLabel('Provider', { exact: true }), 'Primary');
+    await dialog.getByLabel('Provider model ID').fill('vendor-native');
+    await ok();
+    await page.getByRole('row').filter({ hasText: 'vendor-native' }).waitFor();
+    await tab('Caller tokens');
+    await button('Create token').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('acceptance-client');
+    await select(dialog.getByLabel('Granted models'), 'chat');
+    await dialog.getByLabel('Name', { exact: true }).click();
+    await ok();
+    const issued = page.getByRole('alert').filter({ hasText: 'Copy this token now' });
+    const token = (await issued.locator('code').innerText()).trim();
+    assert.ok(token.length > 32);
+    const stored = await page.evaluate(() =>
+      JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+    );
+    assert.ok(![token, input.oldKey, input.newKey].some((v) => stored.includes(v)));
+    await button('Dismiss').click();
+    await tab('Quotas');
+    await select(page.getByRole('combobox', { name: 'Model alias' }), 'chat');
+    await page.getByLabel('Tokens per UTC day').fill('10');
+    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/'));
+    await button('Save quotas').click();
+    assert.equal((await saved).status(), 200);
+    process.stdout.write(JSON.stringify({ token }));
+  } else if (input.phase === 'verify') {
+    await tab('Usage');
+    await page.getByText('Upstream attempts', { exact: true }).waitFor();
+    for (const [name, value] of [
+      ['Requests', '2'],
+      ['Successful', '2'],
+      ['Total tokens', '10'],
+    ]) {
+      // Bordered descriptions can render the label and value in adjacent table cells.
+      const label = page.getByText(name, { exact: true });
+      const text = await label.evaluate(
+        (el) =>
+          el.closest('th')?.nextElementSibling?.textContent ??
+          el.closest('.ant-descriptions-item')?.querySelector('.ant-descriptions-item-content')?.textContent,
+      );
+      assert.equal(text?.trim(), value, name);
+    }
+    await tab('Caller tokens');
+    const row = page.getByRole('row').filter({ hasText: 'acceptance-client' });
+    await row.getByRole('button', { name: 'Granted models' }).click();
+    await dialog.getByText('chat', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await row.getByRole('button', { name: 'Revoke' }).click();
+    const revoked = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/tokens/'));
+    await page.getByRole('button', { name: 'OK', exact: true }).click();
+    assert.equal((await revoked).status(), 204);
+  } else throw Error('Unknown browser phase');
+} finally {
+  await browser.close();
+}

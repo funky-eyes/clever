@@ -233,14 +233,42 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
 
-## LLM プロバイダーとモデルの別名
+## LLM ゲートウェイの設定
 
-チーム管理者は管理 API でプロバイダーを設定し、共有キーを更新できます。複数のモデルの別名で同じ認証情報を使用できます。 [API と操作例](../../llm-registry.md)
+1. 両レプリカに共通のプライマリ DB、JWT 署名鍵、暗号鍵を設定します。チーム管理者として `/console/` に入り、**LLM gateway** でチームを選択するか ID を入力します。
+2. **Providers** で名前、API のプレフィックスを含む URL（例 `https://api.openai.com/v1`）、鍵を登録します。**Model aliases** で `chat` を追加し、プロバイダーと実際のモデル ID を指定して両方を有効にします。鍵の更新はプロバイダーの編集で行います。鍵を保存済みの送信先を変更するときは鍵の置換か消去も指定します。
+3. **Caller tokens** で名前付きトークンを発行し `chat` を選びます。一度だけ表示される値をシークレット管理ツールに保存します。対象チームの権限は `llm.invoke` で、空の許可リストではモデルを利用できません。更新時は新規発行後にクライアントを切り替え、旧トークンを失効させます。**Granted models** で現在の許可を確認できます。
+4. **Quotas** でモデルまたは呼び出し元トークン ID を指定し、RPM、同時実行数、TPM、UTC 日別トークン数を正の整数で設定します。空欄は制限解除です。**Usage** ではモデルと呼び出し元で絞り込めます。読み取りには `llm.read`、設定変更には `llm.manage`、トークン管理には権限を持つ対話セッションが必要です。
 
-対話セッションから呼び出し元の API トークンを発行し、チームを一つ、`llm.invoke`、利用できるモデル ID を指定します。既定ではモデルへのアクセスは空です。更新時は新しいトークンを発行し、クライアントの切り替え後に旧トークンを失効させます。
+OpenAI Python SDK をインストールし、`CLEVER_BASE_URL` にゲートウェイのルート URL、`CLEVER_CALLER_TOKEN` にトークンを設定します。
 
-OpenAI SDK のベース URL を Clever の `/v1` に設定し、呼び出し元トークンと公開モデル別名でテキストチャットを開始します。`stream=true` で応答を順次受信し、`stream_options={"include_usage": true}` でプロバイダーが報告した使用量を受け取れます。
+```python
+import os
+from openai import OpenAI
 
-対象チームの `llm.read` 権限で `GET /teams/{team}/llm/usage` を利用できます。`caller_id` と `model_id` で絞り込めます。入力にはキャッシュ済みトークンが含まれます。未報告の値は null、中断した試行は `incomplete` です。
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
 
-複数レプリカで共有する上限は `GET` と `PUT /teams/{team}/llm/quotas/models/{model_id}` または `/teams/{team}/llm/quotas/callers/{token_id}` で取得・更新します。更新には現在の `version` と、設定する `rpm`、`concurrency`、`tpm`、`daily_tokens` の正の整数値を指定します。省略した上限は解除されます。[集計期間とリース](../../llm-registry.md#shared-caller-and-model-quotas)
+| エンドポイント・項目 | 対応範囲 |
+| --- | --- |
+| `GET /v1/models` | 許可済みで利用可能なモデル別名 |
+| `POST /v1/chat/completions` | 公開別名を指定し JSON または SSE のテキスト応答を一件取得 |
+| `messages` | 空でない配列。ロールは developer/system/user/assistant、内容は文字列 |
+| `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 順に 0–2、0–1、−2–2、−2–2 |
+| `max_tokens` または `max_completion_tokens`、`n`、`stop` | 正の32ビット整数を一つ、候補一つ、文字列一つまたは1–4個 |
+| `stream`、`stream_options.include_usage` | 真偽値。最終使用量はプロバイダーの報告に依存 |
+
+呼び出し元とモデルの両方で受付可能なことが条件です。RPM/TPM は UTC の分単位、日次上限は UTC の午前零時に更新されます。受付時に1トークンを仮計上し、元の時間枠に一度だけ実績を反映します。実行中の要求により上限を超える場合があります。未報告時は1を維持します。キャッシュ分は入力に含まれ、不明はゼロと区別されます。 完了、切断、タイムアウトで同時実行枠を解放します。レプリカ停止時は上流要求の制限時間に1秒を加えた時点でリースが失効します。
+
+**401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)

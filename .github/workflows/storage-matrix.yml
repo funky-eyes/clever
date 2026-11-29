@@ -102,6 +102,22 @@ jobs:
           -Dskip.npm
           package
 
+      - name: Exercise the team LLM console with Chromium and the OpenAI SDK
+        env:
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_console_acceptance
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/clever-console-browser
+          CLEVER_PLAYWRIGHT_MODULE: ${{ runner.temp }}/clever-console-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_console_acceptance
+          trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_console_acceptance' EXIT
+          npm install --prefix "$PLAYWRIGHT_BROWSERS_PATH" --no-save --ignore-scripts playwright@1.57.0
+          node "$CLEVER_PLAYWRIGHT_MODULE/cli.js" install --with-deps chromium
+          "$CLEVER_SMOKE_PYTHON" -m pip install --disable-pip-version-check 'openai==2.14.0'
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_console.py "${jars[0]}"
+
       # Explicit CI-only local Maven driver; NEVER copy this GPLv2 binary into
       # the shaded JAR, the JVM archive, or release assets. Operators provision
       # their own Connector/J for MySQL deployment.

@@ -194,7 +194,10 @@ public final class LlmManagementApi {
 
     private GatewayResponse listProviders(GatewayRequest request) throws Exception {
         var providers = registry.providers(team(request), after(request), PAGE_SIZE + 1);
-        var page = JSON.createObjectNode();
+        var page = JSON.createObjectNode()
+                .put(
+                        "can_manage",
+                        PermissionPolicy.can(request.principal(), "llm.manage", Visibility.TEAM, team(request), null));
         var rows = page.putArray("items");
         for (int i = 0; i < Math.min(PAGE_SIZE, providers.size()); i++) rows.add(view(providers.get(i)));
         if (providers.size() > PAGE_SIZE)

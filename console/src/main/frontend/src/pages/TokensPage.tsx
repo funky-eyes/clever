@@ -2,18 +2,29 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Popover, Select, Space, Table, Tag, Typography } from 'antd';
 import type { MessageKey } from '../i18n';
 import { readTokens, tokenPayload, type Token, type TokenFields } from '../token-data';
+import type { Model } from '../llm-data';
 import { ApiHttpError } from '../api-error';
 import { createTokenAccessGuard, isTokenAccessDenied, shouldHandleTokenListFailure, tokenIssueGuard } from '../token-issue-guard';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
-type Fields = TokenFields;
-type Props = { api: Api; authenticated: boolean; t: (key: MessageKey) => string };
+type Fields = TokenFields & { modelIds?: string[] };
+type Props = { api: Api; authenticated: boolean; llm?: {team:string; models:Model[]}; t: (key: MessageKey) => string };
 
-export function TokensPage({ api, authenticated, t }: Props) {
+function visibleTokens(body: unknown, team?: string) {
+  const tokens = readTokens(body);
+  if (!team) return tokens;
+  return tokens.filter(token => token.teams?.length === 1 && token.teams[0] === team &&
+    (token.permissions.includes('llm.invoke') || token.permissions.includes('*')));
+}
+
+export function TokensPage({ api, authenticated, t, llm }: Props) {
   const [form] = Form.useForm<Fields>();
   const [tokens, setTokens] = useState<Token[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [grants,setGrants] = useState<{id:string; ids:string[]} | null>(null);
+  const detailRead = useRef(0);
+  const team = llm?.team;
   const [revision, setRevision] = useState(0);
   const [open, setOpen] = useState(false);
   const [secret, setSecret] = useState('');
@@ -27,48 +38,48 @@ export function TokensPage({ api, authenticated, t }: Props) {
   const pendingIssue = useRef<number | null>(null);
   function showFailure(cause: unknown) {
     if (cause instanceof ApiHttpError && isTokenAccessDenied(cause.status)) {
-      access.deny(); setListVerified(false); setTokens([]); setSecret(''); setOpen(false); form.resetFields();
+      access.deny(); setListVerified(false); setTokens([]); setGrants(null); detailRead.current++; setSecret(''); setOpen(false); form.resetFields();
     }
     setError(cause instanceof Error ? cause.message : String(cause));
   }
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
-    setTokens([]); setError(''); setSecret(''); setOpen(false); setBusy(false); setIssueBlocked(guard.blocked()); setNeedsReview(guard.needsReview()); setReviewed(false); setListVerified(false); form.resetFields();
+    setTokens([]); setGrants(null); detailRead.current++; setError(''); setSecret(''); setOpen(false); setBusy(false); setIssueBlocked(guard.blocked()); setNeedsReview(guard.needsReview()); setReviewed(false); setListVerified(false); form.resetFields();
     if (authenticated) {
       const generation = access.startRead();
-      void api('/tokens', { signal: controller.signal, cache: 'no-store' }).then(body => {
+      void api(team ? '/tokens?team_id=' + encodeURIComponent(team) : '/tokens', { signal: controller.signal, cache: 'no-store' }).then(body => {
         if (!controller.signal.aborted && access.isCurrent(generation)) {
-          const rows = readTokens(body);
+          const rows = visibleTokens(body, team);
           if (access.loaded(generation)) { guard.listLoaded(); setIssueBlocked(guard.blocked()); setTokens(rows); setListVerified(true); }
         }
       }).catch(cause => { if (!controller.signal.aborted && shouldHandleTokenListFailure(access.isCurrent(generation), cause instanceof ApiHttpError ? cause.status : undefined)) showFailure(cause); });
     }
     return () => { if (pendingIssue.current !== null) guard.unknown(pendingIssue.current); pendingIssue.current = null; controller.abort(); access.deny(); if (lifecycle.current === controller) lifecycle.current = null; };
-  }, [api, authenticated, form, guard, access]);
+  }, [api, authenticated, form, guard, access, team]);
   useEffect(() => {
     if (!revision || !lifecycle.current || lifecycle.current.signal.aborted) return;
     const signal = lifecycle.current.signal;
     const generation = access.startRead();
-    void api('/tokens', { signal, cache: 'no-store' }).then(body => {
+    void api(team ? '/tokens?team_id=' + encodeURIComponent(team) : '/tokens', { signal, cache: 'no-store' }).then(body => {
       if (!signal.aborted && access.isCurrent(generation)) {
-        const rows = readTokens(body);
+        const rows = visibleTokens(body, team);
         if (access.loaded(generation)) { guard.listLoaded(); setIssueBlocked(guard.blocked()); setTokens(rows); setListVerified(true); }
       }
     }).catch(cause => { if (!signal.aborted && shouldHandleTokenListFailure(access.isCurrent(generation), cause instanceof ApiHttpError ? cause.status : undefined)) showFailure(cause); });
-  }, [revision, api, guard, access]);
+  }, [revision, api, guard, access, team]);
   async function create(values: Fields) {
     const signal = lifecycle.current?.signal;
     if (!signal || signal.aborted || busy || !listVerified || !access.canManage() || guard.needsReview()) return;
     let payload: ReturnType<typeof tokenPayload>;
-    try { payload = tokenPayload(values); } catch (cause) { setError(t(cause instanceof Error && cause.message === 'invalid_token_validity' ? 'tokensValidityInvalid' : 'tokensPermissionsRequired')); return; }
+    try { payload = tokenPayload(llm ? {...values, permissions:"llm.invoke",teams:llm.team} : values); } catch (cause) { setError(t(cause instanceof Error && cause.message === 'invalid_token_validity' ? 'tokensValidityInvalid' : 'tokensPermissionsRequired')); return; }
     const issue = guard.begin();
     if (issue === null) return;
     pendingIssue.current = issue;
     access.invalidateReads();
     setBusy(true); setIssueBlocked(true); setError('');
     try {
-      const result = await api('/tokens', { method: 'POST', signal, cache: 'no-store', body: JSON.stringify(payload) }) as { access_token?: unknown };
+      const result = await api('/tokens', { method: 'POST', signal, cache: 'no-store', body: JSON.stringify(llm ? {...payload, allowed_model_ids:values.modelIds ?? []} : payload) }) as { access_token?: unknown };
       if (signal.aborted) return;
       if (typeof result?.access_token !== 'string' || !result.access_token) throw new Error(t('tokensInvalidResponse'));
       if (!access.canManage()) { guard.unknown(issue); pendingIssue.current = null; setIssueBlocked(true); setNeedsReview(true); setReviewed(false); return; }
@@ -87,14 +98,30 @@ export function TokensPage({ api, authenticated, t }: Props) {
     catch (cause) { if (!signal.aborted) showFailure(cause); }
     finally { if (!signal.aborted) setBusy(false); }
   }
-  return <Card title={t('tokensTitle')} extra={<Space><Button disabled={!authenticated || busy} onClick={() => setRevision(v => v + 1)}>{t('refreshView')}</Button><Button type="primary" disabled={!authenticated || !listVerified || busy || issueBlocked || (needsReview && !reviewed) || Boolean(secret)} onClick={() => { guard.reviewed(); setNeedsReview(false); setReviewed(false); setOpen(true); }}>{t('tokensCreate')}</Button></Space>}>
-    <Typography.Paragraph>{t('tokensDescription')}</Typography.Paragraph>
+  async function viewGrants(token: Token) {
+    const signal=lifecycle.current?.signal, read=++detailRead.current;
+    if (!team || !signal || signal.aborted || !listVerified) return;
+    setGrants(null);
+    try {
+      const detail=await api('/tokens/'+encodeURIComponent(token.id),{signal,cache:'no-store'}) as {id:string;teams:string[];allowed_model_ids:unknown};
+      if (signal.aborted || read!==detailRead.current) return;
+      if(detail.id!==token.id || detail.teams?.length!==1 || detail.teams[0]!==team || !Array.isArray(detail.allowed_model_ids) ||
+          !detail.allowed_model_ids.every(id=>typeof id==='string')) throw new Error(t('tokensInvalidResponse'));
+      setGrants({id:token.id,ids:detail.allowed_model_ids});
+    } catch(e) {if(!signal.aborted && read===detailRead.current) showFailure(e);}
+  }
+  return <Card title={t(llm?'llmCallers':'tokensTitle')} extra={<Space><Button disabled={!authenticated || busy} onClick={() => setRevision(v => v + 1)}>{t('refreshView')}</Button><Button type="primary" disabled={!authenticated || !listVerified || busy || issueBlocked || (needsReview && !reviewed) || Boolean(secret)} onClick={() => { guard.reviewed(); setNeedsReview(false); setReviewed(false); setOpen(true); }}>{t('tokensCreate')}</Button></Space>}>
+    <Typography.Paragraph>{t(llm?'llmCallerHint':'tokensDescription')}</Typography.Paragraph>
     {error && <Alert showIcon type="error" message={error} />}
     {needsReview && <Alert showIcon type="warning" message={t('workloadIssueUncertain')} />}
     {needsReview && <Checkbox checked={reviewed} disabled={issueBlocked || !listVerified} onChange={event => setReviewed(event.target.checked)}>{t('workloadIssueReviewed')}</Checkbox>}
     {secret && <Alert showIcon type="warning" message={t('tokensOneTime')} description={<Space direction="vertical"><Typography.Text copyable code>{secret}</Typography.Text><Button onClick={() => setSecret('')}>{t('tokensDismiss')}</Button></Space>} />}
+    {llm && grants && <Modal open title={t('llmGrants')} footer={null} onCancel={()=>setGrants(null)}>
+      <Typography.Paragraph copyable>{grants.id}</Typography.Paragraph>
+      {grants.ids.length ? grants.ids.map(id=><Typography.Paragraph key={id} copyable={{text:id}}>{llm.models.find(m=>m.id===id)?.name ?? id}</Typography.Paragraph>) : t('llmNoGrants')}
+    </Modal>}
     <Table<Token> rowKey="id" dataSource={tokens} scroll={{ x: 850 }} columns={[
-      { title: t('name'), dataIndex: 'name' }, { title: t('tokensOwner'), dataIndex: 'subject' },
+      { title: t('name'), dataIndex: 'name' }, ...(llm ? [{title:t('llmCallerId'),render:(_v:unknown,row:Token)=><Space orientation="vertical"><Typography.Text copyable>{row.id}</Typography.Text><Button onClick={()=>void viewGrants(row)}>{t('llmGrants')}</Button></Space>}] : []), { title: t('tokensOwner'), dataIndex: 'subject' },
       { title: t('tokensPermissions'), render: (_v, row) => row.permissions?.join(', ') },
       { title: t('tokensTeams'), render: (_v, row) => row.teams === null ? t('tokensUnrestricted') : row.teams?.join(', ') },
       { title: t('tokensExpires'), render: (_v, row) => { const date = new Date(row.expires_at * 1000); return Number.isNaN(date.getTime()) ? `${t('tokensExpiresEpoch')} ${row.expires_at}` : date.toLocaleString(); } },
@@ -104,8 +131,8 @@ export function TokensPage({ api, authenticated, t }: Props) {
     <Modal open={open} title={t('tokensCreate')} onCancel={() => { setOpen(false); form.resetFields(); }} onOk={() => form.submit()} confirmLoading={busy} destroyOnHidden>
       <Form<Fields> form={form} layout="vertical" onFinish={create} initialValues={{ validity: 30, validityUnit: 'days' }}>
         <Form.Item name="name" label={t('name')} rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item name="permissions" label={<Space>{t('tokensPermissions')}<Popover trigger="click" title={t('tokensPermissionsHelpTitle')} content={<div style={{ maxWidth: 360 }}><Typography.Paragraph>{t('tokensPermissionsHelp')}</Typography.Paragraph><Typography.Paragraph>{t('tokensPermissionsDefinitions')}</Typography.Paragraph><Typography.Paragraph><Typography.Text strong>{t('tokensPermissionsExampleRead')}</Typography.Text><br /><Typography.Text code>tools.read, servers.use</Typography.Text></Typography.Paragraph><Typography.Paragraph><Typography.Text strong>{t('tokensPermissionsExampleCall')}</Typography.Text><br /><Typography.Text code>tools.read, tools.execute, servers.use</Typography.Text></Typography.Paragraph><Typography.Text type="secondary">{t('tokensPermissionsExampleNote')}</Typography.Text></div>}><Button type="text" size="small" shape="circle" aria-label={t('tokensPermissionsHelpTitle')}>?</Button></Popover></Space>} rules={[{ required: true }]} extra={t('tokensComma')}><Input /></Form.Item>
-        <Form.Item name="teams" label={t('tokensTeams')} extra={t('tokensTeamHint')}><Input /></Form.Item>
+        {llm ? <Form.Item name="modelIds" label={t('llmGrants')}><Select mode="multiple" maxCount={100} optionFilterProp="label" options={llm.models.map(m=>({value:m.id,label:m.name}))}/></Form.Item> : <><Form.Item name="permissions" label={<Space>{t('tokensPermissions')}<Popover trigger="click" title={t('tokensPermissionsHelpTitle')} content={<div style={{ maxWidth: 360 }}><Typography.Paragraph>{t('tokensPermissionsHelp')}</Typography.Paragraph><Typography.Paragraph>{t('tokensPermissionsDefinitions')}</Typography.Paragraph><Typography.Paragraph><Typography.Text strong>{t('tokensPermissionsExampleRead')}</Typography.Text><br /><Typography.Text code>tools.read, servers.use</Typography.Text></Typography.Paragraph><Typography.Paragraph><Typography.Text strong>{t('tokensPermissionsExampleCall')}</Typography.Text><br /><Typography.Text code>tools.read, tools.execute, servers.use</Typography.Text></Typography.Paragraph><Typography.Text type="secondary">{t('tokensPermissionsExampleNote')}</Typography.Text></div>}><Button type="text" size="small" shape="circle" aria-label={t('tokensPermissionsHelpTitle')}>?</Button></Popover></Space>} rules={[{ required: true }]} extra={t('tokensComma')}><Input /></Form.Item>
+        <Form.Item name="teams" label={t('tokensTeams')} extra={t('tokensTeamHint')}><Input /></Form.Item></>}
         <Form.Item label={t('tokensValidity')} required extra={t('tokensValidityHint')}><Space.Compact block><Form.Item name="validity" noStyle rules={[{ required: true, type: 'number', min: 1 }]}><InputNumber min={1} precision={0} style={{ width: '65%' }} /></Form.Item><Form.Item name="validityUnit" noStyle rules={[{ required: true }]}><Select aria-label={t('tokensValidityUnit')} style={{ width: '35%' }} options={[{ value: 'minutes', label: t('tokensMinutes') }, { value: 'hours', label: t('tokensHours') }, { value: 'days', label: t('tokensDayUnit') }, { value: 'years', label: t('tokensYears') }]} /></Form.Item></Space.Compact></Form.Item>
       </Form>
     </Modal>

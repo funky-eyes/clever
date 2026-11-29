@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Run two packaged JVMs, two team administrators, a Chromium console and the OpenAI SDK against disposable PostgreSQL."""
+
+import argparse
+import base64
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+
+from openai import APIStatusError, OpenAI
+from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, gateway
+
+
+def configure(base, admin, suffix):
+    username = "llm-console-" + suffix
+    password = "A1!" + secrets.token_urlsafe(24)
+    status, team = api(base, "POST", "/teams", {"name": username}, admin)
+    assert status == 201, status
+    tid = team["id"]
+    status, _ = api(
+        base,
+        "POST",
+        "/users",
+        {
+            "username": username,
+            "password": password,
+            "role_assignments": [
+                {"role": "team_admin", "scope": "team", "scope_id": tid}
+            ],
+        },
+        admin,
+    )
+    assert status == 201, status
+    status, login = api(
+        base, "POST", "/auth/login", {"username": username, "password": password}
+    )
+    assert status == 200, status
+    return {"username": username, "password": password, "team": tid}, login[
+        "access_token"
+    ]
+
+
+def browser(base, actor, phase, **options):
+    result = subprocess.run(
+        ["node", str(Path(__file__).with_suffix(".mjs"))],
+        input=json.dumps(dict(actor, base=base, phase=phase, **options)),
+        text=True,
+        stdout=subprocess.PIPE,
+        timeout=150,
+        check=True,
+    )
+    return json.loads(result.stdout) if result.stdout else {}
+
+
+def denied(call, status, code):
+    try:
+        call()
+    except APIStatusError as error:
+        assert (error.status_code, error.code) == (status, code), (
+            error.status_code,
+            error.code,
+        )
+    else:
+        raise AssertionError("Expected denial")
+
+
+def verify(jar):
+    settings = {
+        "CLEVER_DB_DIALECT": "postgresql",
+        "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
+        "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
+        "CLEVER_DB_PASSWORD": os.environ["CLEVER_TEST_POSTGRES_PASSWORD"],
+        "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
+        "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
+    }
+    with ExitStack() as stack:
+        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
+        server.calls = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.shutdown)
+
+        def replica():
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            return stack.enter_context(gateway(jar, root, settings))[0:2]
+
+        first, admin = replica()
+        second, _ = replica()
+        actor, session = configure(first, admin, secrets.token_hex(6))
+        other, second_session = configure(first, admin, secrets.token_hex(6))
+        original, rotated = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        issued = browser(
+            first,
+            actor,
+            "configure",
+            provider=f"http://127.0.0.1:{server.server_port}/v1",
+            oldKey=original,
+            newKey=rotated,
+        )
+        root = f"/teams/{actor['team']}/llm/"
+        status, providers = api(second, "GET", root + "providers", bearer=session)
+        assert (
+            status == 200 and providers["can_manage"] and len(providers["items"]) == 1
+        )
+        (provider,) = providers["items"]
+        assert (
+            provider["has_secret"]
+            and original not in str(providers)
+            and rotated not in str(providers)
+        )
+        status, models = api(second, "GET", root + "models", bearer=session)
+        assert status == 200
+        (model,) = models["items"]
+        status, tokens = api(
+            second, "GET", "/tokens?team_id=" + actor["team"], bearer=session
+        )
+        assert status == 200
+        (caller,) = [r for r in tokens["tokens"] if r["name"] == "acceptance-client"]
+        client = stack.enter_context(
+            OpenAI(base_url=second + "/v1", api_key=issued["token"], max_retries=0)
+        )
+        assert [m.id for m in client.models.list().data] == ["chat"]
+        args = {
+            "model": "chat",
+            "messages": [{"role": "user", "content": "acceptance"}],
+        }
+        response = client.chat.completions.create(**args)
+        assert response.model == "chat" and response.usage.total_tokens == 5
+        with client.chat.completions.create(
+            **args, stream=True, stream_options={"include_usage": True}
+        ) as stream:
+            chunks = list(stream)
+        assert (
+            any(c.choices and c.choices[0].delta.content for c in chunks)
+            and chunks[-1].usage.total_tokens == 5
+        )
+        for _ in range(100):
+            status, usage = api(first, "GET", root + "usage", bearer=session)
+            assert status == 200
+            if usage["usage_states"]["pending"] == 0:
+                break
+            time.sleep(0.05)
+        assert usage["tokens"]["total"] == 10
+        denied(lambda: client.chat.completions.create(**args), 429, "quota_exceeded")
+        for base in (first, second):
+            for path in (
+                "providers",
+                "providers/" + provider["id"],
+                "models",
+                "models/" + model["id"],
+                "usage",
+                "quotas/models/" + model["id"],
+                "quotas/callers/" + caller["id"],
+            ):
+                assert api(base, "GET", root + path, bearer=second_session)[0] == 403, (
+                    path
+                )
+            for path, body in (
+                (
+                    "providers/" + provider["id"],
+                    {"version": provider["version"], "secret": None},
+                ),
+                (
+                    "models/" + model["id"],
+                    {"version": model["version"], "enabled": False},
+                ),
+                ("quotas/models/" + model["id"], {"version": 1}),
+            ):
+                assert api(base, "PUT", root + path, body, second_session)[0] == 403, (
+                    path
+                )
+            assert (
+                api(
+                    base,
+                    "GET",
+                    "/tokens?team_id=" + actor["team"],
+                    bearer=second_session,
+                )[0]
+                == 403
+            )
+            status, own = api(
+                base, "GET", "/tokens?team_id=" + other["team"], bearer=second_session
+            )
+            assert status == 200 and all(
+                t["teams"] == [other["team"]] for t in own["tokens"]
+            )
+            assert (
+                api(base, "GET", "/tokens/" + caller["id"], bearer=second_session)[0]
+                == 404
+            )
+            assert (
+                api(base, "DELETE", "/tokens/" + caller["id"], bearer=second_session)[0]
+                == 404
+            )
+            assert (
+                api(
+                    base,
+                    "POST",
+                    "/tokens",
+                    {
+                        "name": "foreign",
+                        "team_id": actor["team"],
+                        "permissions": ["llm.invoke"],
+                        "allowed_model_ids": [model["id"]],
+                    },
+                    second_session,
+                )[0]
+                == 403
+            )
+            assert (
+                api(
+                    base,
+                    "POST",
+                    "/tokens",
+                    {
+                        "name": "foreign-grant",
+                        "team_id": other["team"],
+                        "permissions": ["llm.invoke"],
+                        "allowed_model_ids": [model["id"]],
+                    },
+                    second_session,
+                )[0]
+                == 400
+            )
+        viewer = {
+            "username": "reader-" + secrets.token_hex(6),
+            "team": actor["team"],
+            "password": "A1!" + secrets.token_urlsafe(24),
+        }
+        status, _ = api(
+            first,
+            "POST",
+            "/users",
+            {
+                "username": viewer["username"],
+                "password": viewer["password"],
+                "role_assignments": [
+                    {"role": "viewer", "scope": "team", "scope_id": actor["team"]}
+                ],
+            },
+            admin,
+        )
+        assert status == 201
+        browser(second, viewer, "reader")
+        browser(second, dict(other, team=actor["team"]), "foreign")
+        browser(second, actor, "verify")
+        denied(lambda: client.chat.completions.create(**args), 401, "invalid_api_key")
+        assert len(server.calls) == 2
+        assert all(
+            headers.get("Authorization") == "Bearer " + rotated
+            and body["model"] == "vendor-native"
+            for _, headers, body in server.calls
+        )
+        print(
+            "PASS Chromium console setup, key rotation, caller grants and revocation, model quota and usage; "
+            "two team admins, two PostgreSQL-backed JVMs, SDK discovery/JSON/SSE, two upstream calls, 10 tokens"
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jar", type=Path)
+    verify(parser.parse_args().jar.resolve())

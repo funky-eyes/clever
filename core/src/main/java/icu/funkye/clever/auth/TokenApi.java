@@ -4,6 +4,7 @@ import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -221,7 +222,18 @@ public final class TokenApi {
     private GatewayResponse list(GatewayRequest request) throws Exception {
         Principal caller = request.principal();
         ArrayNode values = JSON.createArrayNode();
-        for (ApiTokenRecord record : store.list(caller.subject(), caller.adminBypass())) values.add(tokenJson(record));
+        var teamFilter = request.queryParams().get("team_id");
+        Set<String> teams = null;
+        if (teamFilter != null) {
+            if (teamFilter.size() != 1 || teamFilter.getFirst().isBlank()) return error(400, "Expected one team_id");
+            String team = teamFilter.getFirst();
+            if (!PermissionPolicy.can(caller, "tokens.read", Visibility.TEAM, team, null))
+                return error(403, "Team token access denied");
+            teams = Set.of(team);
+        }
+        for (ApiTokenRecord record : store.list(caller.subject(), caller.adminBypass())) {
+            if (teams == null || teams.equals(record.teams())) values.add(tokenJson(record));
+        }
         ObjectNode body = JSON.createObjectNode();
         body.set("tokens", values);
         body.put("total", values.size());

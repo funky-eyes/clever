@@ -14,6 +14,7 @@ import { SessionsPage } from './pages/SessionsPage';
 import { A2APage } from './pages/A2APage';
 import { ServersPage } from './pages/ServersPage';
 import { CatalogPage } from './pages/CatalogPage';
+import { LlmPage } from './pages/LlmPage';
 import { TokensPage } from './pages/TokensPage';
 import { GatewayPage } from './pages/GatewayPage';
 import { RootsPage } from './pages/RootsPage';
@@ -69,7 +70,7 @@ function Console({ locale, onLocaleChange }: {
   const [resetToken, setResetToken] = useState(() => { const value = initialResetToken; initialResetToken = null; return value; });
   const [showRecovery, setShowRecovery] = useState(Boolean(resetToken));
   const [tokenDraft, setTokenDraft] = useState('');
-  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions' | 'a2a' | 'servers' | 'catalog' | 'tokens' | 'roots' | 'password' | 'plugins' | 'importExport' | 'grpc' | 'registry' | 'observability' | 'workloads'>('gateways');
+  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions' | 'a2a' | 'servers' | 'catalog' | 'tokens' | 'roots' | 'password' | 'plugins' | 'importExport' | 'grpc' | 'registry' | 'observability' | 'workloads' | 'llm'>('gateways');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
 
@@ -194,7 +195,7 @@ function Console({ locale, onLocaleChange }: {
         <div className="sidebar-brand"><span className="brand-mark">C</span><Typography.Text strong className="brand">CLEVER</Typography.Text></div>
         <div className="sidebar-label">{t('workspace')}</div>
         <Menu mode="inline" selectedKeys={[activeSection]} onClick={({ key }) => {
-          if (key === 'gateways' || key === 'audit' || key === 'identity' || key === 'sessions' || key === 'a2a' || key === 'servers' || key === 'catalog' || key === 'tokens' || key === 'roots' || key === 'password' || key === 'plugins' || key === 'importExport' || key === 'grpc' || key === 'registry' || key === 'observability' || key === 'workloads') setActiveSection(key);
+          if (key === 'gateways' || key === 'audit' || key === 'identity' || key === 'sessions' || key === 'a2a' || key === 'servers' || key === 'catalog' || key === 'tokens' || key === 'roots' || key === 'password' || key === 'plugins' || key === 'importExport' || key === 'grpc' || key === 'registry' || key === 'observability' || key === 'workloads' || key === 'llm') setActiveSection(key);
         }} items={[
           { key: 'observability', label: t('navObservability') },
           { key: 'gateways', label: t('navGateways') },
@@ -203,6 +204,7 @@ function Console({ locale, onLocaleChange }: {
           { key: 'servers', label: t('navServers') },
           { key: 'catalog', label: t('navCatalog') },
           { key: 'registry', label: t('navRegistry') },
+          { key: 'llm', label: t('navLlm') },
           { key: 'tokens', label: t('navTokens') },
           { key: 'workloads', label: t('navWorkloads') },
           { key: 'roots', label: t('navRoots') },
@@ -225,8 +227,8 @@ function Console({ locale, onLocaleChange }: {
         </Layout.Header>
         <Layout.Content className="console-content">
           <div className="page-heading">
-            <Typography.Text type="secondary">{t('workspace')} / {t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Text>
-            <Typography.Title level={2}>{t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Title>
+            <Typography.Text type="secondary">{t('workspace')} / {t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'llm' ? 'navLlm' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Text>
+            <Typography.Title level={2}>{t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'llm' ? 'navLlm' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Title>
           </div>
         {activeSection === 'gateways' ? (
           <GatewayPage api={api} authenticated={Boolean(token)} t={t} />
@@ -236,6 +238,8 @@ function Console({ locale, onLocaleChange }: {
           <ServersPage api={api} authenticated={Boolean(token)} t={t} />
         ) : activeSection === 'catalog' ? (
           <CatalogPage api={api} t={t} />
+        ) : activeSection === 'llm' ? (
+          <LlmPage key={token} api={api} t={t} />
         ) : activeSection === 'tokens' ? (
           <TokensPage api={api} authenticated={Boolean(token)} t={t} />
         ) : activeSection === 'roots' ? (

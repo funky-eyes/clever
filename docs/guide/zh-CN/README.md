@@ -233,14 +233,42 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 - [JVM/AOT release candidate](../../release-candidate.md)
 - [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
 
-## LLM 供应商与模型别名
+## LLM 网关快速上手
 
-团队管理员可通过管理 API 配置供应商、轮换共享密钥，并将多个模型别名绑定到同一凭证。 [接口与操作示例](../../llm-registry.md)
+1. 两个副本使用同一主数据库、JWT 签名密钥和加密密钥。团队管理员登录 `/console/`，打开 **LLM 网关**，选择团队或输入团队 ID。
+2. 在 **供应商** 添加名称、含 API 前缀的基础地址（如 `https://api.openai.com/v1`）及密钥。在 **模型别名** 添加 `chat`，选择供应商并填写其真实模型 ID，两条记录均保持启用。轮换供应商密钥时编辑供应商并选 **设置新凭证**。已保存密钥时，更换地址必须同时替换或清除密钥。
+3. 在 **调用方令牌** 创建具名令牌，勾选 `chat`，将一次性令牌复制到密钥管理器。令牌仅授予本团队的 `llm.invoke`，模型列表为空时无可用别名。轮换时先签发替代令牌，切换客户端，再撤销旧令牌。可通过 **已授权模型** 核对授权。
+4. 在 **配额** 选择模型或输入调用方令牌 ID，填写正整数 RPM、并发、TPM 或 UTC 日 token 上限；留空会清除该项。通过 **用量** 按模型和调用方筛选。读取需要 `llm.read`，修改配置需要 `llm.manage`，令牌管理要求有权限的交互式会话。
 
-在交互会话中创建调用方 API Token，指定单个团队、`llm.invoke` 和允许的模型 ID。默认授权为空。轮换时签发新 Token，切换客户端后撤销旧 Token。
+安装 OpenAI Python SDK，将网关根地址写入 `CLEVER_BASE_URL`，调用方令牌写入 `CLEVER_CALLER_TOKEN`。
 
-将 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，使用调用方令牌和公开模型别名发起文本对话。设置 `stream=true` 可逐块接收内容，设置 `stream_options={"include_usage": true}` 可接收供应商上报的用量。
+```python
+import os
+from openai import OpenAI
 
-拥有本团队 `llm.read` 权限的成员可通过 `GET /teams/{team}/llm/usage` 查看用量，支持按 `caller_id` 和 `model_id` 筛选。输入已包含缓存 token。未知计数为 null，中断的尝试标记为 `incomplete`。
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
 
-通过 `GET` 和 `PUT /teams/{team}/llm/quotas/models/{model_id}` 或 `/teams/{team}/llm/quotas/callers/{token_id}` 读取或替换跨副本配额。写入时带上当前 `version`，按需为 `rpm`、`concurrency`、`tpm`、`daily_tokens` 指定正整数。省略的限制会清除。[计费窗口与租约规则](../../llm-registry.md#shared-caller-and-model-quotas)
+| 端点或字段 | 支持范围 |
+| --- | --- |
+| `GET /v1/models` | 已授权、已启用且可路由的别名 |
+| `POST /v1/chat/completions` | 使用公开别名，返回一条 JSON 或 SSE 文本补全 |
+| `messages` | 非空数组；角色为 developer、system、user 或 assistant，内容为字符串 |
+| `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依次为 0–2、0–1、−2–2、−2–2 |
+| `max_tokens` 或 `max_completion_tokens`、`n`、`stop` | 一个正 32 位上限、一个候选、一个字符串或 1–4 个字符串 |
+| `stream`、`stream_options.include_usage` | 布尔值。最终用量取决于供应商报告 |
+
+调用方和模型两层配额都须通过。RPM/TPM 按 UTC 自然分钟计算，日额度在 UTC 零点重置。每次放行预扣一个 token，终态按原窗口结算一次，已放行请求可超额。供应商缺报时保留预扣。缓存输入包含在输入总数中，未知值与零分别显示。请求完成、客户端断开或超时时释放并发名额。副本崩溃时，租约在上游请求超时加一秒后到期。
+
+**401** 检查令牌过期或撤销；**403** 检查团队、会话权限、模型授权和启用状态；**409** 刷新版本；**429** 查看错误码并遵循返回的 `Retry-After`；**502/504** 检查供应商配置及超时；**503** 检查依赖服务或数据库。SSE 开始后如收到错误或未见 `[DONE]` 即结束，此次响应不完整。[API 与租约规则](../../llm-registry.md)
