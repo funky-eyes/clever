@@ -1,5 +1,7 @@
 package icu.funkye.clever.upstream;
 
+import icu.funkye.clever.routing.RequestAbortSignal;
+
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -9,6 +11,7 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -22,6 +25,13 @@ public final class BoundedHttpClient {
 
     public static HttpResponse<byte[]> send(HttpClient client, HttpRequest request, Duration deadline, int maxBytes)
             throws IOException, InterruptedException {
+        return send(client, request, deadline, maxBytes, RequestAbortSignal.NONE);
+    }
+
+    public static HttpResponse<byte[]> send(
+            HttpClient client, HttpRequest request, Duration deadline, int maxBytes, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        if (abort.isAborted()) throw new IOException("Request was aborted");
         Objects.requireNonNull(client, "client");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(deadline, "deadline");
@@ -30,8 +40,12 @@ public final class BoundedHttpClient {
 
         CompletableFuture<HttpResponse<byte[]>> future =
                 client.sendAsync(request, ignored -> new LimitingSubscriber(maxBytes));
+        if (abort != RequestAbortSignal.NONE) abort.whenAborted().thenRun(() -> future.cancel(true));
         try {
             return future.get(deadline.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (CancellationException cancelled) {
+            if (abort.isAborted()) throw new IOException("Request was cancelled", cancelled);
+            throw cancelled;
         } catch (TimeoutException timeout) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:35", timeout);
@@ -47,6 +61,8 @@ public final class BoundedHttpClient {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/BoundedHttpClient.java:46", failure);
             Throwable cause = failure.getCause();
+            if (cause instanceof CancellationException && abort.isAborted())
+                throw new IOException("Request was cancelled", cause);
             if (cause instanceof IOException io) throw io;
             if (cause instanceof RuntimeException runtime) throw runtime;
             if (cause instanceof Error error) throw error;

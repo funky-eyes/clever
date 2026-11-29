@@ -1,0 +1,204 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.routing.RequestAbortSignal;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.*;
+
+class OpenAiChatTest {
+    private static final String REQUEST =
+            """
+            {"model":"chat","messages":[{"role":"system","content":"Use Unicode"},{"role":"user","content":"你好"}]}
+            """;
+    private static final String REPLY =
+            """
+            {"object":"chat.completion","id":"r1","created":123,"model":"private-model",
+             "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"答え"}}],
+             "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3},"vendor":"internal"}
+            """;
+    private static final LlmRegistry.Model MODEL =
+            new LlmRegistry.Model("id", "team", "chat", "provider", "private-model", true, 0);
+
+    @Test
+    void rejectsMalformedOrUnsupportedInputs() {
+        for (String field : List.of(
+                "\"stream\":true",
+                "\"stream\":null",
+                "\"n\":2",
+                "\"tools\":[]",
+                "\"temperature\":2.1",
+                "\"temperature\":\"1\"",
+                "\"top_p\":-0.1",
+                "\"max_tokens\":1.5",
+                "\"max_tokens\":0",
+                "\"max_completion_tokens\":2147483648",
+                "\"max_tokens\":1,\"max_completion_tokens\":2",
+                "\"stop\":[]",
+                "\"stop\":[\"a\",null]",
+                "\"frequency_penalty\":3",
+                "\"presence_penalty\":-3",
+                "\"messages\": []")) {
+            badRequest(REQUEST.trim().replaceFirst("\\{", "{" + field + ","));
+        }
+        for (String value : List.of(
+                "null",
+                "[]",
+                "{}",
+                "",
+                REQUEST + REQUEST,
+                REQUEST.replace("user", "tool"),
+                REQUEST.replace("\"你好\"", "[{}]"),
+                REQUEST.replace("\"role\":\"user\"", "\"name\":\"x\",\"role\":\"user\""))) badRequest(value);
+        byte[] invalid = REQUEST.getBytes(StandardCharsets.UTF_8);
+        invalid[invalid.length - 6] = (byte) 0xff;
+        assertThatThrownBy(() -> OpenAiChatJson.request(invalid)).isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> OpenAiChatJson.request(REQUEST.getBytes(StandardCharsets.UTF_16LE)))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static void badRequest(String text) {
+        assertThatThrownBy(() -> OpenAiChatJson.request(bytes(text))).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void validatesProviderShapeAndProjectsThePublicAlias() {
+        var projected = OpenAiChatJson.response(bytes(REPLY), "chat");
+        assertThat(projected.path("model").textValue()).isEqualTo("chat");
+        assertThat(projected.toString()).contains("答え").doesNotContain("private-model", "vendor");
+        for (String bad : List.of(
+                REPLY + REPLY,
+                REPLY.replace("chat.completion", "chat.completion.chunk"),
+                REPLY.replace("\"role\":\"assistant\"", "\"role\":\"tool\""),
+                REPLY.replace("\"index\":0", "\"index\":1"),
+                REPLY.replace("\"id\":\"r1\"", "\"id\":\"r1\",\"id\":42"),
+                REPLY.replace("\"total_tokens\":3", "\"total_tokens\":-1"),
+                REPLY.replace("\"答え\"", "null"),
+                REPLY.replace("\"答え\"", "\"x\",\"tool_calls\":[]"),
+                REPLY.replace("\"stop\"", "\"tool_calls\""))) {
+            assertThatThrownBy(() -> OpenAiChatJson.response(bytes(bad), "chat"))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
+    void preservesConfiguredBasePathAndSendsOnlyProviderCredential() throws Exception {
+        var seen = new CompletableFuture<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/vendor/v1/chat/completions", exchange -> {
+            try (exchange) {
+                seen.complete(exchange.getRequestMethod() + " "
+                        + exchange.getRequestHeaders().get("Authorization") + " "
+                        + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                exchange.sendResponseHeaders(200, bytes(REPLY).length);
+                exchange.getResponseBody().write(bytes(REPLY));
+            }
+        });
+        server.start();
+        try (var http = HttpClient.newHttpClient()) {
+            var adapter = new OpenAiChatAdapter(http, Duration.ofSeconds(3), 4096, 4096);
+            var res = adapter.complete(
+                    body(), MODEL, base(server, "/vendor/v1/"), "managed-key", RequestAbortSignal.NONE);
+            assertThat(res.status()).isEqualTo(200);
+            assertThat(seen.get(1, TimeUnit.SECONDS)).contains("POST [Bearer managed-key]", "private-model", "你好");
+            assertThat(new String(res.body(), StandardCharsets.UTF_8))
+                    .contains("chat", "答え")
+                    .doesNotContain("private-model");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void boundsOversizeAndStalledBodiesAndCancelsDisconnectedRequests() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var dispatched = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor();
+                var client = HttpClient.newHttpClient()) {
+            server.setExecutor(workers);
+            server.createContext("/", e -> {
+                try (e) {
+                    dispatched.incrementAndGet();
+                    e.getRequestBody().readAllBytes();
+                    String path = e.getRequestURI().getPath();
+                    e.getResponseHeaders().set("Content-Type", "application/json");
+                    if (path.startsWith("/big/")) {
+                        e.sendResponseHeaders(200, 1024);
+                        e.getResponseBody().write(new byte[1024]);
+                    } else {
+                        e.sendResponseHeaders(200, 0);
+                        e.getResponseBody().write('{');
+                        e.getResponseBody().flush();
+                        if (path.startsWith("/abort/")) entered.countDown();
+                        try {
+                            release.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
+            });
+            server.start();
+            try {
+                var bounded = new OpenAiChatAdapter(client, Duration.ofMillis(500), 4096, 300);
+                assertThatThrownBy(() ->
+                                bounded.complete(body(), MODEL, base(server, "/big"), "key", RequestAbortSignal.NONE))
+                        .isInstanceOfSatisfying(OpenAiApi.Failure.class, e -> assertThat(e.code)
+                                .isEqualTo("upstream_response_too_large"));
+                assertThatThrownBy(() ->
+                                bounded.complete(body(), MODEL, base(server, "/slow"), "key", RequestAbortSignal.NONE))
+                        .isInstanceOf(HttpTimeoutException.class);
+                var stopped = new CompletableFuture<Void>();
+                RequestAbortSignal signal = new RequestAbortSignal() {
+                    public boolean isAborted() {
+                        return stopped.isDone();
+                    }
+
+                    public CompletionStage<Void> whenAborted() {
+                        return stopped;
+                    }
+                };
+                var longDeadline = new OpenAiChatAdapter(client, Duration.ofSeconds(10), 4096, 300);
+                var pending = workers.submit(
+                        () -> longDeadline.complete(body(), MODEL, base(server, "/abort"), "key", signal));
+                assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+                stopped.complete(null);
+                assertThatThrownBy(() -> pending.get(2, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class)
+                        .hasCauseInstanceOf(java.io.IOException.class);
+                assertThatThrownBy(() -> longDeadline.complete(body(), MODEL, base(server, "/abort"), "key", signal))
+                        .isInstanceOf(java.io.IOException.class);
+                assertThat(dispatched.get()).isEqualTo(3);
+            } finally {
+                release.countDown();
+                server.stop(0);
+            }
+        }
+    }
+
+    private static ObjectNode body() {
+        return OpenAiChatJson.request(bytes(REQUEST));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static URI base(HttpServer server, String path) {
+        return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
+    }
+}

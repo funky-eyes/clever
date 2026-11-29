@@ -40,9 +40,12 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.OpenAiApi;
+import icu.funkye.clever.llm.OpenAiChatAdapter;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
@@ -105,6 +108,8 @@ import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.net.http.HttpClient;
 
 /** Registers the public routes in their original order using explicitly assembled services. */
 final class ApplicationRoutes {
@@ -471,6 +476,21 @@ final class ApplicationRoutes {
                     request -> isResourceList(request)
                             ? virtualListRouter.handle(request)
                             : virtualToolRouter.handle(request));
+        }
+        LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
+        if (llm != null) {
+            var targets = new UpstreamTargetPolicy(
+                    config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+            var client = lifecycle.own(
+                    ApplicationLifecycle.Resource.LLM_HTTP,
+                    HttpClient.newBuilder()
+                            .connectTimeout(config.upstreamConnectTimeout())
+                            .followRedirects(HttpClient.Redirect.NEVER)
+                            .build());
+            int requestLimit = Math.min(config.maxRequestBytes(), 1024 * 1024);
+            var adapter = new OpenAiChatAdapter(
+                    client, config.upstreamRequestTimeout(), requestLimit, config.upstreamMaxResponseBytes());
+            new OpenAiApi(new LlmCallerAccess(auth, llm, targets), adapter, requestLimit).register(router);
         }
         GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);
         registerConfiguration(router, core, identity, gateway, grpcReflection);

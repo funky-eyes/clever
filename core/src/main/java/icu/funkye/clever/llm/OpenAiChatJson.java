@@ -1,0 +1,161 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.llm.OpenAiApi.Failure;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+
+final class OpenAiChatJson {
+    static final JsonMapper JSON = JsonMapper.builderWithJackson2Defaults().build();
+    private static final ObjectReader READER = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
+    private static final Set<String> FIELDS = Set.of(
+            "model",
+            "messages",
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "max_completion_tokens",
+            "stop",
+            "presence_penalty",
+            "frequency_penalty",
+            "stream",
+            "n");
+    private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
+    private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
+    private static final Set<String> FINISH = Set.of("stop", "length", "content_filter");
+
+    private OpenAiChatJson() {}
+
+    private static ObjectNode object(byte[] bytes) {
+        try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder())) {
+            JsonNode node = READER.readValue(reader);
+            return node instanceof ObjectNode o ? o : null;
+        } catch (JacksonException | IOException e) {
+            return null;
+        }
+    }
+
+    static ObjectNode request(byte[] bytes) {
+        ObjectNode body = object(bytes);
+        if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
+        if (!FIELDS.containsAll(body.propertyNames())) throw Failure.invalid(null, "Unsupported chat request field.");
+        JsonNode model = body.path("model");
+        if (!model.isTextual()
+                || model.textValue().isBlank()
+                || model.textValue().length() > 128) throw Failure.invalid("model", "Expected a model alias.");
+        JsonNode messages = body.path("messages");
+        if (!messages.isArray() || messages.isEmpty())
+            throw Failure.invalid("messages", "Expected a nonempty messages array.");
+        for (JsonNode m : messages) {
+            if (!m.isObject()
+                    || !MESSAGE_FIELDS.containsAll(m.propertyNames())
+                    || !m.path("role").isTextual()
+                    || !ROLES.contains(m.get("role").textValue())
+                    || !m.path("content").isTextual())
+                throw Failure.invalid("messages", "Each message requires a supported role and text content.");
+        }
+        if (body.has("stream")
+                && (!body.get("stream").isBoolean() || body.get("stream").booleanValue()))
+            throw Failure.invalid("stream", "Only non-streaming completions are supported.");
+        if (body.has("n") && !(whole(body.get("n")) && body.get("n").longValue() == 1))
+            throw Failure.invalid("n", "Only one choice is supported.");
+        if (body.has("max_tokens") && body.has("max_completion_tokens"))
+            throw Failure.invalid("max_tokens", "Specify one token limit.");
+        tokens(body, "max_tokens");
+        tokens(body, "max_completion_tokens");
+        range(body, "temperature", 0, 2);
+        range(body, "top_p", 0, 1);
+        range(body, "frequency_penalty", -2, 2);
+        range(body, "presence_penalty", -2, 2);
+        if (body.has("stop")) {
+            JsonNode stop = body.get("stop");
+            if (stop.isArray() && !stop.isEmpty() && stop.size() <= 4) {
+                for (var text : stop) checkStop(text);
+            } else checkStop(stop);
+        }
+        return body;
+    }
+
+    private static void checkStop(JsonNode text) {
+        if (!text.isTextual() || text.textValue().isEmpty())
+            throw Failure.invalid("stop", "Expected one to four nonempty stop strings.");
+    }
+
+    private static boolean whole(JsonNode n) {
+        return n.isIntegralNumber() && n.canConvertToLong() && n.longValue() >= 0;
+    }
+
+    private static void tokens(ObjectNode body, String key) {
+        var n = body.get(key);
+        if (n != null && !(whole(n) && n.canConvertToInt() && n.intValue() > 0))
+            throw Failure.invalid(key, "Expected a positive token limit.");
+    }
+
+    private static void range(ObjectNode body, String key, double min, double max) {
+        var n = body.get(key);
+        if (n != null && !(n.isNumber() && n.doubleValue() >= min && n.doubleValue() <= max))
+            throw Failure.invalid(key, "Generation parameter outside its supported range.");
+    }
+
+    static ObjectNode response(byte[] bytes, String alias) {
+        var src = object(bytes);
+        if (src == null
+                || !"chat.completion".equals(src.path("object").textValue())
+                || !nonempty(src.path("id"))
+                || !nonempty(src.path("model"))
+                || !whole(src.path("created"))) throw Failure.provider();
+        JsonNode choices = src.path("choices");
+        if (!choices.isArray() || choices.size() != 1) throw Failure.provider();
+        var choice = choices.get(0);
+        var msg = choice.path("message");
+        var finish = choice.path("finish_reason");
+        if (!whole(choice.path("index"))
+                || choice.get("index").longValue() != 0
+                || !finish.isTextual()
+                || !FINISH.contains(finish.textValue())
+                || !"assistant".equals(msg.path("role").textValue())) throw Failure.provider();
+        if (msg.has("tool_calls") || msg.has("function_call")) throw Failure.provider();
+        JsonNode content = msg.path("content");
+        JsonNode refusal = msg.path("refusal");
+        if (!content.isTextual()
+                && !(content.isNull() && (refusal.isTextual() || "content_filter".equals(finish.textValue()))))
+            throw Failure.provider();
+        var result = JSON.createObjectNode()
+                .put("id", src.get("id").textValue())
+                .put("object", "chat.completion")
+                .put("created", src.get("created").longValue())
+                .put("model", alias);
+        var item = result.putArray("choices").addObject().put("index", 0).put("finish_reason", finish.textValue());
+        var message = item.putObject("message").put("role", "assistant");
+        message.set("content", content);
+        if (refusal.isTextual()) message.set("refusal", refusal);
+        var usage = src.get("usage");
+        if (usage != null && !usage.isNull()) {
+            var counts = result.putObject("usage");
+            for (String name : USAGE_FIELDS) {
+                var count = usage.path(name);
+                if (!whole(count)) throw Failure.provider();
+                counts.put(name, count.longValue());
+            }
+        }
+        return result;
+    }
+
+    private static final Set<String> USAGE_FIELDS = Set.of("prompt_tokens", "completion_tokens", "total_tokens");
+
+    private static boolean nonempty(JsonNode node) {
+        return node.isTextual() && !node.textValue().isBlank();
+    }
+}

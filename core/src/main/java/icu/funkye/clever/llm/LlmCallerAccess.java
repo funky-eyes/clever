@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
@@ -25,8 +26,15 @@ public final class LlmCallerAccess {
         return store.discover(record.jti(), team(record));
     }
 
+    AuthService.ApiCaller verify(GatewayRequest request) throws AuthenticationException {
+        return auth.verifyApiCaller(request);
+    }
+
     public <T> T invoke(GatewayRequest request, String alias, Dispatch<T> transport) throws Exception {
-        var caller = auth.verifyApiCaller(request);
+        return invoke(verify(request), alias, transport);
+    }
+
+    <T> T invoke(AuthService.ApiCaller caller, String alias, Dispatch<T> transport) throws Exception {
         String id = caller.credentialId();
         LlmRegistry.Route route;
         try {

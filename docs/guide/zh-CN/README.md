@@ -238,3 +238,5 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 团队管理员可通过管理 API 配置供应商、轮换共享密钥，并将多个模型别名绑定到同一凭证。 [接口与操作示例](../../llm-registry.md)
 
 在交互会话中创建调用方 API Token，指定单个团队、`llm.invoke` 和允许的模型 ID。默认授权为空。轮换时签发新 Token，切换客户端后撤销旧 Token。
+
+将 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，使用调用方令牌列出已授权模型，并通过公开别名请求非流式文本对话。
