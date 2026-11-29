@@ -51,6 +51,10 @@ IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리�
 
 메서드별 목표는 2,000 QPS였습니다. 전송한 14,398,953건은 모두 유효한 응답을 받았으며 1,047건은 전송되지 않았습니다. 1,078번의 상태 샘플에서 두 Gateway 모두 Ready였고 재시작과 OOM kill은 없었습니다.
 
+**부하 시험 경로.** Java 부하 생성기 → HTTP/2 h2c → Gateway ClusterIP(6011) → 서로 다른 노드의 Clever 복제본 2개. `tools/call`은 업스트림 ClusterIP(18081)를 통해 Spring AI 복제본 2개로 전달됐습니다. 두 Gateway는 PostgreSQL 16을 공유했습니다.
+
+**시험 노드와 한도.** 공유 k3s 노드 3대는 각각 4 vCPU, 약 7.5 GiB 메모리였습니다. 부하 생성 Pod는 Xeon Silver 4114 노드에서 한도 4 CPU / 1,536 MiB를 적용했고, 업스트림 복제본 하나 및 PostgreSQL과 노드를 공유했습니다. Gateway와 업스트림은 Pod당 2 CPU / 2 GiB, GraalVM JDK 25, ZGC, 1,300 MiB 힙을 사용했습니다.
+
 ![HTTP/2 분당 처리량과 지연, Gateway CPU·메모리, CFS 스로틀링 및 Ready 상태 추이](docs/images/benchmarks/mcp-ha-soak-2026-11-29.png)
 
 | 메서드 | 유효 / 예정 | QPS | 평균 RT | P99 | P99.9 |
@@ -58,7 +62,7 @@ IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리�
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-[전체 지속 부하 결과와 측정 기준](docs/benchmarks/README.ko-KR.md#mcp-ha-soak-2026-11-29)
+[전체 지속 부하 결과와 측정 기준](docs/benchmarks/README.ko-KR.md#mcp-ha-soak-2026-11-29) · [지속 부하 시험 토폴로지와 리소스 설정](docs/benchmarks/README.ko-KR.md#mcp-ha-soak-topology)
 
 <a id="java-comparison-500k"></a>
 
@@ -67,6 +71,10 @@ IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리�
 세 제품 모두 Reactor Netty 1.3.7 Java 벤치마크로 HTTP/1.1 폐쇄 루프 4동시에서 측정했습니다. Clever와 AISIX는 메서드별 50만 건입니다. 각 시험은 list와 call을 각각 15,000건 워밍업하고 5초 대기했습니다. 세 제품은 동일한 Spring AI 업스트림의 도구 4개를 노출했습니다.
 
 이 구성에서 Context Forge의 처리량이 낮아 당초 50만 건 측정을 단축했습니다. list는 5만 건(43.49 QPS), call은 후속으로 1만 건(33.72 QPS)을 측정했습니다.
+
+**부하 시험 경로.** Java 부하 생성기, 시험 대상 Gateway, Spring AI 업스트림을 서로 다른 노드에 배치했습니다. 클라이언트는 HTTP/1.1로 제품별 ClusterIP에 연결했습니다. `tools/call`에서 Clever는 업스트림 Pod에 직접 연결했고, AISIX와 Context Forge는 업스트림 ClusterIP를 거쳤습니다.
+
+**Pod 한도.** 부하 생성기는 Xeon E5-2630 v4 노드에서 한도 4 CPU / 1 GiB, 제품별 Gateway는 단일 Pod에 2 CPU / 4 GiB, 업스트림은 2 CPU / 2 GiB였습니다.
 
 ![MCP 게이트웨이 비교 · Java 50만 요청 재측정](docs/images/benchmarks/mcp-java-comparison-500k.png)
 
@@ -81,7 +89,7 @@ IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리�
 
 이번 Clever 처리량은 AISIX 대비 list 3.83배, call 1.33배였습니다. AISIX는 컨테이너 메모리를 적게 사용했고 call P99와 P99.9도 조금 낮았습니다. 이전 Clever HTTP/1.1 Java 테스트 대비 list QPS는 3.3% 증가했고 call QPS는 5.9% 감소했습니다.
 
-[전체 비교, 이전 Java 결과 및 측정 기준](docs/benchmarks/README.ko-KR.md#java-comparison-500k) · [11월 25일 비교](docs/benchmarks/README.ko-KR.md#earlier-comparison)
+[전체 비교, 이전 Java 결과 및 측정 기준](docs/benchmarks/README.ko-KR.md#java-comparison-500k) · [비교 시험 토폴로지와 리소스 설정](docs/benchmarks/README.ko-KR.md#java-comparison-topology) · [11월 25일 비교](docs/benchmarks/README.ko-KR.md#earlier-comparison)
 
 ## 배포 패키지와 라이선스
 

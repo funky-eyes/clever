@@ -29,7 +29,23 @@ Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次�
 
 原定 50 万次 list 因吞吐过低而中止。5 万次 list 复测有 49,998 次成功、2 次传输 SocketException。1 万次 call 在新的临时命名空间补测，沿用相同的 Context Forge 镜像、资源限额、节点分布、benchmark 二进制及 Spring AI 上游 JAR。
 
-三款网关在同一 k3s 节点顺序受测，每个 Pod 限额为 2 CPU / 4 GiB。负载器、上游各在另外一个节点。入口均为各自的 ClusterIP Service。Clever 的出站直连原上游 Pod，AISIX 和 Context Forge 的出站经上游 Service。
+<a id="java-comparison-topology"></a>
+
+### 网关对比拓扑与 Pod 配置
+
+对比使用 k3s `v1.35.5+k3s1` 的三台共享 amd64 节点。Kubernetes 显示每台有 4 vCPU、约 7.5 GiB 内存。节点 A 为 Xeon E5-2630 v4（2.20 GHz），节点 B 为 Xeon E5-2630 v3（2.40 GHz），均运行 Rocky Linux 9.4。节点 C 为 Xeon Silver 4114（2.20 GHz），运行 Rocky Linux 9.6。节点规格来自测试后的节点清单，表内 requests 和 limits 来自压测配置。
+
+节点 A 的 Java 负载器通过 HTTP/1.1 访问各产品的 ClusterIP。Clever 和 AISIX 的入口为 `/mcp`，Context Forge 为 `/servers/<id>/mcp`。三款网关在节点 B 顺序受测。正式 `tools/call` 期间，Clever 通过明文 HTTP 直连上游 Pod，AISIX 和 Context Forge 通过明文 HTTP 访问上游 ClusterIP。两条出站路径都到达节点 C 上 Spring AI 的 `:18081/mcp`。正式 `tools/list` 窗口的上游工具调用次数为 0。
+
+| 角色 | 节点 | CPU / 内存请求量 | CPU / 内存限额 |
+| --- | --- | --- | --- |
+| Java 负载器 | A | 0 CPU / 256 MiB | 4 CPU / 1 GiB |
+| Clever | B | 100m CPU / 384 MiB | 2 CPU / 4 GiB |
+| AISIX | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Context Forge | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Spring AI 上游 | C | 100m CPU / 384 MiB | 2 CPU / 2 GiB |
+
+负载器在 GraalVM JDK 25 上运行 Reactor Netty 1.3.7 benchmark。Clever 和上游均使用 GraalVM JDK 25、ZGC 和 `-Xms1300m -Xmx1300m`。上游为 Spring AI 2.1.0 WebMVC 压测服务，执行即时返回工具。
 
 Clever 使用委派 Bearer Token 和内存 H2。AISIX 使用 API Key 和独立资源配置。Context Forge 使用临时管理员 JWT、联邦虚拟服务器、SQLite 和两个 Gunicorn worker。本次一次性部署单独放开了路由限流。三款产品的认证、工具目录编码及存储实现有差异。
 
@@ -48,6 +64,10 @@ Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080
 ### Clever 上一轮 Java 结果 · 各协议各方法 50 万次
 
 以下为 2026-11-29 合并前的三协议参考值。本次同批对比使用 HTTP/1.1，并以合并后的版本补跑 Clever。
+
+三协议轮沿用对比轮的节点分工。节点 A 负载器请求量为 0 CPU / 256 MiB，限额 4 CPU / 1 GiB。节点 B Gateway 请求量为 100m CPU / 512 MiB，限额 2 CPU / 4 GiB。节点 C 上游请求量为 100m CPU / 512 MiB，限额 2 CPU / 2 GiB。客户端均打 ClusterIP 的 `:6011/mcp`，HTTP/1.1 与 h2c 走 TCP，HTTP/3 走 UDP 并校验证书。Gateway 直连上游 Pod 的明文 HTTP `:18081/mcp`。Clever 使用内存 H2，Gateway 和 Spring AI 上游使用 GraalVM JDK 25、ZGC 和 `-Xms1300m -Xmx1300m`。
+
+该轮使用另一份上游 JAR，SHA-256 为 `e3bac3c59c92600d47aa432c5acdcf52a83f31d115743eac71cdf32459f7cf8b`。
 
 | HTTP | 方法 | 成功 / 错误 | QPS | 平均 RT / P99 / P99.9 |
 | --- | --- | ---: | ---: | ---: |
@@ -73,7 +93,22 @@ list 和 call 分别按 2,000 QPS 调度一小时，14,398,953 次已投递请�
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-Java benchmark 使用 Reactor Netty 1.3.7、32 个 HTTP/2 h2c 连接池和固定到达率调度。k3s 通过 ClusterIP 分配给两个 Gateway Pod，每副本限额 2 CPU / 2 GiB。两副本使用 GraalVM CE 25.4.4.1.1、ZGC、1,300 MiB 堆，共享 PostgreSQL 和两个 Spring AI 上游。Clever 源码为 87adbaeb。每种方法按约 1,000 QPS 完成 15,000 次成功预热，等待 5 秒后通过一分钟预检。
+<a id="mcp-ha-soak-topology"></a>
+
+### 一小时长稳拓扑与 Pod 配置
+
+k3s 版本和 A、B、C 节点配置见[网关对比拓扑](#java-comparison-topology)。节点 C 的 Java 负载器通过 HTTP/2 h2c 访问 Gateway ClusterIP 的 `:6011/mcp`。Service 将连接分配给节点 A、B 上的 Clever 副本。两副本的注册表与认证数据共享同一个 PostgreSQL 16 Service（5432）。`tools/call` 通过明文 HTTP 访问上游 ClusterIP 的 `:18081/mcp`，由节点 A、C 的 Spring AI 副本处理。因此负载器与一个上游副本及数据库共享节点 C。
+
+| 角色 | 节点 | CPU / 内存请求量 | CPU / 内存限额 |
+| --- | --- | --- | --- |
+| Java 负载器 | C | 100m CPU / 256 MiB | 4 CPU / 1,536 MiB |
+| Gateway A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Gateway B | B | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI 上游 A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI 上游 B | C | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| PostgreSQL 16 | C | 0 CPU / 256 MiB | 1 CPU / 1,536 MiB |
+
+负载器使用 GraalVM CE 25.4.4.1.1、Reactor Netty 1.3.7、`-Xms256m -Xmx768m`、4 个 Netty 事件循环线程及 32 个 h2c 连接池。每种方法按 2,000 QPS 调度，在途请求上限为 512。两个 Clever Gateway（提交 `87adbaeb`，通过 `bin/clever run` 启动）和两个 Spring AI 2.1.0 WebMVC 上游均使用 GraalVM CE 25.4.4.1.1、ZGC 和 `-Xms1300m -Xmx1300m`。负载器以约 1,000 QPS 为每种方法成功预热 15,000 次，等待 5 秒后通过一分钟预检。
 
 首分钟因负载器调度延迟漏投 23 次。第 48 分钟触及 512 个在途请求上限，漏投 1,024 次。同期 15 秒采样中 Gateway A 的 HTTP/2 request 阶段均值为 21.75 ms，Gateway B 为 1.68 ms。该区间的 cgroup 采样没有显示持续 CPU 限流。随后两种方法恢复到各 2,000 QPS，上游确认正式调用 7,199,474 次。
 

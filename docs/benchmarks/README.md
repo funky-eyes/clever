@@ -29,7 +29,23 @@ In this batch, Clever reached 3.83× AISIX list throughput and 1.33× AISIX call
 
 The original 500,000-request list run was stopped for low throughput. Its 50,000-request replacement returned 49,998 valid responses and two transport SocketException errors. The 10,000-request call follow-up ran in a fresh namespace with the same Context Forge image, resource limits, node placement, benchmark binary, and Spring AI upstream JAR.
 
-The gateways ran sequentially on one k3s node with a 2 CPU / 4 GiB limit per Pod. The client and upstream ran on two other nodes. Inbound traffic used a product-specific ClusterIP Service. Clever addressed the original upstream Pod directly. AISIX and Context Forge used an upstream Service.
+<a id="java-comparison-topology"></a>
+
+### Comparison topology and Pod configuration
+
+The comparison ran on k3s `v1.35.5+k3s1` across three shared amd64 nodes. Each reported 4 vCPUs and about 7.5 GiB of memory to Kubernetes. Node A ran Rocky Linux 9.4 and reported a Xeon E5-2630 v4 at 2.20 GHz. Node B ran Rocky Linux 9.4 and reported a Xeon E5-2630 v3 at 2.40 GHz. Node C ran Rocky Linux 9.6 and reported a Xeon Silver 4114 at 2.20 GHz. Node specs are from the inventory checked after the runs. The table gives the Pod requests and limits from the test configuration.
+
+The Java client on Node A sent HTTP/1.1 requests to each product's ClusterIP. Clever and AISIX exposed `/mcp`. Context Forge used `/servers/<id>/mcp`. The Gateways took turns on Node B. For the measured `tools/call`, Clever used plain HTTP directly to the upstream Pod. AISIX and Context Forge used plain HTTP through the upstream ClusterIP. Both paths reached the Spring AI MCP endpoint `:18081/mcp` on Node C. The formal `tools/list` windows generated zero upstream tool invocations.
+
+| Role | Node | CPU / memory request | CPU / memory limit |
+| --- | --- | --- | --- |
+| Java load generator | A | 0 CPU / 256 MiB | 4 CPU / 1 GiB |
+| Clever | B | 100m CPU / 384 MiB | 2 CPU / 4 GiB |
+| AISIX | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Context Forge | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Spring AI upstream | C | 100m CPU / 384 MiB | 2 CPU / 2 GiB |
+
+The load generator ran the Reactor Netty 1.3.7 benchmark on GraalVM JDK 25. Clever and the upstream used GraalVM JDK 25 with ZGC and `-Xms1300m -Xmx1300m`. The upstream was the Spring AI 2.1.0 WebMVC benchmark server serving the immediate-response tool.
 
 Clever used a delegated bearer token and in-memory H2. AISIX used its API key and standalone resources. Context Forge used a benchmark admin JWT, a federated virtual server, SQLite, two Gunicorn workers, and a route rate-limit override confined to the temporary deployment. Authentication, catalog encoding, and persistence remain product-specific.
 
@@ -48,6 +64,10 @@ Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080
 ### Earlier Clever Java run, 500,000 per method and protocol
 
 Earlier figures come from the 2026-11-29 three-protocol run before the final merge. They provide the requested Clever reference. The same-batch comparison above uses HTTP/1.1 and includes a new Clever run on the merged tree.
+
+This run kept the same node roles as the comparison. The client on A requested 0 CPU / 256 MiB with a 4 CPU / 1 GiB limit. The Gateway on B requested 100m CPU / 512 MiB with a 2 CPU / 4 GiB limit. The upstream on C requested 100m CPU / 512 MiB with a 2 CPU / 2 GiB limit. The client reached `:6011/mcp` through a ClusterIP over TCP for HTTP/1.1 and h2c, and over UDP with certificate verification for HTTP/3. The Gateway registered the upstream Pod's plain HTTP `:18081/mcp` endpoint directly. Clever used in-memory H2, and the Gateway and the Spring AI upstream used GraalVM JDK 25 with ZGC and `-Xms1300m -Xmx1300m`.
+
+This run used a separate upstream JAR with SHA-256 `e3bac3c59c92600d47aa432c5acdcf52a83f31d115743eac71cdf32459f7cf8b`.
 
 | HTTP | Method | Successful / error | QPS | Mean RT / P99 / P99.9 |
 | --- | --- | ---: | ---: | ---: |
@@ -73,7 +93,22 @@ At a target of 2,000 requests/s per method, all 14,398,953 submitted requests re
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-The Java benchmark used Reactor Netty 1.3.7 and a fixed-rate harness with 32 HTTP/2 h2c pools. The k3s ClusterIP routed to two Gateway Pods with limits of 2 CPU / 2 GiB each. Both used GraalVM CE 25.4.4.1.1, ZGC with a 1,300 MiB heap, shared PostgreSQL and two Spring AI upstreams. Clever source was commit 87adbaeb. Each method warmed up with 15,000 successful requests at about 1,000 QPS, followed by a five-second pause and a clean one-minute preflight.
+<a id="mcp-ha-soak-topology"></a>
+
+### Soak topology and Pod configuration
+
+The k3s version and Node A/B/C inventory are listed in the [comparison topology](#java-comparison-topology). The Java client on Node C sent HTTP/2 h2c to the Gateway ClusterIP at `:6011/mcp`. The Service routed connections to Gateway Pods on Nodes A and B. Both Gateways used a single PostgreSQL 16 Service on port 5432 for registry and authentication state. For `tools/call`, both Gateways used plain HTTP through the upstream ClusterIP at `:18081/mcp` to the Spring AI Pods on Nodes A and C. The client therefore shared Node C with one upstream and the database.
+
+| Role | Node | CPU / memory request | CPU / memory limit |
+| --- | --- | --- | --- |
+| Java load generator | C | 100m CPU / 256 MiB | 4 CPU / 1,536 MiB |
+| Gateway A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Gateway B | B | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI upstream A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI upstream B | C | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| PostgreSQL 16 | C | 0 CPU / 256 MiB | 1 CPU / 1,536 MiB |
+
+The GraalVM CE 25.4.4.1.1 client used Reactor Netty 1.3.7, `-Xms256m -Xmx768m`, four Netty event-loop threads, and 32 h2c pools. It scheduled 2,000 requests/s per method with a 512-request cap on in-flight requests. Both Clever Gateways (commit `87adbaeb`, started via `bin/clever run`) and both Spring AI 2.1.0 WebMVC upstreams used GraalVM CE 25.4.4.1.1, ZGC and `-Xms1300m -Xmx1300m`. The client warmed each method with 15,000 successful requests at about 1,000 QPS, waited five seconds and passed a one-minute preflight.
 
 The first minute missed 23 arrivals due to generator scheduling delay. In minute 48, another 1,024 were unsent when inflight requests reached the cap of 512. Gateway A averaged 21.75 ms for the HTTP/2 request phase over the affected 15-second sample interval, compared with 1.68 ms on Gateway B. The cgroup samples showed little CPU throttling during the interval. Both methods returned to 2,000 QPS in the following minute. The upstream counted exactly 7,199,474 measured calls.
 

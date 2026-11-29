@@ -29,7 +29,23 @@
 
 최초 list 50만 건은 낮은 처리량으로 중단했습니다. 5만 건 재측정은 49,998건 성공, 전송 SocketException 2건이었습니다. call 후속 측정은 새로운 임시 네임스페이스에서 같은 Context Forge 이미지, 리소스 한도와 노드 배치, 벤치마크 바이너리 및 Spring AI 업스트림 JAR를 사용했습니다.
 
-세 제품을 동일한 k3s 노드에서 순서대로 측정했고 Pod별 한도는 2 CPU / 4 GiB였습니다. 클라이언트와 업스트림은 각각 다른 노드였습니다. 인입은 제품별 ClusterIP Service를 사용했습니다. Clever는 동일한 업스트림 Pod에 직접 연결했고 AISIX와 Context Forge는 해당 Service를 경유했습니다.
+<a id="java-comparison-topology"></a>
+
+### 비교 시험 토폴로지와 Pod 구성
+
+비교 시험은 k3s `v1.35.5+k3s1`의 공유 amd64 노드 3대에서 진행했습니다. Kubernetes가 보고한 노드별 용량은 4 vCPU와 약 7.5 GiB 메모리입니다. 노드 A는 Xeon E5-2630 v4(2.20 GHz), 노드 B는 Xeon E5-2630 v3(2.40 GHz)이며 둘 다 Rocky Linux 9.4를 사용했습니다. 노드 C는 Xeon Silver 4114(2.20 GHz)와 Rocky Linux 9.6을 사용했습니다. 노드 사양은 시험 후 인벤토리에서 확인했고, 표의 requests와 limits는 시험 설정에서 가져왔습니다.
+
+노드 A의 Java 부하 생성기는 HTTP/1.1로 제품별 ClusterIP에 연결했습니다. Clever와 AISIX는 `/mcp`, Context Forge는 `/servers/<id>/mcp`를 사용했습니다. 각 제품은 노드 B에서 순서대로 시험했습니다. `tools/call` 본 측정에서 Clever는 평문 HTTP로 업스트림 Pod에 직접 연결했고, AISIX와 Context Forge는 평문 HTTP로 업스트림 ClusterIP를 거쳤습니다. 두 경로 모두 노드 C의 Spring AI `:18081/mcp`에 도달했습니다. `tools/list` 본 측정 중 업스트림 도구 호출은 0건이었습니다.
+
+| 역할 | 노드 | CPU / 메모리 요청량 | CPU / 메모리 한도 |
+| --- | --- | --- | --- |
+| Java 부하 생성기 | A | 0 CPU / 256 MiB | 4 CPU / 1 GiB |
+| Clever | B | 100m CPU / 384 MiB | 2 CPU / 4 GiB |
+| AISIX | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Context Forge | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Spring AI 업스트림 | C | 100m CPU / 384 MiB | 2 CPU / 2 GiB |
+
+부하 생성기는 GraalVM JDK 25에서 Reactor Netty 1.3.7 벤치마크를 실행했습니다. Clever와 업스트림은 GraalVM JDK 25, ZGC, `-Xms1300m -Xmx1300m`를 사용했습니다. 업스트림은 즉시 응답 도구를 제공하는 Spring AI 2.1.0 WebMVC 벤치마크 서버였습니다.
 
 Clever는 위임 Bearer 토큰과 인메모리 H2, AISIX는 API 키와 독립 리소스 설정을 사용했습니다. Context Forge는 임시 관리자 JWT, 연합 가상 서버, SQLite, Gunicorn worker 2개를 사용했고 임시 환경에서 라우트 제한을 해제했습니다. 인증, 카탈로그 표현, 저장 경로는 제품마다 다릅니다.
 
@@ -48,6 +64,10 @@ Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080
 ### 이전 Clever Java 결과 · 프로토콜과 메서드별 50만 건
 
 아래는 2026-11-29 병합 이전의 세 프로토콜 참고 결과입니다. 동일 배치 비교에는 HTTP/1.1을 썼고 병합된 Clever를 다시 측정했습니다.
+
+노드별 역할은 비교 시험과 같았습니다. 노드 A의 부하 생성기는 요청량 0 CPU / 256 MiB와 한도 4 CPU / 1 GiB, 노드 B의 Gateway는 요청량 100m CPU / 512 MiB와 한도 2 CPU / 4 GiB, 노드 C의 업스트림은 요청량 100m CPU / 512 MiB와 한도 2 CPU / 2 GiB를 적용했습니다. 클라이언트는 ClusterIP의 `:6011/mcp`에 연결했습니다. HTTP/1.1과 h2c는 TCP, HTTP/3는 인증서를 검증하고 UDP를 사용했습니다. Gateway는 업스트림 Pod의 `:18081/mcp`에 평문 HTTP로 직접 연결했습니다. Clever는 인메모리 H2를 사용했고, Gateway와 Spring AI 업스트림은 GraalVM JDK 25, ZGC, `-Xms1300m -Xmx1300m`를 적용했습니다.
+
+이 시험에서 사용한 별도 업스트림 JAR의 SHA-256은 `e3bac3c59c92600d47aa432c5acdcf52a83f31d115743eac71cdf32459f7cf8b`입니다.
 
 | HTTP | 메서드 | 성공 / 오류 | QPS | 평균 RT / P99 / P99.9 |
 | --- | --- | ---: | ---: | ---: |
@@ -73,7 +93,22 @@ Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-Java 벤치마크는 Reactor Netty 1.3.7, HTTP/2 h2c 연결 풀 32개와 고정 도착률을 사용했습니다. k3s ClusterIP로 Gateway 두 개에 전송했고 각 Pod 한도는 2 CPU / 2 GiB였습니다. Gateway는 GraalVM CE 25.4.4.1.1, ZGC, 1,300 MiB 힙을 사용하고 PostgreSQL과 Spring AI 업스트림 2개를 공유했습니다. 대상 커밋은 87adbaeb입니다. 메서드별 약 1,000 QPS로 15,000건씩 워밍업하고 5초 뒤 1분 사전 테스트를 통과했습니다.
+<a id="mcp-ha-soak-topology"></a>
+
+### 지속 부하 시험 토폴로지와 Pod 구성
+
+k3s 버전과 노드 A/B/C의 사양은 [비교 시험 토폴로지](#java-comparison-topology)에 있습니다. 노드 C의 Java 부하 생성기는 HTTP/2 h2c로 Gateway ClusterIP의 `:6011/mcp`에 연결했고, Service는 연결을 노드 A와 B의 Clever 복제본에 분배했습니다. 두 Gateway는 레지스트리와 인증 데이터에 PostgreSQL 16 Service(5432) 하나를 공유했습니다. `tools/call`은 평문 HTTP로 업스트림 ClusterIP의 `:18081/mcp`를 거쳐 노드 A와 C의 Spring AI 복제본에서 처리됐습니다. 부하 생성기는 업스트림 복제본 하나 및 데이터베이스와 노드 C를 공유했습니다.
+
+| 역할 | 노드 | CPU / 메모리 요청량 | CPU / 메모리 한도 |
+| --- | --- | --- | --- |
+| Java 부하 생성기 | C | 100m CPU / 256 MiB | 4 CPU / 1,536 MiB |
+| Gateway A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Gateway B | B | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI 업스트림 A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI 업스트림 B | C | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| PostgreSQL 16 | C | 0 CPU / 256 MiB | 1 CPU / 1,536 MiB |
+
+부하 생성기는 GraalVM CE 25.4.4.1.1, Reactor Netty 1.3.7, `-Xms256m -Xmx768m`, Netty 이벤트 루프 스레드 4개와 h2c 연결 풀 32개를 사용했습니다. 메서드별 초당 2,000건을 스케줄링했고 진행 중 요청의 상한은 512건이었습니다. Clever Gateway 두 개(커밋 `87adbaeb`, `bin/clever run`으로 시작)와 Spring AI 2.1.0 WebMVC 업스트림 두 개는 GraalVM CE 25.4.4.1.1, ZGC, `-Xms1300m -Xmx1300m`를 사용했습니다. 메서드별 약 1,000 QPS로 15,000건을 성공적으로 워밍업한 뒤 5초 기다려 1분 사전 시험을 통과했습니다.
 
 첫 1분에는 스케줄링 지연으로 23건이 미전송되었습니다. 48분에는 진행 중 요청이 512건 한도에 도달해 1,024건이 미전송되었습니다. 같은 15초의 HTTP/2 request 단계 평균은 Gateway A 21.75 ms, Gateway B 1.68 ms였습니다. cgroup 샘플에서 지속적인 CPU 스로틀링은 관측되지 않았고 다음 분에 각 메서드가 2,000 QPS로 회복했습니다. 업스트림은 본 측정의 call 7,199,474건을 기록했습니다.
 

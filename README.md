@@ -52,6 +52,10 @@ For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates
 
 At a target of 2,000 requests/s per method, all 14,398,953 submitted requests returned valid responses. The load generator left 1,047 scheduled requests unsent. Both gateways were Ready in all 1,078 status samples, with zero restarts or OOM kills.
 
+**Test path.** Java load generator → HTTP/2 h2c → Gateway ClusterIP on port 6011 → two Clever replicas on separate nodes. `tools/call` continued through the upstream ClusterIP on port 18081 to two Spring AI replicas. Both Gateways shared PostgreSQL 16.
+
+**Test machines.** Three shared k3s nodes each reported 4 vCPUs and about 7.5 GiB RAM. The load-generator Pod ran on a Xeon Silver 4114 node with a 4 CPU / 1,536 MiB limit and shared the node with one upstream replica and PostgreSQL. Each Gateway and upstream Pod had a 2 CPU / 2 GiB limit and ran GraalVM JDK 25 with ZGC and a 1,300 MiB heap.
+
 ![One-minute HTTP/2 throughput, client latency, Gateway CPU, memory, CFS throttling, and readiness curves](docs/images/benchmarks/mcp-ha-soak-2026-11-29.png)
 
 | Method | Valid / scheduled | QPS | Mean RT | P99 | P99.9 |
@@ -59,7 +63,7 @@ At a target of 2,000 requests/s per method, all 14,398,953 submitted requests re
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-[Full soak report and measurement notes](docs/benchmarks/README.md#mcp-ha-soak-2026-11-29)
+[Full soak report and measurement notes](docs/benchmarks/README.md#mcp-ha-soak-2026-11-29) · [Soak topology and resource settings](docs/benchmarks/README.md#mcp-ha-soak-topology)
 
 <a id="java-comparison-500k"></a>
 
@@ -68,6 +72,10 @@ At a target of 2,000 requests/s per method, all 14,398,953 submitted requests re
 The Reactor Netty 1.3.7 Java benchmark used HTTP/1.1 and four closed-loop workers. Clever and AISIX ran 500,000 requests per method. Each cell warmed up list and call with 15,000 requests each, then waited five seconds. All three exposed four corresponding tools from one Spring AI upstream.
 
 Context Forge's throughput in this setup was too low for the 500,000-request windows. The shortened measurements used 50,000 list requests (43.49 QPS) and 10,000 call requests (33.72 QPS).
+
+**Test path.** The Java load generator, Gateway under test, and Spring AI upstream occupied three separate nodes. The client used each product's HTTP/1.1 ClusterIP. For `tools/call`, Clever reached the upstream Pod directly. AISIX and Context Forge reached the same Spring AI service through its ClusterIP.
+
+**Pod limits.** The load generator ran on a Xeon E5-2630 v4 node with a 4 CPU / 1 GiB limit. Each product ran with one Gateway Pod at 2 CPU / 4 GiB. The upstream had a 2 CPU / 2 GiB limit.
 
 ![MCP gateway comparison with the Java benchmark](docs/images/benchmarks/mcp-java-comparison-500k.png)
 
@@ -82,7 +90,7 @@ Context Forge's throughput in this setup was too low for the 500,000-request win
 
 In this batch, Clever reached 3.83× AISIX list throughput and 1.33× AISIX call throughput. AISIX used less container memory and had slightly lower call P99 and P99.9. Compared with the previous Clever HTTP/1.1 Java run, list QPS was 3.3% higher and call QPS was 5.9% lower.
 
-[Full comparison, previous Java runs, and measurement notes](docs/benchmarks/README.md#java-comparison-500k) · [November 25 comparison](docs/benchmarks/README.md#earlier-comparison)
+[Full comparison, previous Java runs, and measurement notes](docs/benchmarks/README.md#java-comparison-500k) · [Comparison topology and resource settings](docs/benchmarks/README.md#java-comparison-topology) · [November 25 comparison](docs/benchmarks/README.md#earlier-comparison)
 
 ## Distributions and license
 

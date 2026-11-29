@@ -51,6 +51,10 @@ java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
 
 list 和 call 分别按 2,000 QPS 调度一小时，14,398,953 次已投递请求全部返回有效响应，负载器记录 1,047 次计划请求未发出。两副本的 1,078 次状态采样均为 Ready，零重启、零 OOM。
 
+**压测链路。** Java 负载器 → HTTP/2 h2c → Gateway ClusterIP（6011）→ 分布在不同节点的两个 Clever 副本。`tools/call` 再经上游 ClusterIP（18081）访问两个 Spring AI 副本。两个 Gateway 共享 PostgreSQL 16。
+
+**试压机和配额。** k3s 使用三台共享节点，每台为 4 vCPU、约 7.5 GiB 内存。试压机为 Xeon Silver 4114，负载器 Pod 限额 4 CPU / 1,536 MiB，与一个上游副本和 PostgreSQL 同节点。每个 Gateway 和上游 Pod 限额均为 2 CPU / 2 GiB，使用 GraalVM JDK 25、ZGC 和 1,300 MiB 堆。
+
 ![HTTP/2 每分钟吞吐、客户端延迟、Gateway CPU、内存、CFS 限流和 Ready 状态曲线](docs/images/benchmarks/mcp-ha-soak-2026-11-29.png)
 
 | 方法 | 有效 / 计划 | QPS | 平均 RT | P99 | P99.9 |
@@ -58,7 +62,7 @@ list 和 call 分别按 2,000 QPS 调度一小时，14,398,953 次已投递请�
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-[完整长稳报告与测量口径](docs/benchmarks/README.zh-CN.md#mcp-ha-soak-2026-11-29)
+[完整长稳报告与测量口径](docs/benchmarks/README.zh-CN.md#mcp-ha-soak-2026-11-29) · [长稳拓扑与资源配置](docs/benchmarks/README.zh-CN.md#mcp-ha-soak-topology)
 
 <a id="java-comparison-500k"></a>
 
@@ -67,6 +71,10 @@ list 和 call 分别按 2,000 QPS 调度一小时，14,398,953 次已投递请�
 三款网关使用同一个 Reactor Netty 1.3.7 Java benchmark，通过 HTTP/1.1 四并发闭环。Clever 和 AISIX 的 list、call 各测 50 万次。每轮先各预热 15,000 次 list、call，等待 5 秒。三款网关均展示来自同一 Spring AI 上游的四个对应工具。
 
 Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次测量。list 正式测 5 万次，43.49 QPS。call 补测 1 万次，33.72 QPS。
+
+**压测链路。** Java 负载器、受测 Gateway、Spring AI 上游分别部署在三台节点。负载器以 HTTP/1.1 访问各产品的 ClusterIP。`tools/call` 从 Clever 直连上游 Pod，从 AISIX 和 Context Forge 经上游 ClusterIP 到同一 Spring AI 服务。
+
+**Pod 限额。** 试压机为 Xeon E5-2630 v4，负载器 Pod 限额 4 CPU / 1 GiB，三个产品均用单个 Gateway Pod，限额 2 CPU / 4 GiB。上游为 2 CPU / 2 GiB。
 
 ![MCP 网关对比 · Java benchmark 50 万次复测](docs/images/benchmarks/mcp-java-comparison-500k.png)
 
@@ -81,7 +89,7 @@ Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次�
 
 本轮 Clever 的 list 吞吐是 AISIX 的 3.83 倍，call 为 1.33 倍。AISIX 的容器内存更低，call 的 P99 和 P99.9 略低。相比上一轮 Clever HTTP/1.1 Java 测试，本轮 list QPS 高 3.3%，call QPS 低 5.9%。
 
-[完整对比、Clever 历史 Java 数据与测量口径](docs/benchmarks/README.zh-CN.md#java-comparison-500k) · [11 月 25 日历史对比](docs/benchmarks/README.zh-CN.md#earlier-comparison)
+[完整对比、Clever 历史 Java 数据与测量口径](docs/benchmarks/README.zh-CN.md#java-comparison-500k) · [对比拓扑与资源配置](docs/benchmarks/README.zh-CN.md#java-comparison-topology) · [11 月 25 日历史对比](docs/benchmarks/README.zh-CN.md#earlier-comparison)
 
 ## 发行包与许可证
 

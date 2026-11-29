@@ -51,6 +51,10 @@ IDE でバックエンドを実行する場合は、リポジトリのルート�
 
 目標は各メソッド 2,000 QPS です。送信した 14,398,953 件はすべて有効な応答を返し、1,047 件が未送信でした。1,078 回の状態サンプルすべてで両 Gateway は Ready を維持し、再起動と OOM kill は 0 件でした。
 
+**試験経路。** Java 負荷生成器 → HTTP/2 h2c → Gateway の ClusterIP（6011）→ 別々のノードに配置した Clever 2 レプリカ。`tools/call` はアップストリームの ClusterIP（18081）を経由して Spring AI 2 レプリカに到達します。両 Gateway は PostgreSQL 16 を共有しました。
+
+**試験ノードと上限。** 共用 k3s ノードは 3 台で、各 4 vCPU、約 7.5 GiB RAM です。負荷生成 Pod は Xeon Silver 4114 ノードで上限 4 CPU / 1,536 MiB を使用し、アップストリームの一方と PostgreSQL と同じノードに配置しました。Gateway とアップストリームは各 Pod 上限 2 CPU / 2 GiB、GraalVM JDK 25、ZGC、1,300 MiB ヒープです。
+
 ![HTTP/2 のスループット、遅延、Gateway の CPU・メモリ、CFS スロットリング、Ready 状態の分単位グラフ](docs/images/benchmarks/mcp-ha-soak-2026-11-29.png)
 
 | メソッド | 有効 / 予定 | QPS | 平均 RT | P99 | P99.9 |
@@ -58,7 +62,7 @@ IDE でバックエンドを実行する場合は、リポジトリのルート�
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-[連続負荷試験の詳細と測定条件](docs/benchmarks/README.ja-JP.md#mcp-ha-soak-2026-11-29)
+[連続負荷試験の詳細と測定条件](docs/benchmarks/README.ja-JP.md#mcp-ha-soak-2026-11-29) · [連続負荷試験の構成とリソース設定](docs/benchmarks/README.ja-JP.md#mcp-ha-soak-topology)
 
 <a id="java-comparison-500k"></a>
 
@@ -67,6 +71,10 @@ IDE でバックエンドを実行する場合は、リポジトリのルート�
 同じ Reactor Netty 1.3.7 の Java ベンチマークを使い、HTTP/1.1 の閉ループ 4 並列で測定しました。Clever と AISIX は各メソッド 50 万件です。各試験で list と call をそれぞれ 15,000 件ウォームアップし、5 秒待機しました。各製品は同じ Spring AI アップストリームの 4 ツールを公開しました。
 
 この構成では Context Forge のスループットが低かったため、当初の 50 万件を短縮しました。list は 5 万件（43.49 QPS）、call は追加で 1 万件（33.72 QPS）を測定しました。
+
+**試験経路。** Java 負荷生成器、各 Gateway、Spring AI アップストリームをそれぞれ異なるノードに配置しました。クライアントは各製品の ClusterIP に HTTP/1.1 で接続します。`tools/call` では Clever はアップストリーム Pod に直接接続し、AISIX と Context Forge はアップストリームの ClusterIP を経由しました。
+
+**Pod の上限。** 負荷生成器は Xeon E5-2630 v4 ノードで上限 4 CPU / 1 GiB、各製品の Gateway は 1 Pod で 2 CPU / 4 GiB、アップストリームは 2 CPU / 2 GiB です。
 
 ![MCP ゲートウェイ比較 · Java 50 万件ベンチマーク](docs/images/benchmarks/mcp-java-comparison-500k.png)
 
@@ -81,7 +89,7 @@ IDE でバックエンドを実行する場合は、リポジトリのルート�
 
 今回 Clever のスループットは AISIX に対し list が 3.83 倍、call が 1.33 倍でした。AISIX のコンテナメモリは少なく、call の P99 と P99.9 もわずかに低くなりました。前回の Clever HTTP/1.1 Java 測定に対し、list QPS は 3.3% 増加し、call QPS は 5.9% 減少しました。
 
-[比較の詳細、過去の Java 結果、測定条件](docs/benchmarks/README.ja-JP.md#java-comparison-500k) · [11 月 25 日の比較](docs/benchmarks/README.ja-JP.md#earlier-comparison)
+[比較の詳細、過去の Java 結果、測定条件](docs/benchmarks/README.ja-JP.md#java-comparison-500k) · [比較試験の構成とリソース設定](docs/benchmarks/README.ja-JP.md#java-comparison-topology) · [11 月 25 日の比較](docs/benchmarks/README.ja-JP.md#earlier-comparison)
 
 ## 配布物とライセンス
 

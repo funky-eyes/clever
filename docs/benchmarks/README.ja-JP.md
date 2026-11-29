@@ -29,7 +29,23 @@
 
 当初の list 50 万件は低スループットのため中断しました。5 万件の再測定では 49,998 件が成功し、SocketException が 2 件ありました。call の追加試験は新しい一時名前空間で実施し、同じ Context Forge イメージ、リソース上限、ノード配置、ベンチマークバイナリ、Spring AI アップストリーム JAR を使いました。
 
-各製品を同じ k3s ノードで順に測定し、Pod の上限を 2 CPU / 4 GiB としました。クライアントとアップストリームは別々のノードです。入口は各製品の ClusterIP Service です。Clever は同じアップストリーム Pod に直接接続し、AISIX と Context Forge はその Service を経由しました。
+<a id="java-comparison-topology"></a>
+
+### 比較試験の構成と Pod 設定
+
+比較は k3s `v1.35.5+k3s1` の共用 amd64 ノード 3 台で実施しました。Kubernetes が報告する容量は各 4 vCPU、約 7.5 GiB です。ノード A は Xeon E5-2630 v4（2.20 GHz）、ノード B は Xeon E5-2630 v3（2.40 GHz）で、どちらも Rocky Linux 9.4 です。ノード C は Xeon Silver 4114（2.20 GHz）と Rocky Linux 9.6 です。ノード仕様は試験後のインベントリで確認し、表の requests と limits は試験設定から取得しました。
+
+ノード A の Java 負荷生成器は各製品の ClusterIP に HTTP/1.1 で接続しました。Clever と AISIX の入口は `/mcp`、Context Forge は `/servers/<id>/mcp` です。各製品をノード B で順に測りました。`tools/call` の本測定で Clever は平文 HTTP でアップストリーム Pod に直接接続し、AISIX と Context Forge は平文 HTTP でアップストリームの ClusterIP を経由しました。接続先はいずれもノード C の Spring AI `:18081/mcp` です。`tools/list` の本測定ではアップストリームのツール呼び出しは 0 件でした。
+
+| 役割 | ノード | CPU / メモリ要求 | CPU / メモリ上限 |
+| --- | --- | --- | --- |
+| Java 負荷生成器 | A | 0 CPU / 256 MiB | 4 CPU / 1 GiB |
+| Clever | B | 100m CPU / 384 MiB | 2 CPU / 4 GiB |
+| AISIX | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Context Forge | B | 0 CPU / 256 MiB | 2 CPU / 4 GiB |
+| Spring AI アップストリーム | C | 100m CPU / 384 MiB | 2 CPU / 2 GiB |
+
+負荷生成器は GraalVM JDK 25 上で Reactor Netty 1.3.7 のベンチマークを実行しました。Clever とアップストリームは GraalVM JDK 25、ZGC、`-Xms1300m -Xmx1300m` を使用しました。アップストリームは即時応答ツールを提供する Spring AI 2.1.0 WebMVC のベンチマークサーバーです。
 
 Clever は委任 Bearer トークンとインメモリ H2、AISIX は API キーと単独のリソース設定を使用しました。Context Forge は一時管理者 JWT、フェデレーション仮想サーバー、SQLite、Gunicorn worker 2 個を使用し、今回の一時環境でルートのレート制限を解除しました。認証、カタログの表現、永続化は製品ごとに異なります。
 
@@ -48,6 +64,10 @@ Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080
 ### 過去の Clever Java 実測 · 各プロトコル、各メソッド 50 万件
 
 以下は 2026-11-29 のマージ前の三プロトコル参考値です。同一バッチの比較は HTTP/1.1 を使い、マージ後の Clever で再測定しました。
+
+ノードの役割は比較試験と共通です。ノード A の負荷生成器は要求 0 CPU / 256 MiB、上限 4 CPU / 1 GiB、ノード B の Gateway は要求 100m CPU / 512 MiB、上限 2 CPU / 4 GiB、ノード C のアップストリームは要求 100m CPU / 512 MiB、上限 2 CPU / 2 GiB でした。クライアントは ClusterIP の `:6011/mcp` に接続し、HTTP/1.1 と h2c では TCP、HTTP/3 では証明書を検証して UDP を使いました。Gateway はアップストリーム Pod の `:18081/mcp` に平文 HTTP で直接接続しました。Clever はインメモリ H2、Gateway と Spring AI は GraalVM JDK 25、ZGC、`-Xms1300m -Xmx1300m` を使用しました。
+
+この試験で使用した別のアップストリーム JAR の SHA-256 は `e3bac3c59c92600d47aa432c5acdcf52a83f31d115743eac71cdf32459f7cf8b` です。
 
 | HTTP | メソッド | 成功 / エラー | QPS | 平均 RT / P99 / P99.9 |
 | --- | --- | ---: | ---: | ---: |
@@ -73,7 +93,22 @@ Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080
 | `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
 | `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
 
-Reactor Netty 1.3.7 を使用した Java ベンチマークは HTTP/2 h2c 接続プールを 32 個用い、固定到着率で送信しました。k3s の ClusterIP 経由で Gateway 2 レプリカへ配信し、各 Pod の上限を 2 CPU / 2 GiB としました。GraalVM CE 25.4.4.1.1、ZGC、1,300 MiB のヒープを使用し、PostgreSQL と Spring AI アップストリーム 2 台を共有しました。対象コミットは 87adbaeb です。各メソッドを約 1,000 QPS で 15,000 件ウォームアップし、5 秒待機してから 1 分間の事前試験を実施しました。
+<a id="mcp-ha-soak-topology"></a>
+
+### 連続負荷試験の構成と Pod 設定
+
+k3s のバージョンとノード A/B/C の仕様は[比較試験の構成](#java-comparison-topology)を参照してください。ノード C の Java 負荷生成器は HTTP/2 h2c で Gateway の ClusterIP `:6011/mcp` に接続し、Service はノード A、B の Clever レプリカへ接続を振り分けました。両 Gateway は登録情報と認証データを PostgreSQL 16 の単一 Service（5432）で共有しました。`tools/call` は平文 HTTP でアップストリームの ClusterIP `:18081/mcp` を経由し、ノード A、C の Spring AI レプリカが処理しました。負荷生成器はアップストリームの一方とデータベースとノード C を共有しました。
+
+| 役割 | ノード | CPU / メモリ要求 | CPU / メモリ上限 |
+| --- | --- | --- | --- |
+| Java 負荷生成器 | C | 100m CPU / 256 MiB | 4 CPU / 1,536 MiB |
+| Gateway A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Gateway B | B | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI アップストリーム A | A | 0 CPU / 512 MiB | 2 CPU / 2 GiB |
+| Spring AI アップストリーム B | C | 100m CPU / 512 MiB | 2 CPU / 2 GiB |
+| PostgreSQL 16 | C | 0 CPU / 256 MiB | 1 CPU / 1,536 MiB |
+
+負荷生成器は GraalVM CE 25.4.4.1.1、Reactor Netty 1.3.7、`-Xms256m -Xmx768m`、Netty イベントループ 4 スレッド、h2c 接続プール 32 個を使用しました。各メソッドを 2,000 リクエスト/秒で送信するようスケジュールし、処理中の上限は 512 件でした。Clever Gateway 2 台（コミット `87adbaeb`、`bin/clever run` で起動）と Spring AI 2.1.0 WebMVC アップストリーム 2 台は GraalVM CE 25.4.4.1.1、ZGC、`-Xms1300m -Xmx1300m` を使用しました。各メソッドを約 1,000 QPS で 15,000 件成功するまでウォームアップし、5 秒待ってから 1 分間の事前試験を通過しました。
 
 最初の 1 分は生成側のスケジューリング遅延で 23 件が未送信でした。48 分目には同時処理中の上限 512 に達し、1,024 件が未送信でした。同じ 15 秒間の HTTP/2 request フェーズ平均は Gateway A が 21.75 ms、Gateway B が 1.68 ms でした。cgroup サンプルには継続的な CPU スロットリングは見られず、翌分に各メソッドが 2,000 QPS に回復しました。アップストリームは本測定の call を 7,199,474 件記録しました。
 
