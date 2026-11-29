@@ -287,6 +287,46 @@ public final class AuthService {
                 throw new AuthenticationStoreUnavailableException("Session catalog or identity store unavailable");
             }
         }
+        ApiTokenRecord record = requireActiveApiToken(claims);
+        boolean bypass = record.admin() && record.teams() == null;
+        return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+    }
+
+    /** Verify the caller bearer once. Only cryptographic claims are reused within this request. */
+    public ApiCaller verifyApiCaller(GatewayRequest request) throws AuthenticationException {
+        var values = request.headerValues("authorization");
+        if (values.size() != 1
+                || !request.headerValues(WORKLOAD_AUTHORIZATION_HEADER).isEmpty())
+            throw new AuthenticationException("A single API token bearer is required");
+        var claims = jwt.verify(requireBearer(values.getFirst()));
+        if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent())
+            throw new AuthenticationException("An API token is required");
+        return new ApiCaller(claims);
+    }
+
+    public final class ApiCaller {
+        private final LocalJwtService.TokenClaims claims;
+
+        private ApiCaller(LocalJwtService.TokenClaims claims) {
+            this.claims = claims;
+        }
+
+        /** Signed routing hints. Call current() before releasing any authorized data. */
+        public String credentialId() {
+            return claims.jti();
+        }
+
+        public java.util.Set<String> teams() {
+            return claims.teams();
+        }
+
+        /** Read the current catalog and owner delegation from the shared authority. */
+        public ApiTokenRecord current() throws AuthenticationException {
+            return requireActiveApiToken(claims);
+        }
+    }
+
+    private ApiTokenRecord requireActiveApiToken(LocalJwtService.TokenClaims claims) throws AuthenticationException {
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");
         if (!claims.teamsClaimPresent()) throw new AuthenticationException("API token teams claim is required");
 
@@ -308,8 +348,7 @@ public final class AuthService {
         // Transitional bootstrap-issued tokens have no database user: their continued validity is tied to
         // the bootstrap credential still being explicitly configured by the operator.
         requireCurrentApiTokenDelegation(record);
-        boolean bypass = record.admin() && record.teams() == null;
-        return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+        return record;
     }
 
     private void requireCurrentApiTokenDelegation(ApiTokenRecord record) throws AuthenticationException {

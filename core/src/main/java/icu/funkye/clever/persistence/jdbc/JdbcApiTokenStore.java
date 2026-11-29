@@ -33,10 +33,16 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
 
     @Override
     public ApiTokenRecord create(ApiTokenRecord record) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            insert(c, record);
+        }
+        return record;
+    }
+
+    static void insert(Connection c, ApiTokenRecord record) throws Exception {
         String sql =
                 "INSERT INTO clever_api_token (jti,subject,name,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
-        try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement(sql)) {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
             ps.setString(i++, record.jti());
             ps.setString(i++, record.subject());
@@ -52,7 +58,6 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
             else ps.setLong(i, record.revokedAt());
             ps.executeUpdate();
         }
-        return record;
     }
 
     @Override

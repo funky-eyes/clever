@@ -1,5 +1,8 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.llm.LlmCallerAccess;
+import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -10,12 +13,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /** Every operation reads the shared primary; neither routing metadata nor secrets are cached. */
-public final class JdbcLlmRegistry implements LlmRegistry {
+public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String PROVIDER =
             """
             SELECT id, team_id, name, base_url, adapter, enabled, (secret_enc IS NOT NULL), version
@@ -29,8 +34,22 @@ public final class JdbcLlmRegistry implements LlmRegistry {
     private static final String ELIGIBLE =
             """
             FROM clever_llm_model m JOIN clever_llm_provider p ON m.provider_id=p.id AND m.team_id=p.team_id
-            WHERE m.team_id=? AND m.name=? AND m.enabled=TRUE AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
+            WHERE m.team_id=? AND m.enabled=TRUE AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
             """;
+
+    private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
+    private static final String GRANTED =
+            """
+             AND EXISTS (SELECT 1 FROM clever_llm_token_model g JOIN clever_api_token t ON t.jti=g.token_id
+                         WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
+                           AND t.revoked_at IS NULL AND t.expires_at>?)
+            """;
+    private static final String ROUTE = "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name " + BY_ALIAS;
+    private static final String VERIFIED =
+            """
+            SELECT m.id,m.team_id,m.name,m.provider_id,m.provider_model,m.enabled,m.version,p.adapter,p.secret_enc,p.base_url
+            """
+                    + BY_ALIAS + " AND m.id=? AND m.version=? AND p.id=? AND p.version=?";
 
     private final DataSource db;
     private final SecretCipher cipher;
@@ -205,14 +224,27 @@ public final class JdbcLlmRegistry implements LlmRegistry {
 
     @Override
     public Route resolve(String team, String alias) throws SQLException {
+        return resolveRoute(null, team, alias);
+    }
+
+    @Override
+    public Route resolveGranted(String tokenId, String team, String alias) throws SQLException {
+        return resolveRoute(java.util.Objects.requireNonNull(tokenId), team, alias);
+    }
+
+    private Route resolveRoute(String tokenId, String team, String alias) throws SQLException {
         try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(
-                        "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name " + ELIGIBLE)) {
+                var ps = c.prepareStatement(tokenId == null ? ROUTE : ROUTE + GRANTED)) {
             ps.setString(1, team);
             ps.setString(2, alias);
+            if (tokenId != null) bindGrant(ps, 3, tokenId);
             try (var rows = ps.executeQuery()) {
-                if (!rows.next() || !team.equals(rows.getString(6)) || !alias.equals(rows.getString(7)))
+                if (!rows.next()
+                        || !team.equals(rows.getString(6))
+                        || !rows.getString(7).equals(alias)) {
+                    if (tokenId != null) throw new LlmCallerAccess.Denied();
                     throw new Conflict();
+                }
                 return new Route(
                         team,
                         alias,
@@ -228,27 +260,35 @@ public final class JdbcLlmRegistry implements LlmRegistry {
     @Override
     public <T> T dispatchCurrent(Route selected, UpstreamTargetPolicy policy, Dispatch<T> dispatch) throws Exception {
         URI endpoint = policy.validate(selected.baseUrl());
-        return dispatchVerified(selected, endpoint, dispatch);
+        return dispatchVerified(null, selected, endpoint, dispatch);
     }
 
-    private <T> T dispatchVerified(Route selected, URI endpoint, Dispatch<T> dispatch) throws Exception {
+    @Override
+    public <T> T dispatchGranted(
+            String tokenId, Route selected, UpstreamTargetPolicy targets, Recheck caller, Dispatch<T> dispatch)
+            throws Exception {
+        java.util.Objects.requireNonNull(tokenId);
+        URI endpoint = targets.validate(selected.baseUrl());
+        caller.run();
+        return dispatchVerified(tokenId, selected, endpoint, dispatch);
+    }
+
+    private <T> T dispatchVerified(String tokenId, Route selected, URI endpoint, Dispatch<T> dispatch)
+            throws Exception {
         // After DNS/policy preparation recheck both identities, eligibility and versions on a fresh connection.
         // Release the JDBC connection before transport I/O.
         Model model;
         String adapter;
         String secret;
         try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(
-                        """
-                SELECT m.id,m.team_id,m.name,m.provider_id,m.provider_model,m.enabled,m.version,p.adapter,p.secret_enc,p.base_url
-                """
-                                + ELIGIBLE + " AND m.id=? AND m.version=? AND p.id=? AND p.version=?")) {
+                var ps = c.prepareStatement(tokenId == null ? VERIFIED : VERIFIED + GRANTED)) {
             ps.setString(1, selected.teamId());
             ps.setString(2, selected.alias());
             ps.setString(3, selected.modelId());
             ps.setLong(4, selected.modelVersion());
             ps.setString(5, selected.providerId());
             ps.setLong(6, selected.providerVersion());
+            if (tokenId != null) bindGrant(ps, 7, tokenId);
             try (var rows = ps.executeQuery()) {
                 if (!rows.next()) throw new Conflict();
                 if (!selected.baseUrl().equals(rows.getString(10))) throw new Conflict();
@@ -261,6 +301,62 @@ public final class JdbcLlmRegistry implements LlmRegistry {
             }
         }
         return dispatch.send(model, adapter, endpoint, secret);
+    }
+
+    private static void bindGrant(PreparedStatement ps, int index, String tokenId) throws SQLException {
+        ps.setString(index, tokenId);
+        ps.setLong(index + 1, Instant.now().getEpochSecond());
+    }
+
+    @Override
+    public List<Alias> discover(String tokenId, String team) throws SQLException {
+        return query(
+                "SELECT m.id,m.name " + ELIGIBLE + GRANTED + " ORDER BY m.name",
+                row -> new Alias(row.getString(1), row.getString(2)),
+                team,
+                tokenId,
+                Instant.now().getEpochSecond());
+    }
+
+    @Override
+    public List<String> grantedIds(String tokenId) throws SQLException {
+        return query(
+                "SELECT model_id FROM clever_llm_token_model WHERE token_id=? ORDER BY model_id",
+                row -> row.getString(1),
+                tokenId);
+    }
+
+    @Override
+    public void issue(ApiTokenRecord record, Set<String> modelIds) throws Exception {
+        if (record.teams() == null
+                || record.teams().size() != 1
+                || modelIds.size() > MAX_GRANTS
+                || !(record.permissions().contains("llm.invoke")
+                        || record.permissions().contains("*")))
+            throw new IllegalArgumentException("Model grants require llm.invoke and one team");
+        String team = record.teams().iterator().next();
+        try (Connection c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                JdbcApiTokenStore.insert(c, record);
+                try (var ps = c.prepareStatement(
+                        """
+                        INSERT INTO clever_llm_token_model(token_id,team_id,model_id)
+                        SELECT ?,team_id,id FROM clever_llm_model WHERE team_id=? AND id=?
+                        """)) {
+                    ps.setString(1, record.jti());
+                    ps.setString(2, team);
+                    for (String id : modelIds) {
+                        ps.setString(3, id);
+                        if (ps.executeUpdate() != 1) throw new IllegalArgumentException("Invalid model grant for team");
+                    }
+                }
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            }
+        }
     }
 
     private void write(String sql, Object... args) throws SQLException {

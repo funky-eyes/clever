@@ -1,0 +1,294 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.*;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.*;
+import icu.funkye.clever.persistence.jdbc.*;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.net.InetSocketAddress;
+import java.net.http.*;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class LlmCallerAccessContractTest {
+    private static final JsonMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+    private static final LocalJwtService JWT =
+            new LocalJwtService(Optional.of("test-only-llm-caller-authorization-contract"));
+    private static final UpstreamTargetPolicy POLICY = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+
+    @Test
+    void h2() throws Exception {
+        exercise(StandardDatabaseDialect.H2, "jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE", "sa", "");
+    }
+
+    @Test
+    void postgres() throws Exception {
+        external(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
+    }
+
+    @Test
+    void mysql() throws Exception {
+        external(StandardDatabaseDialect.MYSQL, "MYSQL");
+    }
+
+    private static void external(StandardDatabaseDialect dialect, String name) throws Exception {
+        String prefix = "CLEVER_TEST_" + name + "_";
+        String url = System.getenv(prefix + "URL");
+        assumeTrue(url != null && !url.isBlank());
+        exercise(dialect, url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"));
+    }
+
+    private static void exercise(StandardDatabaseDialect dialect, String url, String user, String password)
+            throws Exception {
+        HikariConfig pool = new HikariConfig();
+        pool.setJdbcUrl(url);
+        pool.setUsername(user);
+        pool.setPassword(password);
+        pool.setMaximumPoolSize(2);
+        try (var primary = new HikariDataSource(pool);
+                var second = new HikariDataSource(pool);
+                var http = HttpClient.newHttpClient()) {
+            new JdbcSchemaMigrator(primary, dialect).migrate();
+            var writer = stores(primary, dialect);
+            var reader = stores(second, dialect);
+            var registry = writer.require(LlmRegistry.class);
+            var grants = writer.require(LlmCallerStore.class);
+            var identities = new JdbcIdentityStore(primary);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("caller-" + id(), null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("llm-" + id(), "", owner.id(), List.of())
+                    .id();
+            var other =
+                    identities.createTeam("other-" + id(), "", null, List.of()).id();
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(primary));
+            long now = Instant.now().getEpochSecond();
+            var session = sessions.issue(JWT, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
+            var tokens = new JdbcApiTokenStore(primary);
+            var router = new Router();
+            new TokenApi(auth(primary), tokens, JWT, null, grants).register(router);
+            var caller = new LlmCallerAccess(auth(second), reader.require(LlmCallerStore.class), POLICY);
+            var called = new AtomicInteger();
+            var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            upstream.createContext("/v1", ex -> {
+                try (ex) {
+                    called.incrementAndGet();
+                    boolean valid = List.of("Bearer provider-test-only")
+                            .equals(ex.getRequestHeaders().get("Authorization"));
+                    ex.sendResponseHeaders(valid ? 204 : 403, -1);
+                }
+            });
+            upstream.start();
+            try (var netty = new NettyHttp1TestServer(router)) {
+                String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
+                var enabled = new LlmRegistry.Provider(id(), team, "provider", endpoint, "openai", true, true, 0);
+                registry.createProvider(enabled, "provider-test-only");
+                var model = model(team, enabled.id(), "chat");
+                registry.createModel(model);
+                var hidden = model(team, enabled.id(), "hidden");
+                registry.createModel(hidden);
+                var outside = new LlmRegistry.Provider(id(), other, "other", endpoint, "openai", true, true, 0);
+                registry.createProvider(outside, "other-key");
+                var foreign = model(other, outside.id(), "chat");
+                registry.createModel(foreign);
+                String name = "client-" + id();
+                // A failed multi-grant issue rolls back the token too. The same label can be retried.
+                assertThat(netty.post("/tokens", session, payload(name, team, "llm.invoke", model.id(), foreign.id()))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(tokens.list(owner.id(), false)).isEmpty();
+                var denied = netty.post("/tokens", session, payload(name, team, "llm.read", model.id()));
+                assertThat(denied.statusCode()).isEqualTo(400);
+                String body = payload(name, team, "llm.invoke", model.id());
+                assertThat(netty.post("/tokens", session, body.replace(model.id(), "*"))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(netty.post("/tokens", session, payload(name, team, "llm.invoke", model.id(), model.id()))
+                                .statusCode())
+                        .isEqualTo(400);
+                String cross = payload(name, other, "llm.invoke", foreign.id());
+                assertThat(netty.post("/tokens", session, cross).statusCode()).isEqualTo(403);
+                var issued = issue(netty, session, body);
+                var metadata = netty.get("/tokens/" + issued.id(), session);
+                assertThat(metadata.body()).doesNotContain("access_token", issued.bearer());
+                assertThat(JSON.readTree(metadata.body())
+                                .get("allowed_model_ids")
+                                .get(0)
+                                .asText())
+                        .isEqualTo(model.id());
+                assertThat(netty.post("/tokens", issued.bearer(), body).statusCode())
+                        .isEqualTo(403);
+                var req = request(issued.bearer());
+                assertThat(caller.discover(req)).containsExactly(new LlmCallerStore.Alias(model.id(), "chat"));
+                LlmCallerAccess.Dispatch<String> send = (credential, m, adapter, uri, key) -> {
+                    assertThat(second.getHikariPoolMXBean().getActiveConnections())
+                            .isZero();
+                    assertThat(m.id()).isEqualTo(model.id());
+                    int status = http.send(
+                                    HttpRequest.newBuilder(uri)
+                                            .header("Authorization", "Bearer " + key)
+                                            .build(),
+                                    HttpResponse.BodyHandlers.discarding())
+                            .statusCode();
+                    assertThat(status).isEqualTo(204);
+                    return credential;
+                };
+                assertThat(caller.invoke(req, "chat", send)).isEqualTo(issued.id());
+                assertThatThrownBy(() -> caller.invoke(req, "hidden", send)).isInstanceOf(LlmCallerAccess.Denied.class);
+                assertThatThrownBy(() -> caller.invoke(req, "CHAT", send)).isInstanceOf(LlmCallerAccess.Denied.class);
+                for (var unauthorized : List.of(
+                        request(null),
+                        request("malformed"),
+                        request(session),
+                        withHeaders(Map.of("Authorization", List.of("Bearer " + issued.bearer(), "Bearer " + session))),
+                        withHeaders(Map.of(
+                                "authorization",
+                                List.of("Bearer " + issued.bearer()),
+                                AuthService.WORKLOAD_AUTHORIZATION_HEADER,
+                                List.of("x"))))) {
+                    assertThatThrownBy(() -> caller.invoke(unauthorized, "chat", send))
+                            .isInstanceOf(AuthenticationException.class);
+                }
+                var expired = new ApiTokenRecord(
+                        id(),
+                        owner.id(),
+                        "expired",
+                        Set.of("llm.invoke"),
+                        Set.of(team),
+                        false,
+                        now - 300,
+                        now - 60,
+                        null);
+                grants.issue(expired, Set.of(model.id()));
+                assertThatThrownBy(() -> caller.invoke(request(JWT.issueApiToken(expired)), "chat", send))
+                        .isInstanceOf(AuthenticationException.class);
+                var empty = issue(netty, session, payload("empty-" + id(), team, "llm.invoke"));
+                assertThat(caller.discover(request(empty.bearer()))).isEmpty();
+                assertThatThrownBy(() -> caller.invoke(request(empty.bearer()), "chat", send))
+                        .isInstanceOf(LlmCallerAccess.Denied.class);
+                var noPermission = issue(netty, session, payload("read-" + id(), team, "llm.read"));
+                assertThatThrownBy(() -> caller.discover(request(noPermission.bearer())))
+                        .isInstanceOf(LlmCallerAccess.Denied.class);
+                var disabled = new LlmRegistry.Model(model.id(), team, "chat", enabled.id(), "native", false, 0);
+                registry.updateModel(disabled);
+                assertThat(caller.discover(req)).isEmpty();
+                assertThatThrownBy(() -> caller.invoke(req, "chat", send)).isInstanceOf(LlmCallerAccess.Denied.class);
+                registry.updateModel(new LlmRegistry.Model(model.id(), team, "chat", enabled.id(), "native", true, 1));
+                var replacement = issue(netty, session, payload("replacement-" + id(), team, "llm.invoke", model.id()));
+                var grantReader = reader.require(LlmCallerStore.class);
+                var selected = grantReader.resolveGranted(issued.id(), team, "chat");
+                var deletion = HttpRequest.newBuilder(metadata.uri())
+                        .header("Authorization", "Bearer " + session)
+                        .DELETE()
+                        .build();
+                // Revoke between route selection and the last SQL read, from a different pool.
+                assertThatThrownBy(() -> grantReader.dispatchGranted(
+                                issued.id(),
+                                selected,
+                                POLICY,
+                                () -> {
+                                    var result = http.send(deletion, HttpResponse.BodyHandlers.discarding());
+                                    assertThat(result.statusCode()).isEqualTo(204);
+                                    assertThat(result.headers().firstValue("cache-control"))
+                                            .contains("no-store");
+                                },
+                                (m, a, u, k) -> send.send(issued.id(), m, a, u, k)))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThatThrownBy(() -> caller.discover(req)).isInstanceOf(AuthenticationException.class);
+                assertThatThrownBy(() -> caller.invoke(req, "chat", send)).isInstanceOf(AuthenticationException.class);
+                assertThat(caller.invoke(request(replacement.bearer()), "chat", send))
+                        .isEqualTo(replacement.id());
+                assertThat(identities.removeTeamMember(team, owner.id())).isTrue();
+                assertThatThrownBy(() -> caller.invoke(request(replacement.bearer()), "chat", send))
+                        .isInstanceOf(AuthenticationException.class);
+                identities.addTeamMembers(team, List.of(new MemberSeed(owner.id(), "developer")));
+                registry.deleteModel(team, model.id(), 2);
+                registry.createModel(model(team, enabled.id(), "chat"));
+                assertThat(caller.discover(request(replacement.bearer()))).isEmpty();
+                assertThatThrownBy(() -> caller.invoke(request(replacement.bearer()), "chat", send))
+                        .isInstanceOf(LlmCallerAccess.Denied.class);
+                assertThat(identities.removeTeamMember(team, owner.id())).isTrue();
+                assertThatThrownBy(() -> caller.discover(request(replacement.bearer())))
+                        .isInstanceOf(AuthenticationException.class);
+                assertThat(called.get()).isEqualTo(2);
+            } finally {
+                upstream.stop(0);
+            }
+            assertThat(primary.getHikariPoolMXBean().getActiveConnections()).isZero();
+            assertThat(second.getHikariPoolMXBean().getActiveConnections()).isZero();
+        }
+    }
+
+    private record Issued(String id, String bearer) {
+        @Override
+        public String toString() {
+            return id;
+        }
+    }
+
+    private static Issued issue(NettyHttp1TestServer netty, String session, String payload) throws Exception {
+        var response = netty.post("/tokens", session, payload);
+        assertThat(response.statusCode()).isEqualTo(201);
+        assertThat(response.headers().firstValue("cache-control")).contains("no-store");
+        var data = JSON.readTree(response.body());
+        return new Issued(
+                data.path("token").path("id").asText(),
+                data.path("access_token").asText());
+    }
+
+    private static String payload(String name, String team, String permission, String... models) {
+        var json = JSON.createObjectNode().put("name", name).put("team_id", team);
+        json.putArray("permissions").add(permission);
+        var ids = json.putArray("allowed_model_ids");
+        for (var m : models) ids.add(m);
+        return json.toString();
+    }
+
+    private static StoreRegistry stores(HikariDataSource pool, StandardDatabaseDialect dialect) {
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var builder = StoreRegistry.builder();
+        new LlmJdbcModule().register(builder, new JdbcStoreContext(pool, dialect, cipher));
+        return builder.build();
+    }
+
+    private static AuthService auth(HikariDataSource db) {
+        return new AuthService(
+                CleverConfig.fromSystem(),
+                JWT,
+                new JdbcApiTokenStore(db),
+                new JdbcIdentityStore(db),
+                new SessionTokenService(new JdbcSessionTokenStore(db)));
+    }
+
+    private static String id() {
+        return UUID.randomUUID().toString();
+    }
+
+    private static LlmRegistry.Model model(String team, String provider, String alias) {
+        return new LlmRegistry.Model(id(), team, alias, provider, "native", true, 0);
+    }
+
+    private static GatewayRequest request(String token) {
+        return withHeaders(token == null ? Map.of() : Map.of("authorization", List.of("Bearer " + token)));
+    }
+
+    private static GatewayRequest withHeaders(Map<String, List<String>> headers) {
+        return new GatewayRequest("GET", "/v1/models", null, headers, new byte[0], null);
+    }
+}

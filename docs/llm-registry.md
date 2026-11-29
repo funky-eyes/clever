@@ -40,4 +40,26 @@ Delete a registration with `DELETE /teams/{team}/llm/{models|providers}/{id}?ver
 
 Configure all replicas with the same authoritative primary database. Alias resolution returns a secret-free selection containing stable IDs and both row versions. The caller can authorize the selected model ID. Immediately before each outbound attempt, the registry validates the destination and reads the joined rows again, including eligibility, versions and the current encrypted key. It releases the connection before handing the credential to the transport. Committed configuration changes invalidate prior selections on both replicas. A request that has already passed the final read may finish.
 
-Configuration changes use the JDBC row versions as the invalidation signal. Mutation audit records contain resource metadata and the HTTP outcome. Credential rotation, clearing and disablement apply to subsequent eligible dispatches. LLM caller grants and the public OpenAI-compatible endpoints are tracked in [#160](https://github.com/funky-eyes/clever/issues/160) and [#161](https://github.com/funky-eyes/clever/issues/161).
+Configuration changes use the JDBC row versions as the invalidation signal. Mutation audit records contain resource metadata and the HTTP outcome. Credential rotation, clearing and disablement apply to subsequent eligible dispatches.
+
+## Issue a caller token
+
+From an interactive session, send `POST /tokens` with a token name, one team, `llm.invoke` and the stable IDs of the model aliases the client may use. The session must be able to delegate the requested permission in that team. For example:
+
+```json
+{
+  "name": "reporting-client-v1",
+  "team_id": "<team-id>",
+  "permissions": ["llm.invoke"],
+  "allowed_model_ids": ["<model-id>"],
+  "expires_in_days": 7
+}
+```
+
+Use the model ID returned by the registry's create or list API. Grants accept up to 100 distinct IDs from the token's team. Omitting the list or sending an empty list grants zero models, including for existing and administrator-issued tokens. Issuance stores the token and all grants in one transaction. The response contains the bearer in `access_token` once. Keep `token.id` for revocation and usage attribution. An authorized management session can read the surviving grants via `GET /tokens/{id}`.
+
+To rotate, issue a new token with a new name and the desired model IDs, switch the client, then revoke the old token with `DELETE /tokens/{old-id}`. The replacement has its own credential ID. Both tokens remain usable within their respective grants until the old token is revoked or expires. Removing a model also removes its grants. Recreating the alias requires granting its new model ID.
+
+Discovery and invocation both require a currently authorized caller and an explicit grant to an enabled, routable alias. They use the authoritative primary shared by the replicas. At each dispatch the gateway checks the caller's current token and owner delegation after destination validation, then rechecks the token's activity, the grant and both resource versions in the final routing read. A revocation committed before that read blocks the attempt. An attempt already past the read may finish. Only the stable caller credential ID reaches the transport alongside the provider credential. The public OpenAI-compatible HTTP routes are tracked in [#161](https://github.com/funky-eyes/clever/issues/161).
+
+This uses the AISIX explicit model-ID grant design. [AISIX caller key](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/apikey.rs)
