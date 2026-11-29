@@ -55,16 +55,23 @@ final class LlmUsageAttempt {
         else executor.execute(() -> persist(outcome, counts, duration, first));
     }
 
-    private void persist(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, long duration, Long first) {
+    void finishBeforeRetry(LlmStreamOutcome outcome) {
+        if (!persist(outcome, null, System.nanoTime() - started, firstContent)) throw unavailable();
+    }
+
+    private boolean persist(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, long duration, Long first) {
         try {
             if (store.finish(key, outcome, counts, duration, first)) {
                 metrics.llmAttemptFinished(outcome, duration, first);
                 if (counts != null)
                     metrics.llmKnownTokens(counts.input(), counts.output(), counts.cached(), counts.total());
+                return true;
             }
+            return false;
         } catch (SQLException e) {
             metrics.llmUsageWriteFailed();
             LOG.log(System.Logger.Level.ERROR, "LLM usage finalization failed; attempt remains pending");
+            return false;
         }
     }
 }

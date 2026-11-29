@@ -118,6 +118,15 @@ jobs:
           [[ ${#jars[@]} -eq 1 ]]
           "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_console.py "${jars[0]}"
 
+      - name: Exercise ordered LLM routing across two replicas
+        env:
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_routing_acceptance
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_routing_acceptance
+          trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_routing_acceptance' EXIT
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_routing.py core/target/clever-core-*.jar
+
       # Explicit CI-only local Maven driver; NEVER copy this GPLv2 binary into
       # the shaded JAR, the JVM archive, or release assets. Operators provision
       # their own Connector/J for MySQL deployment.

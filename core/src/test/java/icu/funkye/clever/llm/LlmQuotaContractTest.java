@@ -96,6 +96,26 @@ class LlmQuotaContractTest {
             var a = new JdbcLlmUsageStore(db);
             var b = new JdbcLlmUsageStore(replica);
             var unlimited = new LlmQuotaStore.Limits(null, null, null, null);
+            // A target quota spans aliases sharing the same provider credential on either replica.
+            var secondAlias =
+                    new LlmRegistry.Model(key().requestId(), team, "shared-provider", p.id(), "other", true, 0);
+            registry.createModel(secondAlias);
+            assertThatThrownBy(() -> quotas.replace(other, TARGET, p.id(), 0, unlimited))
+                    .isInstanceOf(NoSuchElementException.class);
+            quotas.replace(team, TARGET, p.id(), 0, new LlmQuotaStore.Limits(null, 1L, null, 5L));
+            var targetKey = key();
+            assertThat(a.begin(targetKey, caller, secondAlias, true, 0)).isTrue();
+            assertThatThrownBy(() -> b.begin(key(), caller, m, false, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.targetOnly())
+                            .isTrue());
+            assertThat(b.finish(targetKey, SUCCESS, new LlmUsageStore.Counts(3, 2, null, 5), 100, null))
+                    .isTrue();
+            assertThatThrownBy(() -> a.begin(key(), caller, m, false, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
+                            .isPositive());
+            assertThat(b.aggregate(team, null, secondAlias.id(), p.id()).attempts())
+                    .isOne();
+            quotas.replace(team, TARGET, p.id(), 1, unlimited);
             assertThat(quotas.get(team, CALLER, caller).version()).isZero();
             assertThatThrownBy(() -> quotas.replace(other, CALLER, caller, 0, unlimited))
                     .isInstanceOf(NoSuchElementException.class);
@@ -120,7 +140,7 @@ class LlmQuotaContractTest {
             boolean won = first.get(10, TimeUnit.SECONDS);
             assertThat(second.get(10, TimeUnit.SECONDS)).isNotEqualTo(won);
             var winner = won ? k1 : k2;
-            assertThat(b.aggregate(team, null, null).attempts()).isOne();
+            assertThat(b.aggregate(team, null, m.id()).attempts()).isOne();
             assertThat(b.begin(winner, caller, m, true, 0)).isFalse();
             assertThat(b.finish(winner, SUCCESS, new LlmUsageStore.Counts(0, 0, null, 0), 100, null))
                     .isTrue();

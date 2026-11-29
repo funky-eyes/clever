@@ -30,6 +30,7 @@ import {
   type RegistryRow,
 } from '../llm-data';
 import { TokensPage } from './TokensPage';
+import { LlmFallbacks } from './LlmFallbacks';
 import { LlmQuotaPanel, LlmUsagePanel } from './LlmReports';
 
 export type LlmProps = { api: LlmApi; t: (key: MessageKey) => string };
@@ -170,12 +171,14 @@ function TeamWorkspace({ team, api, t }: LlmProps & { team: string }) {
             {
               key: 'quotas',
               label: t('llmQuotas'),
-              children: <LlmQuotaPanel api={api} t={t} team={team} models={models} manage={manage} />,
+              children: (
+                <LlmQuotaPanel api={api} t={t} team={team} models={models} providers={providers} manage={manage} />
+              ),
             },
             {
               key: 'usage',
               label: t('llmUsage'),
-              children: <LlmUsagePanel api={api} t={t} team={team} models={models} />,
+              children: <LlmUsagePanel api={api} t={t} team={team} models={models} providers={providers} />,
             },
           ]}
         />
@@ -196,6 +199,7 @@ type RegistryProps = LlmProps & {
   refresh: (reason?: string) => void;
 };
 function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more, loading, refresh }: RegistryProps) {
+  const [routing, setRouting] = useState<Model>();
   const isProvider = kind === 'providers';
   const [form] = Form.useForm<RegistryFields>();
   const secretMode = Form.useWatch('secretMode', form);
@@ -291,20 +295,37 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
           { title: t('llmEnabled'), render: (_, row) => t(row.enabled ? 'llmOn' : 'llmOff') },
           {
             title: t('actions'),
-            render: (_, row) =>
-              manage && (
-                <Space>
-                  <Button onClick={() => open(row)}>{t('llmEdit')}</Button>
-                  <Popconfirm title={t('llmDeleteConfirm')} onConfirm={() => write('DELETE', row)}>
-                    <Button danger disabled={busy}>
-                      {t('llmDelete')}
-                    </Button>
-                  </Popconfirm>
-                </Space>
-              ),
+            render: (_, row) => (
+              <Space>
+                {'provider_id' in row && <Button onClick={() => setRouting(row)}>{t('llmFallbacks')}</Button>}
+                {manage && (
+                  <>
+                    <Button onClick={() => open(row)}>{t('llmEdit')}</Button>
+                    <Popconfirm title={t('llmDeleteConfirm')} onConfirm={() => write('DELETE', row)}>
+                      <Button danger disabled={busy}>
+                        {t('llmDelete')}
+                      </Button>
+                    </Popconfirm>
+                  </>
+                )}
+              </Space>
+            ),
           },
         ]}
       />
+      {routing && (
+        <LlmFallbacks
+          key={routing.id}
+          model={routing}
+          providers={providers}
+          api={api}
+          t={t}
+          path={root + 'models/' + encodeURIComponent(routing.id) + '/fallbacks'}
+          manage={manage}
+          close={() => setRouting(undefined)}
+          refresh={refresh}
+        />
+      )}
       {next && (
         <Button loading={loading} onClick={more}>
           {t('llmMore')}

@@ -56,9 +56,10 @@ public final class LlmManagementApi {
     public void register(Router router, LlmUsageStore usage) {
         register(router);
         router.get(BASE + "usage", secure("llm_usage", AuditAction.READ, r -> {
-            if (!Set.of("caller_id", "model_id").containsAll(r.queryParams().keySet()))
-                throw new BadInput("Unsupported usage filter");
-            var a = usage.aggregate(team(r), filter(r, "caller_id", 64), filter(r, "model_id", 36));
+            if (!Set.of("caller_id", "model_id", "provider_id")
+                    .containsAll(r.queryParams().keySet())) throw new BadInput("Unsupported usage filter");
+            var a = usage.aggregate(
+                    team(r), filter(r, "caller_id", 64), filter(r, "model_id", 36), filter(r, "provider_id", 36));
             var result = JSON.createObjectNode()
                     .put("requests", a.requests())
                     .put("attempts", a.attempts())
@@ -86,7 +87,12 @@ public final class LlmManagementApi {
     public void register(Router router, LlmUsageStore usage, LlmQuotaStore quotas) {
         register(router, usage);
         for (var scope : LlmQuotaStore.Scope.values()) {
-            String path = BASE + "quotas/" + (scope == LlmQuotaStore.Scope.CALLER ? "callers" : "models") + "/{id}";
+            String path = BASE + "quotas/"
+                    + (switch (scope) {
+                        case CALLER -> "callers";
+                        case MODEL -> "models";
+                        case TARGET -> "targets";
+                    }) + "/{id}";
             router.get(
                     path,
                     secure("llm_quota", AuditAction.READ, r -> json(200, view(quotas.get(team(r), scope, id(r))))));
@@ -148,12 +154,42 @@ public final class LlmManagementApi {
                         "llm_model",
                         AuditAction.READ,
                         r -> json(200, view(registry.model(team(r), id(r)).orElseThrow()))));
+        String fallbacks = models + "/{id}/fallbacks";
+        router.get(fallbacks, secure("llm_model", AuditAction.READ, r -> {
+            var current = registry.fallbacks(team(r), id(r));
+            var result = JSON.createObjectNode().put("version", current.version());
+            var items = result.putArray("targets");
+            for (var t : current.targets())
+                items.addObject().put("provider_id", t.providerId()).put("provider_model", t.providerModel());
+            return json(200, result);
+        }));
+        router.put(fallbacks, secure("llm_model", AuditAction.UPDATE, this::replaceFallbacks));
         router.post(models, secure("llm_model", AuditAction.CREATE, this::saveModel));
         router.put(models + "/{id}", secure("llm_model", AuditAction.UPDATE, this::saveModel));
         router.delete(models + "/{id}", secure("llm_model", AuditAction.DELETE, r -> {
             registry.deleteModel(team(r), id(r), deleteVersion(r));
             return GatewayResponse.empty(204);
         }));
+    }
+
+    private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {
+        var b = body(r, "version", "targets");
+        long version = version(b, false);
+        var input = b.path("targets");
+        if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
+            throw new BadInput("Expected at most two ordered fallback targets");
+        var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
+        var seen = new java.util.HashSet<String>();
+        for (var item : input) {
+            if (!(item instanceof ObjectNode o)
+                    || !Set.of("provider_id", "provider_model").containsAll(o.propertyNames()))
+                throw new BadInput("Invalid fallback target");
+            String provider = field(o, "provider_id", 36, null);
+            if (!seen.add(provider)) throw new BadInput("Duplicate provider");
+            targets.add(new LlmRegistry.Target(provider, field(o, "provider_model", 255, null)));
+        }
+        registry.replaceFallbacks(team(r), id(r), version, targets);
+        return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 
     private GatewayHandler secure(String resource, AuditAction action, GatewayHandler handler) {

@@ -36,6 +36,20 @@ Provider names and public aliases are unique within each team. An alias starts w
 
 Delete a registration with `DELETE /teams/{team}/llm/{models|providers}/{id}?version={version}`. Move or remove a provider's aliases before deleting it.
 
+## Configure ordered fallback targets
+
+In **LLM gateway → Model aliases**, open **Fallback targets** on the alias. The primary always comes first. Add up to two different same-team providers, enter each provider’s native model ID, then order them and save. A caller continues using its existing alias and grant. To release a provider for deletion, remove every primary and fallback reference to it.
+
+For automation, read `GET /teams/{team}/llm/models/{id}/fallbacks` and send its current version with a `PUT` to the same URL. The following replacement configures one fallback. An empty array removes all fallbacks. Alias edits and target-list changes share a version. HTTP 409 requires reloading the alias and its policy.
+
+```json
+{"version":0,"targets":[{"provider_id":"<standby-provider-id>","provider_model":"vendor-chat"}]}
+```
+
+Clever uses the priority/failover design from AISIX. It selects enabled, credentialed targets with the supported adapter, in order. An exhausted target quota skips that provider before dispatch. An exhausted caller or model quota stops the request. A refused connection, connection-establishment timeout or explicit upstream HTTP 429 permits the next target. A lost response, read timeout, HTTP 5xx or invalid response ends the request because the provider may already have generated output. Once streaming starts, an interruption ends that stream. Each HTTP attempt receives the remainder of the same request deadline. The gateway checks that budget again after dispatch preparation. Database and DNS operations have their own timeout behavior. [AISIX routing](https://docs.api7.ai/ai-gateway/routing/routing-and-failover) · [AISIX retry behavior](https://docs.api7.ai/ai-gateway/routing/proxy-errors-and-retries)
+
+A retry rechecks caller authorization, alias version and the chosen provider’s version and secret. A changed selection returns HTTP 403. A fresh request resolves the new configuration. With all providers disabled or cleared, discovery omits the alias and chat returns HTTP 403. After all eligible targets return HTTP 429 the client receives `upstream_rate_limit`. Disable SDK retries when measuring gateway attempts.
+
 ## Replica consistency
 
 Configure all replicas with the same authoritative primary database. Alias resolution returns a secret-free selection containing stable IDs and both row versions. The caller can authorize the selected model ID. Immediately before each outbound attempt, the registry validates the destination and reads the joined rows again, including eligibility, versions and the current encrypted key. It releases the connection before handing the credential to the transport. Committed configuration changes invalidate prior selections on both replicas. A request that has already passed the final read may finish.
@@ -108,27 +122,27 @@ Use `stream=True` with the Python SDK and iterate over the response. Each text d
 
 The gateway validates the first event before sending HTTP 200. Provider errors before that point use the ordinary JSON error response. A malformed event, premature EOF or idle timeout after the first chunk produces an SSE error and ends the stream. Expiration of the overall deadline or a failed downstream write closes the stream. Treat a stream missing `[DONE]` as incomplete.
 
-The first-event deadline is 10 seconds, the idle deadline between complete events is 30 seconds, and both are capped by `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`, which also bounds the entire attempt. While waiting for another event, Clever sends an SSE comment halfway through the idle interval. HTTP/1.1 disconnect, HTTP/2 reset and QUIC connection close cancel the provider request. An isolated HTTP/3 STOP_SENDING can leave Netty’s write pending on an otherwise live connection. The overall deadline releases that attempt and records a timeout if the transport has not reported a close. The provider event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. The relay requests one delivery of up to 64 KiB at a time and waits for the downstream write before reading the next event.
+The first-event deadline is 10 seconds, the idle deadline between complete events is 30 seconds, and both are capped by `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`, which supplies the shared deadline for all attempts. While waiting for another event, Clever sends an SSE comment halfway through the idle interval. HTTP/1.1 disconnect, HTTP/2 reset and QUIC connection close cancel the provider request. An isolated HTTP/3 STOP_SENDING can leave Netty’s write pending on an otherwise live connection. The overall deadline releases that attempt and records a timeout if the transport has not reported a close. The provider event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. The relay requests one delivery of up to 64 KiB at a time and waits for the downstream write before reading the next event.
 
 The SDK smoke covers incremental delivery and cancellation over HTTP/1.1. Run `python3 scripts/smoke_llm_stream_transports.py <jar>` with OpenSSL, h2 and aioquic for the HTTP/2 and HTTP/3 socket checks.
 
 ### Team usage
 
-`GET /teams/{team}/llm/usage` requires `llm.read` on that team. Optional `caller_id` (Clever token ID) and `model_id` (stable alias ID) filters can be combined. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.
+`GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.
 
 Known input, output and total counts come from provider JSON or SSE usage. Cached input is a subset of input. A sum is null when no matching attempt reported that field. A successful attempt is `provider_reported` or `unavailable`; interrupted attempts are `incomplete` and retain any counts already received. Streaming clients receive usage only when requested. A row stays `pending` until its terminal update commits, including when a process dies before finalization. A failed terminal write increments `clever_llm_usage_write_failures_total`.
 
 The process-local `clever_llm_*` metrics count admitted requests, provider attempts, terminal outcomes and known tokens. Duration starts at dispatch preparation after accounting admission. First content is the first validated nonempty assistant text or refusal (the complete response for buffered JSON). Role-only events, heartbeats and usage frames do not count. Metrics use fixed dimensions. The usage table contains identifiers, timing, outcome and counts, with no message text or credential values.
 
-## Shared caller and model quotas
+## Shared caller, model and provider quotas
 
-Use `GET` or `PUT` on `/teams/{team}/llm/quotas/callers/{token_id}` or `/teams/{team}/llm/quotas/models/{model_id}`. Reading requires `llm.read`, writing requires `llm.manage`. A caller token must belong to exactly that team. Read the current version first. An unconfigured target returns version zero. PUT replaces all four limits and increments the version. Omitted or null limits are unlimited. A stale version returns HTTP 409.
+Use `GET` or `PUT` on `/teams/{team}/llm/quotas/callers/{token_id}`, `/teams/{team}/llm/quotas/models/{model_id}` or `/teams/{team}/llm/quotas/targets/{provider_id}`. Reading requires `llm.read`, writing requires `llm.manage`. A caller token must belong to exactly that team. Read the current version first. An unconfigured target returns version zero. PUT replaces all four limits and increments the version. Omitted or null limits are unlimited. A stale version returns HTTP 409.
 
 ```json
 {"version":0,"rpm":60,"concurrency":4,"tpm":10000,"daily_tokens":200000}
 ```
 
-Both the caller and the model must have capacity before an upstream attempt. This follows the API-key and model gates in AISIX. All replicas must use the same authoritative database. Clever's per-replica request limiter cannot atomically admit an attempt against both LLM budgets. The JDBC gate locks the caller and model policies in that order and commits their debits and the pending attempt together. A rejected attempt consumes nothing. Each admitted provider attempt, including a future routing retry with a new attempt number, costs one request. [AISIX implementation](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-proxy/src/quota.rs)
+The caller, alias and provider must all have capacity before an upstream attempt. All aliases sharing a provider draw from its target quota. This follows the API-key and model gates in AISIX. All replicas must use the same authoritative database. Clever's per-replica request limiter cannot atomically admit an attempt against shared LLM budgets. The JDBC gate locks the caller, model and provider policies in that order and commits their debits and the pending attempt together. A rejected attempt consumes nothing. Each admitted provider attempt, including a routing retry with a new attempt number, costs one request. [AISIX implementation](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-proxy/src/quota.rs)
 
 RPM and TPM use fixed UTC minutes. Daily tokens reset at UTC midnight. Window attribution uses database time at admission. One provisional token reserves the last available unit. The first terminal write replaces that unit with the provider's reported total, including a refund for zero. Cached input is already included. Missing usage or process loss leaves one unit charged. In-flight requests can collectively exceed the budget. Later requests wait for capacity. A late completion adjusts only its admission windows that are still current. Replaying an attempt or its terminal event cannot double-charge. Editing a policy preserves its existing counters. Requests already in flight when a policy is first enabled keep their original attribution.
 
@@ -145,3 +159,5 @@ python3 scripts/smoke_llm_console.py core/target/clever-core-*.jar
 ```
 
 The script starts two gateways and a local provider. It uses real browser sessions for two distinct team administrators, issues a one-time caller token, checks JSON and SSE with the SDK, verifies cross-team denials and revokes the caller. `CLEVER_PLAYWRIGHT_MODULE` may point to an installed Playwright module and `CLEVER_CHROMIUM_EXECUTABLE` to its Chromium binary. The fixture leaves its test teams and accounting rows in the disposable database. Destroy that database after the run.
+
+Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise priority, rotation, removal, quotas, shared deadlines, accounting and interruptions after the first SSE event.

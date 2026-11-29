@@ -1,0 +1,119 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Form, Input, Modal, Select, Space, Typography } from 'antd';
+import { ApiHttpError } from '../api-error';
+import type { MessageKey } from '../i18n';
+import type { LlmApi, Model, Provider } from '../llm-data';
+
+type Target = { provider_id: string; provider_model: string };
+type Props = {
+  api: LlmApi;
+  t: (key: MessageKey) => string;
+  path: string;
+  model: Model;
+  providers: Provider[];
+  manage: boolean;
+  close: () => void;
+  refresh: (reason?: string) => void;
+};
+
+export function LlmFallbacks({ api, t, path, model, providers, manage, close, refresh }: Props) {
+  const [form] = Form.useForm<{ targets: Target[] }>();
+  const [version, setVersion] = useState<number>();
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const c = new AbortController();
+    active.current = c;
+    setVersion(undefined);
+    setError('');
+    void api(path, { signal: c.signal, cache: 'no-store' })
+      .then((raw) => {
+        if (c.signal.aborted) return;
+        const policy = raw as { version: number; targets: Target[] };
+        if (
+          !Number.isSafeInteger(policy?.version) ||
+          policy.version < 0 ||
+          !Array.isArray(policy.targets) ||
+          policy.targets.length > 2 ||
+          !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string')
+        )
+          throw Error(t('llmInvalidResponse'));
+        if (policy.version !== model.version) throw Error(t('llmConflict'));
+        setVersion(policy.version);
+        form.setFieldsValue({ targets: policy.targets });
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) setError(e instanceof Error ? e.message : t('llmInvalidResponse'));
+      });
+    return () => c.abort();
+  }, [api, path, model.version, form, t]);
+
+  async function save({ targets }: { targets: Target[] }) {
+    const c = active.current;
+    if (!c || c.signal.aborted || saving || !manage || version === undefined) return;
+    setSaving(true);
+    try {
+      await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({ version, targets: targets ?? [] }) });
+      if (!c.signal.aborted) {
+        close();
+        refresh();
+      }
+    } catch (e) {
+      if (c.signal.aborted) return;
+      if (e instanceof ApiHttpError && [403, 404, 409].includes(e.status)) {
+        close();
+        refresh(e.status === 409 ? t('llmConflict') : e.message);
+      } else setError(e instanceof Error ? e.message : t('llmWriteFailed'));
+    } finally {
+      if (!c.signal.aborted) setSaving(false);
+    }
+  }
+  return (
+    <Modal
+      open
+      title={t('llmFallbacks')}
+      onCancel={close}
+      footer={manage ? undefined : null}
+      onOk={() => form.submit()}
+      confirmLoading={saving}
+      okButtonProps={{ disabled: version === undefined }}
+    >
+      <Typography.Paragraph>
+        {model.name} · {t('llmFallbackHint')}
+      </Typography.Paragraph>
+      {error && <Alert title={error} type="error" />}
+      <Form form={form} layout="vertical" onFinish={save} disabled={!manage || version === undefined || saving}>
+        <Form.List name="targets">
+          {(fields, { add, remove, move }) => (
+            <>
+              {fields.map(({ key, name }) => (
+                <div key={key}>
+                  <Form.Item label={t('llmProvider')} name={[name, 'provider_id']} rules={[{ required: true }]}>
+                    <Select
+                      showSearch
+                      optionFilterProp="label"
+                      options={providers
+                        .filter((p) => p.id !== model.provider_id)
+                        .map((p) => ({ label: p.name, value: p.id }))}
+                    />
+                  </Form.Item>
+                  <Form.Item label={t('llmUpstreamModel')} name={[name, 'provider_model']} rules={[{ required: true }]}>
+                    <Input maxLength={255} />
+                  </Form.Item>
+                  {manage && (
+                    <Space>
+                      {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}
+                      <Button onClick={() => remove(name)}>{t('llmDelete')}</Button>
+                    </Space>
+                  )}
+                </div>
+              ))}
+              {manage && fields.length < 2 && <Button onClick={() => add()}>{t('llmAddTarget')}</Button>}
+            </>
+          )}
+        </Form.List>
+      </Form>
+    </Modal>
+  );
+}

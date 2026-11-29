@@ -21,6 +21,8 @@ public interface LlmCallerStore {
 
     LlmRegistry.Route resolveGranted(String tokenId, String team, String alias) throws SQLException;
 
+    List<LlmRegistry.Route> candidates(String tokenId, String team, String alias) throws SQLException;
+
     @FunctionalInterface
     interface Recheck {
         void run() throws Exception;

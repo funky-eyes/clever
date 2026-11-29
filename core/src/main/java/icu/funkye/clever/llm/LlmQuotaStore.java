@@ -5,7 +5,8 @@ import java.sql.SQLException;
 public interface LlmQuotaStore {
     enum Scope {
         CALLER,
-        MODEL
+        MODEL,
+        TARGET
     }
 
     record Limits(Long rpm, Long concurrency, Long tpm, Long dailyTokens) {
@@ -32,9 +33,20 @@ public interface LlmQuotaStore {
     final class Exceeded extends RuntimeException {
         private final long retryAfter;
 
+        private final boolean targetOnly;
+
+        public boolean targetOnly() {
+            return targetOnly;
+        }
+
         public Exceeded(long retryAfter) {
+            this(retryAfter, false);
+        }
+
+        public Exceeded(long retryAfter, boolean targetOnly) {
             super("LLM quota exceeded", null, false, false);
             this.retryAfter = retryAfter;
+            this.targetOnly = targetOnly;
         }
 
         public long retryAfter() {

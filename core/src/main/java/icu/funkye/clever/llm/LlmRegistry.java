@@ -56,7 +56,33 @@ public interface LlmRegistry {
             long modelVersion,
             String providerId,
             long providerVersion,
-            String baseUrl) {}
+            String baseUrl,
+            int priority) {
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl) {
+            this(teamId, alias, modelId, modelVersion, providerId, providerVersion, baseUrl, 0);
+        }
+    }
+
+    record Target(String providerId, String providerModel) {}
+
+    int MAX_FALLBACKS = 2;
+
+    record Fallbacks(long version, List<Target> targets) {
+        public Fallbacks {
+            targets = List.copyOf(targets);
+        }
+    }
+
+    Fallbacks fallbacks(String team, String modelId) throws SQLException;
+
+    void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException;
 
     Route resolve(String team, String alias) throws SQLException;
 

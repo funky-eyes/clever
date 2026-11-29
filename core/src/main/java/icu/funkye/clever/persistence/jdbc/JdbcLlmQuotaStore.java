@@ -78,12 +78,15 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
 
     private static void checkTarget(Connection c, String team, Scope scope, String id, boolean lock)
             throws SQLException {
-        String sql = scope == Scope.MODEL
-                ? "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?"
-                : "SELECT teams_json FROM clever_api_token WHERE jti=?";
+        String sql =
+                switch (scope) {
+                    case MODEL -> "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?";
+                    case TARGET -> "SELECT team_id FROM clever_llm_provider WHERE id=? AND team_id=?";
+                    case CALLER -> "SELECT teams_json FROM clever_api_token WHERE jti=?";
+                };
         try (var s = c.prepareStatement(sql + (lock ? " FOR UPDATE" : ""))) {
             s.setString(1, id);
-            if (scope == Scope.MODEL) s.setString(2, team);
+            if (scope != Scope.CALLER) s.setString(2, team);
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NoSuchElementException();
                 if (scope == Scope.CALLER) {
@@ -169,7 +172,12 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
                 && ((l.rpm() != null && w.requests() >= l.rpm()) || exhausted(w.minuteTokens(), l.tpm())))
             return (MINUTE - now % MINUTE + 999) / 1000;
         if (l.concurrency() == null) return -1;
-        String column = scope == Scope.CALLER ? "caller" : "model";
+        String column =
+                switch (scope) {
+                    case CALLER -> "caller";
+                    case MODEL -> "model";
+                    case TARGET -> "provider";
+                };
         String sql = "SELECT COUNT(*) FROM clever_llm_usage WHERE team_id=? AND " + column
                 + "_id=? AND outcome='pending' AND " + column + "_lease_ms>?";
         try (var s = c.prepareStatement(sql)) {
