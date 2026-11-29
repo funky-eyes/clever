@@ -240,3 +240,5 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 対話セッションから呼び出し元の API トークンを発行し、チームを一つ、`llm.invoke`、利用できるモデル ID を指定します。既定ではモデルへのアクセスは空です。更新時は新しいトークンを発行し、クライアントの切り替え後に旧トークンを失効させます。
 
 OpenAI SDK のベース URL を Clever の `/v1` に設定し、呼び出し元トークンと公開モデル別名でテキストチャットを開始します。`stream=true` で応答を順次受信し、`stream_options={"include_usage": true}` でプロバイダーが報告した使用量を受け取れます。
+
+対象チームの `llm.read` 権限で `GET /teams/{team}/llm/usage` を利用できます。`caller_id` と `model_id` で絞り込めます。入力にはキャッシュ済みトークンが含まれます。未報告の値は null、中断した試行は `incomplete` です。

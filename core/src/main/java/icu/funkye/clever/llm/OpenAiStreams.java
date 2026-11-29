@@ -35,6 +35,7 @@ final class OpenAiStreams implements AutoCloseable {
     private final HashSet<Attempt> active = new HashSet<>();
     private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(
             1, Thread.ofPlatform().daemon().name("clever-llm-stream-deadline").factory());
+    private final ExecutorService usageWrites = Executors.newVirtualThreadPerTaskExecutor();
     private boolean closed;
 
     OpenAiStreams(HttpClient http, Duration timeout, int limit, PlatformRuntimeMetrics metrics) {
@@ -60,9 +61,18 @@ final class OpenAiStreams implements AutoCloseable {
 
     GatewayResponse open(HttpRequest request, String alias, boolean includeUsage, RequestAbortSignal abort)
             throws IOException, InterruptedException {
-        var attempt = new Attempt(alias, includeUsage);
+        return open(request, alias, includeUsage, abort, null);
+    }
+
+    GatewayResponse open(
+            HttpRequest request, String alias, boolean includeUsage, RequestAbortSignal abort, LlmUsageAttempt usage)
+            throws IOException, InterruptedException {
+        var attempt = new Attempt(alias, includeUsage, usage);
         synchronized (this) {
-            if (closed) throw new IOException("Chat service is shutting down");
+            if (closed) {
+                if (usage != null) usage.finish(SHUTDOWN, null, null);
+                throw new IOException("Chat service is shutting down");
+            }
             active.add(attempt);
             synchronized (attempt) {
                 attempt.timer = deadlines.schedule(() -> attempt.finish(TIMEOUT), overallNanos, TimeUnit.NANOSECONDS);
@@ -93,6 +103,7 @@ final class OpenAiStreams implements AutoCloseable {
         }
         for (var attempt : pending) attempt.finish(SHUTDOWN);
         deadlines.shutdownNow();
+        usageWrites.close();
     }
 
     private static byte[] error(String code, String message) {
@@ -117,8 +128,11 @@ final class OpenAiStreams implements AutoCloseable {
         boolean terminalWrite;
         volatile LlmStreamOutcome outcome;
 
-        Attempt(String alias, boolean includeUsage) {
-            chunks = new OpenAiStreamChunks(alias, includeUsage);
+        final LlmUsageAttempt usage;
+
+        Attempt(String alias, boolean includeUsage, LlmUsageAttempt usage) {
+            this.usage = usage;
+            chunks = new OpenAiStreamChunks(alias, includeUsage, usage);
         }
 
         GatewayResponse open(HttpRequest request) throws IOException, InterruptedException {
@@ -232,11 +246,12 @@ final class OpenAiStreams implements AutoCloseable {
                 if (exchange != null) exchange.cancel(true);
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
+                if (usage != null) usage.finish(reason, chunks.counts, usageWrites);
             }
             synchronized (OpenAiStreams.this) {
                 active.remove(this);
             }
-            metrics.llmStreamFinished(reason, chunks.totalTokens);
+            metrics.llmStreamFinished(reason, chunks.totalTokens());
         }
     }
 }

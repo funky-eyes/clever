@@ -43,6 +43,10 @@ class Provider(BaseHTTPRequestHandler):
             "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
             "provider_internal": "private-metadata",
         }
+        if mode == "missing-usage":
+            reply.pop("usage")
+        elif mode == "cached":
+            reply["usage"]["prompt_tokens_details"] = {"cached_tokens": 1}
         status = {"rate-limit": 429, "invalid-key": 401, "redirect": 307}.get(mode, 200)
         raw = json.dumps(reply).encode() if status == 200 else b'{"error":"private diagnostic"}'
         if mode == "big":
@@ -82,7 +86,11 @@ class Provider(BaseHTTPRequestHandler):
             return b"data: " + json.dumps(value, ensure_ascii=False).encode() + b"\r\n\r\n"
 
         first = chunk([{"index": 0, "delta": {"role": "assistant", "content": "你好"}, "finish_reason": None}])
-        split = first.index("你".encode()) + 1
+        if mode == "role-only":
+            first = chunk([{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}])
+            split = len(first) // 2
+        else:
+            split = first.index("你".encode()) + 1
         self.wfile.write(first[:split])
         self.wfile.flush()
         self.wfile.write(first[split:])
@@ -101,7 +109,13 @@ class Provider(BaseHTTPRequestHandler):
                 self.server.cancelled.set()
             return
         self.wfile.write(chunk([{"index": 0, "delta": {}, "finish_reason": "stop"}]))
-        self.wfile.write(chunk([], usage={"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}))
+        if mode != "missing-usage":
+            usage = {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
+            if mode == "cached":
+                usage["prompt_tokens_details"] = {"cached_tokens": 1}
+            self.wfile.write(chunk([], usage=usage))
+        if mode == "usage-before-eof":
+            return
         self.wfile.write(b"data: [DONE]\n\n")
 
 
@@ -138,6 +152,7 @@ def gateway(jar, root, settings):
         CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS="127.0.0.1",
     )
     env.update(settings)
+    password = env["CLEVER_BOOTSTRAP_ADMIN_PASSWORD"]
     java = str(Path(env["JAVA_HOME"]) / "bin/java") if env.get("JAVA_HOME") else "java"
     with (root / "server.log").open("wb") as log:
         proc = subprocess.Popen([java, "-Xmx256m", "-jar", str(jar)], cwd=root,
@@ -167,13 +182,13 @@ def gateway(jar, root, settings):
                 proc.wait()
 
 
-def setup(base, session, endpoint, key):
+def setup(base, session, endpoint, key, team_name="SDK smoke"):
     def create(path, payload):
         status, result = api(base, "POST", path, payload, session)
         assert status == 201, (path, status)
         return result
 
-    team = create("/teams", {"name": "SDK smoke"})["id"]
+    team = create("/teams", {"name": team_name})["id"]
     llm = f"/teams/{team}/llm/"
     provider = create(llm + "providers", {"name": "loopback", "base_url": endpoint, "secret": key})
     def model(name):

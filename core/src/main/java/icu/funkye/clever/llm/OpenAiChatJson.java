@@ -165,6 +165,30 @@ final class OpenAiChatJson {
             if (!whole(count)) throw Failure.provider();
             counts.put(name, count.longValue());
         }
+        var cached = usage.path("prompt_tokens_details").get("cached_tokens");
+        if (cached != null && !cached.isNull()) {
+            if (!whole(cached)
+                    || cached.longValue() > counts.get("prompt_tokens").longValue()) throw Failure.provider();
+            counts.putObject("prompt_tokens_details").put("cached_tokens", cached.longValue());
+        }
+    }
+
+    static LlmUsageStore.Counts reported(JsonNode usage) {
+        if (usage == null) return null;
+        var cached = usage.path("prompt_tokens_details").get("cached_tokens");
+        return new LlmUsageStore.Counts(
+                usage.get("prompt_tokens").longValue(),
+                usage.get("completion_tokens").longValue(),
+                cached == null ? null : cached.longValue(),
+                usage.get("total_tokens").longValue());
+    }
+
+    static boolean hasContent(JsonNode msg) {
+        return nonemptyText(msg.path("content")) || nonemptyText(msg.path("refusal"));
+    }
+
+    private static boolean nonemptyText(JsonNode value) {
+        return value.isTextual() && !value.textValue().isEmpty();
     }
 
     private static final Set<String> USAGE_FIELDS = Set.of("prompt_tokens", "completion_tokens", "total_tokens");

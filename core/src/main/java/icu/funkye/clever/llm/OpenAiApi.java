@@ -56,9 +56,10 @@ public final class OpenAiApi {
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
         ObjectNode body = OpenAiChatJson.request(request.body());
         String alias = body.get("model").textValue();
+        var usageKey = new LlmUsageStore.Key(java.util.UUID.randomUUID().toString(), 1);
         return callers.invoke(caller, alias, (credentialId, model, wire, base, key) -> {
             if (!"openai".equals(wire)) throw Failure.provider();
-            return adapter.complete(body, model, base, key, request.requestAborted());
+            return adapter.complete(body, model, base, key, request.requestAborted(), usageKey, credentialId);
         });
     }
 

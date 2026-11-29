@@ -53,6 +53,45 @@ public final class LlmManagementApi {
         this.audit = audit;
     }
 
+    public void register(Router router, LlmUsageStore usage) {
+        register(router);
+        router.get(BASE + "usage", secure("llm_usage", AuditAction.READ, r -> {
+            if (!Set.of("caller_id", "model_id").containsAll(r.queryParams().keySet()))
+                throw new BadInput("Unsupported usage filter");
+            var a = usage.aggregate(team(r), filter(r, "caller_id", 64), filter(r, "model_id", 36));
+            var result = JSON.createObjectNode()
+                    .put("requests", a.requests())
+                    .put("attempts", a.attempts())
+                    .put("first_content_events", a.firstContentEvents());
+            result.putObject("usage_states")
+                    .put("pending", a.pending())
+                    .put("provider_reported", a.reported())
+                    .put("unavailable", a.unavailable())
+                    .put("incomplete", a.incomplete());
+            result.putObject("outcomes")
+                    .put("success", a.succeeded())
+                    .put("client_closed", a.clientClosed())
+                    .put("timeout", a.timedOut())
+                    .put("upstream_error", a.upstreamErrors())
+                    .put("shutdown", a.shutdown());
+            result.putObject("tokens")
+                    .put("input", a.input())
+                    .put("output", a.output())
+                    .put("cached", a.cached())
+                    .put("total", a.total());
+            return json(200, result);
+        }));
+    }
+
+    private static String filter(GatewayRequest r, String name, int max) {
+        var values = r.queryParams().get(name);
+        if (values == null) return null;
+        if (values.size() != 1
+                || values.getFirst().isBlank()
+                || values.getFirst().length() > max) throw new BadInput("Invalid usage filter");
+        return values.getFirst();
+    }
+
     public void register(Router router) {
         String providers = BASE + "providers";
         String models = BASE + "models";

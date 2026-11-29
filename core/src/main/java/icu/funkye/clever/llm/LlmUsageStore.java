@@ -1,0 +1,43 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+
+import java.math.BigDecimal;
+import java.sql.SQLException;
+
+public interface LlmUsageStore {
+    record Key(String requestId, int attempt) {
+        public Key {
+            if (requestId == null || requestId.isEmpty() || attempt < 1) throw new IllegalArgumentException();
+        }
+    }
+
+    /** Cached input is included in input. A null cached count means the provider omitted it. */
+    record Counts(long input, long output, Long cached, long total) {}
+
+    boolean begin(Key key, String credentialId, LlmRegistry.Model model, boolean streaming, long startedMillis)
+            throws SQLException;
+
+    boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
+            throws SQLException;
+
+    record Aggregate(
+            long requests,
+            long attempts,
+            long pending,
+            long reported,
+            long unavailable,
+            long incomplete,
+            long succeeded,
+            long clientClosed,
+            long timedOut,
+            long upstreamErrors,
+            long shutdown,
+            long firstContentEvents,
+            BigDecimal input,
+            BigDecimal output,
+            BigDecimal cached,
+            BigDecimal total) {}
+
+    Aggregate aggregate(String team, String caller, String model) throws SQLException;
+}
