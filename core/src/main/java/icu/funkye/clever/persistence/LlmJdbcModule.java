@@ -1,8 +1,10 @@
 package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 
@@ -21,6 +23,7 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
         var registry = new JdbcLlmRegistry(context.dataSource(), context.secretCipher());
         stores.add(LlmRegistry.class, registry);
+        stores.add(LlmQuotaStore.class, new JdbcLlmQuotaStore(context.dataSource()));
         stores.add(LlmCallerStore.class, registry);
         stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
     }
@@ -30,7 +33,8 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         return List.of(
                 new JdbcMigration(1, "Team LLM providers and model aliases", LlmJdbcModule::createTables),
                 new JdbcMigration(2, "API token model grants", LlmJdbcModule::createGrants),
-                new JdbcMigration(3, "Attributed LLM usage attempts", LlmJdbcModule::createUsage));
+                new JdbcMigration(3, "Attributed LLM usage attempts", LlmJdbcModule::createUsage),
+                new JdbcMigration(4, "Shared LLM quota windows and expiring leases", LlmJdbcModule::createQuotas));
     }
 
     private static void createTables(Connection connection) throws SQLException {
@@ -69,6 +73,31 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                       FOREIGN KEY(team_id,model_id) REFERENCES clever_llm_model(team_id,id) ON DELETE CASCADE
                     )
                     """);
+        }
+    }
+
+    private static void createQuotas(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_quota (
+                      team_id VARCHAR(36) NOT NULL, scope_kind VARCHAR(6) NOT NULL, target_id VARCHAR(64) NOT NULL,
+                      caller_fk VARCHAR(64), model_fk VARCHAR(36), enabled BOOLEAN NOT NULL, version BIGINT NOT NULL,
+                      rpm BIGINT, concurrency_limit BIGINT, tpm BIGINT, daily_tokens BIGINT,
+                      minute_slot BIGINT NOT NULL DEFAULT 0, day_slot BIGINT NOT NULL DEFAULT 0,
+                      requests_used BIGINT NOT NULL DEFAULT 0, minute_used DECIMAL(38,0) NOT NULL DEFAULT 0,
+                      day_used DECIMAL(38,0) NOT NULL DEFAULT 0, PRIMARY KEY(team_id,scope_kind,target_id),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE,
+                      FOREIGN KEY(caller_fk) REFERENCES clever_api_token(jti) ON DELETE CASCADE,
+                      FOREIGN KEY(team_id,model_fk) REFERENCES clever_llm_model(team_id,id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        for (String scope : List.of("caller", "model")) {
+            String lease = scope + "_lease_ms";
+            JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", lease, "BIGINT");
+            JdbcSchemaMigrator.ensureIndex(
+                    c, "idx_llm_lease_" + scope, "clever_llm_usage", false, "team_id", scope + "_id", "outcome", lease);
         }
     }
 

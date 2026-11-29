@@ -1,12 +1,16 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
+
+import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 
 public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
@@ -15,16 +19,102 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         this.db = db;
     }
 
+    private static final String INSERT =
+            """
+            INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
+            provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms)
+            """;
+    private static final String UNMETERED = INSERT
+            + """
+            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL WHERE NOT EXISTS (
+              SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
+               AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?)))
+            """;
+    private static final String METERED = INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?)";
+    private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
+    private static final String FINISH =
+            """
+            UPDATE clever_llm_usage SET outcome=?, usage_state=?, duration_ns=?, first_content_ns=?,
+            input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?
+            """
+                    + PENDING;
+    private static final String FINISH_UNMETERED = FINISH + " AND caller_lease_ms IS NULL AND model_lease_ms IS NULL";
+
     @Override
     public boolean begin(Key key, String credential, LlmRegistry.Model model, boolean streaming, long started)
             throws SQLException {
-        try (var c = db.getConnection();
-                var s = c.prepareStatement(
-                        """
-                INSERT INTO clever_llm_usage (request_id, attempt_no, team_id, caller_id, model_id, alias_name,
-                  provider_id, provider_model, streaming, started_ms, usage_state, outcome)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending')
-                """)) {
+        return begin(key, credential, model, streaming, started, 61_000);
+    }
+
+    @Override
+    public boolean begin(
+            Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
+            throws SQLException {
+        try (var c = db.getConnection()) {
+            if (insert(c, key, credential, model, streaming, started, null, null, true)) return true;
+            JdbcLlmQuotaStore.transaction(c);
+            try {
+                String team = model.teamId();
+                var caller = JdbcLlmQuotaStore.lock(c, team, CALLER, credential);
+                var alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
+                long now = JdbcLlmQuotaStore.now(c);
+                long wait = Math.max(
+                        JdbcLlmQuotaStore.waitSeconds(c, team, CALLER, credential, caller, now),
+                        JdbcLlmQuotaStore.waitSeconds(c, team, MODEL, model.id(), alias, now));
+                if (wait >= 0) {
+                    if (exists(c, key)) {
+                        c.rollback();
+                        return false;
+                    }
+                    throw new LlmQuotaStore.Exceeded(wait);
+                }
+                JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now);
+                JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now);
+                long expires = Math.addExact(now, leaseMillis);
+                insert(
+                        c,
+                        key,
+                        credential,
+                        model,
+                        streaming,
+                        now,
+                        caller == null ? null : expires,
+                        alias == null ? null : expires,
+                        false);
+                c.commit();
+                return true;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            if (JdbcLlmQuotaStore.duplicate(e)) return false;
+            throw e;
+        }
+    }
+
+    private static boolean exists(Connection c, Key key) throws SQLException {
+        try (var s = c.prepareStatement("SELECT 1 FROM clever_llm_usage WHERE request_id=? AND attempt_no=?")) {
+            s.setString(1, key.requestId());
+            s.setInt(2, key.attempt());
+            try (var r = s.executeQuery()) {
+                return r.next();
+            }
+        }
+    }
+
+    private static boolean insert(
+            Connection c,
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            Long callerLease,
+            Long modelLease,
+            boolean unmetered)
+            throws SQLException {
+        try (var s = c.prepareStatement(unmetered ? UNMETERED : METERED)) {
             s.setString(1, key.requestId());
             s.setInt(2, key.attempt());
             s.setString(3, model.teamId());
@@ -35,27 +125,65 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setString(8, model.providerModel());
             s.setBoolean(9, streaming);
             s.setLong(10, started);
+            if (unmetered) {
+                s.setString(11, model.teamId());
+                s.setString(12, credential);
+                s.setString(13, model.id());
+            } else {
+                s.setObject(11, callerLease, Types.BIGINT);
+                s.setObject(12, modelLease, Types.BIGINT);
+            }
             return s.executeUpdate() == 1;
-        } catch (SQLException e) {
-            if ("23505".equals(e.getSQLState()) || ("23000".equals(e.getSQLState()) && e.getErrorCode() == 1062))
-                return false;
-            throw e;
         }
     }
 
     @Override
     public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first)
             throws SQLException {
+        try (var c = db.getConnection()) {
+            if (complete(c, FINISH_UNMETERED, key, outcome, counts, duration, first)) return true;
+            JdbcLlmQuotaStore.transaction(c);
+            try {
+                if (!settlePending(c, key, counts)) {
+                    c.rollback();
+                    return false;
+                }
+                boolean updated = complete(c, FINISH, key, outcome, counts, duration, first);
+                c.commit();
+                return updated;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    private static boolean settlePending(Connection c, Key key, Counts counts) throws SQLException {
+        try (var s = c.prepareStatement(
+                "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms FROM clever_llm_usage"
+                        + PENDING + " FOR UPDATE")) {
+            s.setString(1, key.requestId());
+            s.setInt(2, key.attempt());
+            try (var r = s.executeQuery()) {
+                if (!r.next()) return false;
+                if (counts == null || counts.total() == 1) return true;
+                String team = r.getString(1);
+                long started = r.getLong(4), delta = counts.total() - 1;
+                if (r.getObject(5) != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, CALLER, r.getString(2), started, delta);
+                if (r.getObject(6) != null) JdbcLlmQuotaStore.reconcile(c, team, MODEL, r.getString(3), started, delta);
+                return true;
+            }
+        }
+    }
+
+    private static boolean complete(
+            Connection c, String sql, Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first)
+            throws SQLException {
         String state = outcome != LlmStreamOutcome.SUCCESS
                 ? "incomplete"
                 : counts == null ? "unavailable" : "provider_reported";
-        try (var c = db.getConnection();
-                var s = c.prepareStatement(
-                        """
-                UPDATE clever_llm_usage SET outcome=?, usage_state=?, duration_ns=?, first_content_ns=?,
-                  input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?
-                WHERE request_id=? AND attempt_no=? AND outcome='pending'
-                """)) {
+        try (var s = c.prepareStatement(sql)) {
             s.setString(1, outcome.name());
             s.setString(2, state);
             s.setLong(3, duration);

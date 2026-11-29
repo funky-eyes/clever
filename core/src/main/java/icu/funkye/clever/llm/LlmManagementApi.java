@@ -83,6 +83,39 @@ public final class LlmManagementApi {
         }));
     }
 
+    public void register(Router router, LlmUsageStore usage, LlmQuotaStore quotas) {
+        register(router, usage);
+        for (var scope : LlmQuotaStore.Scope.values()) {
+            String path = BASE + "quotas/" + (scope == LlmQuotaStore.Scope.CALLER ? "callers" : "models") + "/{id}";
+            router.get(
+                    path,
+                    secure("llm_quota", AuditAction.READ, r -> json(200, view(quotas.get(team(r), scope, id(r))))));
+            router.put(path, secure("llm_quota", AuditAction.UPDATE, r -> {
+                var b = body(r, "version", "rpm", "concurrency", "tpm", "daily_tokens");
+                var limits = new LlmQuotaStore.Limits(
+                        limit(b, "rpm"), limit(b, "concurrency"), limit(b, "tpm"), limit(b, "daily_tokens"));
+                return json(200, view(quotas.replace(team(r), scope, id(r), version(b, false), limits)));
+            }));
+        }
+    }
+
+    private static Long limit(ObjectNode b, String field) {
+        var value = b.get(field);
+        if (value == null || value.isNull()) return null;
+        if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() < 1)
+            throw new BadInput("Expected a positive integer for " + field);
+        return value.longValue();
+    }
+
+    private static ObjectNode view(LlmQuotaStore.Policy p) {
+        return JSON.createObjectNode()
+                .put("version", p.version())
+                .put("rpm", p.limits().rpm())
+                .put("concurrency", p.limits().concurrency())
+                .put("tpm", p.limits().tpm())
+                .put("daily_tokens", p.limits().dailyTokens());
+    }
+
     private static String filter(GatewayRequest r, String name, int max) {
         var values = r.queryParams().get(name);
         if (values == null) return null;

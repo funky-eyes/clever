@@ -102,7 +102,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
         var usage = usageStore == null
                 ? null
-                : LlmUsageAttempt.begin(usageStore, key, credential, model, streaming, metrics);
+                : LlmUsageAttempt.begin(
+                        usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
         if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage);
         try {
             var result = buffered(request, abort, model.name());

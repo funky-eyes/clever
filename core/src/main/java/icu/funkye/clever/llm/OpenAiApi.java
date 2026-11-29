@@ -72,6 +72,12 @@ public final class OpenAiApi {
                         401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required.");
             } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict e) {
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
+            } catch (LlmQuotaStore.Exceeded e) {
+                var response = error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded.");
+                if (e.retryAfter() == 0) return response;
+                var headers = new java.util.HashMap<>(response.headers());
+                headers.put("retry-after", Long.toString(e.retryAfter()));
+                return response.withHeaders(headers);
             } catch (Failure e) {
                 return error(e.status, e.type, e.code, e.param, e.getMessage());
             } catch (HttpTimeoutException e) {

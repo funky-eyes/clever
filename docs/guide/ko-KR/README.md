@@ -242,3 +242,5 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 OpenAI SDK의 기본 URL을 Clever의 `/v1`으로 설정하고 호출자 토큰과 공개 모델 별칭으로 텍스트 대화를 요청합니다. `stream=true`로 응답을 순차적으로 받고, `stream_options={"include_usage": true}`로 공급자가 보고한 사용량을 받을 수 있습니다.
 
 팀의 `llm.read` 권한으로 `GET /teams/{team}/llm/usage`에서 사용량을 조회합니다. `caller_id`와 `model_id`로 필터링할 수 있습니다. 입력 토큰에는 캐시 토큰이 포함됩니다. 보고되지 않은 값은 null이며 중단된 시도는 `incomplete`입니다.
+
+여러 복제본이 공유하는 한도는 `GET` 및 `PUT /teams/{team}/llm/quotas/models/{model_id}` 또는 `/teams/{team}/llm/quotas/callers/{token_id}`로 조회하고 교체합니다. 현재 `version`과 적용할 `rpm`, `concurrency`, `tpm`, `daily_tokens`의 양의 정숫값을 보냅니다. 생략한 한도는 해제됩니다. [집계 기간 및 임대 규칙](../../llm-registry.md#shared-caller-and-model-quotas)

@@ -18,6 +18,17 @@ public interface LlmUsageStore {
     boolean begin(Key key, String credentialId, LlmRegistry.Model model, boolean streaming, long startedMillis)
             throws SQLException;
 
+    default boolean begin(
+            Key key,
+            String credentialId,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long startedMillis,
+            long leaseMillis)
+            throws SQLException {
+        return begin(key, credentialId, model, streaming, startedMillis);
+    }
+
     boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
             throws SQLException;
 

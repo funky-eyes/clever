@@ -242,3 +242,5 @@ Issue caller API tokens from an interactive session with one team, `llm.invoke` 
 Set the OpenAI SDK base URL to Clever’s `/v1`. Use a caller token and public model alias for text chat. Set `stream=true` to receive incremental chunks and `stream_options={"include_usage": true}` to receive provider-reported usage.
 
 Team members with `llm.read` can query `GET /teams/{team}/llm/usage` and filter by `caller_id` and `model_id`. Cached tokens are included in input. Unknown counts are null; interrupted attempts are marked `incomplete`.
+
+Use `GET` and `PUT /teams/{team}/llm/quotas/models/{model_id}` or `/teams/{team}/llm/quotas/callers/{token_id}` to read and replace shared limits. Supply the current `version` and positive `rpm`, `concurrency`, `tpm` or `daily_tokens` values. Omitted limits are cleared. See the [quota and lease semantics](../../llm-registry.md#shared-caller-and-model-quotas).
