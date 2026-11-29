@@ -27,9 +27,11 @@ final class LlmUsageAttempt {
             String credential,
             LlmRegistry.Model model,
             boolean stream,
+            long leaseMillis,
             PlatformRuntimeMetrics metrics) {
         try {
-            if (!store.begin(key, credential, model, stream, System.currentTimeMillis())) throw unavailable();
+            if (!store.begin(key, credential, model, stream, System.currentTimeMillis(), leaseMillis))
+                throw unavailable();
         } catch (SQLException e) {
             throw unavailable();
         }

@@ -242,3 +242,5 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 OpenAI SDK のベース URL を Clever の `/v1` に設定し、呼び出し元トークンと公開モデル別名でテキストチャットを開始します。`stream=true` で応答を順次受信し、`stream_options={"include_usage": true}` でプロバイダーが報告した使用量を受け取れます。
 
 対象チームの `llm.read` 権限で `GET /teams/{team}/llm/usage` を利用できます。`caller_id` と `model_id` で絞り込めます。入力にはキャッシュ済みトークンが含まれます。未報告の値は null、中断した試行は `incomplete` です。
+
+複数レプリカで共有する上限は `GET` と `PUT /teams/{team}/llm/quotas/models/{model_id}` または `/teams/{team}/llm/quotas/callers/{token_id}` で取得・更新します。更新には現在の `version` と、設定する `rpm`、`concurrency`、`tpm`、`daily_tokens` の正の整数値を指定します。省略した上限は解除されます。[集計期間とリース](../../llm-registry.md#shared-caller-and-model-quotas)

@@ -1399,7 +1399,7 @@ public final class JdbcSchemaMigrator {
         return false;
     }
 
-    private static void ensureColumn(Connection connection, String table, String column, String definition)
+    static void ensureColumn(Connection connection, String table, String column, String definition)
             throws SQLException {
         if (columnExists(connection, table, column)) return;
         String sql = "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition;

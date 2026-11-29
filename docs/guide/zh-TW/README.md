@@ -242,3 +242,5 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 將 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，以呼叫端權杖和公開模型別名進行文字對話。設定 `stream=true` 可逐塊接收內容，設定 `stream_options={"include_usage": true}` 可接收供應商回報的用量。
 
 擁有該團隊 `llm.read` 權限的成員可透過 `GET /teams/{team}/llm/usage` 查詢用量，並按 `caller_id` 和 `model_id` 篩選。輸入已包含快取 token。未知計數為 null，中斷的嘗試標記為 `incomplete`。
+
+透過 `GET` 和 `PUT /teams/{team}/llm/quotas/models/{model_id}` 或 `/teams/{team}/llm/quotas/callers/{token_id}` 讀取或取代跨副本配額。寫入時帶上目前的 `version`，按需為 `rpm`、`concurrency`、`tpm`、`daily_tokens` 指定正整數。省略的限制會清除。[計費視窗與租約規則](../../llm-registry.md#shared-caller-and-model-quotas)

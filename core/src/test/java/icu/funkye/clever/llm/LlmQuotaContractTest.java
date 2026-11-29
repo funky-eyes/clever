@@ -1,0 +1,215 @@
+package icu.funkye.clever.llm;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.*;
+import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.Test;
+
+import java.util.*;
+import java.util.concurrent.*;
+
+import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class LlmQuotaContractTest {
+    @Test
+    void h2() throws Exception {
+        contract(
+                StandardDatabaseDialect.H2,
+                "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE",
+                "sa",
+                "");
+    }
+
+    @Test
+    void postgres() throws Exception {
+        external(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
+    }
+
+    @Test
+    void mysql() throws Exception {
+        external(StandardDatabaseDialect.MYSQL, "MYSQL");
+    }
+
+    private void external(StandardDatabaseDialect dialect, String name) throws Exception {
+        String prefix = "CLEVER_TEST_" + name + "_";
+        String url = System.getenv(prefix + "URL");
+        assumeTrue(url != null && !url.isBlank());
+        contract(dialect, url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"));
+    }
+
+    private static LlmUsageStore.Key key() {
+        return new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+    }
+
+    private static boolean admit(LlmUsageStore store, LlmUsageStore.Key key, String caller, LlmRegistry.Model model)
+            throws Exception {
+        try {
+            return store.begin(key, caller, model, false, 0, 10_000);
+        } catch (LlmQuotaStore.Exceeded denied) {
+            return false;
+        }
+    }
+
+    private void contract(StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl(url);
+        cfg.setUsername(user);
+        cfg.setPassword(password);
+        cfg.setMaximumPoolSize(3);
+        try (var db = new HikariDataSource(cfg);
+                var replica = new HikariDataSource(cfg);
+                var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            new JdbcSchemaMigrator(db, dialect).migrate();
+            var identities = new JdbcIdentityStore(db);
+            String team = identities
+                    .createTeam("quota-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            String other = identities
+                    .createTeam("quota-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            var p = new LlmRegistry.Provider(
+                    key().requestId(), team, "up", "https://example.org", "openai", true, false, 0);
+            registry.createProvider(p, null);
+            var m = new LlmRegistry.Model(key().requestId(), team, "chat", p.id(), "upstream", true, 0);
+            registry.createModel(m);
+            var caller = key().requestId();
+            new JdbcApiTokenStore(db)
+                    .create(new ApiTokenRecord(
+                            caller,
+                            "test",
+                            caller,
+                            Set.of("llm.invoke"),
+                            Set.of(team),
+                            false,
+                            1,
+                            Long.MAX_VALUE,
+                            null));
+            var quotas = new JdbcLlmQuotaStore(db);
+            var a = new JdbcLlmUsageStore(db);
+            var b = new JdbcLlmUsageStore(replica);
+            var unlimited = new LlmQuotaStore.Limits(null, null, null, null);
+            assertThat(quotas.get(team, CALLER, caller).version()).isZero();
+            assertThatThrownBy(() -> quotas.replace(other, CALLER, caller, 0, unlimited))
+                    .isInstanceOf(NoSuchElementException.class);
+            assertThatThrownBy(() -> quotas.replace(other, MODEL, m.id(), 0, unlimited))
+                    .isInstanceOf(NoSuchElementException.class);
+            quotas.replace(team, CALLER, caller, 0, new LlmQuotaStore.Limits(null, null, null, 1L));
+            quotas.replace(team, MODEL, m.id(), 0, new LlmQuotaStore.Limits(null, 1L, null, null));
+            assertThatThrownBy(() -> quotas.replace(team, CALLER, caller, 0, unlimited))
+                    .isInstanceOf(LlmRegistry.Conflict.class);
+            var k1 = key();
+            var k2 = key();
+            var gate = new CountDownLatch(1);
+            var first = workers.submit(() -> {
+                gate.await();
+                return admit(a, k1, caller, m);
+            });
+            var second = workers.submit(() -> {
+                gate.await();
+                return admit(b, k2, caller, m);
+            });
+            gate.countDown();
+            boolean won = first.get(10, TimeUnit.SECONDS);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isNotEqualTo(won);
+            var winner = won ? k1 : k2;
+            assertThat(b.aggregate(team, null, null).attempts()).isOne();
+            assertThat(b.begin(winner, caller, m, true, 0)).isFalse();
+            assertThat(b.finish(winner, SUCCESS, new LlmUsageStore.Counts(0, 0, null, 0), 100, null))
+                    .isTrue();
+            var next = key();
+            assertThat(a.begin(next, caller, m, false, 0)).isTrue();
+            var reported = new LlmUsageStore.Counts(4, 3, 2L, 7);
+            assertThat(a.finish(next, SUCCESS, reported, 100, null)).isTrue();
+            assertThat(b.finish(next, SUCCESS, reported, 100, null)).isFalse();
+            // Total is 7 with no duplicate charge. Both limits can be edited within the same window.
+            quotas.replace(team, CALLER, caller, 1, new LlmQuotaStore.Limits(null, null, null, 8L));
+            var missing = key();
+            assertThat(b.begin(missing, caller, m, true, 0)).isTrue();
+            assertThat(b.finish(missing, CLIENT_CLOSED, null, 100, null)).isTrue();
+            assertThatThrownBy(() -> a.begin(key(), caller, m, false, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
+                            .isBetween(1L, 86400L));
+            quotas.replace(team, CALLER, caller, 2, unlimited);
+            var expired = key();
+            assertThat(a.begin(expired, caller, m, true, 0, 1)).isTrue();
+            Thread.sleep(15);
+            var live = key();
+            assertThat(b.begin(live, caller, m, true, 0, 10_000)).isTrue();
+            assertThatThrownBy(() -> a.begin(key(), caller, m, true, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
+                            .isZero());
+            // Move both the retained attempt and its counters to an earlier window and admit again.
+            try (var c = db.getConnection();
+                    var adjust = c.prepareStatement("UPDATE clever_llm_usage SET started_ms=1 WHERE request_id=?");
+                    var rollover = c.prepareStatement(
+                            "UPDATE clever_llm_quota SET minute_slot=0,day_slot=0 WHERE team_id=?")) {
+                adjust.setString(1, expired.requestId());
+                adjust.executeUpdate();
+                rollover.setString(1, team);
+                rollover.executeUpdate();
+            }
+            assertThat(a.finish(live, TIMEOUT, null, 100, null)).isTrue();
+            quotas.replace(team, MODEL, m.id(), 1, new LlmQuotaStore.Limits(null, null, 2L, 3L));
+            var fresh = key();
+            assertThat(a.begin(fresh, caller, m, true, 0)).isTrue();
+            assertThat(a.finish(expired, UPSTREAM_ERROR, reported, 100, null)).isTrue();
+            assertThat(b.finish(fresh, SUCCESS, null, 100, null)).isTrue();
+            var last = key();
+            assertThat(b.begin(last, caller, m, false, 0)).isTrue();
+            assertThat(b.finish(last, SUCCESS, null, 100, null)).isTrue();
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement(
+                            "SELECT day_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL'")) {
+                s.setString(1, team);
+                try (var row = s.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getBigDecimal(1)).isEqualByComparingTo("2");
+                }
+            }
+            quotas.replace(team, MODEL, m.id(), 2, new LlmQuotaStore.Limits(null, null, 1L, null));
+            assertMinuteLimit(a, caller, m);
+            quotas.replace(team, MODEL, m.id(), 3, new LlmQuotaStore.Limits(1L, null, null, null));
+            assertMinuteLimit(b, caller, m);
+
+            // A model refusal must not spend the caller's last daily unit.
+            quotas.replace(team, MODEL, m.id(), 4, new LlmQuotaStore.Limits(null, 1L, null, null));
+            var held = key();
+            assertThat(b.begin(held, caller, m, true, 0)).isTrue();
+            quotas.replace(team, CALLER, caller, 3, new LlmQuotaStore.Limits(null, null, null, 1L));
+            assertThatThrownBy(() -> a.begin(key(), caller, m, false, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
+                            .isZero());
+            assertThat(a.finish(held, CLIENT_CLOSED, null, 100, null)).isTrue();
+            var finalSlot = key();
+            assertThat(b.begin(finalSlot, caller, m, false, 0)).isTrue();
+            assertThat(b.finish(finalSlot, SUCCESS, null, 100, null)).isTrue();
+            assertThatThrownBy(() -> a.begin(key(), caller, m, false, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
+                            .isPositive());
+        }
+    }
+
+    private static void assertMinuteLimit(LlmUsageStore store, String caller, LlmRegistry.Model model)
+            throws Exception {
+        // Admission can cross a real UTC minute boundary on any of the three databases.
+        for (int i = 0; i < 3; i++) {
+            var k = key();
+            try {
+                assertThat(store.begin(k, caller, model, false, 0)).isTrue();
+                assertThat(store.finish(k, SUCCESS, null, 100, null)).isTrue();
+            } catch (LlmQuotaStore.Exceeded denied) {
+                assertThat(denied.retryAfter()).isBetween(1L, 60L);
+                return;
+            }
+        }
+        fail("Expected a minute quota refusal");
+    }
+}

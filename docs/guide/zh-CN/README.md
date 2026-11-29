@@ -242,3 +242,5 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 将 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，使用调用方令牌和公开模型别名发起文本对话。设置 `stream=true` 可逐块接收内容，设置 `stream_options={"include_usage": true}` 可接收供应商上报的用量。
 
 拥有本团队 `llm.read` 权限的成员可通过 `GET /teams/{team}/llm/usage` 查看用量，支持按 `caller_id` 和 `model_id` 筛选。输入已包含缓存 token。未知计数为 null，中断的尝试标记为 `incomplete`。
+
+通过 `GET` 和 `PUT /teams/{team}/llm/quotas/models/{model_id}` 或 `/teams/{team}/llm/quotas/callers/{token_id}` 读取或替换跨副本配额。写入时带上当前 `version`，按需为 `rpm`、`concurrency`、`tpm`、`daily_tokens` 指定正整数。省略的限制会清除。[计费窗口与租约规则](../../llm-registry.md#shared-caller-and-model-quotas)

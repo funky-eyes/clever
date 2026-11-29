@@ -1,0 +1,222 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.llm.LlmQuotaStore;
+import icu.funkye.clever.llm.LlmRegistry;
+import tools.jackson.databind.json.JsonMapper;
+
+import javax.sql.DataSource;
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Types;
+import java.util.NoSuchElementException;
+
+public final class JdbcLlmQuotaStore implements LlmQuotaStore {
+    private static final JsonMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+    private static final String MATCH = " WHERE team_id=? AND scope_kind=? AND target_id=?";
+    private static final String SELECT = "SELECT version,rpm,concurrency_limit,tpm,daily_tokens,minute_slot,day_slot,"
+            + "requests_used,minute_used,day_used FROM clever_llm_quota" + MATCH;
+    private static final long MINUTE = 60_000, DAY = 86_400_000;
+    private static final Policy UNSET = new Policy(0, new Limits(null, null, null, null));
+    private final DataSource db;
+
+    public JdbcLlmQuotaStore(DataSource db) {
+        this.db = db;
+    }
+
+    @Override
+    public Policy get(String team, Scope scope, String id) throws SQLException {
+        try (var c = db.getConnection()) {
+            checkTarget(c, team, scope, id, false);
+            try (var s = c.prepareStatement(SELECT)) {
+                bindTarget(s, 1, team, scope, id);
+                try (var r = s.executeQuery()) {
+                    return r.next() ? policy(r) : UNSET;
+                }
+            }
+        }
+    }
+
+    @Override
+    public Policy replace(String team, Scope scope, String id, long expected, Limits limits) throws SQLException {
+        try (var c = db.getConnection()) {
+            transaction(c);
+            try {
+                checkTarget(c, team, scope, id, true);
+                String sql = expected == 0
+                        ? """
+                    INSERT INTO clever_llm_quota (rpm,concurrency_limit,tpm,daily_tokens,enabled,
+                      team_id,scope_kind,target_id,caller_fk,model_fk,version) VALUES (?,?,?,?,?,?,?,?,?,?,1)
+                    """
+                        : "UPDATE clever_llm_quota SET rpm=?,concurrency_limit=?,tpm=?,daily_tokens=?,enabled=?,version=version+1"
+                                + MATCH + " AND version=?";
+                try (var s = c.prepareStatement(sql)) {
+                    s.setObject(1, limits.rpm(), Types.BIGINT);
+                    s.setObject(2, limits.concurrency(), Types.BIGINT);
+                    s.setObject(3, limits.tpm(), Types.BIGINT);
+                    s.setObject(4, limits.dailyTokens(), Types.BIGINT);
+                    s.setBoolean(5, limits.enabled());
+                    bindTarget(s, 6, team, scope, id);
+                    if (expected == 0) {
+                        s.setString(9, scope == Scope.CALLER ? id : null);
+                        s.setString(10, scope == Scope.MODEL ? id : null);
+                    } else s.setLong(9, expected);
+                    if (s.executeUpdate() != 1) throw new LlmRegistry.Conflict();
+                }
+                c.commit();
+                return new Policy(expected + 1, limits);
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                if (e instanceof SQLException sql && duplicate(sql)) throw new LlmRegistry.Conflict();
+                throw e;
+            }
+        }
+    }
+
+    private static void checkTarget(Connection c, String team, Scope scope, String id, boolean lock)
+            throws SQLException {
+        String sql = scope == Scope.MODEL
+                ? "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?"
+                : "SELECT teams_json FROM clever_api_token WHERE jti=?";
+        try (var s = c.prepareStatement(sql + (lock ? " FOR UPDATE" : ""))) {
+            s.setString(1, id);
+            if (scope == Scope.MODEL) s.setString(2, team);
+            try (var r = s.executeQuery()) {
+                if (!r.next()) throw new NoSuchElementException();
+                if (scope == Scope.CALLER) {
+                    String raw = r.getString(1);
+                    var teams = raw == null ? null : JSON.readTree(raw);
+                    if (teams == null
+                            || !teams.isArray()
+                            || teams.size() != 1
+                            || !team.equals(teams.get(0).textValue())) throw new NoSuchElementException();
+                }
+            }
+        }
+    }
+
+    static void transaction(Connection c) throws SQLException {
+        c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        c.setAutoCommit(false);
+    }
+
+    static boolean duplicate(SQLException e) {
+        return "23505".equals(e.getSQLState()) || ("23000".equals(e.getSQLState()) && e.getErrorCode() == 1062);
+    }
+
+    private static void bindTarget(PreparedStatement s, int index, String team, Scope scope, String id)
+            throws SQLException {
+        s.setString(index, team);
+        s.setString(index + 1, scope.name());
+        s.setString(index + 2, id);
+    }
+
+    private static Policy policy(ResultSet r) throws SQLException {
+        return new Policy(
+                r.getLong(1),
+                new Limits(
+                        r.getObject(2, Long.class),
+                        r.getObject(3, Long.class),
+                        r.getObject(4, Long.class),
+                        r.getObject(5, Long.class)));
+    }
+
+    record Window(Limits limits, long minute, long day, long requests, BigDecimal minuteTokens, BigDecimal dayTokens) {}
+
+    // Always lock caller before model, including settlement. Disabled rows retain their current windows.
+    static Window lock(Connection c, String team, Scope scope, String id) throws SQLException {
+        try (var s = c.prepareStatement(SELECT + " AND enabled=TRUE FOR UPDATE")) {
+            bindTarget(s, 1, team, scope, id);
+            try (var r = s.executeQuery()) {
+                return !r.next()
+                        ? null
+                        : new Window(
+                                policy(r).limits(),
+                                r.getLong(6),
+                                r.getLong(7),
+                                r.getLong(8),
+                                r.getBigDecimal(9),
+                                r.getBigDecimal(10));
+            }
+        }
+    }
+
+    static long now(Connection c) throws SQLException {
+        String sql =
+                switch (c.getMetaData().getDatabaseProductName()) {
+                    case "PostgreSQL" -> "SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)";
+                    case "MySQL" -> "SELECT FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)";
+                    case "H2" ->
+                        "SELECT DATEDIFF('MILLISECOND', TIMESTAMP WITH TIME ZONE '1970-01-01 00:00:00+00:00', CURRENT_TIMESTAMP)";
+                    default -> throw new SQLException("Unsupported LLM quota clock");
+                };
+        try (var s = c.createStatement();
+                var r = s.executeQuery(sql)) {
+            r.next();
+            return r.getLong(1);
+        }
+    }
+
+    // Negative means admit, zero means wait for a live lease, positive is a known window reset.
+    static long waitSeconds(Connection c, String team, Scope scope, String id, Window w, long now) throws SQLException {
+        if (w == null) return -1;
+        var l = w.limits();
+        if (w.day() == now / DAY && exhausted(w.dayTokens(), l.dailyTokens())) return (DAY - now % DAY + 999) / 1000;
+        if (w.minute() == now / MINUTE
+                && ((l.rpm() != null && w.requests() >= l.rpm()) || exhausted(w.minuteTokens(), l.tpm())))
+            return (MINUTE - now % MINUTE + 999) / 1000;
+        if (l.concurrency() == null) return -1;
+        String column = scope == Scope.CALLER ? "caller" : "model";
+        String sql = "SELECT COUNT(*) FROM clever_llm_usage WHERE team_id=? AND " + column
+                + "_id=? AND outcome='pending' AND " + column + "_lease_ms>?";
+        try (var s = c.prepareStatement(sql)) {
+            s.setString(1, team);
+            s.setString(2, id);
+            s.setLong(3, now);
+            try (var r = s.executeQuery()) {
+                r.next();
+                return r.getLong(1) >= l.concurrency() ? 0 : -1;
+            }
+        }
+    }
+
+    private static boolean exhausted(BigDecimal used, Long limit) {
+        return limit != null && used.compareTo(BigDecimal.valueOf(limit)) >= 0;
+    }
+
+    static void reserve(Connection c, String team, Scope scope, String id, Window w, long now) throws SQLException {
+        if (w == null) return;
+        boolean minute = w.minute() == now / MINUTE;
+        try (var s = c.prepareStatement(
+                "UPDATE clever_llm_quota SET minute_slot=?,day_slot=?,requests_used=?,minute_used=?,day_used=?"
+                        + MATCH)) {
+            s.setLong(1, now / MINUTE);
+            s.setLong(2, now / DAY);
+            s.setLong(3, minute ? w.requests() + 1 : 1);
+            s.setBigDecimal(4, minute ? w.minuteTokens().add(BigDecimal.ONE) : BigDecimal.ONE);
+            s.setBigDecimal(5, w.day() == now / DAY ? w.dayTokens().add(BigDecimal.ONE) : BigDecimal.ONE);
+            bindTarget(s, 6, team, scope, id);
+            s.executeUpdate();
+        }
+    }
+
+    static void reconcile(Connection c, String team, Scope scope, String id, long started, long delta)
+            throws SQLException {
+        try (var s = c.prepareStatement(
+                """
+                UPDATE clever_llm_quota SET minute_used=minute_used+CASE WHEN minute_slot=? THEN CAST(? AS DECIMAL(38,0)) ELSE 0 END,
+                  day_used=day_used+CASE WHEN day_slot=? THEN CAST(? AS DECIMAL(38,0)) ELSE 0 END
+                """
+                        + MATCH)) {
+            s.setLong(1, started / MINUTE);
+            s.setLong(2, delta);
+            s.setLong(3, started / DAY);
+            s.setLong(4, delta);
+            bindTarget(s, 5, team, scope, id);
+            s.executeUpdate();
+        }
+    }
+}

@@ -43,6 +43,7 @@ import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmManagementApi;
+import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.llm.OpenAiApi;
@@ -665,7 +666,10 @@ final class ApplicationRoutes {
                         new UpstreamTargetPolicy(
                                 config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
                         audit)
-                .register(router, core.stores().require(LlmUsageStore.class)));
+                .register(
+                        router,
+                        core.stores().require(LlmUsageStore.class),
+                        core.stores().require(LlmQuotaStore.class)));
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
