@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 
+from httpx import RemoteProtocolError
 from openai import APIError, APIStatusError, OpenAI
 from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, gateway, setup
 
@@ -136,10 +137,19 @@ def verify(jar):
             assert next(stream).choices[0].delta.content
             try:
                 list(stream)
-            except APIError:
+            except (APIError, RemoteProtocolError):
+                # After the first chunk the overall deadline can close the HTTP body.
                 pass
             else:
                 raise AssertionError("Expected an upstream stream timeout")
+        usage_path = f"/teams/{team}/llm/usage?caller_id={token['id']}&model_id={model}"
+        for _ in range(50):
+            status, usage = api(first, "GET", usage_path, bearer=admin)
+            assert status == 200
+            if usage["outcomes"]["timeout"] == 1:
+                break
+            time.sleep(.05)
+        assert usage["outcomes"]["timeout"] == 1 and usage["usage_states"]["pending"] == 0
         for _ in range(50):
             observed = attempt(1)
             if observed[0] == 200:
