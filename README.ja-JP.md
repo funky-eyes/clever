@@ -45,20 +45,43 @@ IDE でバックエンドを実行する場合は、リポジトリのルート�
 
 コントリビューター／エージェント向け制約は [AGENTS.md](AGENTS.md) を参照してください。リリース候補は**正確なコミットと実際にパッケージ化されたバイナリ**に対して検証する必要があります。ユニットテストの成功だけでは GA の宣言になりません。
 
-## MCP ゲートウェイのベンチマーク：2 CPU / 4 GiB（2026-11-25）
+<a id="mcp-ha-soak-2026-11-29"></a>
 
-同じ Spring AI demo アップストリームと 4 並列の HTTP/1.1 クライアントを使い、Clever、AISIX、IBM Context Forge を比較しました。Clever と AISIX は `call`、`list` をそれぞれ 50 万回完了しました。Context Forge は性能が非常に低かったため、`tools/call` を約 39,500 回のアップストリーム成功後に早期終了しました。別途 `tools/list` は 15,000 回のウォームアップと 5 秒待機後、10,000 回測定しました。中断した `call` にはクライアントの遅延・エラー集計がありません。
+## Clever MCP の HTTP/2 1 時間連続負荷試験（2026-11-29）
 
-| 製品 / バージョン | メソッド | リクエスト数 | QPS | クライアント平均 RT / P99 | 平均 CPU | 平均メモリ |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Clever `0.3.42`（`f2756fa`） | `tools/call` | 500,000 / エラー 0 件 | 2,022.7 | 1.977 / 5.776 ms | 1.572 コア（78.6%） | 604 MiB |
-| Clever `0.3.42`（`f2756fa`） | `tools/list` | 500,000 / エラー 0 件 | 4,451.5 | 0.898 / 2.595 ms | 1.342 コア（67.1%） | 698 MiB |
-| AISIX `1.11.0` | `tools/call` | 500,000 / エラー 0 件 | 1,795.7 | 2.227 / 4.595 ms | 1.034 コア（51.7%） | 17.32 MiB |
-| AISIX `1.11.0` | `tools/list` | 500,000 / エラー 0 件 | 1,724.1 | 2.320 / 5.386 ms | 1.031 コア（51.6%） | 17.09 MiB |
-| IBM Context Forge `v1.1.1` | `tools/call`（部分測定） | アップストリーム成功 約 39,541 回 / 目標 500,000 回；エラー数不明 | 約 48.8 | 取得できず | 1.820 コア（91.0%） | 817.7 MiB |
-| IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / エラー 0 件 | 78.878 | 50.699 / 98.203 ms | 2.024 コア（101.2%*） | 781.5 MiB |
+目標は各メソッド 2,000 QPS です。送信した 14,398,953 件はすべて有効な応答を返し、1,047 件が未送信でした。1,078 回の状態サンプルすべてで両 Gateway は Ready を維持し、再起動と OOM kill は 0 件でした。
 
-これは診断データであり、条件を完全に揃えた容量比較ではありません。公開 Tool 数と認証方式が異なります。Context Forge は Gunicorn worker を 2 個に設定し、SQLite を使用しました。また今回の測定設定ではルートレベルのレート制限を無効にしました。メモリ値は Clever が `memory.current`、AISIX と Context Forge が cAdvisor working set に基づくため、直接比較できません。*CPU カウンターの補間値は 2.024 コアで、設定された 2 コア上限付近です。詳細はサンプリング注記をご覧ください。バージョン識別子、CFS スロットリング、測定方法を含む[詳細レポート](docs/benchmarks/README.ja-JP.md#earlier-comparison)を参照してください。
+![HTTP/2 のスループット、遅延、Gateway の CPU・メモリ、CFS スロットリング、Ready 状態の分単位グラフ](docs/images/benchmarks/mcp-ha-soak-2026-11-29.png)
+
+| メソッド | 有効 / 予定 | QPS | 平均 RT | P99 | P99.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
+| `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
+
+[連続負荷試験の詳細と測定条件](docs/benchmarks/README.ja-JP.md#mcp-ha-soak-2026-11-29)
+
+<a id="java-comparison-500k"></a>
+
+## MCP ゲートウェイ比較 · Java 50 万件ベンチマーク
+
+同じ Reactor Netty 1.3.7 の Java ベンチマークを使い、HTTP/1.1 の閉ループ 4 並列で測定しました。Clever と AISIX は各メソッド 50 万件です。各試験で list と call をそれぞれ 15,000 件ウォームアップし、5 秒待機しました。各製品は同じ Spring AI アップストリームの 4 ツールを公開しました。
+
+この構成では Context Forge のスループットが低かったため、当初の 50 万件を短縮しました。list は 5 万件（43.49 QPS）、call は追加で 1 万件（33.72 QPS）を測定しました。
+
+![MCP ゲートウェイ比較 · Java 50 万件ベンチマーク](docs/images/benchmarks/mcp-java-comparison-500k.png)
+
+| 製品 / バージョン | メソッド | 成功 / エラー | QPS | 平均 RT / P99 / P99.9 |
+| --- | --- | ---: | ---: | ---: |
+| Clever 87adbaeb | `tools/list` | 500,000 / 0 | 5,124.5 | 0.776 / 1.720 / 7.495 ms |
+| Clever 87adbaeb | `tools/call` | 500,000 / 0 | 1,973.2 | 2.024 / 7.541 / 15.375 ms |
+| AISIX 1.11.0 | `tools/list` | 500,000 / 0 | 1,337.2 | 2.990 / 9.290 / 18.309 ms |
+| AISIX 1.11.0 | `tools/call` | 500,000 / 0 | 1,480.0 | 2.580 / 7.501 / 14.717 ms |
+| IBM Context Forge v1.1.1 | `tools/list` | 49,998 / 2 | 43.5 | 91.947 / 421.880 / 542.067 ms |
+| IBM Context Forge v1.1.1 | `tools/call` | 10,000 / 0 | 33.7 | 99.971 / 516.938 / 713.965 ms |
+
+今回 Clever のスループットは AISIX に対し list が 3.83 倍、call が 1.33 倍でした。AISIX のコンテナメモリは少なく、call の P99 と P99.9 もわずかに低くなりました。前回の Clever HTTP/1.1 Java 測定に対し、list QPS は 3.3% 増加し、call QPS は 5.9% 減少しました。
+
+[比較の詳細、過去の Java 結果、測定条件](docs/benchmarks/README.ja-JP.md#java-comparison-500k) · [11 月 25 日の比較](docs/benchmarks/README.ja-JP.md#earlier-comparison)
 
 ## 配布物とライセンス
 

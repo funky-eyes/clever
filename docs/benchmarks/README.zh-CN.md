@@ -2,7 +2,93 @@
 
 [English](README.md) | 简体中文 | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
 
-2026-11-25 至 26 日完成三协议诊断压测。**本次未证明正式性能验收达标**。下文另汇总早期产品对比和性能诊断。
+先列出最新 Java benchmark 结果，再保留 2026-11-25 至 26 日的三协议诊断、早期产品对比和性能诊断。
+
+<a id="java-comparison-500k"></a>
+
+## MCP 网关对比 · Java benchmark 50 万次复测
+
+三款网关使用同一个 Reactor Netty 1.3.7 Java benchmark，通过 HTTP/1.1 四并发闭环。Clever 和 AISIX 的 list、call 各测 50 万次。每轮先各预热 15,000 次 list、call，等待 5 秒。三款网关均展示来自同一 Spring AI 上游的四个对应工具。
+
+Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次测量。list 正式测 5 万次，43.49 QPS。call 补测 1 万次，33.72 QPS。
+
+![MCP 网关对比 · Java benchmark 50 万次复测](../images/benchmarks/mcp-java-comparison-500k.png)
+
+2026-11-29 18:48:59 – 20:13:59 · Context Forge call 2026-11-29 20:56:07 – 21:01:04 (UTC+8)
+
+| 产品 / 版本 | 方法 | 成功 / 错误 | QPS | 平均 RT / P99 / P99.9 | 平均 CPU（核） | 内存均值 / 峰值 | CFS 限流 | 上游实际调用 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clever 87adbaeb | `tools/list` | 500,000 / 0 | 5,124.5 | 0.776 / 1.720 / 7.495 ms | 1.513 | 1,615 / 1,653 MiB | 6.392% | 0 |
+| Clever 87adbaeb | `tools/call` | 500,000 / 0 | 1,973.2 | 2.024 / 7.541 / 15.375 ms | 1.427 | 1,711 / 1,766 MiB | 3.781% | 500,000 |
+| AISIX 1.11.0 | `tools/list` | 500,000 / 0 | 1,337.2 | 2.990 / 9.290 / 18.309 ms | 0.705 | 52.0 / 52.3 MiB | 0.000% | 0 |
+| AISIX 1.11.0 | `tools/call` | 500,000 / 0 | 1,480.0 | 2.580 / 7.501 / 14.717 ms | 0.865 | 52.9 / 53.3 MiB | 0.000% | 500,000 |
+| IBM Context Forge v1.1.1 | `tools/list` | 49,998 / 2 | 43.5 | 91.947 / 421.880 / 542.067 ms | 1.071 | 815 / 964 MiB | 4.044% | 0 |
+| IBM Context Forge v1.1.1 | `tools/call` | 10,000 / 0 | 33.7 | 99.971 / 516.938 / 713.965 ms | 1.262 | 807 / 809 MiB | 0.068% | 10,000 |
+
+本轮 Clever 的 list 吞吐是 AISIX 的 3.83 倍，call 为 1.33 倍。AISIX 的容器内存更低，call 的 P99 和 P99.9 略低。相比上一轮 Clever HTTP/1.1 Java 测试，本轮 list QPS 高 3.3%，call QPS 低 5.9%。
+
+原定 50 万次 list 因吞吐过低而中止。5 万次 list 复测有 49,998 次成功、2 次传输 SocketException。1 万次 call 在新的临时命名空间补测，沿用相同的 Context Forge 镜像、资源限额、节点分布、benchmark 二进制及 Spring AI 上游 JAR。
+
+三款网关在同一 k3s 节点顺序受测，每个 Pod 限额为 2 CPU / 4 GiB。负载器、上游各在另外一个节点。入口均为各自的 ClusterIP Service。Clever 的出站直连原上游 Pod，AISIX 和 Context Forge 的出站经上游 Service。
+
+Clever 使用委派 Bearer Token 和内存 H2。AISIX 使用 API Key 和独立资源配置。Context Forge 使用临时管理员 JWT、联邦虚拟服务器、SQLite 和两个 Gunicorn worker。本次一次性部署单独放开了路由限流。三款产品的认证、工具目录编码及存储实现有差异。
+
+三款产品使用同一套响应校验和延迟计算。Context Forge 的小适配器向现有 benchmark 入口传入虚拟服务器路径和较长阶段超时。传输、预热、采样、结果校验保持一致。
+
+三款产品均取 cAdvisor 容器 cgroup 用量（含文件内存）。CPU 和 CFS 计数按 Java 正式窗口边界插值。共享节点的背景负载可能影响结果。
+
+| 产品 / 版本 | 产物标识 |
+| --- | --- |
+| Clever 87adbaeb | `e2d657327c9093fd44c046a3a9f55e0594a6f38f668a698d6f9dd5d72fefcda2` |
+| AISIX 1.11.0 | `ghcr.io/api7/aisix@sha256:d9afc83cfac6f743380ac0af1cc009907a6c6d234a1c9505367af1145834f449` |
+| IBM Context Forge v1.1.1 | `sha256:a7bff954435f9da504475ccd35cfba3a490f1a4c07f9d15169626ef010d52743` |
+
+Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080d696e21`
+
+### Clever 上一轮 Java 结果 · 各协议各方法 50 万次
+
+以下为 2026-11-29 合并前的三协议参考值。本次同批对比使用 HTTP/1.1，并以合并后的版本补跑 Clever。
+
+| HTTP | 方法 | 成功 / 错误 | QPS | 平均 RT / P99 / P99.9 |
+| --- | --- | ---: | ---: | ---: |
+| HTTP/1.1 | `tools/list` | 500,000 / 0 | 4,962.1 | 0.796 / 1.582 / 7.318 ms |
+| HTTP/1.1 | `tools/call` | 500,000 / 0 | 2,097.6 | 1.904 / 6.373 / 16.779 ms |
+| HTTP/2 h2c | `tools/list` | 500,000 / 0 | 4,757.2 | 0.838 / 1.627 / 5.286 ms |
+| HTTP/2 h2c | `tools/call` | 500,000 / 0 | 2,036.4 | 1.964 / 5.588 / 13.106 ms |
+| HTTP/3 TLS | `tools/list` | 500,000 / 0 | 2,564.7 | 1.558 / 2.579 / 6.196 ms |
+| HTTP/3 TLS | `tools/call` | 500,000 / 0 | 1,643.9 | 2.432 / 6.166 / 12.746 ms |
+
+[11 月 25 日历史对比](#earlier-comparison) · [AISIX](https://github.com/api7/aisix) · [Context Forge v1.1.1](https://github.com/IBM/mcp-context-forge/releases/tag/v1.1.1)
+
+<a id="mcp-ha-soak-2026-11-29"></a>
+
+## Clever MCP 一小时 HTTP/2 长稳压测（2026-11-29）
+
+list 和 call 分别按 2,000 QPS 调度一小时，14,398,953 次已投递请求全部返回有效响应，负载器记录 1,047 次计划请求未发出。两副本的 1,078 次状态采样均为 Ready，零重启、零 OOM。
+
+![HTTP/2 每分钟吞吐、客户端延迟、Gateway CPU、内存、CFS 限流和 Ready 状态曲线](../images/benchmarks/mcp-ha-soak-2026-11-29.png)
+
+| 方法 | 有效 / 计划 | QPS | 平均 RT | P99 | P99.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
+| `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
+
+Java benchmark 使用 Reactor Netty 1.3.7、32 个 HTTP/2 h2c 连接池和固定到达率调度。k3s 通过 ClusterIP 分配给两个 Gateway Pod，每副本限额 2 CPU / 2 GiB。两副本使用 GraalVM CE 25.4.4.1.1、ZGC、1,300 MiB 堆，共享 PostgreSQL 和两个 Spring AI 上游。Clever 源码为 87adbaeb。每种方法按约 1,000 QPS 完成 15,000 次成功预热，等待 5 秒后通过一分钟预检。
+
+首分钟因负载器调度延迟漏投 23 次。第 48 分钟触及 512 个在途请求上限，漏投 1,024 次。同期 15 秒采样中 Gateway A 的 HTTP/2 request 阶段均值为 21.75 ms，Gateway B 为 1.68 ms。该区间的 cgroup 采样没有显示持续 CPU 限流。随后两种方法恢复到各 2,000 QPS，上游确认正式调用 7,199,474 次。
+
+| Pod | 平均 CPU（核） | 内存均值 / 峰值 | CFS 限流 |
+| --- | ---: | ---: | ---: |
+| gateway-a | 1.159 | 1,522 / 1,561 MiB | 0.512% |
+| gateway-b | 1.126 | 1,870 / 2,048 MiB | 0.474% |
+| upstream-a | 0.330 | 1,473 / 1,508 MiB | 0.000% |
+| upstream-b | 0.366 | 1,479 / 1,516 MiB | 0.003% |
+| postgres | 0.025 | 50 / 98 MiB | 0.000% |
+| client | 0.878 | 307 / 375 MiB | 0.000% |
+
+延迟汇总 60 个窗口的全部成功响应。内存按容器 cgroup 每 5 秒采样，包含文件内存。CFS 为触发限流的调度周期占比。Gateway B 内存峰值触到 2 GiB 限额，期间零 OOM，JVM 堆前后半小时均值分别为 588 和 587 MiB。
+
+相比 11 月 26 日的 Go 负载器长稳，list 平均 RT 从 1.699 ms 降至 1.428 ms，call 从 2.881 ms 降至 2.865 ms。call 的每分钟 P99.9 中位数从 28.659 ms 升至 44.201 ms。旧轮次记录了 6 次无效 MCP 响应。两轮都使用共享节点，负载器实现有差异。
 
 ## 测试环境与口径
 

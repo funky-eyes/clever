@@ -46,20 +46,43 @@ Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thr
 
 For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
 
-## MCP gateway benchmark: 2 CPU / 4 GiB (2026-11-25)
+<a id="mcp-ha-soak-2026-11-29"></a>
 
-Diagnostic comparison against AISIX and IBM Context Forge, using the same Spring AI demo upstream and four HTTP/1.1 clients. Clever and AISIX completed 500,000 calls and lists each. Context Forge performance was too poor, so its `tools/call` run was stopped after about 39,500 successful upstream calls; a separate `tools/list` run completed 10,000 measured requests after 15,000 warmup requests and a 5-second wait. The interrupted call run has no final latency or error summary.
+## Clever MCP one-hour HTTP/2 soak (2026-11-29)
 
-| Product / version | Method | Requests | QPS | Client mean / P99 | Avg CPU | Avg memory |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Clever `0.3.42` (`f2756fa`) | `tools/call` | 500,000 / 0 errors | 2,022.7 | 1.977 / 5.776 ms | 1.572 cores (78.6%) | 604 MiB |
-| Clever `0.3.42` (`f2756fa`) | `tools/list` | 500,000 / 0 errors | 4,451.5 | 0.898 / 2.595 ms | 1.342 cores (67.1%) | 698 MiB |
-| AISIX `1.11.0` | `tools/call` | 500,000 / 0 errors | 1,795.7 | 2.227 / 4.595 ms | 1.034 cores (51.7%) | 17.32 MiB |
-| AISIX `1.11.0` | `tools/list` | 500,000 / 0 errors | 1,724.1 | 2.320 / 5.386 ms | 1.031 cores (51.6%) | 17.09 MiB |
-| IBM Context Forge `v1.1.1` | `tools/call` (partial) | ~39,541 upstream successes / 500,000 target; errors unavailable | ~48.8 | unavailable | 1.820 cores (91.0%) | 817.7 MiB |
-| IBM Context Forge `v1.1.1` | `tools/list` | 10,000 / 0 errors | 78.878 | 50.699 / 98.203 ms | 2.024 cores (101.2%*) | 781.5 MiB |
+At a target of 2,000 requests/s per method, all 14,398,953 submitted requests returned valid responses. The load generator left 1,047 scheduled requests unsent. Both gateways were Ready in all 1,078 status samples, with zero restarts or OOM kills.
 
-These are diagnostic, not equivalent-condition capacity results: visible Tool counts and authentication paths differ; Context Forge used two Gunicorn workers, SQLite, and a benchmark-only route-rate-limit override. Memory is `memory.current` for Clever and cAdvisor working set for AISIX/Context Forge, so the memory values are not directly comparable. *The interpolated CPU counter was 2.024 cores, effectively at the configured 2-core limit; see the report for sampling details. See the [full report, version digests, CFS throttling and measurement notes](docs/benchmarks/README.md#earlier-comparison).
+![One-minute HTTP/2 throughput, client latency, Gateway CPU, memory, CFS throttling, and readiness curves](docs/images/benchmarks/mcp-ha-soak-2026-11-29.png)
+
+| Method | Valid / scheduled | QPS | Mean RT | P99 | P99.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
+| `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
+
+[Full soak report and measurement notes](docs/benchmarks/README.md#mcp-ha-soak-2026-11-29)
+
+<a id="java-comparison-500k"></a>
+
+## MCP gateway comparison with the Java benchmark
+
+The Reactor Netty 1.3.7 Java benchmark used HTTP/1.1 and four closed-loop workers. Clever and AISIX ran 500,000 requests per method. Each cell warmed up list and call with 15,000 requests each, then waited five seconds. All three exposed four corresponding tools from one Spring AI upstream.
+
+Context Forge's throughput in this setup was too low for the 500,000-request windows. The shortened measurements used 50,000 list requests (43.49 QPS) and 10,000 call requests (33.72 QPS).
+
+![MCP gateway comparison with the Java benchmark](docs/images/benchmarks/mcp-java-comparison-500k.png)
+
+| Product / version | Method | Successful / error | QPS | Mean RT / P99 / P99.9 |
+| --- | --- | ---: | ---: | ---: |
+| Clever 87adbaeb | `tools/list` | 500,000 / 0 | 5,124.5 | 0.776 / 1.720 / 7.495 ms |
+| Clever 87adbaeb | `tools/call` | 500,000 / 0 | 1,973.2 | 2.024 / 7.541 / 15.375 ms |
+| AISIX 1.11.0 | `tools/list` | 500,000 / 0 | 1,337.2 | 2.990 / 9.290 / 18.309 ms |
+| AISIX 1.11.0 | `tools/call` | 500,000 / 0 | 1,480.0 | 2.580 / 7.501 / 14.717 ms |
+| IBM Context Forge v1.1.1 | `tools/list` | 49,998 / 2 | 43.5 | 91.947 / 421.880 / 542.067 ms |
+| IBM Context Forge v1.1.1 | `tools/call` | 10,000 / 0 | 33.7 | 99.971 / 516.938 / 713.965 ms |
+
+In this batch, Clever reached 3.83× AISIX list throughput and 1.33× AISIX call throughput. AISIX used less container memory and had slightly lower call P99 and P99.9. Compared with the previous Clever HTTP/1.1 Java run, list QPS was 3.3% higher and call QPS was 5.9% lower.
+
+[Full comparison, previous Java runs, and measurement notes](docs/benchmarks/README.md#java-comparison-500k) · [November 25 comparison](docs/benchmarks/README.md#earlier-comparison)
 
 ## Distributions and license
 

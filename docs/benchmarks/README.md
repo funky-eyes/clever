@@ -2,7 +2,93 @@
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
 
-The main three-protocol diagnostic run was completed on 2026-11-25–26. Formal performance acceptance is not established. Earlier comparison and profiling results follow below.
+The latest Java benchmark results appear first. The 2026-11-25–26 three-protocol diagnostics, earlier comparison, and profiling evidence follow.
+
+<a id="java-comparison-500k"></a>
+
+## MCP gateway comparison with the Java benchmark
+
+The Reactor Netty 1.3.7 Java benchmark used HTTP/1.1 and four closed-loop workers. Clever and AISIX ran 500,000 requests per method. Each cell warmed up list and call with 15,000 requests each, then waited five seconds. All three exposed four corresponding tools from one Spring AI upstream.
+
+Context Forge's throughput in this setup was too low for the 500,000-request windows. The shortened measurements used 50,000 list requests (43.49 QPS) and 10,000 call requests (33.72 QPS).
+
+![MCP gateway comparison with the Java benchmark](../images/benchmarks/mcp-java-comparison-500k.png)
+
+2026-11-29 18:48:59 – 20:13:59 · Context Forge call 2026-11-29 20:56:07 – 21:01:04 (UTC+8)
+
+| Product / version | Method | Successful / error | QPS | Mean RT / P99 / P99.9 | Mean CPU (cores) | Mean / peak memory | CFS throttling | Upstream calls |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clever 87adbaeb | `tools/list` | 500,000 / 0 | 5,124.5 | 0.776 / 1.720 / 7.495 ms | 1.513 | 1,615 / 1,653 MiB | 6.392% | 0 |
+| Clever 87adbaeb | `tools/call` | 500,000 / 0 | 1,973.2 | 2.024 / 7.541 / 15.375 ms | 1.427 | 1,711 / 1,766 MiB | 3.781% | 500,000 |
+| AISIX 1.11.0 | `tools/list` | 500,000 / 0 | 1,337.2 | 2.990 / 9.290 / 18.309 ms | 0.705 | 52.0 / 52.3 MiB | 0.000% | 0 |
+| AISIX 1.11.0 | `tools/call` | 500,000 / 0 | 1,480.0 | 2.580 / 7.501 / 14.717 ms | 0.865 | 52.9 / 53.3 MiB | 0.000% | 500,000 |
+| IBM Context Forge v1.1.1 | `tools/list` | 49,998 / 2 | 43.5 | 91.947 / 421.880 / 542.067 ms | 1.071 | 815 / 964 MiB | 4.044% | 0 |
+| IBM Context Forge v1.1.1 | `tools/call` | 10,000 / 0 | 33.7 | 99.971 / 516.938 / 713.965 ms | 1.262 | 807 / 809 MiB | 0.068% | 10,000 |
+
+In this batch, Clever reached 3.83× AISIX list throughput and 1.33× AISIX call throughput. AISIX used less container memory and had slightly lower call P99 and P99.9. Compared with the previous Clever HTTP/1.1 Java run, list QPS was 3.3% higher and call QPS was 5.9% lower.
+
+The original 500,000-request list run was stopped for low throughput. Its 50,000-request replacement returned 49,998 valid responses and two transport SocketException errors. The 10,000-request call follow-up ran in a fresh namespace with the same Context Forge image, resource limits, node placement, benchmark binary, and Spring AI upstream JAR.
+
+The gateways ran sequentially on one k3s node with a 2 CPU / 4 GiB limit per Pod. The client and upstream ran on two other nodes. Inbound traffic used a product-specific ClusterIP Service. Clever addressed the original upstream Pod directly. AISIX and Context Forge used an upstream Service.
+
+Clever used a delegated bearer token and in-memory H2. AISIX used its API key and standalone resources. Context Forge used a benchmark admin JWT, a federated virtual server, SQLite, two Gunicorn workers, and a route rate-limit override confined to the temporary deployment. Authentication, catalog encoding, and persistence remain product-specific.
+
+All three used the same benchmark response validation and latency calculation. A small adapter passed the Context Forge virtual-server path and longer deadline into the existing benchmark entry point. Transport, warmup, sample storage, and result checks were unchanged.
+
+Memory uses the same cAdvisor container cgroup-usage series for all products, including file-backed charges. CPU and CFS counter deltas are interpolated at the Java measurement boundaries. Shared-node background load can affect the results.
+
+| Product / version | Artifact identity |
+| --- | --- |
+| Clever 87adbaeb | `e2d657327c9093fd44c046a3a9f55e0594a6f38f668a698d6f9dd5d72fefcda2` |
+| AISIX 1.11.0 | `ghcr.io/api7/aisix@sha256:d9afc83cfac6f743380ac0af1cc009907a6c6d234a1c9505367af1145834f449` |
+| IBM Context Forge v1.1.1 | `sha256:a7bff954435f9da504475ccd35cfba3a490f1a4c07f9d15169626ef010d52743` |
+
+Spring AI JAR SHA-256 `b16f84d080989ad4fbbaf45e7e164b7939a260867ca362bdad253b080d696e21`
+
+### Earlier Clever Java run, 500,000 per method and protocol
+
+Earlier figures come from the 2026-11-29 three-protocol run before the final merge. They provide the requested Clever reference. The same-batch comparison above uses HTTP/1.1 and includes a new Clever run on the merged tree.
+
+| HTTP | Method | Successful / error | QPS | Mean RT / P99 / P99.9 |
+| --- | --- | ---: | ---: | ---: |
+| HTTP/1.1 | `tools/list` | 500,000 / 0 | 4,962.1 | 0.796 / 1.582 / 7.318 ms |
+| HTTP/1.1 | `tools/call` | 500,000 / 0 | 2,097.6 | 1.904 / 6.373 / 16.779 ms |
+| HTTP/2 h2c | `tools/list` | 500,000 / 0 | 4,757.2 | 0.838 / 1.627 / 5.286 ms |
+| HTTP/2 h2c | `tools/call` | 500,000 / 0 | 2,036.4 | 1.964 / 5.588 / 13.106 ms |
+| HTTP/3 TLS | `tools/list` | 500,000 / 0 | 2,564.7 | 1.558 / 2.579 / 6.196 ms |
+| HTTP/3 TLS | `tools/call` | 500,000 / 0 | 1,643.9 | 2.432 / 6.166 / 12.746 ms |
+
+[November 25 comparison](#earlier-comparison) · [AISIX](https://github.com/api7/aisix) · [Context Forge v1.1.1](https://github.com/IBM/mcp-context-forge/releases/tag/v1.1.1)
+
+<a id="mcp-ha-soak-2026-11-29"></a>
+
+## Clever MCP one-hour HTTP/2 soak (2026-11-29)
+
+At a target of 2,000 requests/s per method, all 14,398,953 submitted requests returned valid responses. The load generator left 1,047 scheduled requests unsent. Both gateways were Ready in all 1,078 status samples, with zero restarts or OOM kills.
+
+![One-minute HTTP/2 throughput, client latency, Gateway CPU, memory, CFS throttling, and readiness curves](../images/benchmarks/mcp-ha-soak-2026-11-29.png)
+
+| Method | Valid / scheduled | QPS | Mean RT | P99 | P99.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tools/list` | 7,199,479 / 7,200,000 | 1,999.855 | 1.428 ms | 8.703 ms | 25.899 ms |
+| `tools/call` | 7,199,474 / 7,200,000 | 1,999.854 | 2.865 ms | 15.988 ms | 67.863 ms |
+
+The Java benchmark used Reactor Netty 1.3.7 and a fixed-rate harness with 32 HTTP/2 h2c pools. The k3s ClusterIP routed to two Gateway Pods with limits of 2 CPU / 2 GiB each. Both used GraalVM CE 25.4.4.1.1, ZGC with a 1,300 MiB heap, shared PostgreSQL and two Spring AI upstreams. Clever source was commit 87adbaeb. Each method warmed up with 15,000 successful requests at about 1,000 QPS, followed by a five-second pause and a clean one-minute preflight.
+
+The first minute missed 23 arrivals due to generator scheduling delay. In minute 48, another 1,024 were unsent when inflight requests reached the cap of 512. Gateway A averaged 21.75 ms for the HTTP/2 request phase over the affected 15-second sample interval, compared with 1.68 ms on Gateway B. The cgroup samples showed little CPU throttling during the interval. Both methods returned to 2,000 QPS in the following minute. The upstream counted exactly 7,199,474 measured calls.
+
+| Pod | Mean CPU (cores) | Mean / peak memory | CFS throttling |
+| --- | ---: | ---: | ---: |
+| gateway-a | 1.159 | 1,522 / 1,561 MiB | 0.512% |
+| gateway-b | 1.126 | 1,870 / 2,048 MiB | 0.474% |
+| upstream-a | 0.330 | 1,473 / 1,508 MiB | 0.000% |
+| upstream-b | 0.366 | 1,479 / 1,516 MiB | 0.003% |
+| postgres | 0.025 | 50 / 98 MiB | 0.000% |
+| client | 0.878 | 307 / 375 MiB | 0.000% |
+
+Latency pools all successful responses over 60 windows. Memory is cgroup usage including file-backed charges, sampled every five seconds. CFS is the share of scheduler periods that experienced throttling. Gateway B touched 2 GiB with no OOM kills. Its average JVM heap was 588 MiB in the first half and 587 MiB in the second half.
+
+Compared with the November 26 Go-driven soak, list mean RT fell from 1.699 to 1.428 ms and call moved from 2.881 to 2.865 ms. The median of the one-minute call P99.9 values increased from 28.659 to 44.201 ms. The earlier run recorded six invalid MCP responses. Both runs used shared nodes, and driver implementations differed.
 
 ## Setup
 
