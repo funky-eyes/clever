@@ -273,4 +273,6 @@ Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tok
 
 For In **Model aliases → Fallback targets**, add up to two other team providers, enter their native model IDs and save them in priority order. The primary runs first. Set a shared provider budget in **Quotas** and filter **Usage** by provider to see actual attempts. An interrupted stream ends without switching providers.
 
+For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools)
+
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)

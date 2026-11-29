@@ -125,13 +125,14 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         } catch (IllegalArgumentException e) {
             throw Failure.provider();
         }
+        var tools = OpenAiTools.selection(body);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
-        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage, deadline);
+        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools);
         try {
-            var result = buffered(request, abort, model.name(), remaining(deadline));
+            var result = buffered(request, abort, model.name(), remaining(deadline), tools);
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
@@ -150,7 +151,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
-    private ObjectNode buffered(HttpRequest request, RequestAbortSignal abort, String alias, Duration budget)
+    private ObjectNode buffered(
+            HttpRequest request, RequestAbortSignal abort, String alias, Duration budget, OpenAiTools.Selection tools)
             throws IOException, InterruptedException {
         HttpResponse<byte[]> response;
         try {
@@ -168,7 +170,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         checkStatus(response.statusCode());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-        return OpenAiChatJson.response(response.body(), alias);
+        return OpenAiChatJson.response(response.body(), alias, tools);
     }
 
     @Override

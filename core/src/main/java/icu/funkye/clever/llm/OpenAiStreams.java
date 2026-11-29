@@ -61,7 +61,14 @@ final class OpenAiStreams implements AutoCloseable {
 
     GatewayResponse open(HttpRequest request, String alias, boolean includeUsage, RequestAbortSignal abort)
             throws IOException, InterruptedException {
-        return open(request, alias, includeUsage, abort, null, System.nanoTime() + overallNanos);
+        return open(
+                request,
+                alias,
+                includeUsage,
+                abort,
+                null,
+                System.nanoTime() + overallNanos,
+                OpenAiTools.Selection.NONE);
     }
 
     GatewayResponse open(
@@ -70,9 +77,10 @@ final class OpenAiStreams implements AutoCloseable {
             boolean includeUsage,
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
-            long deadline)
+            long deadline,
+            OpenAiTools.Selection tools)
             throws IOException, InterruptedException {
-        var attempt = new Attempt(alias, includeUsage, usage);
+        var attempt = new Attempt(alias, includeUsage, usage, tools);
         synchronized (this) {
             if (closed) {
                 if (usage != null) usage.finish(SHUTDOWN, null, null);
@@ -137,9 +145,9 @@ final class OpenAiStreams implements AutoCloseable {
 
         final LlmUsageAttempt usage;
 
-        Attempt(String alias, boolean includeUsage, LlmUsageAttempt usage) {
+        Attempt(String alias, boolean includeUsage, LlmUsageAttempt usage, OpenAiTools.Selection tools) {
             this.usage = usage;
-            chunks = new OpenAiStreamChunks(alias, includeUsage, usage);
+            chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
         }
 
         GatewayResponse open(HttpRequest request) throws IOException, InterruptedException {
