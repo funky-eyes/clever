@@ -238,3 +238,5 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 團隊管理員可透過管理 API 設定供應商、輪替共用金鑰，並將多個模型別名繫結至同一憑證。 [介面與操作範例](../../llm-registry.md)
 
 在互動式工作階段簽發呼叫端 API Token，指定單一團隊、`llm.invoke` 與允許的模型 ID。預設不授權任何模型。輪替時簽發新 Token，切換用戶端後撤銷舊 Token。
+
+將 OpenAI SDK 的 base URL 指向 Clever 的 `/v1`，使用呼叫端權杖列出已授權模型，再以公開別名請求非串流文字對話。

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Exercise a packaged Clever JVM server against a loopback provider using the OpenAI Python SDK."""
+
+import argparse
+import base64
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from openai import APIStatusError, OpenAI
+
+
+class Provider(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append((self.path, self.headers, body))
+        mode = body["messages"][-1]["content"]
+        reply = {
+            "id": "chatcmpl-smoke", "object": "chat.completion", "created": 1,
+            "model": "vendor-native", "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "你好, SDK"},
+            }],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+            "provider_internal": "private-metadata",
+        }
+        status = {"rate-limit": 429, "invalid-key": 401, "redirect": 307}.get(mode, 200)
+        raw = json.dumps(reply).encode() if status == 200 else b'{"error":"private diagnostic"}'
+        if mode == "big":
+            raw = b"x" * 8192
+        if mode == "bad-json":
+            raw = b'{"model":'
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Provider-Private", "private-header")
+        if mode == "redirect":
+            self.send_header("Location", "/redirect-destination")
+        self.end_headers()
+        if mode == "slow":
+            self.wfile.write(raw[:1])
+            self.wfile.flush()
+            time.sleep(2)
+            raw = raw[1:]
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def api(base, method, path, data=None, bearer=None):
+    headers = {"Content-Type": "application/json"}
+    if bearer:
+        headers["Authorization"] = "Bearer " + bearer
+    if data is not None and not isinstance(data, bytes):
+        data = json.dumps(data).encode()
+    request = Request(base + path, method=method, headers=headers, data=data)
+    try:
+        response = urlopen(request, timeout=5)
+    except HTTPError as error:
+        response = error
+    with response:
+        raw = response.read()
+        return response.status, json.loads(raw) if raw else None
+
+
+@contextmanager
+def gateway(jar, root, settings):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    password = secrets.token_urlsafe(32)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLEVER_")}
+    env.update(
+        CLEVER_HOST="127.0.0.1", CLEVER_PORT=str(port), CLEVER_HTTP3_ENABLED="false",
+        CLEVER_DB_DIALECT="h2", CLEVER_DB_URL="jdbc:h2:mem:llm;MODE=MySQL;DATABASE_TO_LOWER=TRUE",
+        CLEVER_DB_USER="sa", CLEVER_DB_PASSWORD="", CLEVER_JWT_SECRET=secrets.token_urlsafe(48),
+        CLEVER_BOOTSTRAP_ADMIN_USERNAME="smoke", CLEVER_BOOTSTRAP_ADMIN_PASSWORD=password,
+        CLEVER_ENCRYPTION_KEY=base64.b64encode(os.urandom(32)).decode(),
+        CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS="127.0.0.1",
+    )
+    env.update(settings)
+    java = str(Path(env["JAVA_HOME"]) / "bin/java") if env.get("JAVA_HOME") else "java"
+    with (root / "server.log").open("wb") as log:
+        proc = subprocess.Popen([java, "-Xmx256m", "-jar", str(jar)], cwd=root,
+                                env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Clever exited with status {proc.returncode}")
+                try:
+                    status, login = api(base, "POST", "/auth/login", {"username": "smoke", "password": password})
+                except URLError:
+                    time.sleep(0.15)
+                    continue
+                if status == 200:
+                    break
+                raise RuntimeError(f"Bootstrap login returned HTTP {status}")
+            else:
+                raise TimeoutError("Clever startup timed out")
+            yield base, login["access_token"], proc
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def setup(base, session, endpoint, key):
+    def create(path, payload):
+        status, result = api(base, "POST", path, payload, session)
+        assert status == 201, (path, status)
+        return result
+
+    team = create("/teams", {"name": "SDK smoke"})["id"]
+    llm = f"/teams/{team}/llm/"
+    provider = create(llm + "providers", {"name": "loopback", "base_url": endpoint, "secret": key})
+    def model(name):
+        return create(llm + "models", {"name": name, "provider_id": provider["id"], "provider_model": "vendor-native"})["id"]
+
+    allowed = model("chat")
+    model("hidden")
+    return create("/tokens", {"name": "sdk", "team_id": team, "permissions": ["llm.invoke"],
+                              "allowed_model_ids": [allowed]})
+
+
+def expect_error(action, status, code):
+    try:
+        action()
+    except APIStatusError as exc:
+        assert exc.status_code == status, (exc.status_code, code)
+        detail = exc.response.json()["error"]
+        assert detail["code"] == code and set(detail) == {"type", "code", "param", "message"}
+        assert "private diagnostic" not in exc.response.text
+        assert "x-provider-private" not in exc.response.headers
+    else:
+        raise AssertionError(f"Expected {status} {code}")
+
+
+def exercise(jar):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as upstream, tempfile.TemporaryDirectory() as root:
+        upstream.calls = []
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        try:
+            settings = {"CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "700", "CLEVER_UPSTREAM_MAX_RESPONSE_BYTES": "4096"}
+            with gateway(jar, Path(root), settings) as (base, session, _):
+                key = secrets.token_urlsafe(32)
+                token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/tenant/v1/", key)
+                status, error = api(base, "POST", "/v1/chat/completions", {"unsupported": True})
+                assert status == 401 and error["error"]["code"] == "invalid_api_key"
+                with OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0) as client:
+                    def chat(content, model="chat", **kwargs):
+                        return client.chat.completions.create(model=model, messages=[{"role": "user", "content": content}], **kwargs)
+                    models = client.models.list()
+                    assert [entry.id for entry in models.data] == ["chat"]
+                    reply = chat("hello", temperature=0.25, max_completion_tokens=8, stop=["END"], stream=False,
+                                 extra_headers={"X-Caller-Private": "private", "Cookie": "private"})
+                    assert reply.model == "chat" and reply.choices[0].message.content == "你好, SDK"
+                    assert reply.usage.total_tokens == 5 and reply.choices[0].finish_reason == "stop"
+                    assert "provider_internal" not in reply.model_dump() and len(upstream.calls) == 1
+                    path, headers, payload = upstream.calls[0]
+                    assert path == "/tenant/v1/chat/completions" and headers.get_all("Authorization") == ["Bearer " + key]
+                    assert "Cookie" not in headers and "X-Caller-Private" not in headers
+                    assert payload["model"] == "vendor-native" and payload["temperature"] == 0.25
+                    assert payload["max_completion_tokens"] == 8 and payload["stop"] == ["END"]
+                    expect_error(lambda: chat("denied", model="hidden"), 403, "model_access_denied")
+                    expect_error(lambda: chat("stream", stream=True), 400, "invalid_request")
+                    expect_error(lambda: chat("tools", extra_body={"unsupported": True}), 400, "invalid_request")
+                    expect_error(lambda: chat("x" * (1024 * 1024)), 413, "request_too_large")
+                    for invalid in (b'{"model":"chat","model":"hidden"}', b'{}{}',
+                                    b'{"model":"chat","messages":[{"role":"user","content":"\xff"}]}'):
+                        status, error = api(base, "POST", "/v1/chat/completions", invalid, token["access_token"])
+                        assert status == 400 and error["error"]["code"] == "invalid_request"
+                    assert len(upstream.calls) == 1
+                    for mode, status, code in [
+                        ("invalid-key", 502, "upstream_error"), ("redirect", 502, "upstream_error"),
+                        ("rate-limit", 429, "upstream_rate_limit"), ("bad-json", 502, "upstream_error"),
+                        ("big", 502, "upstream_response_too_large"), ("slow", 504, "upstream_timeout"),
+                    ]:
+                        expect_error(lambda: chat(mode), status, code)
+                    assert len(upstream.calls) == 7
+                    status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
+                    assert status == 204
+                    expect_error(client.models.list, 401, "invalid_api_key")
+                    expect_error(lambda: chat("revoked"), 401, "invalid_api_key")
+                    assert len(upstream.calls) == 7
+        finally:
+            upstream.shutdown()
+            thread.join()
+    print("OpenAI SDK smoke passed: discovery, completion, authorization, header isolation, size limits, timeout and provider errors.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jar", type=Path)
+    exercise(parser.parse_args().jar.resolve(strict=True))

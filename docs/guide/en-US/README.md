@@ -238,3 +238,5 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 Team administrators can configure providers, rotate shared keys and bind several model aliases to the same credential through the management API. [Registry API and examples](../../llm-registry.md)
 
 Issue caller API tokens from an interactive session with one team, `llm.invoke` and explicit model IDs. Model access defaults to empty. To rotate, issue a replacement, switch the client and revoke the old token.
+
+Set the OpenAI SDK base URL to Clever’s `/v1`. Use the caller token to list its granted models and request a non-streaming text completion by public alias.

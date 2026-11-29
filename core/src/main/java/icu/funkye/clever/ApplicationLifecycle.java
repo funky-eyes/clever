@@ -24,6 +24,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         TOOL_CIRCUIT_CACHE,
         RATE_LIMIT_CACHE,
         SERVER,
+        LLM_HTTP,
         DATA_PLANE_AUDIT,
         TELEMETRY,
         STORAGE
