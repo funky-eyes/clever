@@ -215,8 +215,9 @@ public final class LlmManagementApi {
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
             var candidate = registry.provider(team(r), provider).orElseThrow(LlmRegistry.Conflict::new);
             if (!candidate.teamId().equals(team(r))) throw new LlmRegistry.Conflict();
-            requireCompatible(candidate, model.capability());
-            targets.add(new LlmRegistry.Target(provider, field(o, "provider_model", 255, null)));
+            String deployment = field(o, "provider_model", 255, null);
+            requireCompatible(candidate, model.capability(), deployment);
+            targets.add(new LlmRegistry.Target(provider, deployment));
         }
         registry.replaceFallbacks(team(r), id(r), version, targets);
         return json(200, JSON.createObjectNode().put("version", version + 1));
@@ -318,10 +319,19 @@ public final class LlmManagementApi {
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
         String secret = replace && !b.get("secret").isNull() ? field(b, "secret", 8192, null) : null;
-        if (secret != null && !secret.chars().allMatch(c -> c >= 33 && c <= 126))
-            throw new BadInput("Invalid provider secret");
+        if (secret != null) {
+            if (AzureOpenAi.ADAPTER.equals(adapter)) {
+                try {
+                    AzureOpenAi.validateCredential(secret);
+                } catch (IllegalArgumentException e) {
+                    throw new BadInput("Invalid Azure provider credential");
+                }
+            } else if (!secret.chars().allMatch(c -> c >= 33 && c <= 126)) {
+                throw new BadInput("Invalid provider secret");
+            }
+        }
         boolean changedUrl = create || !base.equals(old.baseUrl());
-        if (changedUrl) validateBase(base);
+        if (changedUrl) validateBase(base, adapter);
         if (!create && changedUrl && old.hasSecret() && !replace)
             throw new BadInput("Changing base_url requires a replacement secret or an explicit clear");
         boolean hasSecret = replace ? secret != null : !create && old.hasSecret();
@@ -339,10 +349,11 @@ public final class LlmManagementApi {
         return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
     }
 
-    private void validateBase(String base) {
+    private void validateBase(String base, String adapter) {
         try {
             URI uri = new URI(base);
-            if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
+            if (AzureOpenAi.ADAPTER.equals(adapter)) AzureOpenAi.version(uri);
+            else if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
                 throw new BadInput("Invalid provider base URL");
             targets.validate(base);
         } catch (URISyntaxException | IllegalArgumentException e) {
@@ -368,10 +379,10 @@ public final class LlmManagementApi {
         } catch (IllegalArgumentException e) {
             throw new BadInput("Expected chat, embeddings or responses model capability");
         }
-        requireCompatible(team(r), provider, capability);
+        requireCompatible(team(r), provider, capability, upstream);
         if (!create && old.capability() != capability)
             for (var target : registry.fallbacks(team(r), old.id()).targets())
-                requireCompatible(team(r), target.providerId(), capability);
+                requireCompatible(team(r), target.providerId(), capability, target.providerModel());
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),
@@ -386,16 +397,19 @@ public final class LlmManagementApi {
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
     }
 
-    private void requireCompatible(String team, String provider, LlmRegistry.Capability capability)
+    private void requireCompatible(String team, String provider, LlmRegistry.Capability capability, String upstream)
             throws java.sql.SQLException {
         var selected = registry.provider(team, provider).orElseThrow();
         if (!selected.teamId().equals(team)) throw new LlmRegistry.Conflict();
-        requireCompatible(selected, capability);
+        requireCompatible(selected, capability, upstream);
     }
 
-    private static void requireCompatible(LlmRegistry.Provider provider, LlmRegistry.Capability capability) {
+    private static void requireCompatible(
+            LlmRegistry.Provider provider, LlmRegistry.Capability capability, String upstream) {
         if (!LlmRegistry.supports(provider.adapter(), capability))
             throw new BadInput("Provider adapter does not support this model capability");
+        if (AzureOpenAi.ADAPTER.equals(provider.adapter()) && !AzureOpenAi.deployment(upstream))
+            throw new BadInput("Invalid Azure deployment name");
     }
 
     private static ObjectNode view(LlmRegistry.Provider p, String scope) {

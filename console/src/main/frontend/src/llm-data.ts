@@ -1,5 +1,6 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export type ProviderAdapter = 'openai' | 'anthropic';
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai'] as const;
+export type ProviderAdapter = typeof providerAdapters[number];
 export type Provider = {
   id: string;
   team_id: string | null;
@@ -12,6 +13,8 @@ export type Provider = {
   shared?: boolean;
 };
 export type ModelCapability = 'chat' | 'embeddings' | 'responses';
+export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability) =>
+  adapter === 'openai' || capability === 'chat' || (adapter === 'azure-openai' && capability === 'embeddings');
 export type Model = {
   id: string;
   team_id: string | null;
@@ -75,7 +78,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       kind === 'providers' &&
       typeof v.base_url === 'string' &&
       typeof v.has_secret === 'boolean' &&
-      (v.adapter === undefined || v.adapter === 'openai' || v.adapter === 'anthropic')
+      (v.adapter === undefined || v.adapter === 'openai' || v.adapter === 'anthropic' || v.adapter === 'azure-openai')
     )
       return {
         ...common, base_url: v.base_url, has_secret: v.has_secret, adapter: v.adapter ?? 'openai',

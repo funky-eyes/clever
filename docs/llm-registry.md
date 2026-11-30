@@ -276,6 +276,30 @@ The endpoint uses the same alias authorization, deadline, target selection, and 
 
 Run `python3 scripts/smoke_llm_responses.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured with `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. The script starts both JVM installations with `bin/clever run` and stops them at exit.
 
+### Azure OpenAI provider
+
+In **Platform catalog → Providers**, choose **Azure OpenAI** (`adapter: "azure-openai"`). Set `base_url` to the Azure resource origin, for example `https://example.openai.azure.com`. Set the model alias's `provider_model` to its Azure deployment name. Use letters, digits, periods, underscores and hyphens, starting with a letter or digit. Configure **Chat** or **Embeddings** and grant the alias to the team as usual.
+
+| Resource URL option | Azure inference path |
+| --- | --- |
+| Omit the query | `/openai/deployments/{deployment}/{operation}?api-version=2024-10-21` |
+| Add `?api-version=2025-01-01-preview` or a supported dated version | Deployment path with that version in its query. |
+| Add `?api-version=v1` | `/openai/v1/{operation}` with the deployment name in the request's `model`. |
+
+The supported operations are `chat/completions` (JSON and SSE) and `embeddings`. A Chat alias also supports translated Anthropic Messages requests using the existing Chat translation. Use a deployment that supports the operation and its chosen API version. Responses and native Anthropic token counting require their existing compatible adapters. [AISIX Azure OpenAI](https://docs.api7.ai/ai-gateway/providers/azure-openai) · [Microsoft Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
+
+Azure may start SSE with a prompt-filter annotation and empty choices. The adapter consumes filter metadata without answer content and preserves a terminal `content_filter` reason. Dated versions before September 2024 and image-input streams omit the upstream usage request for Azure compatibility. [Microsoft Azure streaming](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming)
+
+Set `secret` to the Azure resource API key, or paste a single-line JSON string for a public-cloud Microsoft Entra service principal.
+
+```json
+{"tenant_id":"<tenant UUID>","client_id":"<application UUID>","client_secret":"<secret value>"}
+```
+
+For an API key, Clever sends the stored credential as `api-key`. For Entra, Clever exchanges the credential at `login.microsoftonline.com` and sends the resulting bearer to Azure. It acquires a fresh token per Entra attempt within the same request deadline, then rechecks the caller grant and registration before dispatch. Dated requests use the Cognitive Services scope and v1 uses the Azure AI scope. The public model alias, team grants, quotas and usage stay on the existing gateway path. [Microsoft Entra client credentials flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+
+Run `python3 scripts/smoke_llm_azure.py core/target/clever-core-<version>.jar` with the OpenAI Python SDK and GraalVM JDK 25 for the inference, fallback and key lifecycle checks. `AzureOpenAiTest` verifies the Entra exchange with a loopback authority.
+
 ### Anthropic Messages provider
 
 Choose **Provider protocol → Anthropic Messages** when creating a provider. Use `https://api.anthropic.com/v1` (or a permitted Messages-compatible API prefix), `"adapter":"anthropic"`, and the Anthropic API key as `secret`. The adapter appends `/messages` and sends the managed key through `x-api-key` with `anthropic-version: 2023-06-01`. An existing provider retains its adapter during rotation. Create a separate provider registration to use a different protocol. [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages) · [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
