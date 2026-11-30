@@ -287,6 +287,8 @@ Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 
 
 JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 지원하는 OpenAI 호환 모델을 선택합니다. JSON 모드는 `json_object`로, 구조화된 출력은 `json_schema`로 요청합니다. SSE에도 같은 옵션을 사용합니다. [구조화된 출력](../../llm-registry.md#structured-output)
 
+`/v1/chat/completions`에서 추론 모델을 호출할 때 OpenAI 호환 대상을 선택하고 모델이 지원하는 `reasoning_effort`를 설정합니다. `reasoning_content`는 답변과 별도로 읽고, 공급자가 도구 호출 후 재전송을 요구하면 어시스턴트 메시지 기록에 보존합니다. [추론 모델](../../llm-registry.md#reasoning-models)
+
 이미지를 지원하는 모델을 호출할 때 사용자 메시지에 `text`와 `image_url` 항목을 함께 넣을 수 있습니다. 공급자가 HTTPS 이미지를 가져오며, 인라인 Base64 이미지는 요청 크기 제한에 포함됩니다. [이미지 입력 형식](../../llm-registry.md#typed-content-and-image-input)
 
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

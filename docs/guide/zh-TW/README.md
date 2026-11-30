@@ -287,6 +287,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 需要 JSON 輸出時，在 `/v1/chat/completions` 中選擇支援 `response_format` 的 OpenAI 相容模型，使用 `json_object` 啟用 JSON 模式，或用 `json_schema` 指定輸出結構。SSE 使用相同參數。[結構化輸出](../../llm-registry.md#structured-output)
 
+在 `/v1/chat/completions` 中呼叫推理模型時，選擇 OpenAI 相容目標，並依模型支援範圍設定 `reasoning_effort`。單獨讀取 `reasoning_content`。供應商要求在函式呼叫後重送推理內容時，請將它保留在助理歷史中。[推理模型](../../llm-registry.md#reasoning-models)
+
 呼叫支援視覺的模型時，可在使用者訊息中混用 `text` 和 `image_url` 內容片段。HTTPS 圖片由供應商讀取，內嵌 Base64 圖片計入請求大小上限。[圖片輸入格式](../../llm-registry.md#typed-content-and-image-input)
 
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)

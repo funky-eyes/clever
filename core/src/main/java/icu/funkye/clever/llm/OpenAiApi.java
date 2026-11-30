@@ -118,18 +118,16 @@ public final class OpenAiApi {
                     .filter(route -> "anthropic".equals(route.adapter())
                             || (translated != null && "openai".equals(route.adapter())))
                     .toList();
-        var responseFormat = body.path("response_format").path("type");
-        boolean structuredOutput = anthropic == null
-                && capability == LlmRegistry.Capability.CHAT
-                && (OpenAiChatJson.textEquals(responseFormat, "json_object")
-                        || OpenAiChatJson.textEquals(responseFormat, "json_schema"));
-        if (structuredOutput) {
+        String openAiParameter =
+                nativeInput == null && capability == LlmRegistry.Capability.CHAT ? openAiChatParameter(body) : null;
+        if (openAiParameter != null) {
             routes = routes.stream()
                     .filter(route -> "openai".equals(route.adapter()))
                     .toList();
             if (routes.isEmpty()) {
                 caller.current();
-                throw Failure.invalid("response_format", "The model alias has no target for structured output.");
+                String option = "response_format".equals(openAiParameter) ? "structured output" : "reasoning controls";
+                throw Failure.invalid(openAiParameter, "The model alias has no target for " + option + ".");
             }
         }
         String requestId = java.util.UUID.randomUUID().toString();
@@ -144,7 +142,7 @@ public final class OpenAiApi {
                 return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
                     if (model.capability() != capability) throw new LlmCallerAccess.Denied();
                     if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
-                    if (structuredOutput && !"openai".equals(wire)) throw new LlmCallerAccess.Denied();
+                    if (openAiParameter != null && !"openai".equals(wire)) throw new LlmCallerAccess.Denied();
                     if (nativeInput != null) {
                         if ("openai".equals(wire) && translated != null)
                             return adapter.messagesFromChat(
@@ -203,6 +201,17 @@ public final class OpenAiApi {
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private static String openAiChatParameter(ObjectNode body) {
+        var format = body.path("response_format").path("type");
+        if (OpenAiChatJson.textEquals(format, "json_object") || OpenAiChatJson.textEquals(format, "json_schema"))
+            return "response_format";
+        if (body.has("reasoning_effort")) return "reasoning_effort";
+        for (var message : body.path("messages")) {
+            if (message.has("reasoning_content")) return "messages";
+        }
+        return null;
     }
 
     private static AnthropicMessages.Request anthropicBody(GatewayRequest request, AnthropicAction action) {

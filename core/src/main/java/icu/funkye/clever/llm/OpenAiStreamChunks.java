@@ -97,6 +97,8 @@ final class OpenAiStreamChunks {
                 if (!value.isNull() && !value.isTextual()) throw OpenAiApi.Failure.provider();
                 target.set(key, value);
             }
+            var reasoning = OpenAiChatJson.reasoningText(delta);
+            if (reasoning != null) target.set("reasoning_content", reasoning);
             var calls = delta.path("tool_calls");
             if (!OpenAiTools.absent(calls)) {
                 if (toolCalls == null) toolCalls = new OpenAiTools.Stream(tools);
