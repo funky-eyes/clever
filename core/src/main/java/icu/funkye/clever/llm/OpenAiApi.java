@@ -118,6 +118,20 @@ public final class OpenAiApi {
                     .filter(route -> "anthropic".equals(route.adapter())
                             || (translated != null && "openai".equals(route.adapter())))
                     .toList();
+        var responseFormat = body.path("response_format").path("type");
+        boolean structuredOutput = anthropic == null
+                && capability == LlmRegistry.Capability.CHAT
+                && (OpenAiChatJson.textEquals(responseFormat, "json_object")
+                        || OpenAiChatJson.textEquals(responseFormat, "json_schema"));
+        if (structuredOutput) {
+            routes = routes.stream()
+                    .filter(route -> "openai".equals(route.adapter()))
+                    .toList();
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid("response_format", "The model alias has no target for structured output.");
+            }
+        }
         String requestId = java.util.UUID.randomUUID().toString();
         int attempt = 1;
         for (int index = 0; index < routes.size(); index++) {
@@ -130,6 +144,7 @@ public final class OpenAiApi {
                 return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
                     if (model.capability() != capability) throw new LlmCallerAccess.Denied();
                     if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
+                    if (structuredOutput && !"openai".equals(wire)) throw new LlmCallerAccess.Denied();
                     if (nativeInput != null) {
                         if ("openai".equals(wire) && translated != null)
                             return adapter.messagesFromChat(

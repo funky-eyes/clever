@@ -12,14 +12,17 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 final class OpenAiChatJson {
     static final JsonMapper JSON = JsonMapper.builderWithJackson2Defaults().build();
     private static final ObjectReader READER = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
+    private static final ObjectReader REQUEST_READER = READER.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final Set<String> FIELDS = Set.of(
             "model",
             "messages",
@@ -35,7 +38,12 @@ final class OpenAiChatJson {
             "tools",
             "tool_choice",
             "parallel_tool_calls",
+            "response_format",
             "n");
+    private static final Set<String> RESPONSE_FORMAT_FIELDS = Set.of("type", "json_schema");
+    private static final Set<String> RESPONSE_SCHEMA_FIELDS = Set.of("name", "description", "schema", "strict");
+    private static final Pattern RESPONSE_SCHEMA_NAME = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
+    private static final int MAX_RESPONSE_FORMAT_BYTES = 64 * 1024;
     private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
     private static final Set<String> ASSISTANT_FIELDS = Set.of("role", "content", "tool_calls");
     private static final Set<String> TOOL_RESULT_FIELDS = Set.of("role", "content", "tool_call_id");
@@ -44,8 +52,12 @@ final class OpenAiChatJson {
     private OpenAiChatJson() {}
 
     static ObjectNode object(byte[] bytes) {
+        return object(bytes, READER);
+    }
+
+    private static ObjectNode object(byte[] bytes, ObjectReader parser) {
         try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder())) {
-            JsonNode node = READER.readValue(reader);
+            JsonNode node = parser.readValue(reader);
             return node instanceof ObjectNode o ? o : null;
         } catch (JacksonException | IOException e) {
             return null;
@@ -53,7 +65,7 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode request(byte[] bytes) {
-        ObjectNode body = object(bytes);
+        ObjectNode body = object(bytes, REQUEST_READER);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames())) throw Failure.invalid(null, "Unsupported chat request field.");
         JsonNode model = body.path("model");
@@ -68,6 +80,7 @@ final class OpenAiChatJson {
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
         OpenAiTools.validateOptions(body);
+        validateResponseFormat(body.get("response_format"));
         if (body.has("stream") && !body.get("stream").isBoolean())
             throw Failure.invalid("stream", "Expected a boolean.");
         if (body.has("stream_options")) {
@@ -97,6 +110,38 @@ final class OpenAiChatJson {
             } else checkStop(stop);
         }
         return body;
+    }
+
+    private static void validateResponseFormat(JsonNode format) {
+        if (format == null) return;
+        var type = format.path("type");
+        if (!format.isObject() || !type.isTextual() || !RESPONSE_FORMAT_FIELDS.containsAll(format.propertyNames()))
+            throw Failure.invalid("response_format", "Expected a text, json_object or json_schema response format.");
+        switch (type.textValue()) {
+            case "text", "json_object" -> {
+                if (format.has("json_schema"))
+                    throw Failure.invalid("response_format", "Only the json_schema format accepts a schema.");
+            }
+            case "json_schema" -> {
+                var definition = format.path("json_schema");
+                var name = definition.path("name");
+                var description = definition.path("description");
+                var strict = definition.path("strict");
+                if (!definition.isObject()
+                        || !RESPONSE_SCHEMA_FIELDS.containsAll(definition.propertyNames())
+                        || !name.isTextual()
+                        || !RESPONSE_SCHEMA_NAME.matcher(name.textValue()).matches()
+                        || !definition.path("schema").isObject()
+                        || (!description.isMissingNode() && !description.isTextual())
+                        || (!strict.isMissingNode() && !strict.isNull() && !strict.isBoolean()))
+                    throw Failure.invalid("response_format", "Invalid json_schema response format.");
+                if (JSON.writeValueAsBytes(format).length > MAX_RESPONSE_FORMAT_BYTES)
+                    throw Failure.invalid("response_format", "The response format exceeds 64 KiB.");
+            }
+            default ->
+                throw Failure.invalid(
+                        "response_format", "Expected a text, json_object or json_schema response format.");
+        }
     }
 
     private static boolean validMessage(JsonNode message) {
@@ -139,9 +184,12 @@ final class OpenAiChatJson {
             throw Failure.invalid(key, "Expected a positive token limit.");
     }
 
-    private static void range(ObjectNode body, String key, double min, double max) {
+    private static void range(ObjectNode body, String key, long min, long max) {
         var n = body.get(key);
-        if (n != null && !(n.isNumber() && n.doubleValue() >= min && n.doubleValue() <= max))
+        if (n == null) return;
+        if (!n.isNumber()) throw Failure.invalid(key, "Expected a numeric generation parameter.");
+        var value = n.decimalValue();
+        if (value.compareTo(BigDecimal.valueOf(min)) < 0 || value.compareTo(BigDecimal.valueOf(max)) > 0)
             throw Failure.invalid(key, "Generation parameter outside its supported range.");
     }
 

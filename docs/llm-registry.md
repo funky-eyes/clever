@@ -120,6 +120,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
 | `n` | One choice (default). |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
+| `response_format` | `text`, `json_object` or `json_schema` in the OpenAI object form. |
 | `stream`, `stream_options` | Boolean, defaults to false. Streaming accepts the optional boolean `include_usage`. |
 
 Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and legacy `functions` / `function_call` return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
@@ -154,6 +155,38 @@ For a tool completion, read `message.tool_calls`, which contains the call ID and
 In SSE, consume `delta.tool_calls` by index. The first delta for an index identifies the function call and later deltas carry argument fragments. Assemble fragments in the client. Wait for `finish_reason=tool_calls` and `[DONE]` before executing. Clever validates the tool shape and selected function names without assembling or interpreting arguments. Text and tool responses use the same quotas, timeouts and usage reporting. [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
 
 Run `python3 scripts/smoke_llm_tools.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance).
+
+### Structured output
+
+For buffered or streaming Chat Completions, pass `response_format={"type":"text"}` for ordinary text (the default) or `response_format={"type":"json_object"}` for JSON mode. When using JSON mode, also instruct the model to return JSON. For Structured Outputs, pass a JSON Schema through the same SDK argument.
+
+```python
+reply = client.chat.completions.create(
+    model="chat",
+    messages=[{"role": "user", "content": "Return the city name for the capital of Japan."}],
+    response_format={
+        "type": "json_schema",
+        "json_schema": {
+            "name": "city",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        },
+    },
+)
+```
+
+The `json_schema` definition requires a name of 1–64 ASCII letters, digits, underscores or hyphens and a schema object. It accepts an optional string `description` and boolean or null `strict`. The UTF-8 serialized format object is limited to 64 KiB within the existing request limit. Unknown format types, unexpected format fields and invalid or oversized definitions return HTTP 400 with `param: "response_format"` before provider dispatch.
+
+Use an OpenAI-compatible target whose upstream model supports the requested format. Clever forwards the format and schema unchanged to that adapter. The upstream enforces its own schema dialect and generation constraints. For SSE, assemble `delta.content` after successful termination. Check the finish reason and any refusal before parsing the result. [AISIX request parameter handling](https://docs.api7.ai/ai-gateway/endpoints/request-parameters)
+
+JSON-mode and schema requests skip native Anthropic targets, including fallback targets, before quota admission. An authorized Chat alias with only native Anthropic targets returns HTTP 400 with `param: "response_format"`. If the last compatible target returns an upstream rate limit, the request returns 429. Plain text can use either adapter.
+
+Run `python3 scripts/smoke_llm_structured_output.py core/target/clever-core-<version>.jar` with the OpenAI Python SDK and GraalVM JDK 25 to verify both response modes and routing with loopback providers.
 
 ### Streaming chat
 
