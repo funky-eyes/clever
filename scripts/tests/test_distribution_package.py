@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "distribution"))
-from package import DistributionError, archive_name, build, verify
+from package import LINUX_AMD64_TRANSPORTS, DistributionError, archive_name, build, verify
 
 SHA = "a" * 40
 TREE = "b" * 40
@@ -191,6 +191,47 @@ class DualDistributionTest(unittest.TestCase):
                          "Main-Class: icu.funkye.clever.CleverApplication\\n\\n")
         with self.assertRaisesRegex(DistributionError, "not a Clever executable JAR"):
             self.package("jvm", "ambiguous-jvm")
+
+    def test_worktree_jvm_distribution_requires_linux_transports_and_marks_provenance(self):
+        identity = dict(runtime="jvm", platform="linux-amd64", version=VERSION + "-SNAPSHOT",
+                        sha=SHA, tree=TREE)
+        output = self.root / "worktree"
+        with self.assertRaisesRegex(DistributionError, "required Linux-amd64 transports"):
+            build(output, self.jvm_file, worktree=True, **identity)
+
+        with zipfile.ZipFile(self.jvm_file, "a") as jar:
+            for transport in sorted(LINUX_AMD64_TRANSPORTS):
+                jar.writestr(transport, b"fixture library")
+        archive = build(output, self.jvm_file, worktree=True, **identity)
+        self.assertEqual(f"clever-{VERSION}-SNAPSHOT-jvm-linux-amd64-worktree.tar.gz", archive.name)
+        verify(archive, self.jvm_file, worktree=True, **identity)
+        with tarfile.open(archive, "r:gz") as tar:
+            manifest_path = archive.name.removesuffix(".tar.gz") + "/meta/manifest.properties"
+            with tar.extractfile(manifest_path) as manifest:
+                provenance = dict(line.split("=", 1) for line in manifest.read().decode().splitlines())
+        self.assertEqual("worktree", provenance["source"])
+        self.assertEqual(SHA, provenance["base_sha"])
+        self.assertEqual(TREE, provenance["base_tree"])
+        self.assertNotIn("sha", provenance)
+        self.assertNotIn("tree", provenance)
+        self.assertEqual(hashlib.sha256(self.jvm_file.read_bytes()).hexdigest(),
+                         provenance["payload_sha256"])
+
+        identity["version"] = VERSION
+        frozen_name = build(output, self.jvm_file, worktree=True, **identity)
+        with self.assertRaisesRegex(DistributionError, "filename does not match"):
+            verify(frozen_name, self.jvm_file, **identity)
+
+    def test_worktree_aot_distribution_contains_the_native_executable(self):
+        identity = dict(runtime="aot", platform="linux-amd64", version=VERSION + "-SNAPSHOT",
+                        sha=SHA, tree=TREE, worktree=True)
+        archive = build(self.root / "aot-worktree", self.aot_file, **identity)
+        verify(archive, self.aot_file, **identity)
+        with tarfile.open(archive, "r:gz") as tar:
+            root = archive.name.removesuffix(".tar.gz")
+            with tar.extractfile(root + "/bin/clever-server") as executable:
+                self.assertEqual(self.aot_file.read_bytes(), executable.read())
+            self.assertNotIn(root + "/lib/clever-core.jar", tar.getnames())
 
     def test_refuses_overwrite_or_symlink_payload(self):
         self.package("jvm")

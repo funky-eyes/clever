@@ -99,9 +99,15 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
     def test_native_compilation_excludes_non_postgresql_database_drivers(self):
         ns = {"m": "http://maven.apache.org/POM/4.0.0"}
         root = ET.parse(ROOT / "core/pom.xml").getroot()
-        native = next(profile for profile in root.findall("m:profiles/m:profile", ns)
-                      if profile.findtext("m:id", namespaces=ns) == "native")
-        plugin = next(item for item in native.findall("m:build/m:plugins/m:plugin", ns)
+        profiles = {profile.findtext("m:id", namespaces=ns): profile
+                    for profile in root.findall("m:profiles/m:profile", ns)}
+        for profile_id in ("native", "release-aot"):
+            enabled = profiles[profile_id].find(
+                "m:build/m:plugins/m:plugin[m:artifactId='native-maven-plugin']", ns)
+            self.assertIsNotNone(enabled, profile_id)
+            self.assertEqual("true", enabled.findtext("m:extensions", namespaces=ns))
+            self.assertIsNone(enabled.find("m:configuration", ns))
+        plugin = next(item for item in root.findall("m:build/m:pluginManagement/m:plugins/m:plugin", ns)
                       if item.findtext("m:artifactId", namespaces=ns) == "native-maven-plugin")
         exclusions = {(item.findtext("m:groupId", namespaces=ns),
                        item.findtext("m:artifactId", namespaces=ns))

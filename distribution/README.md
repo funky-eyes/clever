@@ -207,38 +207,28 @@ Keep `CLEVER_AUTH_REQUIRED=true` and configure the necessary signing and
 bootstrap secrets. In container environments that require `0.0.0.0`, make
 this an intentional deployment setting rather than an implicit default.
 
-## Build a JVM snapshot from source
+## Build an installation archive with Maven
 
-Use GraalVM JDK 25 and Maven to build the shaded JAR from a clean checkout.
-The standard Maven build also compiles the management console. Python 3.9
-or later runs the archive builder and verifier. Minimal Linux images may also
-need the system libatomic runtime for Node.js (`libatomic1` on Debian).
+From the repository root with GraalVM JDK 25, Git, and Python 3:
 
 ```sh
-mvn -B -pl core -am -DskipTests package
+mvn -P release       # JVM
+mvn -P release-aot   # AOT, on Linux x86-64 with a Native Image toolchain
 ```
 
-After Maven reports `BUILD SUCCESS`, assemble and verify the archive.
+Both profiles default to `clean package`. Add `-DskipTests` to skip test
+execution. The JVM profile includes the target Linux runtime libraries on any
+build host. The AOT profile uses Native Image to compile the gateway on Linux
+x86-64. Both profiles include the console and write a verified
+`core/target/distribution/clever-<version>-<runtime>-linux-amd64-worktree.tar.gz`.
 
-```sh
-version=0.3.42-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64"
-mkdir -p target
-out=$(mktemp -d target/quickstart.XXXXXX)
-package_snapshot() {
-  python3 distribution/package.py "$@" --snapshot --runtime jvm \
-    --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
-    --payload "core/target/clever-core-$version.jar"
-}
-package_snapshot build --out-dir "$out"
-package_snapshot verify --archive "$out/$archive.tar.gz"
-tar -xzf "$out/$archive.tar.gz" -C "$out"
-```
+Worktree archives accept the current Maven version, including `-SNAPSHOT`.
+Their manifest records the base Git commit and tree together with the packaged
+payload's checksum. Official release artifacts go through the exact-candidate
+workflows below.
 
-Set the database and credentials in the unpacked installation before running
-`./bin/clever run`. Use `--snapshot` for both build and verification of a
-development JVM archive. Release-grade and AOT packaging require a frozen
-`x.y.z` version.
+The standalone builder and verifier also accept `--snapshot` with
+explicit `--sha` and `--tree` for a JVM `x.y.z-SNAPSHOT` archive.
 
 ## From immutable release-candidate binaries
 

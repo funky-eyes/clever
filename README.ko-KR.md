@@ -25,7 +25,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 ## 빠른 시작
 
-Linux amd64, GraalVM JDK 25(25.4 계열), Maven, Python 3.9 이상, OpenSSL이 필요합니다. 소스를 체크아웃한 뒤 변경 사항이 없는 작업 트리의 루트에서 실행하세요.
+Linux amd64, GraalVM JDK 25(25.4 계열), Maven, Git, Python 3.9 이상, OpenSSL이 필요합니다. 소스를 체크아웃한 뒤 변경 사항이 없는 작업 트리의 루트에서 실행하세요.
 
 최소 구성의 Linux에서는 Node.js를 실행하려면 시스템 `libatomic` 런타임이 필요할 수 있습니다. Debian의 패키지 이름은 `libatomic1`입니다.
 
@@ -34,22 +34,21 @@ Linux amd64, GraalVM JDK 25(25.4 계열), Maven, Python 3.9 이상, OpenSSL이 �
 Maven이 지정된 버전의 Node/npm으로 관리 콘솔을 빌드하고 실행 가능한 JVM JAR에 포함합니다.
 
 ```bash
-mvn -B -pl core -am -DskipTests package
+mvn -B -P release -DskipTests
 ```
 
-Maven에 `BUILD SUCCESS`가 표시되면 JAR을 JVM SNAPSHOT 아카이브로 만든 뒤 압축을 풉니다.
+Maven이 아카이브를 검증한 뒤 압축을 풉니다.
 
 ```bash
 version=0.3.42-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64"
+archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)
-python3 distribution/package.py build --snapshot --runtime jvm \
-  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
-  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
-tar -xzf "$out/$archive.tar.gz" -C "$out"
+tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
 cd "$out/$archive"
 ```
+
+AOT 패키지를 빌드하려면 Native Image 도구 체인이 있는 Linux x86-64 환경에서 저장소 루트의 `mvn -P release-aot`를 실행하세요. [배포 가이드](distribution/README.md)를 참고하세요.
 
 ### 2. 로컬 인스턴스 실행
 

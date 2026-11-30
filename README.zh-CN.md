@@ -20,27 +20,26 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 ## 快速开始
 
-准备 Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Python 3.9+ 和 OpenSSL，从干净的源码检出目录开始。Maven 会用锁定的 Node/npm 工具链构建控制台，并将它打入可执行 JVM JAR。最小化 Linux 镜像上，运行 Node 可能需要安装系统 libatomic 运行库（Debian 的 `libatomic1` 包）。
+准备 Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Git、Python 3.9+ 和 OpenSSL，从干净的源码检出目录开始。Maven 会用锁定的 Node/npm 工具链构建控制台，并将它打入可执行 JVM JAR。最小化 Linux 镜像上，运行 Node 可能需要安装系统 libatomic 运行库（Debian 的 `libatomic1` 包）。
 
 ### 构建并解包 JVM 快照
 
 ```bash
-mvn -B -pl core -am -DskipTests package
+mvn -B -P release -DskipTests
 ```
 
-Maven 输出 `BUILD SUCCESS` 后，生成并解压快照归档。
+Maven 校验归档后，解压安装包。
 
 ```bash
 version=0.3.42-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64"
+archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)
-python3 distribution/package.py build --snapshot --runtime jvm \
-  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
-  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
-tar -xzf "$out/$archive.tar.gz" -C "$out"
+tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
 cd "$out/$archive"
 ```
+
+构建 AOT 安装包时，请在配有 Native Image 工具链的 Linux x86-64 主机上从仓库根目录运行 `mvn -P release-aot`。参见[发行包指南](distribution/README.md)。
 
 ### 配置并在本机运行
 
