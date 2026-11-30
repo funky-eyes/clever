@@ -279,4 +279,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 모델 별칭의 Fallback targets에서 같은 팀의 다른 공급자를 최대 두 개 추가하고 각 공급자의 모델 ID를 입력한 뒤 우선순위대로 저장합니다. 기본 공급자를 먼저 호출합니다. Quotas에서 공급자별 공유 한도를 설정하고 Usage에서 공급자별 실제 시도 횟수를 확인할 수 있습니다. 스트리밍 시작 후 연결이 끊어지면 해당 요청이 종료됩니다.
 
+`/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools)
+
+이미지를 지원하는 모델을 호출할 때 사용자 메시지에 `text`와 `image_url` 항목을 함께 넣을 수 있습니다. 공급자가 HTTPS 이미지를 가져오며, 인라인 Base64 이미지는 요청 크기 제한에 포함됩니다. [이미지 입력 형식](../../llm-registry.md#typed-content-and-image-input)
+
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

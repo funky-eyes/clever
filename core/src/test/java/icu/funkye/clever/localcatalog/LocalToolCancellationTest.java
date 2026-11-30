@@ -1,5 +1,6 @@
 package icu.funkye.clever.localcatalog;
 
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
@@ -19,14 +20,19 @@ class LocalToolCancellationTest {
     @Test
     void timedOutAuthorizationCannotDispatchAfterItCompletes() throws Exception {
         try (var server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
-                var client =
-                        new SingleAttemptHttpClient(1, Duration.ofSeconds(2), javax.net.ssl.SSLContext.getDefault())) {
+                var client = new ApacheAsyncHttpTransport(
+                        1, Duration.ofSeconds(2), javax.net.ssl.SSLContext.getDefault(), null, false)) {
             server.setSoTimeout(3000);
             var upstreamByte = new CompletableFuture<Integer>();
             Thread.ofVirtual().start(() -> {
                 try (var socket = server.accept()) {
                     socket.setSoTimeout(3000);
-                    upstreamByte.complete(socket.getInputStream().read());
+                    try {
+                        upstreamByte.complete(socket.getInputStream().read());
+                    } catch (java.net.SocketException reset) {
+                        // Apache hard cancellation may reset the connected socket instead of writing FIN.
+                        upstreamByte.complete(-1);
+                    }
                 } catch (Exception e) {
                     upstreamByte.completeExceptionally(e);
                 }
@@ -38,21 +44,27 @@ class LocalToolCancellationTest {
                     .GET()
                     .build();
             try {
-                assertThatThrownBy(() -> client.send(request, Duration.ofSeconds(2), 1024, () -> {
-                            entered.countDown();
-                            try {
-                                while (true) {
+                assertThatThrownBy(() -> client.send(
+                                request,
+                                null,
+                                Duration.ofSeconds(2),
+                                1024,
+                                () -> {
+                                    entered.countDown();
                                     try {
-                                        release.await();
-                                        break;
-                                    } catch (InterruptedException ignored) {
-                                        // Model a database operation that cannot be interrupted promptly.
+                                        while (true) {
+                                            try {
+                                                release.await();
+                                                break;
+                                            } catch (InterruptedException ignored) {
+                                                // Model a database operation that cannot be interrupted promptly.
+                                            }
+                                        }
+                                    } finally {
+                                        finished.countDown();
                                     }
-                                }
-                            } finally {
-                                finished.countDown();
-                            }
-                        }))
+                                },
+                                () -> {}))
                         .isInstanceOf(HttpTimeoutException.class);
                 assertThat(entered.await(1, TimeUnit.SECONDS)).isTrue();
             } finally {

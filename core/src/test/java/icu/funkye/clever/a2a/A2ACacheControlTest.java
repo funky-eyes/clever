@@ -17,6 +17,7 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,6 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -169,7 +169,7 @@ class A2ACacheControlTest {
             };
             UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             A2AExecutor executor =
-                    new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targetPolicy);
+                    new A2AExecutor(ApacheHttpTestClients.bounded(), Duration.ofSeconds(2), 64 * 1024, targetPolicy);
             Router router = new Router();
             new A2AManagementApi(store, null, auth, identities, executor, targetPolicy, null, auditTrail, dataAudit)
                     .register(router);

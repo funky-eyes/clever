@@ -5,13 +5,12 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -66,23 +65,17 @@ class OpenAiStreamTest {
     }
 
     @Test
-    void heartbeatWaitsReuseOutstandingDemand() throws Exception {
-        var input = new OpenAiStreamInput();
-        var demand = new AtomicInteger();
-        input.onSubscribe(new Flow.Subscription() {
-            public void request(long count) {
-                demand.incrementAndGet();
-            }
-
-            public void cancel() {}
-        });
-        for (int i = 0; i < 2; i++) {
+    void heartbeatReadsDoNotGrantAdditionalCreditWhileWaiting() throws Exception {
+        var input = new ApacheLlmTransport.Stream();
+        var credit = new AtomicInteger();
+        input.updateCapacity(credit::addAndGet);
+        int original = credit.get();
+        for (int i = 0; i < 2; i++)
             assertThatThrownBy(() -> input.read(System.nanoTime() + 1_000_000))
                     .isInstanceOf(HttpTimeoutException.class);
-        }
-        input.onNext(List.of(ByteBuffer.wrap(bytes("event"))));
+        input.consume(ByteBuffer.wrap(bytes("event")));
         assertThat(input.read(System.nanoTime() + 1_000_000_000).remaining()).isEqualTo(5);
-        assertThat(demand.get()).isOne();
+        assertThat(credit.get()).isEqualTo(original);
         input.cancel();
     }
 
@@ -128,26 +121,18 @@ class OpenAiStreamTest {
     }
 
     @Test
-    void requestsOneDeliveryOnlyWhenReadAndRejectsOversizeWithoutRetainingIt() throws Exception {
-        var input = new OpenAiStreamInput();
-        var demand = new AtomicInteger();
-        var cancelled = new CountDownLatch(1);
-        input.onSubscribe(new Flow.Subscription() {
-            public void request(long n) {
-                assertThat(n).isEqualTo(1);
-                if (demand.incrementAndGet() == 1) input.onNext(List.of(ByteBuffer.wrap(bytes("ok"))));
-                else input.onNext(List.of(ByteBuffer.allocate(32769), ByteBuffer.allocate(32768)));
-            }
-
-            public void cancel() {
-                cancelled.countDown();
-            }
-        });
-        assertThat(demand.get()).isZero();
+    void defersCapacityUntilBufferedBytesAreReadAndRejectsOversize() throws Exception {
+        var input = new ApacheLlmTransport.Stream();
+        var credit = new AtomicInteger();
+        input.consume(ByteBuffer.wrap(bytes("ok")));
+        input.updateCapacity(credit::addAndGet);
+        assertThat(credit.get()).isZero();
         assertThat(input.read(System.nanoTime() + 1_000_000_000).remaining()).isEqualTo(2);
-        assertThat(demand.get()).isOne();
+        assertThat(credit.get()).isPositive();
+        assertThatThrownBy(() -> input.consume(ByteBuffer.allocate(ApacheLlmTransport.MAX_BATCH_BYTES + 1)))
+                .isInstanceOf(IOException.class);
+        input.cancel();
         assertThatThrownBy(() -> input.read(System.nanoTime() + 1_000_000_000)).isInstanceOf(IOException.class);
-        assertThat(cancelled.getCount()).isZero();
     }
 
     @Test
@@ -156,7 +141,7 @@ class OpenAiStreamTest {
         var metrics = new PlatformRuntimeMetrics();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try (var workers = Executors.newVirtualThreadPerTaskExecutor();
-                var http = HttpClient.newHttpClient();
+                var http = new ApacheLlmTransport(1, Duration.ofSeconds(3));
                 var streams = new OpenAiStreams(
                         http, Duration.ofSeconds(8), Duration.ofMillis(800), Duration.ofMillis(180), 4096, metrics)) {
             server.setExecutor(workers);
@@ -231,7 +216,7 @@ class OpenAiStreamTest {
         });
         server.start();
         try (var workers = Executors.newVirtualThreadPerTaskExecutor();
-                var http = HttpClient.newHttpClient();
+                var http = new ApacheLlmTransport(1, Duration.ofSeconds(3));
                 var streams = new OpenAiStreams(http, Duration.ofMillis(600), 4096, metrics)) {
             var response = open(streams, server, "slow");
             var writes = new AtomicInteger();
@@ -271,7 +256,11 @@ class OpenAiStreamTest {
 
     private static GatewayResponse open(OpenAiStreams streams, HttpServer server, String mode) throws Exception {
         var url = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/" + mode);
-        return streams.open(HttpRequest.newBuilder(url).build(), "chat", false, RequestAbortSignal.NONE);
+        return streams.open(
+                new ApacheLlmTransport.Request(url, java.util.Map.of(), new byte[0]),
+                "chat",
+                false,
+                RequestAbortSignal.NONE);
     }
 
     private static byte[] bytes(String value) {

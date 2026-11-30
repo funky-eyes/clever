@@ -350,9 +350,10 @@ class GatewayRegistryRefreshE2ETest {
         HttpClient http = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1_048_576, 0, policy);
-        return new McpUpstreamClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1_048_576, 0, policy);
+        return new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
     private enum PaginationMode {

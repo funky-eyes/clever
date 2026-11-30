@@ -17,6 +17,8 @@ class ApplicationLifecycleTest {
         RuntimeException first = new RuntimeException("outbox");
         RuntimeException second = new RuntimeException("server");
         lifecycle.own(STORAGE, () -> closed.add("storage"));
+        lifecycle.own(APACHE_HTTP, () -> closed.add("apache-http"));
+        lifecycle.own(TELEMETRY, () -> closed.add("telemetry"));
         lifecycle.own(SERVER, () -> {
             closed.add("server");
             throw second;
@@ -28,9 +30,9 @@ class ApplicationLifecycleTest {
 
         assertSame(first, assertThrows(RuntimeException.class, lifecycle::close));
         assertArrayEquals(new Throwable[] {second}, first.getSuppressed());
-        assertEquals(List.of("outbox", "server", "storage"), closed);
+        assertEquals(List.of("outbox", "server", "telemetry", "apache-http", "storage"), closed);
         lifecycle.close();
-        assertEquals(3, closed.size());
+        assertEquals(5, closed.size());
     }
 
     @Test

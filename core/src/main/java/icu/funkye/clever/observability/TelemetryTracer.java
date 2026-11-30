@@ -1,6 +1,7 @@
 package icu.funkye.clever.observability;
 
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -38,9 +39,13 @@ public final class TelemetryTracer implements AutoCloseable {
     }
 
     public static TelemetryTracer fromSystem(PlatformRuntimeMetrics metrics) {
+        return fromSystem(metrics, null);
+    }
+
+    public static TelemetryTracer fromSystem(PlatformRuntimeMetrics metrics, ApacheHttpRuntime runtime) {
         TelemetrySettings settings = TelemetrySettings.fromSystem();
         if (!settings.enabled()) return disabled();
-        return new TelemetryTracer(true, settings.sampleRatio(), new OtlpHttpTraceExporter(settings, metrics));
+        return new TelemetryTracer(true, settings.sampleRatio(), new OtlpHttpTraceExporter(settings, metrics, runtime));
     }
 
     public boolean enabled() {

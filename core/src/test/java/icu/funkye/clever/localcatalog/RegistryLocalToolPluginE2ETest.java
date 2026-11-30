@@ -11,6 +11,7 @@ import icu.funkye.clever.registry.*;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -19,7 +20,6 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
@@ -77,7 +77,7 @@ class RegistryLocalToolPluginE2ETest {
                     0);
             LocalCatalogStore catalog = fixedCatalog(tool);
             LocalToolExecutor executor = new LocalToolExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.transport(),
                     Duration.ofSeconds(2),
                     1024 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -208,7 +208,7 @@ class RegistryLocalToolPluginE2ETest {
             };
 
             try (LocalToolExecutor executor = new LocalToolExecutor(
-                            HttpClient.newHttpClient(),
+                            ApacheHttpTestClients.transport(),
                             Duration.ofSeconds(2),
                             1024 * 1024,
                             new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));

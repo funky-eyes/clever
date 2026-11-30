@@ -4,16 +4,14 @@ import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
-import icu.funkye.clever.upstream.BoundedHttpClient;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.Map;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 
@@ -22,12 +20,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     private final icu.funkye.clever.observability.PlatformRuntimeMetrics metrics;
     private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
-    private final HttpClient http;
+    private final ApacheLlmTransport http;
     private final Duration timeout;
     private final int maxRequestBytes;
     private final int maxResponseBytes;
 
-    public OpenAiChatAdapter(HttpClient http, Duration timeout, int maxRequestBytes, int maxResponseBytes) {
+    public OpenAiChatAdapter(ApacheLlmTransport http, Duration timeout, int maxRequestBytes, int maxResponseBytes) {
         this(
                 http,
                 timeout,
@@ -37,7 +35,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     public OpenAiChatAdapter(
-            HttpClient http,
+            ApacheLlmTransport http,
             Duration timeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -46,7 +44,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     public OpenAiChatAdapter(
-            HttpClient http,
+            ApacheLlmTransport http,
             Duration timeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -54,8 +52,6 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             LlmUsageStore usageStore) {
         this.metrics = metrics;
         this.usageStore = usageStore;
-        if (http.followRedirects() != HttpClient.Redirect.NEVER)
-            throw new IllegalArgumentException("Redirects must be disabled");
         this.streams = new OpenAiStreams(http, timeout, maxResponseBytes, metrics);
         this.http = http;
         this.timeout = timeout;
@@ -75,12 +71,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
-        HttpRequest request;
-        try {
-            request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
-        } catch (IllegalArgumentException e) {
-            throw Failure.provider();
-        }
+        var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
@@ -119,12 +110,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         upstream.put("model", model.providerModel());
         var target = endpoint(base, "embeddings");
         var payload = payload(upstream);
-        HttpRequest request;
-        try {
-            request = upstreamRequest(target, payload, secret, false, deadline);
-        } catch (IllegalArgumentException e) {
-            throw Failure.provider();
-        }
+        var request = upstreamRequest(target, payload, secret, false, deadline);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(usageStore, key, credential, model, false, timeout.toMillis() + 1000L, metrics);
@@ -169,23 +155,28 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return payload;
     }
 
-    private HttpRequest upstreamRequest(URI target, byte[] payload, String secret, boolean streaming, long deadline)
-            throws HttpTimeoutException {
-        return HttpRequest.newBuilder(target)
-                .timeout(remaining(deadline))
-                .header("Accept", streaming ? "text/event-stream" : "application/json")
-                .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + secret)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
-                .build();
+    private ApacheLlmTransport.Request upstreamRequest(
+            URI target, byte[] payload, String secret, boolean streaming, long deadline) throws HttpTimeoutException {
+        if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
+            throw Failure.provider();
+        remaining(deadline);
+        return new ApacheLlmTransport.Request(
+                target,
+                Map.of(
+                        "Accept",
+                        streaming ? "text/event-stream" : "application/json",
+                        "Authorization",
+                        "Bearer " + secret),
+                payload);
     }
 
-    private HttpResponse<byte[]> boundedResponse(HttpRequest request, RequestAbortSignal abort, Duration budget)
+    private ApacheLlmTransport.Response boundedResponse(
+            ApacheLlmTransport.Request request, RequestAbortSignal abort, Duration budget)
             throws IOException, InterruptedException {
         try {
-            return BoundedHttpClient.send(http, request, budget, maxResponseBytes, abort);
+            return http.send(request, budget, maxResponseBytes, abort);
         } catch (IOException e) {
-            if (BoundedHttpClient.isResponseLimitFailure(e))
+            if (ApacheLlmTransport.isResponseLimitFailure(e))
                 throw new Failure(
                         502,
                         "server_error",
@@ -249,19 +240,15 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
         if (streaming) upstream.putObject("stream_options").put("include_usage", true);
         byte[] payload = payload(upstream);
-        HttpRequest request;
-        try {
-            request = upstreamRequest(target, payload, secret, streaming, deadline);
-        } catch (IllegalArgumentException e) {
-            throw Failure.provider();
-        }
+        var request = upstreamRequest(target, payload, secret, streaming, deadline);
+        var tools = OpenAiTools.selection(body);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
-        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage, deadline);
+        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools);
         try {
-            var result = buffered(request, abort, model.name(), remaining(deadline));
+            var result = buffered(request, abort, model.name(), remaining(deadline), tools);
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
@@ -274,13 +261,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
-    private ObjectNode buffered(HttpRequest request, RequestAbortSignal abort, String alias, Duration budget)
+    private ObjectNode buffered(
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            String alias,
+            Duration budget,
+            OpenAiTools.Selection tools)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget);
         checkStatus(response.statusCode());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-        return OpenAiChatJson.response(response.body(), alias);
+        return OpenAiChatJson.response(response.body(), alias, tools);
     }
 
     @Override

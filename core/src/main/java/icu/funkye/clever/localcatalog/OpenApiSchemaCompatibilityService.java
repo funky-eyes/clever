@@ -1,6 +1,8 @@
 package icu.funkye.clever.localcatalog;
 
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.JsonNode;
@@ -11,9 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
@@ -32,19 +32,19 @@ public final class OpenApiSchemaCompatibilityService {
     static final int DEFAULT_MAX_SPEC_BYTES = 10 * 1024 * 1024;
     private static final Set<String> METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
 
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final UpstreamTargetPolicy targetPolicy;
     private final OpenApiToolImportService parser;
     private final Duration timeout;
     private final int maxSpecBytes;
 
     public OpenApiSchemaCompatibilityService(CleverConfig config) {
+        this(config, null);
+    }
+
+    public OpenApiSchemaCompatibilityService(CleverConfig config, ApacheHttpRuntime runtime) {
         this(
-                HttpClient.newBuilder()
-                        .connectTimeout(config.upstreamConnectTimeout())
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .version(HttpClient.Version.HTTP_2)
-                        .build(),
+                BoundedHttpClient.open(runtime, config.upstreamConnectTimeout()),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
                 config.upstreamRequestTimeout().compareTo(Duration.ofSeconds(10)) > 0
                         ? Duration.ofSeconds(10)
@@ -53,7 +53,7 @@ public final class OpenApiSchemaCompatibilityService {
     }
 
     OpenApiSchemaCompatibilityService(
-            HttpClient client, UpstreamTargetPolicy targetPolicy, Duration timeout, int maxSpecBytes) {
+            BoundedHttpClient client, UpstreamTargetPolicy targetPolicy, Duration timeout, int maxSpecBytes) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.parser = new OpenApiToolImportService();
@@ -134,9 +134,9 @@ public final class OpenApiSchemaCompatibilityService {
         // BodyHandlers.ofInputStream completes at response headers, leaving a
         // stalled document body outside HttpRequest.timeout. The shared bounded
         // subscriber enforces a full-body deadline and wire-byte limit.
-        HttpResponse<byte[]> response;
+        ApacheAsyncHttpTransport.Response response;
         try {
-            response = BoundedHttpClient.send(client, request, timeout, maxSpecBytes);
+            response = client.send(request, timeout, maxSpecBytes);
         } catch (IOException failed) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/localcatalog/OpenApiSchemaCompatibilityService.java:140",

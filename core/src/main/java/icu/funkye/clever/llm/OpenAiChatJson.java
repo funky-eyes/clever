@@ -32,10 +32,14 @@ final class OpenAiChatJson {
             "frequency_penalty",
             "stream",
             "stream_options",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
             "n");
     private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
-    private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
-    static final Set<String> FINISH = Set.of("stop", "length", "content_filter");
+    private static final Set<String> ASSISTANT_FIELDS = Set.of("role", "content", "tool_calls");
+    private static final Set<String> TOOL_RESULT_FIELDS = Set.of("role", "content", "tool_call_id");
+    static final Set<String> FINISH = Set.of("stop", "length", "content_filter", "tool_calls");
 
     private OpenAiChatJson() {}
 
@@ -59,14 +63,11 @@ final class OpenAiChatJson {
         JsonNode messages = body.path("messages");
         if (!messages.isArray() || messages.isEmpty())
             throw Failure.invalid("messages", "Expected a nonempty messages array.");
-        for (JsonNode m : messages) {
-            if (!m.isObject()
-                    || !MESSAGE_FIELDS.containsAll(m.propertyNames())
-                    || !m.path("role").isTextual()
-                    || !ROLES.contains(m.get("role").textValue())
-                    || !m.path("content").isTextual())
-                throw Failure.invalid("messages", "Each message requires a supported role and text content.");
+        for (JsonNode message : messages) {
+            if (!message.isObject() || !validMessage(message))
+                throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
+        OpenAiTools.validateOptions(body);
         if (body.has("stream") && !body.get("stream").isBoolean())
             throw Failure.invalid("stream", "Expected a boolean.");
         if (body.has("stream_options")) {
@@ -98,6 +99,31 @@ final class OpenAiChatJson {
         return body;
     }
 
+    private static boolean validMessage(JsonNode message) {
+        var role = message.path("role");
+        var content = message.path("content");
+        if (!role.isTextual()) return false;
+        return switch (role.textValue()) {
+            case "developer", "system" ->
+                MESSAGE_FIELDS.containsAll(message.propertyNames()) && OpenAiChatContent.valid(content, false);
+            case "user" ->
+                MESSAGE_FIELDS.containsAll(message.propertyNames()) && OpenAiChatContent.valid(content, true);
+            case "tool" ->
+                TOOL_RESULT_FIELDS.containsAll(message.propertyNames())
+                        && OpenAiChatContent.valid(content, false)
+                        && OpenAiTools.id(message.path("tool_call_id"));
+            case "assistant" -> {
+                var calls = message.path("tool_calls");
+                yield ASSISTANT_FIELDS.containsAll(message.propertyNames())
+                        && (OpenAiTools.absent(calls)
+                                ? OpenAiChatContent.valid(content, false)
+                                : (OpenAiTools.absent(content) || OpenAiChatContent.valid(content, false))
+                                        && OpenAiTools.calls(calls, null));
+            }
+            default -> false;
+        };
+    }
+
     private static void checkStop(JsonNode text) {
         if (!text.isTextual() || text.textValue().isEmpty())
             throw Failure.invalid("stop", "Expected one to four nonempty stop strings.");
@@ -119,10 +145,10 @@ final class OpenAiChatJson {
             throw Failure.invalid(key, "Generation parameter outside its supported range.");
     }
 
-    static ObjectNode response(byte[] bytes, String alias) {
+    static ObjectNode response(byte[] bytes, String alias, OpenAiTools.Selection tools) {
         var src = object(bytes);
         if (src == null
-                || !"chat.completion".equals(src.path("object").textValue())
+                || !textEquals(src.path("object"), "chat.completion")
                 || !nonempty(src.path("id"))
                 || !nonempty(src.path("model"))
                 || !whole(src.path("created"))) throw Failure.provider();
@@ -135,11 +161,17 @@ final class OpenAiChatJson {
                 || choice.get("index").longValue() != 0
                 || !finish.isTextual()
                 || !FINISH.contains(finish.textValue())
-                || !"assistant".equals(msg.path("role").textValue())) throw Failure.provider();
-        if (msg.has("tool_calls") || msg.has("function_call")) throw Failure.provider();
+                || !textEquals(msg.path("role"), "assistant")) throw Failure.provider();
+        if (msg.has("function_call")) throw Failure.provider();
+        var calls = msg.path("tool_calls");
+        boolean hasCalls = !OpenAiTools.absent(calls);
+        if (hasCalls && !OpenAiTools.calls(calls, tools)
+                || "tool_calls".equals(finish.textValue()) && !hasCalls
+                || "stop".equals(finish.textValue()) && hasCalls) throw Failure.provider();
         JsonNode content = msg.path("content");
         JsonNode refusal = msg.path("refusal");
         if (!content.isTextual()
+                && !(hasCalls && OpenAiTools.absent(content))
                 && !(content.isNull() && (refusal.isTextual() || "content_filter".equals(finish.textValue()))))
             throw Failure.provider();
         var result = JSON.createObjectNode()
@@ -149,7 +181,9 @@ final class OpenAiChatJson {
                 .put("model", alias);
         var item = result.putArray("choices").addObject().put("index", 0).put("finish_reason", finish.textValue());
         var message = item.putObject("message").put("role", "assistant");
-        message.set("content", content);
+        if (content.isMissingNode()) message.putNull("content");
+        else message.set("content", content);
+        if (hasCalls) message.set("tool_calls", calls);
         if (refusal.isTextual()) message.set("refusal", refusal);
         var usage = src.get("usage");
         if (usage != null && !usage.isNull()) {
@@ -184,7 +218,7 @@ final class OpenAiChatJson {
     }
 
     static boolean hasContent(JsonNode msg) {
-        return nonemptyText(msg.path("content")) || nonemptyText(msg.path("refusal"));
+        return nonemptyText(msg.path("content")) || nonemptyText(msg.path("refusal")) || msg.has("tool_calls");
     }
 
     private static boolean nonemptyText(JsonNode value) {
@@ -192,6 +226,10 @@ final class OpenAiChatJson {
     }
 
     private static final Set<String> USAGE_FIELDS = Set.of("prompt_tokens", "completion_tokens", "total_tokens");
+
+    static boolean textEquals(JsonNode node, String expected) {
+        return node.isTextual() && expected.equals(node.textValue());
+    }
 
     static boolean nonempty(JsonNode node) {
         return node.isTextual() && !node.textValue().isBlank();

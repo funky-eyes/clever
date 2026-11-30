@@ -279,4 +279,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 在模型別名的備用目標中，最多加入兩個同團隊的其他供應商，填寫各自的上游模型 ID，再依優先順序儲存。閘道會先呼叫主要供應商。可在配額中設定供應商共用上限，在用量中依供應商查看實際嘗試次數。串流輸出開始後若中斷，本次請求即結束。
 
+在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools)
+
+呼叫支援視覺的模型時，可在使用者訊息中混用 `text` 和 `image_url` 內容片段。HTTPS 圖片由供應商讀取，內嵌 Base64 圖片計入請求大小上限。[圖片輸入格式](../../llm-registry.md#typed-content-and-image-input)
+
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)
