@@ -121,6 +121,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `n` | One choice (default). |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
 | `response_format` | `text`, `json_object` or `json_schema` in the OpenAI object form. |
+| `reasoning_effort` | Optional effort level for a reasoning-capable OpenAI-compatible target. |
 | `stream`, `stream_options` | Boolean, defaults to false. Streaming accepts the optional boolean `include_usage`. |
 
 Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and legacy `functions` / `function_call` return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
@@ -187,6 +188,29 @@ Use an OpenAI-compatible target whose upstream model supports the requested form
 JSON-mode and schema requests skip native Anthropic targets, including fallback targets, before quota admission. An authorized Chat alias with only native Anthropic targets returns HTTP 400 with `param: "response_format"`. If the last compatible target returns an upstream rate limit, the request returns 429. Plain text can use either adapter.
 
 Run `python3 scripts/smoke_llm_structured_output.py core/target/clever-core-<version>.jar` with the OpenAI Python SDK and GraalVM JDK 25 to verify both response modes and routing with loopback providers.
+
+### Reasoning models
+
+Choose an OpenAI-compatible Chat target that supports the requested level. Pass `reasoning_effort` as `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Clever forwards the value unchanged. Omission or null uses the provider default. Target selection skips native Anthropic adapters for requests with explicit effort or assistant reasoning history. If an authorized alias has no compatible target, it returns HTTP 400 before dispatch. [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
+```python
+reply = client.chat.completions.create(
+    model="reasoning-chat",
+    messages=[{"role": "user", "content": "Compare the two options."}],
+    reasoning_effort="high",
+)
+message = reply.choices[0].message
+reasoning = (message.model_extra or {}).get("reasoning_content")
+answer = message.content
+```
+
+If the provider returns reasoning text, Clever uses the first nonempty string from `reasoning_content`, `reasoning` or `reasoning_text`. It emits that string in `message.reasoning_content` for JSON or `delta.reasoning_content` for each SSE event. Read answer text and tool arguments from their existing fields. The gateway projects only the text form of reasoning. An output that runs out of tokens can have `finish_reason: "length"` and null answer content. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
+
+When your provider requires reasoning replay with tools, include the returned string under `reasoning_content` on the corresponding assistant message, along with its original content and any tool calls. Send each tool result using the corresponding `tool_call_id`. [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+When supplied and valid, `usage.completion_tokens_details.reasoning_tokens` is returned to the caller. The provider-reported completion and total counts settle quotas as before. Reasoning-only deltas do not count as first answer content, and reasoning text is excluded from default gateway logs, metrics and usage records.
+
+Run `python3 scripts/smoke_llm_reasoning.py core/target/clever-core-<version>.jar` with the OpenAI Python SDK and GraalVM JDK 25 to verify JSON, SSE, tool replay and routing.
 
 ### Streaming chat
 

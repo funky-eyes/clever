@@ -39,13 +39,17 @@ final class OpenAiChatJson {
             "tool_choice",
             "parallel_tool_calls",
             "response_format",
+            "reasoning_effort",
             "n");
+    private static final Set<String> REASONING_EFFORTS =
+            Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+    private static final String[] REASONING_FIELDS = {"reasoning_content", "reasoning", "reasoning_text"};
     private static final Set<String> RESPONSE_FORMAT_FIELDS = Set.of("type", "json_schema");
     private static final Set<String> RESPONSE_SCHEMA_FIELDS = Set.of("name", "description", "schema", "strict");
     private static final Pattern RESPONSE_SCHEMA_NAME = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private static final int MAX_RESPONSE_FORMAT_BYTES = 64 * 1024;
     private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
-    private static final Set<String> ASSISTANT_FIELDS = Set.of("role", "content", "tool_calls");
+    private static final Set<String> ASSISTANT_FIELDS = Set.of("role", "content", "tool_calls", "reasoning_content");
     private static final Set<String> TOOL_RESULT_FIELDS = Set.of("role", "content", "tool_call_id");
     static final Set<String> FINISH = Set.of("stop", "length", "content_filter", "tool_calls");
 
@@ -81,6 +85,10 @@ final class OpenAiChatJson {
         }
         OpenAiTools.validateOptions(body);
         validateResponseFormat(body.get("response_format"));
+        var effort = body.path("reasoning_effort");
+        if (effort.isNull()) body.remove("reasoning_effort");
+        else if (!effort.isMissingNode() && (!effort.isTextual() || !REASONING_EFFORTS.contains(effort.textValue())))
+            throw Failure.invalid("reasoning_effort", "Unsupported reasoning effort.");
         if (body.has("stream") && !body.get("stream").isBoolean())
             throw Failure.invalid("stream", "Expected a boolean.");
         if (body.has("stream_options")) {
@@ -159,9 +167,12 @@ final class OpenAiChatJson {
                         && OpenAiTools.id(message.path("tool_call_id"));
             case "assistant" -> {
                 var calls = message.path("tool_calls");
+                var reasoning = message.path("reasoning_content");
                 yield ASSISTANT_FIELDS.containsAll(message.propertyNames())
+                        && (reasoning.isMissingNode() || reasoning.isTextual())
                         && (OpenAiTools.absent(calls)
                                 ? OpenAiChatContent.valid(content, false)
+                                        || (OpenAiTools.absent(content) && nonemptyText(reasoning))
                                 : (OpenAiTools.absent(content) || OpenAiChatContent.valid(content, false))
                                         && OpenAiTools.calls(calls, null));
             }
@@ -221,8 +232,10 @@ final class OpenAiChatJson {
                 || "stop".equals(finish.textValue()) && hasCalls) throw Failure.provider();
         JsonNode content = msg.path("content");
         JsonNode refusal = msg.path("refusal");
+        JsonNode reasoning = reasoningText(msg);
         if (!content.isTextual()
                 && !(hasCalls && OpenAiTools.absent(content))
+                && !(reasoning != null && OpenAiTools.absent(content) && textEquals(finish, "length"))
                 && !(content.isNull() && (refusal.isTextual() || "content_filter".equals(finish.textValue()))))
             throw Failure.provider();
         var result = JSON.createObjectNode()
@@ -236,6 +249,7 @@ final class OpenAiChatJson {
         else message.set("content", content);
         if (hasCalls) message.set("tool_calls", calls);
         if (refusal.isTextual()) message.set("refusal", refusal);
+        if (reasoning != null) message.set("reasoning_content", reasoning);
         var usage = src.get("usage");
         if (usage != null && !usage.isNull()) {
             copyUsage(usage, result);
@@ -256,6 +270,10 @@ final class OpenAiChatJson {
                     || cached.longValue() > counts.get("prompt_tokens").longValue()) throw Failure.provider();
             counts.putObject("prompt_tokens_details").put("cached_tokens", cached.longValue());
         }
+        var reasoning = usage.path("completion_tokens_details").path("reasoning_tokens");
+        if (whole(reasoning)
+                && reasoning.longValue() <= counts.get("completion_tokens").longValue())
+            counts.putObject("completion_tokens_details").put("reasoning_tokens", reasoning.longValue());
     }
 
     static LlmUsageStore.Counts reported(JsonNode usage) {
@@ -270,6 +288,14 @@ final class OpenAiChatJson {
 
     static boolean hasContent(JsonNode msg) {
         return nonemptyText(msg.path("content")) || nonemptyText(msg.path("refusal")) || msg.has("tool_calls");
+    }
+
+    static JsonNode reasoningText(JsonNode source) {
+        for (String field : REASONING_FIELDS) {
+            var text = source.path(field);
+            if (nonemptyText(text)) return text;
+        }
+        return null;
     }
 
     private static boolean nonemptyText(JsonNode value) {

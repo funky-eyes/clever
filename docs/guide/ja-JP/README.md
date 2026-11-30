@@ -287,6 +287,8 @@ Anthropic SDK は Clever の呼び出しトークンを API キーに使い、�
 
 JSON 出力には、`response_format` に対応する OpenAI 互換モデルを `/v1/chat/completions` で指定します。JSON モードには `json_object`、構造化出力には `json_schema` を使用します。SSE でも同じ指定を使えます。[構造化出力](../../llm-registry.md#structured-output)
 
+`/v1/chat/completions` で推論モデルを使う場合は、OpenAI 互換のターゲットを選び、モデルが対応する `reasoning_effort` を指定します。`reasoning_content` は回答と個別に読み取り、プロバイダーがツール呼び出しの履歴に要求する場合はアシスタントメッセージに保持します。[推論モデル](../../llm-registry.md#reasoning-models)
+
 画像対応モデルでは、ユーザーメッセージに `text` と `image_url` のパートを混在させられます。HTTPS の画像はプロバイダーが取得し、インラインの Base64 画像はリクエストサイズの上限に含まれます。[画像の入力形式](../../llm-registry.md#typed-content-and-image-input)
 
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)
