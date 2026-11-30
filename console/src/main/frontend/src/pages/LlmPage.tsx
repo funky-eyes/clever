@@ -198,6 +198,12 @@ type RegistryProps = LlmProps & {
   loading: boolean;
   refresh: (reason?: string) => void;
 };
+const capabilityLabels = {
+  chat: 'llmCapabilityChat',
+  embeddings: 'llmCapabilityEmbeddings',
+  responses: 'llmCapabilityResponses',
+} as const;
+
 function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more, loading, refresh }: RegistryProps) {
   const [routing, setRouting] = useState<Model>();
   const isProvider = kind === 'providers';
@@ -289,7 +295,7 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
                 <Space direction="vertical" size={0}>
                   {row.provider_model}
                   <Typography.Text type="secondary">
-                    {t(row.capability === 'embeddings' ? 'llmCapabilityEmbeddings' : 'llmCapabilityChat')}
+                    {t(capabilityLabels[row.capability])}
                   </Typography.Text>
                 </Space>
               ),
@@ -395,6 +401,7 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
+                    { value: 'responses', label: t('llmCapabilityResponses') },
                   ]}
                 />
               </Form.Item>

@@ -8,7 +8,7 @@ export type Provider = {
   has_secret: boolean;
   version: number;
 };
-export type ModelCapability = 'chat' | 'embeddings';
+export type ModelCapability = 'chat' | 'embeddings' | 'responses';
 export type Model = {
   id: string;
   team_id: string;
@@ -72,7 +72,7 @@ export function registryPage(kind: Collection, team: string, raw: unknown) {
       kind === 'models' &&
       typeof v.provider_model === 'string' &&
       typeof v.provider_id === 'string' &&
-      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings')
+      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' || v.capability === 'responses')
     )
       return { ...common, provider_id: v.provider_id, provider_model: v.provider_model, capability: v.capability ?? 'chat' };
     throw new Error('invalid_registry_row');

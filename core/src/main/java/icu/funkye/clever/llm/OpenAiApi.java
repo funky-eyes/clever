@@ -33,6 +33,7 @@ public final class OpenAiApi {
         router.get("/v1/models", guarded(this::models));
         router.post("/v1/chat/completions", guarded(this::chat));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
+        router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
     }
 
     private GatewayResponse models(GatewayRequest request) throws Exception {
@@ -62,7 +63,13 @@ public final class OpenAiApi {
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
-        ObjectNode body = embeddings == null ? OpenAiChatJson.request(request.body()) : embeddings.body();
+        var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
+        ObjectNode body =
+                switch (capability) {
+                    case CHAT -> OpenAiChatJson.request(request.body());
+                    case EMBEDDINGS -> embeddings.body();
+                    case RESPONSES -> responses.body();
+                };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
         String requestId = java.util.UUID.randomUUID().toString();
@@ -80,6 +87,9 @@ public final class OpenAiApi {
                     if (embeddings != null)
                         return adapter.embed(
                                 embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                    if (responses != null)
+                        return adapter.respond(
+                                responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                     return adapter.complete(
                             body, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 });
