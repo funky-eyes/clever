@@ -37,7 +37,16 @@ class Provider(BaseHTTPRequestHandler):
         native = self.path.endswith("/v1/messages")
         self.server.hits.append((self.path, body, dict(self.headers.items())))
         mode = self.server.mode
-        if self.path == "/v1/messages" and mode == "fallback":
+        if self.path.endswith("/v1/messages/count_tokens"):
+            if self.path == "/v1/messages/count_tokens" and mode == "fallback":
+                self.reply(429, {"error": "private diagnostic"})
+            elif mode == "invalid-count":
+                self.reply(200, {"input_tokens": "private diagnostic"})
+            elif mode == "count-provider-error":
+                self.reply(502, {"error": "private diagnostic"})
+            else:
+                self.reply(200, {"input_tokens": 37, "internal": "private diagnostic"})
+        elif self.path == "/v1/messages" and mode == "fallback":
             self.reply(429, {"error": "private diagnostic"})
         elif native and body.get("stream"):
             self.stream(body, mode)
@@ -317,8 +326,8 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
         else:
             raise AssertionError("Expected Anthropic API error")
 
-    def raw(body, status, extra=None):
-        request = Request(first + "/v1/messages", method="POST", data=body, headers={
+    def raw(body, status, extra=None, path="/v1/messages"):
+        request = Request(first + path, method="POST", data=body, headers={
             "Content-Type": "application/json", "X-API-Key": token, **(extra or {}),
         })
         try:
@@ -408,6 +417,59 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     assert server.cancelled.wait(max(0, 1.1 - (time.monotonic() - started)))
     print("PASS caller-facing Anthropic SDK JSON/SSE, tools, team grants, usage, native-only failover, "
           "sanitized stream failure and cancellation")
+
+    count_path = "/v1/messages/count_tokens"
+    count_args = dict(model="public", system="Count the following message", tools=[tool],
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "你好"},
+            {"type": "image", "source": {"type": "url", "url": "https://example.org/image.png"}},
+        ]}])
+    counted = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
+        "permissions": ["llm.invoke"], "allowed_model_ids": [public]}, 201)
+    count_id = counted["token"]["id"]
+    count_client = stack.enter_context(Anthropic(
+        base_url=second, api_key=counted["access_token"], max_retries=0,
+    ))
+    manage("PUT", root + f"quotas/callers/{count_id}", {"version": 0, "daily_tokens": 1})
+    server.mode = "ok"
+    before = len(server.hits)
+    denied(lambda: incompatible.messages.count_tokens(**dict(count_args, model="openai-only")), 403, "permission_error")
+    denied(lambda: foreign.messages.count_tokens(**dict(count_args, model="openai-only")), 403, "permission_error")
+    denied(lambda: count_client.messages.count_tokens(**dict(count_args, messages=[])), 400, "invalid_request_error")
+    assert raw(json.dumps(dict(count_args, stream=True)).encode(), 400, path=count_path)["type"] == "error"
+    assert len(server.hits) == before
+
+    assert count_client.messages.count_tokens(**count_args).input_tokens == 37
+    path, body, headers = server.hits[-1]
+    assert path == count_path and body == dict(count_args, model="private-model")
+    headers = {k.lower(): v for k, v in headers.items()}
+    assert headers["x-api-key"] == upstream_key and "authorization" not in headers
+    assert raw(json.dumps(count_args).encode(), 200, path=count_path) == {"input_tokens": 37}
+    count_usage_path = root + f"usage?model_id={public}&caller_id={count_id}"
+    usage = manage("GET", count_usage_path)
+    assert usage["requests"] == 1 and all(value is None for value in usage["tokens"].values())
+
+    for mode in ("invalid-count", "count-provider-error"):
+        server.mode = mode
+        before = len(server.hits)
+        denied(lambda: count_client.messages.count_tokens(**count_args), 502, "api_error")
+        assert len(server.hits) == before + 1
+    server.mode = "fallback"
+    assert count_client.messages.count_tokens(**count_args).input_tokens == 37
+    assert [hit[0] for hit in server.hits[-2:]] == [count_path, "/native-backup" + count_path]
+    assert {k.lower(): v for k, v in server.hits[-1][2].items()}["x-api-key"] == standby_key
+
+    server.mode = "ok"
+    assert count_client.messages.create(**args).usage.output_tokens == 3
+    before = len(server.hits)
+    denied(lambda: count_client.messages.create(**args), 429, "rate_limit_error")
+    assert len(server.hits) == before
+    assert count_client.messages.count_tokens(**count_args).input_tokens == 37
+    usage = manage("GET", count_usage_path)
+    assert usage["requests"] == 6 and usage["attempts"] == 7
+    assert usage["tokens"] == {"input": 11, "output": 3, "total": 14, "cached": 2}
+    print("PASS Anthropic SDK token counting, text/tool/image wire shape, zero-dispatch rejections, "
+          "native failover and separation from inference Token quotas")
 
 
 if __name__ == "__main__":

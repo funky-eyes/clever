@@ -192,6 +192,36 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    GatewayResponse countTokens(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(body).put("model", model.providerModel());
+        var request = upstreamRequest(
+                endpoint(base, "messages/count_tokens"), payload(upstream), secret, false, deadline, true);
+        var usage = usageStore == null
+                ? null
+                : LlmUsageAttempt.beginCount(usageStore, key, credential, model, timeout.toMillis() + 1000L, metrics);
+        try {
+            var response = boundedResponse(request, abort, remaining(deadline));
+            checkStatus(response.statusCode());
+            var types = response.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body()));
+            if (usage != null) usage.finish(SUCCESS, null, null);
+            return result;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     private static URI endpoint(URI base, String path) {
         if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
             throw Failure.provider();

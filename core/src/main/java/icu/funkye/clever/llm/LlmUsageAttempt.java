@@ -29,9 +29,34 @@ final class LlmUsageAttempt {
             boolean stream,
             long leaseMillis,
             PlatformRuntimeMetrics metrics) {
+        return begin(store, key, credential, model, stream, leaseMillis, metrics, false);
+    }
+
+    static LlmUsageAttempt beginCount(
+            LlmUsageStore store,
+            LlmUsageStore.Key key,
+            String credential,
+            LlmRegistry.Model model,
+            long leaseMillis,
+            PlatformRuntimeMetrics metrics) {
+        return begin(store, key, credential, model, false, leaseMillis, metrics, true);
+    }
+
+    private static LlmUsageAttempt begin(
+            LlmUsageStore store,
+            LlmUsageStore.Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean stream,
+            long leaseMillis,
+            PlatformRuntimeMetrics metrics,
+            boolean countOnly) {
         try {
-            if (!store.begin(key, credential, model, stream, System.currentTimeMillis(), leaseMillis))
-                throw unavailable();
+            long started = System.currentTimeMillis();
+            boolean admitted = countOnly
+                    ? store.beginCount(key, credential, model, started, leaseMillis)
+                    : store.begin(key, credential, model, stream, started, leaseMillis);
+            if (!admitted) throw unavailable();
         } catch (SQLException e) {
             throw unavailable();
         }

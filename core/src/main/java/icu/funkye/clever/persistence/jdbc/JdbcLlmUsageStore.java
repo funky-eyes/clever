@@ -51,6 +51,24 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
             throws SQLException {
+        return begin(key, credential, model, streaming, started, leaseMillis, true);
+    }
+
+    @Override
+    public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long started, long leaseMillis)
+            throws SQLException {
+        return begin(key, credential, model, false, started, leaseMillis, false);
+    }
+
+    private boolean begin(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean meteredTokens)
+            throws SQLException {
         try (var c = db.getConnection()) {
             if (insert(c, key, credential, model, streaming, started, null, null, null, true)) return true;
             JdbcLlmQuotaStore.transaction(c);
@@ -61,9 +79,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 var target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
                 long now = JdbcLlmQuotaStore.now(c);
                 long wait = Math.max(
-                        JdbcLlmQuotaStore.waitSeconds(c, team, CALLER, credential, caller, now),
-                        JdbcLlmQuotaStore.waitSeconds(c, team, MODEL, model.id(), alias, now));
-                long targetWait = JdbcLlmQuotaStore.waitSeconds(c, team, TARGET, model.providerId(), target, now);
+                        JdbcLlmQuotaStore.waitSeconds(c, team, CALLER, credential, caller, now, meteredTokens),
+                        JdbcLlmQuotaStore.waitSeconds(c, team, MODEL, model.id(), alias, now, meteredTokens));
+                long targetWait =
+                        JdbcLlmQuotaStore.waitSeconds(c, team, TARGET, model.providerId(), target, now, meteredTokens);
                 if (wait >= 0 || targetWait >= 0) {
                     if (exists(c, key)) {
                         c.rollback();
@@ -71,9 +90,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                     }
                     throw new LlmQuotaStore.Exceeded(wait < 0 ? targetWait : wait, wait < 0);
                 }
-                JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now);
-                JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now);
-                JdbcLlmQuotaStore.reserve(c, team, TARGET, model.providerId(), target, now);
+                JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now, meteredTokens);
+                JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now, meteredTokens);
+                JdbcLlmQuotaStore.reserve(c, team, TARGET, model.providerId(), target, now, meteredTokens);
                 long expires = Math.addExact(now, leaseMillis);
                 insert(
                         c,

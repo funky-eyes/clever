@@ -25,6 +25,11 @@ public final class OpenAiApi {
     private final OpenAiChatAdapter adapter;
     private final int maxRequestBytes;
 
+    private enum AnthropicAction {
+        GENERATE,
+        COUNT
+    }
+
     public OpenAiApi(LlmCallerAccess callers, OpenAiChatAdapter adapter, int maxRequestBytes) {
         this.callers = callers;
         this.adapter = adapter;
@@ -36,11 +41,16 @@ public final class OpenAiApi {
         router.post("/v1/chat/completions", guarded(this::chat));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
         router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
-        var messages = guarded(this::messages);
-        router.post("/v1/messages", request -> {
-            var response = messages.handle(request);
+        router.post("/v1/messages", anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)));
+        router.post("/v1/messages/count_tokens", anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT)));
+    }
+
+    private static GatewayHandler anthropicRoute(GatewayHandler handler) {
+        var guarded = guarded(handler);
+        return request -> {
+            var response = guarded.handle(request);
             return response.status() < 400 ? response : AnthropicMessages.error(response);
-        });
+        };
     }
 
     private GatewayResponse models(GatewayRequest request) throws Exception {
@@ -61,12 +71,12 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability) throws Exception {
-        return invoke(request, capability, false);
+        return invoke(request, capability, null);
     }
 
-    private GatewayResponse messages(GatewayRequest request) throws Exception {
+    private GatewayResponse anthropic(GatewayRequest request, AnthropicAction action) throws Exception {
         var keys = request.headerValues("x-api-key");
-        if (keys.isEmpty()) return invoke(request, LlmRegistry.Capability.CHAT, true);
+        if (keys.isEmpty()) return invoke(request, LlmRegistry.Capability.CHAT, action);
         if (keys.size() != 1
                 || !request.headerValues("authorization").isEmpty()
                 || keys.getFirst().isEmpty()
@@ -76,10 +86,10 @@ public final class OpenAiApi {
         var headers = new HashMap<>(request.headers());
         headers.remove("x-api-key");
         headers.put("authorization", List.of("Bearer " + keys.getFirst()));
-        return invoke(request.withHeaders(headers), LlmRegistry.Capability.CHAT, true);
+        return invoke(request.withHeaders(headers), LlmRegistry.Capability.CHAT, action);
     }
 
-    private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability, boolean nativeMessages)
+    private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability, AnthropicAction anthropic)
             throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
@@ -88,15 +98,7 @@ public final class OpenAiApi {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst()))
             throw new Failure(
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
-        AnthropicMessages.Request messages = null;
-        if (nativeMessages) {
-            var versions = request.headerValues("anthropic-version");
-            if ((!versions.isEmpty() && !versions.equals(List.of(AnthropicMessages.VERSION)))
-                    || !request.headerValues("anthropic-beta").isEmpty())
-                throw Failure.invalid(null, "Expected the stable Anthropic Messages protocol.");
-            messages = AnthropicMessages.request(request.body());
-        }
-        var nativeInput = messages;
+        var nativeInput = anthropic == null ? null : anthropicBody(request, anthropic);
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
         var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
@@ -108,7 +110,7 @@ public final class OpenAiApi {
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
-        if (nativeMessages)
+        if (anthropic != null)
             routes = routes.stream()
                     .filter(route -> "anthropic".equals(route.adapter()))
                     .toList();
@@ -126,6 +128,16 @@ public final class OpenAiApi {
                     if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
                     if (nativeInput != null) {
                         if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
+                        if (anthropic == AnthropicAction.COUNT)
+                            return adapter.countTokens(
+                                    nativeInput.body(),
+                                    model,
+                                    base,
+                                    secret,
+                                    request.requestAborted(),
+                                    key,
+                                    credentialId,
+                                    deadline);
                         return adapter.messages(
                                 nativeInput,
                                 model,
@@ -162,6 +174,16 @@ public final class OpenAiApi {
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private static AnthropicMessages.Request anthropicBody(GatewayRequest request, AnthropicAction action) {
+        var versions = request.headerValues("anthropic-version");
+        if ((!versions.isEmpty() && !versions.equals(List.of(AnthropicMessages.VERSION)))
+                || !request.headerValues("anthropic-beta").isEmpty())
+            throw Failure.invalid(null, "Expected the stable Anthropic Messages protocol.");
+        return action == AnthropicAction.COUNT
+                ? AnthropicMessages.countRequest(request.body())
+                : AnthropicMessages.request(request.body());
     }
 
     static boolean safeToRetry(Throwable e) {

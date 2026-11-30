@@ -277,7 +277,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 将**供应商协议**选为 **Anthropic Messages**，填写 Anthropic API 前缀和密钥。为 Claude 配置 Chat 别名后，可用 `client.chat.completions` 调用。网关转换 JSON、SSE、函数工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
-Anthropic SDK 可直接调用 `/v1/messages`，把 Clever 调用令牌用作 API Key，并选择已授权且含 Anthropic 目标的 Chat 别名。原生 SSE 以 `message_stop` 结束。 [Anthropic 客户端用法](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK 可直接调用 `/v1/messages`，把 Clever 调用令牌用作 API Key，并选择已授权且含 Anthropic 目标的 Chat 别名。原生 SSE 以 `message_stop` 结束。 可调用 `/v1/messages/count_tokens` 估算输入 Token。计数请求受频率和并发限制，估算值不计入推理用量。 [Anthropic 客户端用法](../../llm-registry.md#anthropic-messages-clients)
 
 调用方和模型两层配额都须通过。RPM/TPM 按 UTC 自然分钟计算，日额度在 UTC 零点重置。每次放行预扣一个 token，终态按原窗口结算一次，已放行请求可超额。供应商缺报时保留预扣。缓存输入包含在输入总数中，未知值与零分别显示。请求完成、客户端断开或超时时释放并发名额。副本崩溃时，租约在上游请求超时加一秒后到期。
 
