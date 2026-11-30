@@ -28,7 +28,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             """;
     private static final String MODEL =
             """
-            SELECT id, team_id, name, provider_id, provider_model, enabled, version
+            SELECT id, team_id, name, provider_id, provider_model, enabled, version, capability
             FROM clever_llm_model WHERE team_id=?
             """;
     private static final String PRIMARY =
@@ -52,7 +52,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
-    private static final String VERIFY_META = ",m.enabled,m.version,p.adapter,p.secret_enc,p.base_url";
+    private static final String VERIFY_META = ",m.enabled,m.version,m.capability,p.adapter,p.secret_enc,p.base_url";
     private static final String VERSIONS = " AND m.id=? AND m.version=? AND p.id=? AND p.version=?";
     private static final String VERIFIED =
             VERIFY_COLUMNS + "m.provider_model" + VERIFY_META + PRIMARY + BY_ALIAS + VERSIONS;
@@ -202,35 +202,38 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getString(4),
                 row.getString(5),
                 row.getBoolean(6),
-                row.getLong(7));
+                row.getLong(7),
+                Capability.fromWireName(row.getString(8)));
     }
 
     @Override
     public void createModel(Model m) throws SQLException {
         write(
                 """
-                INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version)
-                VALUES(?,?,?,?,?,?,0)
+                INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version,capability)
+                VALUES(?,?,?,?,?,?,0,?)
                 """,
                 m.id(),
                 m.teamId(),
                 m.name(),
                 m.providerId(),
                 m.providerModel(),
-                m.enabled());
+                m.enabled(),
+                m.capability().wireName());
     }
 
     @Override
     public void updateModel(Model m) throws SQLException {
         write(
                 """
-                UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,version=version+1
+                UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,capability=?,version=version+1
                 WHERE team_id=? AND id=? AND version=? AND NOT EXISTS
                   (SELECT 1 FROM clever_llm_fallback WHERE team_id=? AND model_id=? AND provider_id=?)
                 """,
                 m.providerId(),
                 m.providerModel(),
                 m.enabled(),
+                m.capability().wireName(),
                 m.teamId(),
                 m.id(),
                 m.version(),
@@ -334,12 +337,12 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             if (tokenId != null) bindGrant(ps, 7, tokenId);
             try (var rows = ps.executeQuery()) {
                 if (!rows.next()) throw new Conflict();
-                if (!selected.baseUrl().equals(rows.getString(10))) throw new Conflict();
+                if (!selected.baseUrl().equals(rows.getString(11))) throw new Conflict();
                 model = readModel(rows);
                 if (!selected.teamId().equals(model.teamId())
                         || !selected.alias().equals(model.name())) throw new Conflict();
-                adapter = rows.getString(8);
-                secret = cipher.decrypt(rows.getString(9));
+                adapter = rows.getString(9);
+                secret = cipher.decrypt(rows.getString(10));
                 if (secret == null) throw new Conflict();
             }
         }

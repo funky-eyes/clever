@@ -264,10 +264,13 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | --- | --- |
 | `GET /v1/models` | 已授權、啟用且可路由的別名 |
 | `POST /v1/chat/completions` | 以公開別名取得一筆 JSON 或 SSE 文字回覆 |
+| `POST /v1/embeddings` | 使用支援向量嵌入的別名，回傳單筆或批次向量 |
 | `messages` | 非空陣列，角色為 developer、system、user、assistant，內容為字串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依序為 0–2、0–1、−2–2、−2–2 |
 | `max_tokens` 或 `max_completion_tokens`、`n`、`stop` | 一個正 32 位元上限、一個候選、一個字串或 1–4 個字串 |
 | `stream`、`stream_options.include_usage` | 布林值，最終用量取決於供應商回報 |
+
+設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)
 
 呼叫方與模型都必須有配額。RPM/TPM 以 UTC 自然分鐘計算，每日配額於 UTC 午夜重設。每次放行先預扣一個 token，依原始時段結算一次，已放行的要求可能超額。未回報用量時保留一個單位。快取輸入已計入輸入總數，未知用量與零分開顯示。完成、用戶端斷線或逾時時釋放並行名額。副本當機後，租約於上游要求逾時再加一秒時到期。
 

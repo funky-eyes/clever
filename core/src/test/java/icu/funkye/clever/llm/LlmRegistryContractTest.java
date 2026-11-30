@@ -172,6 +172,7 @@ public class LlmRegistryContractTest {
                         .put("provider_id", providerId)
                         .toString();
                 var m = call(router, "POST", models, token, modelBody, 201);
+                assertThat(m.path("capability").asText()).isEqualTo("chat");
                 String modelId = m.path("id").asText();
                 String model = models + "/" + modelId;
                 call(router, "POST", models, token, modelBody, 409);
@@ -200,6 +201,22 @@ public class LlmRegistryContractTest {
                 call(router, "PUT", provider, token, "{\"version\":0,\"base_url\":\"" + base + "/other\"}", 400);
                 var secondAlias =
                         call(router, "POST", models, token, modelBody.replace("\"chat\"", "\"secondary\""), 201);
+                String secondary = models + "/" + secondAlias.path("id").asText();
+                var beforeCapabilityUpdate = replica.resolve(team, "secondary");
+                call(router, "PUT", secondary, token, "{\"version\":0,\"capability\":\"tools\"}", 400);
+                var updated =
+                        call(router, "PUT", secondary, token, "{\"version\":0,\"capability\":\"embeddings\"}", 200);
+                assertThat(updated.path("capability").asText()).isEqualTo("embeddings");
+                assertThat(replica.model(team, secondAlias.path("id").asText())
+                                .orElseThrow()
+                                .capability())
+                        .isEqualTo(LlmRegistry.Capability.EMBEDDINGS);
+                assertThat(call(router, "PUT", secondary, token, "{\"version\":1}", 200)
+                                .path("capability")
+                                .asText())
+                        .isEqualTo("embeddings");
+                assertThatThrownBy(() -> replica.dispatchCurrent(beforeCapabilityUpdate, POLICY, send))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
                 var beforeRotation = replica.resolve(team, "chat");
                 assertThatThrownBy(() -> replica.resolve(team, "CHAT")).isInstanceOf(LlmRegistry.Conflict.class);
                 String before = ciphertext(db, providerId);
@@ -228,7 +245,7 @@ public class LlmRegistryContractTest {
                 assertThatThrownBy(() -> replica.dispatchCurrent(replica.resolve(team, "chat"), POLICY, send))
                         .isInstanceOf(LlmRegistry.Conflict.class);
                 assertThat(sent.get()).isEqualTo(3);
-                call(router, "DELETE", models + "/" + secondAlias.path("id").asText() + "?version=0", token, "", 204);
+                call(router, "DELETE", secondary + "?version=2", token, "", 204);
                 call(router, "DELETE", model + "?version=2", token, "", 204);
                 call(router, "DELETE", provider + "?version=5", token, "", 204);
                 call(router, "GET", provider, token, "", 404);
