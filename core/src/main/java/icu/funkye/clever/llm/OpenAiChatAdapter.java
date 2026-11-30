@@ -4,16 +4,14 @@ import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
-import icu.funkye.clever.upstream.BoundedHttpClient;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.Map;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 
@@ -22,12 +20,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     private final icu.funkye.clever.observability.PlatformRuntimeMetrics metrics;
     private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
-    private final HttpClient http;
+    private final ApacheLlmTransport http;
     private final Duration timeout;
     private final int maxRequestBytes;
     private final int maxResponseBytes;
 
-    public OpenAiChatAdapter(HttpClient http, Duration timeout, int maxRequestBytes, int maxResponseBytes) {
+    public OpenAiChatAdapter(ApacheLlmTransport http, Duration timeout, int maxRequestBytes, int maxResponseBytes) {
         this(
                 http,
                 timeout,
@@ -37,7 +35,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     public OpenAiChatAdapter(
-            HttpClient http,
+            ApacheLlmTransport http,
             Duration timeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -46,7 +44,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     public OpenAiChatAdapter(
-            HttpClient http,
+            ApacheLlmTransport http,
             Duration timeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -54,8 +52,6 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             LlmUsageStore usageStore) {
         this.metrics = metrics;
         this.usageStore = usageStore;
-        if (http.followRedirects() != HttpClient.Redirect.NEVER)
-            throw new IllegalArgumentException("Redirects must be disabled");
         this.streams = new OpenAiStreams(http, timeout, maxResponseBytes, metrics);
         this.http = http;
         this.timeout = timeout;
@@ -113,18 +109,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (streaming) upstream.putObject("stream_options").put("include_usage", true);
         byte[] payload = OpenAiChatJson.JSON.writeValueAsBytes(upstream);
         if (payload.length > maxRequestBytes) throw Failure.tooLarge();
-        HttpRequest request;
-        try {
-            request = HttpRequest.newBuilder(target)
-                    .timeout(remaining(deadline))
-                    .header("Accept", streaming ? "text/event-stream" : "application/json")
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + secret)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
-                    .build();
-        } catch (IllegalArgumentException e) {
+        if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
             throw Failure.provider();
-        }
+        remaining(deadline);
+        var request = new ApacheLlmTransport.Request(
+                target,
+                Map.of(
+                        "Accept",
+                        streaming ? "text/event-stream" : "application/json",
+                        "Authorization",
+                        "Bearer " + secret),
+                payload);
         var tools = OpenAiTools.selection(body);
         var usage = usageStore == null
                 ? null
@@ -152,13 +147,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     private ObjectNode buffered(
-            HttpRequest request, RequestAbortSignal abort, String alias, Duration budget, OpenAiTools.Selection tools)
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            String alias,
+            Duration budget,
+            OpenAiTools.Selection tools)
             throws IOException, InterruptedException {
-        HttpResponse<byte[]> response;
+        ApacheLlmTransport.Response response;
         try {
-            response = BoundedHttpClient.send(http, request, budget, maxResponseBytes, abort);
+            response = http.send(request, budget, maxResponseBytes, abort);
         } catch (IOException e) {
-            if (BoundedHttpClient.isResponseLimitFailure(e))
+            if (ApacheLlmTransport.isResponseLimitFailure(e))
                 throw new Failure(
                         502,
                         "server_error",

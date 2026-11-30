@@ -3,7 +3,6 @@ package icu.funkye.clever.upstream;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
-import icu.funkye.clever.localcatalog.SingleAttemptHttpClient;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.mcp.ToolRetryExecutor;
 import icu.funkye.clever.plugins.ToolRetryDirective;
@@ -56,7 +55,7 @@ class McpOAuthRetryOutcomeTest {
         exercise(scenario, false);
     }
 
-    private static void exercise(String scenario, boolean singleAttempt) throws Exception {
+    private static void exercise(String scenario, boolean useApache) throws Exception {
         AtomicInteger tokenCalls = new AtomicInteger(), mcpCalls = new AtomicInteger(), retries = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
@@ -87,7 +86,7 @@ class McpOAuthRetryOutcomeTest {
             exchange.close();
         });
         server.start();
-        SingleAttemptHttpClient transport = null;
+        ApacheAsyncHttpTransport transport = null;
         try {
             int port = server.getAddress().getPort();
             var oauth = JSON.createObjectNode()
@@ -131,8 +130,8 @@ class McpOAuthRetryOutcomeTest {
                     null,
                     Duration.ofSeconds(300),
                     Duration.ofSeconds(60));
-            if (singleAttempt)
-                transport = new SingleAttemptHttpClient(1, Duration.ofSeconds(2), http.sslContext(), null);
+            if (useApache)
+                transport = new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), http.sslContext(), null, false);
             var client = new McpUpstreamClient(
                     http,
                     Duration.ofSeconds(2),
