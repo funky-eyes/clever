@@ -6,7 +6,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 [能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
 
-**发布状态**　当前源码版本为 `0.3.42-SNAPSHOT`。正式 GA 需要冻结版本，并分别对精确的 JVM 和 Native Image 产物完成验收。[当前状态](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+**发布状态**　当前源码版本为 `0.3.42`。正式 GA 需要冻结版本，并分别对精确的 JVM 和 Native Image 产物完成验收。[当前状态](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
 
 ## 能力总览
 
@@ -22,7 +22,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 准备 Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Git、Python 3.9+ 和 OpenSSL，从干净的源码检出目录开始。Maven 会用锁定的 Node/npm 工具链构建控制台，并将它打入可执行 JVM JAR。最小化 Linux 镜像上，运行 Node 可能需要安装系统 libatomic 运行库（Debian 的 `libatomic1` 包）。
 
-### 构建并解包 JVM 快照
+### 构建并解包 JVM 安装包
 
 ```bash
 mvn -B -P release -DskipTests
@@ -31,7 +31,7 @@ mvn -B -P release -DskipTests
 Maven 校验归档后，解压安装包。
 
 ```bash
-version=0.3.42-SNAPSHOT
+version=0.3.42
 archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)

@@ -6,7 +6,7 @@ Clever は Java 25 / Netty ベースの AI ゲートウェイです。MCP のツ
 
 [主な機能](#capabilities) · [クイックスタート](#quick-start) · [ランタイム設定](#runtime-settings) · [ドキュメント](#ドキュメント) · [ベンチマーク](#mcp-ha-soak-2026-11-29)
 
-開発版は `0.3.42-SNAPSHOT` です。GA 向けのリリース候補ではバージョンを固定し、JVM と Native Image の配布物をそれぞれ検証します。[現在の状態](docs/CURRENT_STATE.md) · [リリースと検証](docs/README.ja-JP.md#リリースと検証)
+開発版は `0.3.42` です。GA 向けのリリース候補ではバージョンを固定し、JVM と Native Image の配布物をそれぞれ検証します。[現在の状態](docs/CURRENT_STATE.md) · [リリースと検証](docs/README.ja-JP.md#リリースと検証)
 
 <a id="capabilities"></a>
 
@@ -40,7 +40,7 @@ mvn -B -P release -DskipTests
 Maven がアーカイブを検証したら、展開します。
 
 ```bash
-version=0.3.42-SNAPSHOT
+version=0.3.42
 archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)

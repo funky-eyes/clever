@@ -166,7 +166,7 @@ class McpGatewayHandlerTest {
                         .path("io.modelcontextprotocol/serverInfo")
                         .path("version")
                         .asText())
-                .isEqualTo("0.3.42-SNAPSHOT");
+                .isEqualTo("0.3.42");
     }
 
     @Test
@@ -180,7 +180,7 @@ class McpGatewayHandlerTest {
                         .path("io.modelcontextprotocol/serverInfo")
                         .path("version")
                         .asText())
-                .isEqualTo("0.3.42-SNAPSHOT");
+                .isEqualTo("0.3.42");
     }
 
     @Test

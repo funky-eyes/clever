@@ -6,7 +6,7 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 [Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
 
-**Release status.** The source version is `0.3.42-SNAPSHOT`. GA requires a frozen version and separate checks on the exact JVM and Native Image artifacts. [Current state](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
+**Release status.** The source version is `0.3.42`. GA requires a frozen version and separate checks on the exact JVM and Native Image artifacts. [Current state](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
 
 ## Capabilities
 
@@ -22,7 +22,7 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 Use Linux amd64, GraalVM JDK 25 (25.4 release line), Maven, Git, Python 3.9+ and OpenSSL. Start from a clean source checkout. Maven builds the console with the pinned Node/npm toolchain and includes it in the executable JVM JAR. Minimal Linux images may need the system libatomic runtime (`libatomic1` on Debian) for Node to run.
 
-### Build and unpack the JVM snapshot
+### Build and unpack the JVM archive
 
 ```bash
 mvn -B -P release -DskipTests
@@ -31,7 +31,7 @@ mvn -B -P release -DskipTests
 After Maven verifies the archive, unpack it.
 
 ```bash
-version=0.3.42-SNAPSHOT
+version=0.3.42
 archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)
