@@ -10,10 +10,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,7 +28,7 @@ final class GatewayOAuthProtectedResourceResolver {
             JsonMapper.builderWithJackson2Defaults().build();
     private static final String WELL_KNOWN = "/.well-known/oauth-protected-resource";
 
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int maxRetries;
@@ -40,7 +38,7 @@ final class GatewayOAuthProtectedResourceResolver {
     private final ConcurrentHashMap<String, CachedMetadata> cache = new ConcurrentHashMap<>();
 
     GatewayOAuthProtectedResourceResolver(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -57,7 +55,7 @@ final class GatewayOAuthProtectedResourceResolver {
     }
 
     GatewayOAuthProtectedResourceResolver(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -185,7 +183,7 @@ final class GatewayOAuthProtectedResourceResolver {
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java:183", e);
             throw new McpServiceException(-32001, "OAuth resource metadata target is not allowed");
         }
-        HttpResponse<byte[]> response;
+        ApacheAsyncHttpTransport.Response response;
         Exception[] rejected = new Exception[1];
         McpUpstreamClient.PreDispatchAuthorizationCheck checked = beforeDispatch == null
                 ? null
@@ -357,18 +355,17 @@ final class GatewayOAuthProtectedResourceResolver {
         return null;
     }
 
-    private HttpResponse<byte[]> getWithRetries(
+    private ApacheAsyncHttpTransport.Response getWithRetries(
             URI target, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch) throws Exception {
-        HttpResponse<byte[]> last = null;
+        ApacheAsyncHttpTransport.Response last = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             HttpRequest request = HttpRequest.newBuilder(target)
                     .timeout(requestTimeout)
-                    .version(HttpClient.Version.HTTP_2)
                     .header("accept", "application/json")
                     .GET()
                     .build();
             if (beforeDispatch != null) beforeDispatch.check();
-            last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+            last = client.send(request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
         }

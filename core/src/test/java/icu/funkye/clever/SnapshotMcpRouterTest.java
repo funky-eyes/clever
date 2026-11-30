@@ -94,6 +94,7 @@ class SnapshotMcpRouterTest {
                 null,
                 null,
                 null,
+                null,
                 StoreRegistry.builder().build(),
                 null,
                 null,

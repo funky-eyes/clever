@@ -3,6 +3,7 @@ package icu.funkye.clever.localcatalog;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.OAuthTokenEndpointClient;
 import tools.jackson.databind.JsonNode;
@@ -32,7 +33,11 @@ public final class LocalToolOAuthTokenProvider {
     }
 
     public LocalToolOAuthTokenProvider(CleverConfig config, PlatformRuntimeMetrics metrics) {
-        this(new OAuthTokenEndpointClient(config), config.oauthRefreshSkew(), metrics);
+        this(config, metrics, null);
+    }
+
+    LocalToolOAuthTokenProvider(CleverConfig config, PlatformRuntimeMetrics metrics, ApacheHttpRuntime runtime) {
+        this(new OAuthTokenEndpointClient(config, runtime), config.oauthRefreshSkew(), metrics);
     }
 
     public LocalToolOAuthTokenProvider(OAuthTokenEndpointClient endpoint, Duration refreshSkew) {

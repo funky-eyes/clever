@@ -1,10 +1,10 @@
 package icu.funkye.clever.observability;
 
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
+import icu.funkye.clever.upstream.BoundedHttpClient;
+
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZonedDateTime;
@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 
-/** Bounded asynchronous OTLP/HTTP JSON trace exporter implemented only with the JDK HTTP client. */
+/** Bounded asynchronous OTLP/HTTP JSON trace exporter using the shared Apache HTTP transport. */
 public final class OtlpHttpTraceExporter implements TraceSpanExporter {
     private static final System.Logger LOG = System.getLogger(OtlpHttpTraceExporter.class.getName());
     private static final int MAX_ATTEMPTS = 3;
@@ -36,25 +36,21 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
 
     private final TelemetrySettings settings;
     private final PlatformRuntimeMetrics metrics;
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final ArrayBlockingQueue<SpanData> queue;
     private final Thread worker;
     private volatile boolean closed;
 
     public OtlpHttpTraceExporter(TelemetrySettings settings, PlatformRuntimeMetrics metrics) {
-        this(
-                settings,
-                metrics,
-                HttpClient.newBuilder()
-                        .connectTimeout(settings.exportTimeout())
-                        .version(HttpClient.Version.HTTP_2)
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build(),
-                true);
+        this(settings, metrics, (ApacheHttpRuntime) null);
+    }
+
+    OtlpHttpTraceExporter(TelemetrySettings settings, PlatformRuntimeMetrics metrics, ApacheHttpRuntime runtime) {
+        this(settings, metrics, BoundedHttpClient.open(runtime, settings.exportTimeout()), true);
     }
 
     OtlpHttpTraceExporter(
-            TelemetrySettings settings, PlatformRuntimeMetrics metrics, HttpClient client, boolean startWorker) {
+            TelemetrySettings settings, PlatformRuntimeMetrics metrics, BoundedHttpClient client, boolean startWorker) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.client = Objects.requireNonNull(client, "client");
@@ -140,14 +136,9 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                                         + Runtime.version().feature());
                 if (settings.gzip()) requestBuilder.header("content-encoding", "gzip");
                 settings.headers().forEach(requestBuilder::header);
-                HttpRequest request = requestBuilder
-                        .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
-                        .build();
-                HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                byte[] responseBody;
-                try (InputStream body = response.body()) {
-                    responseBody = readBounded(body, settings.maxResponseBytes());
-                }
+                HttpRequest request =
+                        requestBuilder.POST(HttpRequest.BodyPublishers.noBody()).build();
+                var response = client.send(request, payload, settings.exportTimeout(), settings.maxResponseBytes());
                 int status = response.statusCode();
                 if (status >= 200 && status < 300) {
                     // OTLP partial_success is an accepted response and must not be retried.
@@ -160,17 +151,11 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                             System.Logger.Level.WARNING,
                             "OTLP trace export failed with HTTP {0}: {1}",
                             status,
-                            boundedBody(responseBody));
+                            boundedBody(response.body()));
                     return;
                 }
                 sleepBeforeRetry(
                         attempt, response.headers().firstValue("retry-after").orElse(null));
-            } catch (ResponseTooLargeException oversized) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:168", oversized);
-                metrics.telemetryExportFailed();
-                LOG.log(System.Logger.Level.WARNING, "OTLP trace response exceeded the configured size limit");
-                return;
             } catch (InterruptedException interrupted) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:174",
@@ -179,6 +164,11 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 if (!closed) metrics.telemetryExportFailed();
                 return;
             } catch (Exception failure) {
+                if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+                    metrics.telemetryExportFailed();
+                    LOG.log(System.Logger.Level.WARNING, "OTLP trace response exceeded the configured size limit");
+                    return;
+                }
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java:181", failure);
                 if (attempt == MAX_ATTEMPTS) {
@@ -363,18 +353,6 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         }
     }
 
-    private static byte[] readBounded(InputStream input, int maxBytes) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 4096));
-        byte[] buffer = new byte[4096];
-        int total = 0;
-        for (int read; (read = input.read(buffer)) >= 0; ) {
-            total += read;
-            if (total > maxBytes) throw new ResponseTooLargeException();
-            out.write(buffer, 0, read);
-        }
-        return out.toByteArray();
-    }
-
     private static byte[] gzip(byte[] input) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(256, input.length / 2));
         try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
@@ -382,8 +360,6 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         }
         return out.toByteArray();
     }
-
-    private static final class ResponseTooLargeException extends Exception {}
 
     private static String boundedBody(byte[] body) {
         if (body == null || body.length == 0) return "<empty>";
@@ -403,7 +379,7 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
     public void close() {
         if (closed) return;
         closed = true;
-        // Wake an idle poll without interrupting an in-flight HttpClient.send(). Interrupting the exporter thread
+        // Wake an idle poll without interrupting an in-flight HTTP export. Interrupting the exporter thread
         // here can lose the final batch after the collector has already accepted the request but before the response
         // is observed locally. If the queue is full, it is already non-empty and therefore needs no wake marker.
         queue.offer(SHUTDOWN_MARKER);

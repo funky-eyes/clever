@@ -217,10 +217,11 @@ class McpSingleAttemptTransportTest {
     private static McpUpstreamClient client(PlatformRuntimeMetrics metrics, boolean h2c) {
         var jdk = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        var oauth = new GatewayOAuthTokenProvider(jdk, Duration.ofSeconds(3), 65536, 0, targets);
+        var oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(jdk), Duration.ofSeconds(3), 65536, 0, targets);
         var transport = new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), jdk.sslContext(), null, h2c);
         return new McpUpstreamClient(
-                jdk,
+                ApacheHttpTestClients.bounded(jdk),
                 Duration.ofSeconds(3),
                 65536,
                 targets,

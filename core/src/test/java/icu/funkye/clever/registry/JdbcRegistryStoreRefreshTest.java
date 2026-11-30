@@ -9,6 +9,7 @@ import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -1172,9 +1173,10 @@ class JdbcRegistryStoreRefreshTest {
         HttpClient http = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        GatewayOAuthTokenProvider oauth =
-                UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(2), 1_048_576, 0, policy);
-        return UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
+        GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1_048_576, 0, policy);
+        return UpstreamTestAccess.mcpClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
     private static GatewayRecord gateway() {

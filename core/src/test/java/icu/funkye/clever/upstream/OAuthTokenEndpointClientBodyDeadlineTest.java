@@ -104,6 +104,10 @@ class OAuthTokenEndpointClientBodyDeadlineTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         return new OAuthTokenEndpointClient(
-                http, timeout, maxBytes, retries, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+                ApacheHttpTestClients.bounded(http),
+                timeout,
+                maxBytes,
+                retries,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
     }
 }

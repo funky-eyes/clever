@@ -325,10 +325,10 @@ class McpUpstreamResponseStrictParsingTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
             McpUpstreamClient client = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     policy,

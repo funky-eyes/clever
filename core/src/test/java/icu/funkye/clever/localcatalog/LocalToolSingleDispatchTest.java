@@ -1,6 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -86,7 +87,7 @@ class LocalToolSingleDispatchTest {
                     0);
             try (var jdkClient = HttpClient.newHttpClient();
                     var executor = new LocalToolExecutor(
-                            jdkClient,
+                            ApacheHttpTestClients.transport(jdkClient),
                             Duration.ofSeconds(3),
                             1024 * 1024,
                             new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {

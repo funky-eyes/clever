@@ -344,9 +344,10 @@ class McpGovernanceJdbcTransitionTest {
     private static McpUpstreamClient client(GatewayGovernanceService governance) {
         HttpClient http = HttpClient.newHttpClient();
         var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        var oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targets);
+        var oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, targets);
         return new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 64 * 1024,
                 targets,

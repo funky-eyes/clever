@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.ObjectMapper;
@@ -9,7 +10,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -64,7 +64,7 @@ class OidcJwksSingleFlightTest {
                     "clever-client",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(5),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             String oldToken = signedToken(oldKey, issuer, "old");
             String newToken = signedToken(newKey, issuer, "new");
             assertThat(authenticator.verify(oldToken)).isNotNull();
@@ -121,7 +121,7 @@ class OidcJwksSingleFlightTest {
         try {
             String issuer = "http://127.0.0.1:" + server.getAddress().getPort();
             var authenticator = new OidcAuthenticator(
-                    issuer, "clever-client", null, Duration.ofSeconds(5), HttpClient.newHttpClient());
+                    issuer, "clever-client", null, Duration.ofSeconds(5), ApacheHttpTestClients.bounded());
             String oldToken = signedToken(oldKey, issuer, "old");
             String newToken = signedToken(newKey, issuer, "new");
             assertThat(authenticator.verify(oldToken)).isNotNull();
@@ -197,7 +197,7 @@ class OidcJwksSingleFlightTest {
                     "clever-client",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(5),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             String token = signedToken(keys, issuer, KID);
             authenticator.verify(token);
             Thread.sleep(600); // The test constructor sets a 1-second cache TTL.
@@ -262,7 +262,7 @@ class OidcJwksSingleFlightTest {
                     "clever-client",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(5),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             String token = signedToken(keys, issuer, KID);
             authenticator.verify(token);
             Thread.sleep(1_150);
@@ -327,7 +327,7 @@ class OidcJwksSingleFlightTest {
                     "clever-client",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(5),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             String token = signedToken(keys, issuer, KID);
 
             verifyConcurrently(authenticator, token);
@@ -403,7 +403,7 @@ class OidcJwksSingleFlightTest {
                     "clever-client",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(5),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             String token = signedToken(keys, issuer, KID);
             List<Future<OidcAuthenticator.OidcIdentity>> futures = new ArrayList<>();
             for (int i = 0; i < 8; i++) futures.add(executor.submit(() -> authenticator.verify(token)));

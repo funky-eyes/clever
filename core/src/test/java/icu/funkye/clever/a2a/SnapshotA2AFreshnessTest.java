@@ -32,6 +32,7 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -144,7 +145,10 @@ class SnapshotA2AFreshnessTest {
                 return new McpSnapshotAccess.View(generation.get(), Principal.bootstrap());
             };
             var executor = new A2AExecutor(
-                    client, Duration.ofSeconds(2), 65536, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+                    ApacheHttpTestClients.bounded(client),
+                    Duration.ofSeconds(2),
+                    65536,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
             TaskStore tasks = (TaskStore)
                     Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {TaskStore.class}, (p, m, a) -> {
                         if (m.getName().equals("available")) return false;

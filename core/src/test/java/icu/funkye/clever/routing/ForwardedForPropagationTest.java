@@ -1,13 +1,12 @@
 package icu.funkye.clever.routing;
 
 import com.sun.net.httpserver.HttpServer;
-import icu.funkye.clever.upstream.BoundedHttpClient;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.List;
@@ -33,11 +32,15 @@ class ForwardedForPropagationTest {
     }
 
     @Test
-    void sharedJdkTransportKeepsTheHeaderChosenByItsCaller() throws Exception {
+    void sharedApacheTransportKeepsTheHeadersChosenByItsCaller() throws Exception {
         AtomicReference<String> observedForwardedFor = new AtomicReference<>();
+        AtomicReference<String> observedMethod = new AtomicReference<>();
+        AtomicReference<String> observedRequestId = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/probe", exchange -> {
             observedForwardedFor.set(exchange.getRequestHeaders().getFirst("X-Forwarded-For"));
+            observedMethod.set(exchange.getRequestMethod());
+            observedRequestId.set(exchange.getRequestHeaders().getFirst("X-Request-Id"));
             byte[] response = "ok".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, response.length);
             try (var body = exchange.getResponseBody()) {
@@ -55,14 +58,17 @@ class ForwardedForPropagationTest {
                     .POST(HttpRequest.BodyPublishers.ofString("payload"))
                     .build();
 
-            var response = ForwardedForContext.call(
-                    inboundChain,
-                    () -> BoundedHttpClient.send(HttpClient.newHttpClient(), outbound, Duration.ofSeconds(3), 128));
+            var response = ForwardedForContext.call(inboundChain, () -> ApacheHttpTestClients.bounded()
+                    .send(
+                            outbound,
+                            "payload".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                            Duration.ofSeconds(3),
+                            128));
 
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(observedForwardedFor.get()).isEqualTo("192.0.2.250");
-            assertThat(response.request().method()).isEqualTo("POST");
-            assertThat(response.request().headers().firstValue("X-Request-Id")).contains("request-7");
+            assertThat(observedMethod.get()).isEqualTo("POST");
+            assertThat(observedRequestId.get()).isEqualTo("request-7");
             assertThat(ForwardedForContext.current()).isNull();
         } finally {
             server.stop(0);

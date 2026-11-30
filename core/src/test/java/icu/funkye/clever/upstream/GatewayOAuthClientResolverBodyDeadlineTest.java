@@ -19,7 +19,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -193,9 +192,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
     private static GatewayOAuthClientResolver resolver(
             Duration deadline, int maxBytes, int retries, GatewayOAuthStore store) {
         return new GatewayOAuthClientResolver(
-                HttpClient.newBuilder()
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build(),
+                ApacheHttpTestClients.bounded(),
                 deadline,
                 maxBytes,
                 retries,
