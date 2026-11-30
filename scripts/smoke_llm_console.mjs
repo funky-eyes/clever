@@ -31,10 +31,41 @@ try {
   await page.getByLabel('Password', { exact: true }).fill(input.password);
   await button('Sign in').click();
   await page.getByRole('menuitem', { name: 'LLM gateway' }).click();
-  const team = page.getByRole('combobox', { name: 'Team name or ID' });
-  await team.fill(input.team);
-  await button('Open team').click();
-  if (input.phase === 'foreign') {
+  // An actor with only one visible team should land on its management tabs directly.
+  await page.getByRole('tab', { name: 'Providers', exact: true }).waitFor();
+  if (input.phase === 'platform') {
+    await page.getByRole('tab', { name: 'Platform catalog', exact: true }).waitFor();
+    await button('Add provider').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('Shared upstream');
+    await dialog.getByLabel('Provider API base URL').fill(input.provider);
+    await dialog.getByLabel('New provider key').fill(input.key);
+    await ok();
+    await page.getByRole('row').filter({ hasText: 'Shared upstream' }).waitFor();
+    await tab('Model aliases');
+    await button('Add model alias').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('shared-chat');
+    await select(dialog.getByLabel('Provider', { exact: true }), 'Shared upstream');
+    await dialog.getByLabel('Provider model ID').fill('vendor-native');
+    await ok();
+    await button('Manage team access').waitFor();
+  } else if (input.phase === 'platform-grant') {
+    await tab('Model aliases');
+    await button('Manage team access').click();
+    const picker = dialog.getByRole('combobox', { name: 'Team', exact: true });
+    for (const name of input.teams) {
+      await select(picker, name);
+      await dialog.getByRole('button', { name: 'Grant access', exact: true }).click();
+      await dialog.getByRole('row').filter({ hasText: name }).waitFor();
+    }
+    const row = dialog.getByRole('row').filter({ hasText: input.teams[0] });
+    await row.getByRole('button', { name: 'Revoke access', exact: true }).click();
+    await button('OK').click();
+    await row.waitFor({ state: 'hidden' });
+    await dialog.getByRole('row').filter({ hasText: input.teams[1] }).waitFor();
+  } else if (input.phase === 'foreign') {
+    await button('Open by team ID').click();
+    await dialog.getByLabel('Team ID', { exact: true }).fill(input.team);
+    await dialog.getByRole('button', { name: 'Open team', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Team permission required' }).waitFor();
     assert.equal(await button('Add provider').count(), 0);
   } else if (input.phase === 'reader') {

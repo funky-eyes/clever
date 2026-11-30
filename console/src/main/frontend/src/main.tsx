@@ -239,7 +239,7 @@ function Console({ locale, onLocaleChange }: {
         ) : activeSection === 'catalog' ? (
           <CatalogPage api={api} t={t} />
         ) : activeSection === 'llm' ? (
-          <LlmPage key={token} api={api} t={t} />
+          <LlmPage key={token} api={api} t={t} onOpenTeams={() => setActiveSection('identity')} />
         ) : activeSection === 'tokens' ? (
           <TokensPage api={api} authenticated={Boolean(token)} t={t} />
         ) : activeSection === 'roots' ? (

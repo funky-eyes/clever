@@ -9,6 +9,7 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.JdbcStoreContext;
@@ -18,6 +19,8 @@ import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.Router;
@@ -103,7 +106,8 @@ public class LlmRegistryContractTest {
                     identities.createTeam("b-" + suffix, "", null, List.of()).id();
             var jwt = new LocalJwtService(Optional.of("llm-contract-session-key-used-only-for-tests"));
             var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
-            var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(db), identities, sessions);
+            var tokens = new JdbcApiTokenStore(db);
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens, identities, sessions);
             var auditStore = new JdbcAuditTrailStore(db);
             var audit = new AuditTrailService(auditStore, identities);
             long now = Instant.now().getEpochSecond();
@@ -112,7 +116,9 @@ public class LlmRegistryContractTest {
             String viewerToken = sessions.issue(jwt, viewer.id(), null, viewer.version(), now, now + 3600)
                     .token();
             Router router = new Router();
-            new LlmManagementApi(auth, writer, POLICY, audit).register(router);
+            new LlmManagementApi(auth, writer, POLICY, audit)
+                    .register(router, new JdbcLlmUsageStore(db), new JdbcLlmQuotaStore(db));
+            new TokenApi(auth, tokens, jwt, audit, (LlmCallerStore) writer).register(router);
             String providers = "/teams/" + team + "/llm/providers";
             String models = "/teams/" + team + "/llm/models";
             var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -252,12 +258,219 @@ public class LlmRegistryContractTest {
                 var records = auditStore.search(AuditQuery.latest(100));
                 assertThat(records).anyMatch(r -> modelId.equals(r.resourceId()));
                 assertThat(records.toString()).doesNotContain(first, next, token);
+                var platformAdmin = identities.createUser("platform-" + suffix, null, null, "hash", true, List.of());
+                String platformSession = sessions.issue(
+                                jwt, platformAdmin.id(), null, platformAdmin.version(), now, now + 3600)
+                        .token();
+                exerciseCatalog(
+                        router,
+                        replica,
+                        auth,
+                        db,
+                        client,
+                        received,
+                        sent,
+                        team,
+                        other,
+                        token,
+                        platformSession,
+                        base,
+                        suffix,
+                        first,
+                        next);
             } finally {
                 upstream.stop(0);
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exerciseCatalog(
+            Router router,
+            LlmRegistry replica,
+            AuthService auth,
+            HikariDataSource db,
+            HttpClient client,
+            AtomicReference<String> received,
+            AtomicInteger sent,
+            String team,
+            String other,
+            String teamSession,
+            String admin,
+            String base,
+            String suffix,
+            String first,
+            String next)
+            throws Exception {
+        String providers = "/llm/providers";
+        String models = "/llm/models";
+        String name = "catalog-" + suffix;
+        String payload = JSON.createObjectNode()
+                .put("name", name)
+                .put("base_url", base)
+                .put("secret", first)
+                .toString();
+        call(router, "GET", providers, null, "", 401);
+        call(router, "POST", providers, teamSession, payload, 403);
+        call(router, "GET", "/teams/%40platform/llm/providers", teamSession, "", 403);
+        var provider = call(router, "POST", providers, admin, payload, 201);
+        String providerId = provider.get("id").asText();
+        assertThat(provider.get("team_id").isNull()).isTrue();
+        assertThat(provider.toString()).doesNotContain(first);
+        assertThat(ciphertext(db, providerId)).isNotBlank().doesNotContain(first);
+        String catalogId = call(
+                        router,
+                        "POST",
+                        models,
+                        admin,
+                        JSON.createObjectNode()
+                                .put("name", name)
+                                .put("provider_id", providerId)
+                                .put("provider_model", "native")
+                                .toString(),
+                        201)
+                .get("id")
+                .asText();
+        String backupId = call(
+                        router,
+                        "POST",
+                        providers,
+                        admin,
+                        JSON.createObjectNode()
+                                .put("name", name + "-backup")
+                                .put("base_url", base)
+                                .put("secret", first)
+                                .toString(),
+                        201)
+                .get("id")
+                .asText();
+        var policy = JSON.createObjectNode().put("version", 0);
+        policy.putArray("targets").addObject().put("provider_id", backupId).put("provider_model", "backup-native");
+        call(router, "PUT", models + "/" + catalogId + "/fallbacks", admin, policy.toString(), 200);
+
+        var invalidToken = JSON.createObjectNode().put("name", name).put("team_id", LlmRegistry.PLATFORM);
+        invalidToken.putArray("permissions").add("llm.invoke");
+        invalidToken.putArray("allowed_model_ids").add(catalogId);
+        call(router, "POST", "/tokens", admin, invalidToken.toString(), 400);
+        invalidToken.put("team_id", team);
+        call(router, "POST", "/tokens", teamSession, invalidToken.toString(), 400);
+
+        String grants = models + "/" + catalogId + "/teams";
+        String teamGrant = grants + "/" + team;
+        String otherGrant = grants + "/" + other;
+        call(router, "PUT", teamGrant, teamSession, "{}", 403);
+        assertThat(replica.models(team, "", 100)).isEmpty();
+        call(router, "PUT", teamGrant, admin, "{}", 204);
+        call(router, "PUT", otherGrant, admin, "{}", 204);
+        call(router, "PUT", teamGrant, admin, "{}", 409);
+        assertThat(call(router, "GET", grants, admin, "", 200).get("items").size())
+                .isEqualTo(2);
+        var grant = replica.models(team, "", 100).getFirst();
+        assertThat(grant.id())
+                .isNotEqualTo(catalogId)
+                .isNotEqualTo(replica.models(other, "", 100).getFirst().id());
+        assertThat(grant.catalogModelId()).isEqualTo(catalogId);
+        var shared = call(router, "GET", "/teams/" + team + "/llm/providers/" + providerId, teamSession, "", 200);
+        assertThat(shared.get("shared").asBoolean()).isTrue();
+        assertThat(shared.toString()).doesNotContain(base, first);
+        call(
+                router,
+                "PUT",
+                "/teams/" + team + "/llm/providers/" + providerId,
+                teamSession,
+                "{\"version\":0,\"enabled\":false}",
+                409);
+        call(
+                router,
+                "PUT",
+                "/teams/" + team + "/llm/models/" + grant.id(),
+                teamSession,
+                "{\"version\":0,\"enabled\":false}",
+                409);
+        call(
+                router,
+                "PUT",
+                "/teams/" + team + "/llm/quotas/targets/" + providerId,
+                teamSession,
+                "{\"version\":0,\"rpm\":10}",
+                200);
+        var tokenPayload = JSON.createObjectNode().put("name", name).put("team_id", team);
+        tokenPayload.putArray("permissions").add("llm.invoke");
+        tokenPayload.putArray("allowed_model_ids").add(grant.id());
+        var foreignToken = tokenPayload.deepCopy();
+        foreignToken
+                .putArray("allowed_model_ids")
+                .add(replica.models(other, "", 100).getFirst().id());
+        call(router, "POST", "/tokens", teamSession, foreignToken.toString(), 400);
+        String bearer = call(router, "POST", "/tokens", teamSession, tokenPayload.toString(), 201)
+                .get("access_token")
+                .asText();
+        var request = new GatewayRequest(
+                "POST",
+                "/v1/chat/completions",
+                null,
+                Map.of("authorization", List.of("Bearer " + bearer)),
+                new byte[0],
+                null);
+        var caller = new LlmCallerAccess(auth, (LlmCallerStore) replica, POLICY);
+        LlmCallerAccess.Dispatch<Integer> forward = (id, m, adapter, uri, key) -> {
+            assertThat(m.teamId()).isEqualTo(team);
+            assertThat(m.id()).isEqualTo(grant.id());
+            return client.send(
+                            HttpRequest.newBuilder(uri)
+                                    .header("Authorization", "Bearer " + key)
+                                    .build(),
+                            HttpResponse.BodyHandlers.discarding())
+                    .statusCode();
+        };
+        assertThat(caller.discover(request)).containsExactly(new LlmCallerStore.Alias(grant.id(), name));
+        assertThat(caller.invoke(request, name, forward)).isEqualTo(204);
+        assertThat(received.get()).isEqualTo("Bearer " + first);
+        var verifiedCaller = caller.verify(request);
+        var routes = caller.candidates(verifiedCaller, name);
+        assertThat(routes).extracting(LlmRegistry.Route::providerId).containsExactly(providerId, backupId);
+        int backupStatus = caller.dispatch(verifiedCaller, routes.get(1), (id, model, adapter, uri, secret) -> {
+            assertThat(model.id()).isEqualTo(grant.id());
+            assertThat(model.providerModel()).isEqualTo("backup-native");
+            return client.send(
+                            HttpRequest.newBuilder(uri)
+                                    .header("Authorization", "Bearer " + secret)
+                                    .build(),
+                            HttpResponse.BodyHandlers.discarding())
+                    .statusCode();
+        });
+        assertThat(backupStatus).isEqualTo(204);
+        var stale = routes.getFirst();
+        call(
+                router,
+                "PUT",
+                providers + "/" + providerId,
+                admin,
+                JSON.createObjectNode().put("version", 0).put("secret", next).toString(),
+                200);
+        int afterFirst = sent.get();
+        assertThatThrownBy(() -> caller.dispatch(caller.verify(request), stale, forward))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(sent).hasValue(afterFirst);
+        assertThat(caller.invoke(request, name, forward)).isEqualTo(204);
+        assertThat(received.get()).isEqualTo("Bearer " + next);
+        call(router, "DELETE", models + "/" + catalogId + "?version=1", admin, "", 409);
+        var selectedBeforeRevoke = caller.candidates(verifiedCaller, name).getFirst();
+        call(router, "DELETE", teamGrant, admin, "", 204);
+        assertThatThrownBy(() -> caller.dispatch(verifiedCaller, selectedBeforeRevoke, forward))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(caller.discover(request)).isEmpty();
+        assertThatThrownBy(() -> caller.invoke(request, name, forward)).isInstanceOf(LlmCallerAccess.Denied.class);
+        assertThat(sent).hasValue(afterFirst + 1);
+        assertThat(replica.resolve(other, name).providerId()).isEqualTo(providerId);
+        call(router, "PUT", teamGrant, admin, "{}", 204);
+        assertThat(caller.discover(request)).isEmpty();
+        call(router, "DELETE", teamGrant, admin, "", 204);
+        call(router, "DELETE", otherGrant, admin, "", 204);
+        call(router, "DELETE", models + "/" + catalogId + "?version=1", admin, "", 204);
+        call(router, "DELETE", providers + "/" + providerId + "?version=1", admin, "", 204);
+        call(router, "DELETE", providers + "/" + backupId + "?version=0", admin, "", 204);
     }
 
     private static LlmRegistry registry(HikariDataSource db, StandardDatabaseDialect dialect, SecretCipher cipher)

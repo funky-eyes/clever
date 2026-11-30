@@ -2,24 +2,26 @@ export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
 export type ProviderAdapter = 'openai' | 'anthropic';
 export type Provider = {
   id: string;
-  team_id: string;
+  team_id: string | null;
   name: string;
   base_url: string;
   adapter: ProviderAdapter;
   enabled: boolean;
   has_secret: boolean;
   version: number;
+  shared?: boolean;
 };
 export type ModelCapability = 'chat' | 'embeddings' | 'responses';
 export type Model = {
   id: string;
-  team_id: string;
+  team_id: string | null;
   name: string;
   provider_id: string;
   provider_model: string;
   capability: ModelCapability;
   enabled: boolean;
   version: number;
+  catalog_model_id?: string;
 };
 export type RegistryRow = Provider | Model;
 export type Collection = 'providers' | 'models';
@@ -47,7 +49,7 @@ function record(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-export function registryPage(kind: Collection, team: string, raw: unknown) {
+export function registryPage(kind: Collection, team: string | null, raw: unknown) {
   if (
     !record(raw) ||
     !Array.isArray(raw.items) ||
@@ -75,17 +77,36 @@ export function registryPage(kind: Collection, team: string, raw: unknown) {
       typeof v.has_secret === 'boolean' &&
       (v.adapter === undefined || v.adapter === 'openai' || v.adapter === 'anthropic')
     )
-      return { ...common, base_url: v.base_url, has_secret: v.has_secret, adapter: v.adapter ?? 'openai' };
+      return {
+        ...common, base_url: v.base_url, has_secret: v.has_secret, adapter: v.adapter ?? 'openai',
+        ...(v.shared === true ? { shared: true } : {}),
+      };
     if (
       kind === 'models' &&
       typeof v.provider_model === 'string' &&
       typeof v.provider_id === 'string' &&
-      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' || v.capability === 'responses')
+      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' || v.capability === 'responses') &&
+      (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0))
     )
-      return { ...common, provider_id: v.provider_id, provider_model: v.provider_model, capability: v.capability ?? 'chat' };
+      return {
+        ...common, provider_id: v.provider_id, provider_model: v.provider_model, capability: v.capability ?? 'chat',
+        ...(v.catalog_model_id ? { catalog_model_id: v.catalog_model_id } : {}),
+      };
     throw new Error('invalid_registry_row');
   });
-  return { rows, next: raw.next as string | undefined, canManage: raw.can_manage === true };
+  return {
+    rows, next: raw.next as string | undefined, canManage: raw.can_manage === true,
+    ...(typeof raw.has_owned_providers === 'boolean' ? { hasOwnedProviders: raw.has_owned_providers } : {}),
+  };
+}
+
+export function modelTeamPage(raw: unknown) {
+  if (
+    !record(raw) || !Array.isArray(raw.items) || raw.items.length > 100 ||
+    !raw.items.every((id): id is string => typeof id === 'string' && id.length > 0) ||
+    !(raw.next === undefined || (typeof raw.next === 'string' && /^[a-f0-9-]{36}$/.test(raw.next)))
+  ) throw new Error('invalid_team_grant_page');
+  return { items: raw.items, next: raw.next };
 }
 
 export function registryPayload(kind: Collection, values: RegistryFields, old?: RegistryRow) {

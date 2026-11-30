@@ -39,6 +39,7 @@ public final class LlmManagementApi {
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final String BASE = "/teams/{team}/llm/";
+    private static final String CATALOG = "/llm/";
     private static final String ADAPTER = "openai";
     private final AuthService auth;
     private final LlmRegistry registry;
@@ -132,15 +133,39 @@ public final class LlmManagementApi {
     }
 
     public void register(Router router) {
-        String providers = BASE + "providers";
-        String models = BASE + "models";
+        registerRegistry(router, BASE);
+        registerRegistry(router, CATALOG);
+        String grants = CATALOG + "models/{id}/teams";
+        router.get(grants, secure("llm_team_grant", AuditAction.READ, r -> {
+            registry.model(LlmRegistry.PLATFORM, id(r)).orElseThrow();
+            var teams = registry.modelTeams(id(r), after(r), PAGE_SIZE + 1);
+            var page = JSON.createObjectNode();
+            var items = page.putArray("items");
+            teams.stream().limit(PAGE_SIZE).forEach(items::add);
+            if (teams.size() > PAGE_SIZE) page.put("next", teams.get(PAGE_SIZE - 1));
+            return json(200, page);
+        }));
+        router.put(grants + "/{grant_team}", secure("llm_team_grant", AuditAction.CREATE, r -> {
+            body(r);
+            registry.grantModel(id(r), grantTeam(r));
+            return GatewayResponse.empty(204);
+        }));
+        router.delete(grants + "/{grant_team}", secure("llm_team_grant", AuditAction.DELETE, r -> {
+            registry.revokeModel(id(r), grantTeam(r));
+            return GatewayResponse.empty(204);
+        }));
+    }
+
+    private void registerRegistry(Router router, String base) {
+        String providers = base + "providers";
+        String models = base + "models";
         router.get(providers, secure("llm_provider", AuditAction.READ, this::listProviders));
         router.get(
                 providers + "/{id}",
                 secure(
                         "llm_provider",
                         AuditAction.READ,
-                        r -> json(200, view(registry.provider(team(r), id(r)).orElseThrow()))));
+                        r -> json(200, view(registry.provider(team(r), id(r)).orElseThrow(), team(r)))));
         router.post(providers, secure("llm_provider", AuditAction.CREATE, this::saveProvider));
         router.put(providers + "/{id}", secure("llm_provider", AuditAction.UPDATE, this::saveProvider));
         router.delete(providers + "/{id}", secure("llm_provider", AuditAction.DELETE, r -> {
@@ -179,7 +204,7 @@ public final class LlmManagementApi {
         if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
             throw new BadInput("Expected at most two ordered fallback targets");
         var model = registry.model(team(r), id(r)).orElseThrow();
-        if (model.version() != version) throw new LlmRegistry.Conflict();
+        if (model.catalogModelId() != null || model.version() != version) throw new LlmRegistry.Conflict();
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         for (var item : input) {
@@ -189,6 +214,7 @@ public final class LlmManagementApi {
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
             var candidate = registry.provider(team(r), provider).orElseThrow(LlmRegistry.Conflict::new);
+            if (!candidate.teamId().equals(team(r))) throw new LlmRegistry.Conflict();
             requireCompatible(candidate, model.capability());
             targets.add(new LlmRegistry.Target(provider, field(o, "provider_model", 255, null)));
         }
@@ -205,8 +231,12 @@ public final class LlmManagementApi {
                 Principal who = auth.authenticate(request);
                 request = request.withPrincipal(who);
                 if (!who.authenticated()) response = error(401, "Authentication required");
-                else if (who.workloadIdentity() != null
-                        || !PermissionPolicy.can(who, permission, Visibility.TEAM, team(request), null))
+                else if (isPlatform(request) && !isPlatformAdmin(request))
+                    response = error(403, "Interactive platform administrator required");
+                else if (!isPlatform(request)
+                        && (!validTeam(team(request))
+                                || who.workloadIdentity() != null
+                                || !PermissionPolicy.can(who, permission, Visibility.TEAM, team(request), null)))
                     response = error(403, "Team permission required");
                 else if ((action == AuditAction.CREATE || action == AuditAction.UPDATE) && !jsonContent(request))
                     response = error(415, "Expected application/json");
@@ -232,14 +262,24 @@ public final class LlmManagementApi {
         };
     }
 
+    private boolean isPlatformAdmin(GatewayRequest request) {
+        try {
+            auth.requireLocalAdminSession(request);
+            return true;
+        } catch (AuthenticationException e) {
+            return false;
+        }
+    }
+
     private GatewayResponse listProviders(GatewayRequest request) throws Exception {
         var providers = registry.providers(team(request), after(request), PAGE_SIZE + 1);
-        var page = JSON.createObjectNode()
-                .put(
-                        "can_manage",
-                        PermissionPolicy.can(request.principal(), "llm.manage", Visibility.TEAM, team(request), null));
+        boolean canManage = isPlatform(request)
+                || PermissionPolicy.can(request.principal(), "llm.manage", Visibility.TEAM, team(request), null);
+        var page = JSON.createObjectNode().put("can_manage", canManage);
+        if (!isPlatform(request) && canManage)
+            page.put("has_owned_providers", registry.hasOwnedProvider(team(request)));
         var rows = page.putArray("items");
-        for (int i = 0; i < Math.min(PAGE_SIZE, providers.size()); i++) rows.add(view(providers.get(i)));
+        for (int i = 0; i < Math.min(PAGE_SIZE, providers.size()); i++) rows.add(view(providers.get(i), team(request)));
         if (providers.size() > PAGE_SIZE)
             page.put("next", providers.get(PAGE_SIZE - 1).id());
         return json(200, page);
@@ -270,7 +310,7 @@ public final class LlmManagementApi {
         LlmRegistry.Provider old =
                 create ? null : registry.provider(team(r), id(r)).orElseThrow();
         long version = version(b, create);
-        if (!create && old.version() != version) throw new LlmRegistry.Conflict();
+        if (!create && (!old.teamId().equals(team(r)) || old.version() != version)) throw new LlmRegistry.Conflict();
         String name = field(b, "name", 128, create ? null : old.name());
         String base = field(b, "base_url", 2048, create ? null : old.baseUrl());
         String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
@@ -296,7 +336,7 @@ public final class LlmManagementApi {
                 version);
         if (create) registry.createProvider(p, secret);
         else registry.updateProvider(p, replace, secret);
-        return json(create ? 201 : 200, view(p).put("version", create ? 0 : version + 1));
+        return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
     }
 
     private void validateBase(String base) {
@@ -315,7 +355,7 @@ public final class LlmManagementApi {
         ObjectNode b = body(r, "name", "provider_id", "provider_model", "enabled", "version", "capability");
         LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
         long version = version(b, create);
-        if (!create && old.version() != version) throw new LlmRegistry.Conflict();
+        if (!create && (old.catalogModelId() != null || old.version() != version)) throw new LlmRegistry.Conflict();
         String name = field(b, "name", 128, create ? null : old.name());
         if (!name.matches("[a-z0-9][a-z0-9._-]{0,127}") || (!create && !name.equals(old.name())))
             throw new BadInput("Expected a stable lowercase model alias");
@@ -348,7 +388,9 @@ public final class LlmManagementApi {
 
     private void requireCompatible(String team, String provider, LlmRegistry.Capability capability)
             throws java.sql.SQLException {
-        requireCompatible(registry.provider(team, provider).orElseThrow(), capability);
+        var selected = registry.provider(team, provider).orElseThrow();
+        if (!selected.teamId().equals(team)) throw new LlmRegistry.Conflict();
+        requireCompatible(selected, capability);
     }
 
     private static void requireCompatible(LlmRegistry.Provider provider, LlmRegistry.Capability capability) {
@@ -356,28 +398,31 @@ public final class LlmManagementApi {
             throw new BadInput("Provider adapter does not support this model capability");
     }
 
-    private static ObjectNode view(LlmRegistry.Provider p) {
-        return JSON.createObjectNode()
+    private static ObjectNode view(LlmRegistry.Provider p, String scope) {
+        boolean shared = !p.teamId().equals(scope);
+        var view = JSON.createObjectNode()
                 .put("id", p.id())
-                .put("team_id", p.teamId())
+                .put("team_id", teamField(scope))
                 .put("name", p.name())
-                .put("base_url", p.baseUrl())
+                .put("base_url", shared ? "" : p.baseUrl())
                 .put("adapter", p.adapter())
                 .put("enabled", p.enabled())
-                .put("has_secret", p.hasSecret())
+                .put("has_secret", !shared && p.hasSecret())
                 .put("version", p.version());
+        return shared ? view.put("shared", true) : view;
     }
 
     private static ObjectNode view(LlmRegistry.Model m) {
-        return JSON.createObjectNode()
+        var view = JSON.createObjectNode()
                 .put("id", m.id())
-                .put("team_id", m.teamId())
+                .put("team_id", teamField(m.teamId()))
                 .put("name", m.name())
                 .put("provider_id", m.providerId())
                 .put("provider_model", m.providerModel())
                 .put("capability", m.capability().wireName())
                 .put("enabled", m.enabled())
                 .put("version", m.version());
+        return m.catalogModelId() == null ? view : view.put("catalog_model_id", m.catalogModelId());
     }
 
     private static boolean jsonContent(GatewayRequest r) {
@@ -438,7 +483,25 @@ public final class LlmManagementApi {
     }
 
     private static String team(GatewayRequest r) {
-        return r.pathParam("team");
+        return isPlatform(r) ? LlmRegistry.PLATFORM : r.pathParam("team");
+    }
+
+    private static boolean isPlatform(GatewayRequest r) {
+        return r.pathParam("team") == null;
+    }
+
+    private static String teamField(String team) {
+        return LlmRegistry.PLATFORM.equals(team) ? null : team;
+    }
+
+    private static boolean validTeam(String id) {
+        return id != null && id.matches("[A-Za-z0-9_-]{1,36}");
+    }
+
+    private static String grantTeam(GatewayRequest r) {
+        String id = r.pathParam("grant_team");
+        if (!validTeam(id)) throw new BadInput("Invalid team ID");
+        return id;
     }
 
     private static String newId() {
