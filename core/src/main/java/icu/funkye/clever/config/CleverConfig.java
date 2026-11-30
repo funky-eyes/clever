@@ -343,7 +343,7 @@ public record CleverConfig(
                 value("CLEVER_HOST", "127.0.0.1"),
                 intValue("CLEVER_PORT", 6011),
                 intValue("CLEVER_HTTP3_PORT", intValue("CLEVER_PORT", 6011)),
-                intValue("CLEVER_WORKER_THREADS", Math.max(2, processors * 2)),
+                processors * 2,
                 intValue("CLEVER_MAX_REQUEST_BYTES", 8 * 1024 * 1024),
                 "2026-07-28",
                 cert,

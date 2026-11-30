@@ -14,6 +14,7 @@ import icu.funkye.clever.auth.LocalCredentialStore;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.LoginProtectionSettings;
 import icu.funkye.clever.auth.LoginProtectionStore;
+import icu.funkye.clever.auth.OidcAuthenticator;
 import icu.funkye.clever.auth.PasswordHasher;
 import icu.funkye.clever.auth.PasswordPolicy;
 import icu.funkye.clever.auth.PasswordPolicySettings;
@@ -85,6 +86,7 @@ import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCleanupService;
 import icu.funkye.clever.tasks.TaskCleanupSettings;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.GatewayOAuthExchangeCleanupService;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -98,6 +100,7 @@ final class ApplicationComponents {
 
     record Core(
             CleverConfig config,
+            ApacheHttpRuntime apacheHttp,
             SecretCipher secretCipher,
             PlatformRuntimeMetrics platformMetrics,
             StorageBackend storage,
@@ -190,8 +193,10 @@ final class ApplicationComponents {
                 JOURNAL_RETENTION,
                 new NotificationJournalRetentionService(notificationJournal, config.notificationJournalRetention()));
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
+        var apacheHttp = lifecycle.own(ApplicationLifecycle.Resource.APACHE_HTTP, new ApacheHttpRuntime());
         return new Core(
                 config,
+                apacheHttp,
                 secretCipher,
                 platformMetrics,
                 storage,
@@ -248,8 +253,10 @@ final class ApplicationComponents {
         identities.ensureBuiltInRoles();
         seedBootstrapAdmin(config, identities, passwordPolicy);
         LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
-        AuthService auth = new AuthService(config, jwt, tokenStore, identities, sessions, workloadCredentials);
-        TelemetryTracer telemetry = lifecycle.own(TELEMETRY, TelemetryTracer.fromSystem(platformMetrics));
+        var oidc = new OidcAuthenticator(config, core.apacheHttp());
+        AuthService auth = new AuthService(config, jwt, tokenStore, identities, sessions, workloadCredentials, oidc);
+        TelemetryTracer telemetry =
+                lifecycle.own(TELEMETRY, TelemetryTracer.fromSystem(platformMetrics, core.apacheHttp()));
         return new Identity(
                 tokenStore,
                 workloadStore,
@@ -292,7 +299,9 @@ final class ApplicationComponents {
         GatewayOAuthStore gatewayOAuthStore =
                 stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
-        GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
+        var apacheHttp = core.apacheHttp();
+        GatewayOAuthTokenProvider gatewayOAuth =
+                new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics, apacheHttp);
         GatewayOAuthExchangeCleanupService gatewayOAuthExchangeCleanup =
                 lifecycle.own(OAUTH_EXCHANGE_CLEANUP, new GatewayOAuthExchangeCleanupService(gatewayOAuthStore));
         GatewayGovernanceStore gatewayGovernanceStore =
@@ -309,7 +318,7 @@ final class ApplicationComponents {
                                 governanceTiming.maxStaleness()));
         McpUpstreamClient upstream = lifecycle.own(
                 ApplicationLifecycle.Resource.MCP_UPSTREAM,
-                new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance));
+                new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance, apacheHttp));
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
         SubscriptionService subscriptions = lifecycle.own(
                 SUBSCRIPTIONS,
@@ -326,8 +335,9 @@ final class ApplicationComponents {
         RootService roots = new RootService(config);
         LocalToolExecutor localToolExecutor = localCatalog == null
                 ? null
-                : lifecycle.own(LOCAL_TOOLS, new LocalToolExecutor(config, platformMetrics));
-        A2AExecutor a2aExecutor = a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry);
+                : lifecycle.own(LOCAL_TOOLS, new LocalToolExecutor(config, platformMetrics, apacheHttp));
+        A2AExecutor a2aExecutor =
+                a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry, apacheHttp);
         UpstreamTargetPolicy grpcTargets = grpcServices == null
                 ? null
                 : new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());

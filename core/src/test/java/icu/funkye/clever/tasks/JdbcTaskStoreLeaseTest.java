@@ -16,6 +16,7 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -224,10 +225,10 @@ class JdbcTaskStoreLeaseTest {
             JdbcTaskStore replicaB = new JdbcTaskStore(dataSource, secondCipher);
             UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             HttpClient http = HttpClient.newHttpClient();
-            GatewayOAuthTokenProvider oauth =
-                    UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
-            McpUpstreamClient upstream =
-                    UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
+            GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+            McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
             TaskProxyService serviceA = new TaskProxyService(registry, replicaA, null);
             TaskProxyService serviceB = new TaskProxyService(registry, replicaB, upstream);
 

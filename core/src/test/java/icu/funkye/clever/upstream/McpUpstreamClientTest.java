@@ -167,7 +167,7 @@ class McpUpstreamClientTest {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var provider = new GatewayOAuthTokenProvider(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     0,
@@ -176,11 +176,10 @@ class McpUpstreamClientTest {
                     Duration.ofSeconds(300),
                     Duration.ofSeconds(60));
             var transport = singleAttempt
-                    ? new icu.funkye.clever.localcatalog.SingleAttemptHttpClient(
-                            1, Duration.ofSeconds(2), http.sslContext(), null)
+                    ? new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), http.sslContext(), null, false)
                     : null;
             try (var client = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     policy,
@@ -460,12 +459,18 @@ class McpUpstreamClientTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
             List<SpanData> spans = new ArrayList<>();
             TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
             McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
+                    ApacheHttpTestClients.bounded(http),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    tracer);
             GatewayRecord gateway = new GatewayRecord(
                     "g1",
                     "gateway",
@@ -527,11 +532,18 @@ class McpUpstreamClientTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64, 0, policy);
             List<SpanData> spans = new ArrayList<>();
             TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
             McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64, policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
+                    ApacheHttpTestClients.bounded(http),
+                    Duration.ofSeconds(5),
+                    64,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled(),
+                    tracer);
             GatewayRecord gateway = new GatewayRecord(
                     "g1",
                     "gateway",
@@ -571,10 +583,10 @@ class McpUpstreamClientTest {
     private static McpUpstreamClient clientForLoopback() {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
         return new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 64 * 1024,
                 policy,

@@ -9,9 +9,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -23,25 +21,23 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private final VaultCredentialSettings settings;
-    private final HttpClient client;
+    private final BoundedHttpClient client;
 
     public VaultPerUserCredentialProvider(VaultCredentialSettings settings) {
-        this(
-                settings,
-                HttpClient.newBuilder()
-                        .connectTimeout(settings.connectTimeout())
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build());
+        this(settings, BoundedHttpClient.open(null, settings.connectTimeout()));
     }
 
-    VaultPerUserCredentialProvider(VaultCredentialSettings settings, HttpClient client) {
+    VaultPerUserCredentialProvider(VaultCredentialSettings settings, BoundedHttpClient client) {
         this.settings = java.util.Objects.requireNonNull(settings, "settings");
         this.client = java.util.Objects.requireNonNull(client, "client");
     }
 
-    public static PerUserCredentialProvider fromSystem() {
+    public static PerUserCredentialProvider fromSystem(ApacheHttpRuntime runtime) {
         VaultCredentialSettings settings = VaultCredentialSettings.fromSystem();
-        return settings.enabled() ? new VaultPerUserCredentialProvider(settings) : PerUserCredentialProvider.disabled();
+        return settings.enabled()
+                ? new VaultPerUserCredentialProvider(
+                        settings, BoundedHttpClient.open(runtime, settings.connectTimeout()))
+                : PerUserCredentialProvider.disabled();
     }
 
     @Override
@@ -59,13 +55,9 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
                 .header("X-Vault-Token", settings.token())
                 .GET();
         if (!settings.namespace().isBlank()) request.header("X-Vault-Namespace", settings.namespace());
-        // JDK HttpClient's request timeout does not portably bound manual BodyHandlers.ofInputStream() reads after
-        // headers arrive. Use the shared bounded transport so slow Vault bodies cannot pin a request past the
-        // operator-configured deadline.
-        HttpResponse<byte[]> response;
+        ApacheAsyncHttpTransport.Response response;
         try {
-            response = BoundedHttpClient.send(
-                    client, request.build(), settings.requestTimeout(), settings.maxResponseBytes());
+            response = client.send(request.build(), settings.requestTimeout(), settings.maxResponseBytes());
         } catch (IOException failure) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/VaultPerUserCredentialProvider.java:69", failure);
