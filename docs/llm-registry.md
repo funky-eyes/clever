@@ -6,9 +6,9 @@ The platform catalog holds upstream credentials, model aliases, and fallback tar
 
 1. Sign in as a platform administrator. Open **LLM gateway → Platform catalog → Providers** and add the upstream endpoint and credential.
 2. In **Model aliases**, create an alias, choose its provider and upstream model ID, and configure fallback targets if needed.
-3. Open **Manage team access** on the model and select an existing team. In **Team access**, a team administrator can issue a caller token for that model and manage the team's quotas and usage.
+3. In **Caller tokens**, issue a token and select its allowed model aliases. The platform catalog also provides quota and usage views. To restrict a model to a team, use **Manage team access** and issue a separate team-scoped token under **Team access**.
 
-The same workflow is available through `POST /llm/providers`, `POST /llm/models`, and `PUT /llm/models/{model-id}/teams/{team-id}` with an empty JSON object. Platform catalog reads and writes require an unrestricted local session for a platform administrator with `is_admin=true`. Registry payloads and version handling match the team API below.
+The same workflow is available through `POST /llm/providers`, `POST /llm/models`, and `POST /tokens` with `teams: []`, `llm.invoke` and the chosen platform model IDs. Platform catalog reads and writes require global `llm.manage`. Token issuance requires an authorized management session and global `llm.manage` for platform model grants. Registry payloads and version handling match the team API below.
 
 `GET /llm/models/{model-id}/teams` lists the team IDs with access. `DELETE /llm/models/{model-id}/teams/{team-id}` revokes the team's model grant. Each team receives its own stable model ID for caller grants and quota accounting. Revoking the team grant also removes the caller grants for that ID. Granting the model to the team again creates a fresh ID. A platform model can be deleted after its team grants are removed.
 
@@ -70,7 +70,7 @@ Configuration changes use the JDBC row versions as the invalidation signal. Muta
 
 ## Issue a caller token
 
-From an interactive session, send `POST /tokens` with a token name, one team, `llm.invoke` and the stable IDs of the model aliases the client may use. The session must be able to delegate the requested permission in that team. For example:
+From an authorized management session, send `POST /tokens` with a token name, `llm.invoke` and the stable IDs of the model aliases the client may use. For platform models use `teams: []` and global `llm.manage`. For team models specify one team, and the session must be able to delegate the requested permission in that team. For example:
 
 ```json
 {
@@ -82,7 +82,7 @@ From an interactive session, send `POST /tokens` with a token name, one team, `l
 }
 ```
 
-Use the model ID returned by the registry's create or list API. Grants accept up to 100 distinct IDs from the token's team. Omitting the list or sending an empty list grants zero models, including for existing and administrator-issued tokens. Issuance stores the token and all grants in one transaction. The response contains the bearer in `access_token` once. Keep `token.id` for revocation and usage attribution. An authorized management session can read the surviving grants via `GET /tokens/{id}`.
+Use the model ID returned by the registry's create or list API. Grants accept up to 100 distinct IDs from the token's platform or team scope. Omitting the list or sending an empty list grants zero models, including for existing and administrator-issued tokens. Issuance stores the token and all grants in one transaction. The response contains the bearer in `access_token` once. Keep `token.id` for revocation and usage attribution. An authorized management session can read the surviving grants via `GET /tokens/{id}`.
 
 To rotate, issue a new token with a new name and the desired model IDs, switch the client, then revoke the old token with `DELETE /tokens/{old-id}`. The replacement has its own credential ID. Both tokens remain usable within their respective grants until the old token is revoked or expires. Removing a model also removes its grants. Recreating the alias requires granting its new model ID.
 
@@ -283,7 +283,7 @@ Count attempts share RPM and concurrency gates with inference at the caller, ali
 
 ### Team usage
 
-`GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.
+`GET /llm/usage` reads platform usage with global `llm.manage`. `GET /teams/{team}/llm/usage` reads team usage with `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the platform or team scope, caller ID, alias ID/name and configured provider ID/model at dispatch.
 
 Known input, output and total counts come from provider JSON or SSE usage. Cached input is a subset of input. A sum is null when no matching attempt reported that field. A successful attempt is `provider_reported` or `unavailable`; interrupted attempts are `incomplete` and retain any counts already received. Streaming clients receive usage only when requested. A row stays `pending` until its terminal update commits, including when a process dies before finalization. A failed terminal write increments `clever_llm_usage_write_failures_total`.
 
@@ -291,7 +291,7 @@ The process-local `clever_llm_*` metrics count admitted requests, provider attem
 
 ## Shared caller, model and provider quotas
 
-Use `GET` or `PUT` on `/teams/{team}/llm/quotas/callers/{token_id}`, `/teams/{team}/llm/quotas/models/{model_id}` or `/teams/{team}/llm/quotas/targets/{provider_id}`. Reading requires `llm.read`, writing requires `llm.manage`. A caller token must belong to exactly that team. Read the current version first. An unconfigured target returns version zero. PUT replaces all four limits and increments the version. Omitted or null limits are unlimited. A stale version returns HTTP 409.
+Use `GET` or `PUT` on `/llm/quotas/{callers|models|targets}/{id}` for platform resources, or `/teams/{team}/llm/quotas/{callers|models|targets}/{id}` for team resources. Platform access requires global `llm.manage`. Team reads require `llm.read`, and team writes require `llm.manage` in that team. A caller token must belong to that platform or team scope. Read the current version first. An unconfigured target returns version zero. PUT replaces all four limits and increments the version. Omitted or null limits are unlimited. A stale version returns HTTP 409.
 
 ```json
 {"version":0,"rpm":60,"concurrency":4,"tpm":10000,"daily_tokens":200000}

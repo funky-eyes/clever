@@ -50,7 +50,8 @@ export function LlmPage({ api, t, onOpenTeams }: EntryProps) {
     const c = new AbortController();
     void api('/llm/providers', { signal: c.signal, cache: 'no-store' })
       .then((body) => {
-        if (!c.signal.aborted) setPlatformAccess(registryPage('providers', null, body).canManage);
+        registryPage('providers', null, body);
+        if (!c.signal.aborted) setPlatformAccess(true);
       })
       .catch((cause: unknown) => {
         if (c.signal.aborted) return;
@@ -73,12 +74,7 @@ export function LlmPage({ api, t, onOpenTeams }: EntryProps) {
       {teamAccess}
     </Space>
   );
-  if (!platformAccess) return (
-    <Space orientation="vertical" style={{ width: '100%' }}>
-      <Alert type="info" showIcon title={t('llmPlatformSessionRequired')} />
-      {teamAccess}
-    </Space>
-  );
+  if (!platformAccess) return teamAccess;
   return (
     <Tabs destroyOnHidden defaultActiveKey="platform" items={[
       { key: 'platform', label: t('llmPlatformCatalog'), children: <Workspace api={api} t={t} team={null} /> },
@@ -263,7 +259,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
                 />
               ),
             })),
-            ...(team === null ? [] : [{
+            {
               key: 'callers',
               label: t('llmCallers'),
               children: <TokensPage authenticated api={api} t={t} llm={{ team, models }} />,
@@ -279,7 +275,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
               key: 'usage',
               label: t('llmUsage'),
               children: <LlmUsagePanel api={api} t={t} team={team} models={models} providers={providers} />,
-            }]),
+            },
           ]}
         />
       )}

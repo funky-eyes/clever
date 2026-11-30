@@ -95,13 +95,24 @@ def verify(jar):
         operator = {"username": "smoke", "password": settings["CLEVER_BOOTSTRAP_ADMIN_PASSWORD"]}
         status, teams = api(first, "GET", "/teams", bearer=admin)
         assert status == 200 and teams["total"] == 0
-        browser(
+        platform_key = browser(
             first,
             operator,
             "platform",
             provider=f"http://127.0.0.1:{server.server_port}/v1",
             key=secrets.token_urlsafe(32),
         )
+        with OpenAI(base_url=second + "/v1", api_key=platform_key["token"], max_retries=0) as platform_client:
+            assert [m.id for m in platform_client.models.list().data] == ["shared-chat"]
+            response = platform_client.chat.completions.create(
+                model="shared-chat", messages=[{"role": "user", "content": "platform acceptance"}]
+            )
+            assert response.model == "shared-chat"
+        assert len(server.calls) == 1
+        status, usage = api(first, "GET", "/llm/usage", bearer=admin)
+        assert status == 200 and usage["requests"] == 1
+        assert api(first, "GET", "/teams", bearer=admin)[1]["total"] == 0
+        server.calls.clear()
         actor, session = configure(first, admin, secrets.token_hex(6))
         other, second_session = configure(first, admin, secrets.token_hex(6))
         browser(first, operator, "platform-grant", teams=[actor["username"], other["username"]])

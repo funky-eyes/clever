@@ -176,6 +176,8 @@ public final class TokenApi {
         ApiTokenRecord record =
                 new ApiTokenRecord(jti, caller.subject(), name, permissions, teams, admin, now, expires, null);
         Set<String> ids = modelIds(body);
+        if (!ids.isEmpty() && teams != null && teams.isEmpty() && !auth.hasUnscopedPermission(request, "llm.manage"))
+            return error(403, "Global LLM management permission required for platform model grants");
         String bearer = jwt.issueApiToken(record);
         try {
             if (ids.isEmpty()) store.create(record);

@@ -59,7 +59,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String GRANTED =
             """
              AND EXISTS (SELECT 1 FROM clever_llm_token_model g JOIN clever_api_token t ON t.jti=g.token_id
-             JOIN clever_team owner_team ON owner_team.id=g.team_id
+             JOIN clever_llm_scope owner_scope ON owner_scope.id=g.team_id
                          WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
                            AND t.revoked_at IS NULL AND t.expires_at>?)
             """;
@@ -350,7 +350,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 limit);
     }
 
-    private static void ensureTeamScope(Connection c, String team) throws SQLException {
+    static void ensureTeamScope(Connection c, String team) throws SQLException {
         try (var s = prepare(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
                 var r = s.executeQuery()) {
             if (!r.next() || !team.equals(r.getString(1))) throw new NoSuchElementException();
@@ -501,12 +501,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     @Override
     public void issue(ApiTokenRecord record, Set<String> modelIds) throws Exception {
         if (record.teams() == null
-                || record.teams().size() != 1
+                || record.teams().size() > 1
                 || modelIds.size() > MAX_GRANTS
                 || !(record.permissions().contains("llm.invoke")
                         || record.permissions().contains("*")))
-            throw new IllegalArgumentException("Model grants require llm.invoke and one team");
-        String team = record.teams().iterator().next();
+            throw new IllegalArgumentException("Model grants require llm.invoke and at most one team");
+        String team =
+                record.teams().isEmpty() ? PLATFORM : record.teams().iterator().next();
+        if (!record.teams().isEmpty() && PLATFORM.equals(team))
+            throw new IllegalArgumentException("Invalid model grant scope");
         try (Connection c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -515,7 +518,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         """
                         INSERT INTO clever_llm_token_model(token_id,team_id,model_id)
                         SELECT ?,m.team_id,m.id FROM clever_llm_model m
-JOIN clever_team owner_team ON owner_team.id=m.team_id WHERE m.team_id=? AND m.id=?
+JOIN clever_llm_scope owner_scope ON owner_scope.id=m.team_id WHERE m.team_id=? AND m.id=?
                         """)) {
                     ps.setString(1, record.jti());
                     ps.setString(2, team);

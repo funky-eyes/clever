@@ -8,11 +8,12 @@ import { createTokenAccessGuard, isTokenAccessDenied, shouldHandleTokenListFailu
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 type Fields = TokenFields & { modelIds?: string[] };
-type Props = { api: Api; authenticated: boolean; llm?: {team:string; models:Model[]}; t: (key: MessageKey) => string };
+type Props = { api: Api; authenticated: boolean; llm?: {team:string | null; models:Model[]}; t: (key: MessageKey) => string };
 
-function visibleTokens(body: unknown, team?: string) {
+function visibleTokens(body: unknown, team?: string | null) {
   const tokens = readTokens(body);
-  if (!team) return tokens;
+  if (team === undefined) return tokens;
+  if (team === null) return tokens.filter(token => token.teams?.length === 0 && token.permissions.includes('llm.invoke'));
   return tokens.filter(token => token.teams?.length === 1 && token.teams[0] === team &&
     (token.permissions.includes('llm.invoke') || token.permissions.includes('*')));
 }
@@ -72,7 +73,7 @@ export function TokensPage({ api, authenticated, t, llm }: Props) {
     const signal = lifecycle.current?.signal;
     if (!signal || signal.aborted || busy || !listVerified || !access.canManage() || guard.needsReview()) return;
     let payload: ReturnType<typeof tokenPayload>;
-    try { payload = tokenPayload(llm ? {...values, permissions:"llm.invoke",teams:llm.team} : values); } catch (cause) { setError(t(cause instanceof Error && cause.message === 'invalid_token_validity' ? 'tokensValidityInvalid' : 'tokensPermissionsRequired')); return; }
+    try { payload = tokenPayload(llm ? {...values, permissions:"llm.invoke",teams:llm.team ?? ''} : values); } catch (cause) { setError(t(cause instanceof Error && cause.message === 'invalid_token_validity' ? 'tokensValidityInvalid' : 'tokensPermissionsRequired')); return; }
     const issue = guard.begin();
     if (issue === null) return;
     pendingIssue.current = issue;
@@ -100,12 +101,12 @@ export function TokensPage({ api, authenticated, t, llm }: Props) {
   }
   async function viewGrants(token: Token) {
     const signal=lifecycle.current?.signal, read=++detailRead.current;
-    if (!team || !signal || signal.aborted || !listVerified) return;
+    if (!llm || !signal || signal.aborted || !listVerified) return;
     setGrants(null);
     try {
       const detail=await api('/tokens/'+encodeURIComponent(token.id),{signal,cache:'no-store'}) as {id:string;teams:string[];allowed_model_ids:unknown};
       if (signal.aborted || read!==detailRead.current) return;
-      if(detail.id!==token.id || detail.teams?.length!==1 || detail.teams[0]!==team || !Array.isArray(detail.allowed_model_ids) ||
+      if(detail.id!==token.id || !Array.isArray(detail.teams) || (team === null ? detail.teams.length !== 0 : detail.teams.length!==1 || detail.teams[0]!==team) || !Array.isArray(detail.allowed_model_ids) ||
           !detail.allowed_model_ids.every(id=>typeof id==='string')) throw new Error(t('tokensInvalidResponse'));
       setGrants({id:token.id,ids:detail.allowed_model_ids});
     } catch(e) {if(!signal.aborted && read===detailRead.current) showFailure(e);}

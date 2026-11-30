@@ -51,13 +51,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, true);
+        return begin(key, credential, model, streaming, started, leaseMillis, true, false);
     }
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, false, started, leaseMillis, false);
+        return begin(key, credential, model, false, started, leaseMillis, false, false);
     }
 
     private boolean begin(
@@ -67,7 +67,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean streaming,
             long started,
             long leaseMillis,
-            boolean meteredTokens)
+            boolean meteredTokens,
+            boolean retriedScope)
             throws SQLException {
         try (var c = db.getConnection()) {
             if (insert(c, key, credential, model, streaming, started, null, null, null, true)) return true;
@@ -113,6 +114,24 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
         } catch (SQLException e) {
             if (JdbcLlmQuotaStore.duplicate(e)) return false;
+            if (!retriedScope
+                    && !LlmRegistry.PLATFORM.equals(model.teamId())
+                    && ("23503".equals(e.getSQLState())
+                            || "23506".equals(e.getSQLState())
+                            || e.getErrorCode() == 1452)) {
+                try (var c = db.getConnection()) {
+                    JdbcLlmQuotaStore.transaction(c);
+                    try {
+                        JdbcLlmRegistry.ensureTeamScope(c, model.teamId());
+                        c.commit();
+                    } catch (SQLException | RuntimeException failure) {
+                        c.rollback();
+                        e.addSuppressed(failure);
+                        throw e;
+                    }
+                }
+                return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, true);
+            }
             throw e;
         }
     }
