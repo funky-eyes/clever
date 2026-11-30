@@ -77,7 +77,7 @@ Open the console and sign in as `admin` with the password generated in `conf/cle
 
 For deployments, the packaged launcher defaults to PostgreSQL. Configure database credentials, stable signing and encryption secrets, and TLS for your environment. [Distribution guide](distribution/README.md) · [Configuration](docs/CONFIGURATION.md)
 
-For a backend-only IDE run, start `icu.funkye.clever.CleverApplication` with GraalVM JDK 25 and the repository root as the working directory. When console assets have yet to be built, the backend runs and `/console/` returns HTTP 404. [IDE configuration](docs/CONFIGURATION.md#properties-and-environment)
+To run from IntelliJ IDEA or VS Code, import the root Maven project and run `mvn install` with GraalVM JDK 25. Start `icu.funkye.clever.CleverApplication` from the `core` module with the repository root as the working directory. Maven puts the built Console on the runtime classpath. [IDE configuration](docs/CONFIGURATION.md#properties-and-environment)
 
 ## Runtime settings
 

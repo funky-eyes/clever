@@ -253,7 +253,7 @@ def tree_inventory(path: Path, *, project_version: str, direct: list[dict]) -> l
     return sorted(result.values(), key=lambda item: (item["group"], item["name"], item["type"], item["classifier"]))
 
 
-def original_maven_evidence(repository: Path, runtime: list[dict]) -> tuple[list[dict], dict]:
+def original_maven_evidence(repository: Path, runtime: list[dict], *, project_version: str) -> tuple[list[dict], dict]:
     """Read actual resolved input POM claims and original JAR legal-resource hashes.
 
     Maven POM <licenses> may be inherited and an input JAR may not be shaded.
@@ -268,6 +268,11 @@ def original_maven_evidence(repository: Path, runtime: list[dict]) -> tuple[list
     for dep in runtime:
         group, name, version = dep["group"], dep["name"], dep["version"]
         kind, classifier = dep["type"], dep["classifier"]
+        if (group, name, version, kind, classifier) == (
+                "icu.funkye.clever", "clever-console", project_version, "jar", ""):
+            # The reactor builds the project's own Console. Its npm licenses
+            # are audited from the lockfile and the embedded frontend report.
+            continue
         stem = name + "-" + version
         folder = repository.joinpath(*group.split("."), name, version)
         pom = folder / (stem + ".pom")
@@ -361,7 +366,7 @@ def generate(root: Path, *, maven_tree: Path | None = None, require_runtime_tree
     runtime = tree_inventory(maven_tree, project_version=version, direct=direct) if maven_tree else None
     if maven_repository is not None and runtime is None:
         raise InventoryError("Original Maven license evidence requires a resolved runtime tree")
-    original, original_counts = (original_maven_evidence(maven_repository, runtime)
+    original, original_counts = (original_maven_evidence(maven_repository, runtime, project_version=version)
                                  if maven_repository is not None else (None, None))
     inputs = ["pom.xml", "core/pom.xml", "dependencies/pom.xml",
               "console/src/main/frontend/package.json", "console/src/main/frontend/package-lock.json"]
@@ -382,7 +387,7 @@ def generate(root: Path, *, maven_tree: Path | None = None, require_runtime_tree
         report["maven"]["original_license_sources"] = original
         report["maven"]["original_license_source_counts"] = original_counts
         report["coverage"]["java_original_sources"] = (
-            "Direct POM license claims and original JAR resource hashes, not inherited license resolution, "
+            "Third-party direct POM license claims and original JAR resource hashes, not inherited license resolution, "
             "proof of shipped code, or redistribution approval")
     return report
 

@@ -63,7 +63,6 @@
       <groupId>icu.funkye.clever</groupId>
       <artifactId>clever-console</artifactId>
       <version>${project.version}</version>
-      <scope>provided</scope>
     </dependency>
 
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
@@ -154,8 +153,8 @@
         <artifactId>maven-clean-plugin</artifactId>
         <executions>
           <execution>
-            <id>remove-previous-console-assets</id>
-            <phase>prepare-package</phase>
+            <id>remove-legacy-unpacked-console-assets</id>
+            <phase>generate-resources</phase>
             <goals><goal>clean</goal></goals>
             <configuration>
               <excludeDefaultDirectories>true</excludeDefaultDirectories>
@@ -165,30 +164,6 @@
                   <followSymlinks>false</followSymlinks>
                 </fileset>
               </filesets>
-            </configuration>
-          </execution>
-        </executions>
-      </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-dependency-plugin</artifactId>
-        <executions>
-          <execution>
-            <id>unpack-console-into-core-target</id>
-            <phase>prepare-package</phase>
-            <goals><goal>unpack</goal></goals>
-            <configuration>
-              <artifactItems>
-                <artifactItem>
-                  <groupId>icu.funkye.clever</groupId>
-                  <artifactId>clever-console</artifactId>
-                  <version>${project.version}</version>
-                  <outputDirectory>${project.build.outputDirectory}</outputDirectory>
-                  <includes>static/**</includes>
-                  <!-- The old files were removed even when an unpack marker still exists. -->
-                  <overWrite>true</overWrite>
-                </artifactItem>
-              </artifactItems>
             </configuration>
           </execution>
         </executions>

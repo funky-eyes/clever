@@ -84,7 +84,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 [管理コンソール](http://127.0.0.1:6011/console/) を開き、ユーザー名 `admin` と `conf/clever.env` に生成されたパスワードでログインします。配布版の既定のデータベースは PostgreSQL です。本番環境ではデータベース、暗号化キー、認証情報、TLS を設定してください。[設定](docs/CONFIGURATION.md) · [ストレージ](docs/STORAGE.md)
 
-IDE からバックエンドを起動する場合は、リポジトリのルートを作業ディレクトリにして `icu.funkye.clever.CleverApplication` を実行します。フロントエンドのビルド前でもバックエンドは起動し、`/console/` は HTTP 404 を返します。
+IntelliJ IDEA または VS Code にルートの Maven プロジェクトをインポートし、GraalVM JDK 25 で `mvn install` を実行します。リポジトリのルートを作業ディレクトリにして、`core` モジュールの `icu.funkye.clever.CleverApplication` を起動します。ビルド済みのコンソールは Maven の実行時クラスパスに含まれます。
 
 <a id="runtime-settings"></a>
 

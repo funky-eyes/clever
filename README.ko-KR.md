@@ -84,7 +84,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 [관리 콘솔](http://127.0.0.1:6011/console/)을 열고 사용자 이름 `admin`과 `conf/clever.env`에 생성된 비밀번호로 로그인하세요. 배포 패키지의 기본 데이터베이스는 PostgreSQL입니다. 운영 환경에서는 데이터베이스, 암호화 키, 인증 자격 증명, TLS를 설정하세요. [설정](docs/CONFIGURATION.md) · [스토리지](docs/STORAGE.md)
 
-IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리로 지정하고 `icu.funkye.clever.CleverApplication`을 실행하세요. 프런트엔드를 빌드하기 전에도 백엔드를 시작할 수 있으며 `/console/`은 HTTP 404를 반환합니다.
+IntelliJ IDEA 또는 VS Code에서 루트 Maven 프로젝트를 가져오고 GraalVM JDK 25로 `mvn install`을 실행하세요. 저장소 루트를 작업 디렉터리로 지정하고 `core` 모듈의 `icu.funkye.clever.CleverApplication`을 실행하세요. Maven은 빌드된 콘솔을 런타임 클래스패스에 포함합니다.
 
 <a id="runtime-settings"></a>
 
