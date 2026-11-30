@@ -13,12 +13,8 @@ import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import org.junit.jupiter.api.Test;
-import reactor.netty.http.HttpProtocol;
-import reactor.netty.http.client.HttpClient;
-import reactor.netty.resources.ConnectionProvider;
 
 import java.net.InetSocketAddress;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -40,8 +36,8 @@ class Http2DefaultStreamConcurrencyTest {
         });
         var boss = new NioEventLoopGroup(1);
         var workers = new NioEventLoopGroup(1);
-        var pool = ConnectionProvider.create("h2-default-streams", 1);
-        try (var business = new BusinessExecutor()) {
+        try (var business = new BusinessExecutor();
+                var client = new ProtocolTestClient(ProtocolTestClient.Protocol.H2C)) {
             var config = CleverConfig.fromSystem();
             var guard = new HttpSecurityGuard(config);
             Channel listener = new ServerBootstrap()
@@ -64,24 +60,18 @@ class Http2DefaultStreamConcurrencyTest {
                     .channel();
             try {
                 int port = ((InetSocketAddress) listener.localAddress()).getPort();
-                var client = HttpClient.create(pool).protocol(HttpProtocol.H2C);
-                assertThat(client.get()
-                                .uri("http://127.0.0.1:" + port + "/ready")
-                                .responseSingle((response, body) -> body.asString())
-                                .block(Duration.ofSeconds(5)))
+                assertThat(client.get(port, "/ready").get(5, TimeUnit.SECONDS).getBodyText())
                         .isEqualTo("ready");
-                var calls = new ArrayList<java.util.concurrent.CompletableFuture<String>>();
+                var calls = new ArrayList<
+                        java.util.concurrent.Future<org.apache.hc.client5.http.async.methods.SimpleHttpResponse>>();
                 try {
                     for (int i = 0; i < count; i++) {
-                        calls.add(client.get()
-                                .uri("http://127.0.0.1:" + port + "/hold")
-                                .responseSingle((response, body) -> body.asString())
-                                .toFuture());
+                        calls.add(client.get(port, "/hold"));
                     }
                     assertThat(entered.await(15, TimeUnit.SECONDS)).isTrue();
                     release.countDown();
                     for (var call : calls)
-                        assertThat(call.get(10, TimeUnit.SECONDS)).isEqualTo("ok");
+                        assertThat(call.get(10, TimeUnit.SECONDS).getBodyText()).isEqualTo("ok");
                 } finally {
                     release.countDown();
                 }
@@ -89,7 +79,6 @@ class Http2DefaultStreamConcurrencyTest {
                 listener.close().syncUninterruptibly();
             }
         } finally {
-            pool.disposeLater().block(Duration.ofSeconds(3));
             workers.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
             boss.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
         }

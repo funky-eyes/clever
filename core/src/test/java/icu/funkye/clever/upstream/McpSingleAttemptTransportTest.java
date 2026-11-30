@@ -3,13 +3,13 @@ package icu.funkye.clever.upstream;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.IdentityPropagationSettings;
 import icu.funkye.clever.auth.IdentityPropagationSigner;
-import icu.funkye.clever.localcatalog.SingleAttemptHttpClient;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.server.Http2TransportFixture;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -51,7 +51,7 @@ class McpSingleAttemptTransportTest {
             }
         });
         server.start();
-        try (var client = client(PlatformRuntimeMetrics.disabled())) {
+        try (var client = client(PlatformRuntimeMetrics.disabled(), false)) {
             var checks = new AtomicInteger();
             var result = client.invoke(
                     gateway(server.getAddress().getPort()),
@@ -93,7 +93,7 @@ class McpSingleAttemptTransportTest {
         });
         server.start();
         var metrics = new PlatformRuntimeMetrics();
-        try (var client = client(metrics);
+        try (var client = client(metrics, false);
                 var scope = metrics.beginBusiness(PlatformRuntimeMetrics.Protocol.HTTP1)) {
             var checks = new AtomicInteger();
             long started = System.nanoTime();
@@ -128,7 +128,7 @@ class McpSingleAttemptTransportTest {
         });
         server.start();
         var metrics = new PlatformRuntimeMetrics();
-        try (var client = client(metrics)) {
+        try (var client = client(metrics, false)) {
             var checks = new AtomicInteger();
             var denied = new McpServiceException(-32003, "registration changed");
             assertThatThrownBy(() -> client.invoke(
@@ -166,7 +166,7 @@ class McpSingleAttemptTransportTest {
             exchange.close();
         });
         server.start();
-        try (var client = client(PlatformRuntimeMetrics.disabled())) {
+        try (var client = client(PlatformRuntimeMetrics.disabled(), false)) {
             var checks = new AtomicInteger();
             assertThatThrownBy(() -> client.invoke(
                             gateway(server.getAddress().getPort()),
@@ -192,24 +192,8 @@ class McpSingleAttemptTransportTest {
 
     @Test
     void refusedHttp2StreamIsNotReplayed() throws Exception {
-        var calls = new AtomicInteger();
-        var protocol = new java.util.concurrent.atomic.AtomicReference<String>();
-        var server = reactor.netty.http.server.HttpServer.create()
-                .host("127.0.0.1")
-                .port(0)
-                .protocol(reactor.netty.http.HttpProtocol.HTTP11, reactor.netty.http.HttpProtocol.H2C)
-                .httpRequestDecoder(spec -> spec.h2cMaxContentLength(65536))
-                .handle((request, response) -> {
-                    calls.incrementAndGet();
-                    protocol.set(request.version().text());
-                    response.withConnection(connection -> connection
-                            .channel()
-                            .writeAndFlush(new io.netty.handler.codec.http2.DefaultHttp2ResetFrame(
-                                    io.netty.handler.codec.http2.Http2Error.REFUSED_STREAM)));
-                    return reactor.core.publisher.Mono.never();
-                })
-                .bindNow(Duration.ofSeconds(3));
-        try (var client = client(PlatformRuntimeMetrics.disabled())) {
+        try (var server = new Http2TransportFixture(null, null);
+                var client = client(PlatformRuntimeMetrics.disabled(), true)) {
             var checks = new AtomicInteger();
             assertThatThrownBy(() -> client.invoke(
                             gateway(server.port()),
@@ -225,19 +209,16 @@ class McpSingleAttemptTransportTest {
                                     .path("outcome")
                                     .asText())
                             .isEqualTo("unknown"));
-            assertThat(calls).hasValue(1);
-            assertThat(protocol).hasValue("HTTP/2.0");
+            assertThat(server.calls()).isEqualTo(1);
             assertThat(checks).hasValue(2);
-        } finally {
-            server.disposeNow();
         }
     }
 
-    private static McpUpstreamClient client(PlatformRuntimeMetrics metrics) throws Exception {
+    private static McpUpstreamClient client(PlatformRuntimeMetrics metrics, boolean h2c) {
         var jdk = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
         var oauth = new GatewayOAuthTokenProvider(jdk, Duration.ofSeconds(3), 65536, 0, targets);
-        var transport = new SingleAttemptHttpClient(1, Duration.ofSeconds(2), jdk.sslContext(), null);
+        var transport = new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), jdk.sslContext(), null, h2c);
         return new McpUpstreamClient(
                 jdk,
                 Duration.ofSeconds(3),

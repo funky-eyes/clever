@@ -6,17 +6,19 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 
 import java.io.IOException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.concurrent.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 
@@ -27,7 +29,7 @@ final class OpenAiStreams implements AutoCloseable {
     private static final byte[] HEARTBEAT = ": keep-alive\n\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
     private static final byte[] INVALID = error("upstream_error", "The model provider stream was interrupted.");
     private static final byte[] TIMEOUT_FRAME = error("upstream_timeout", "The model provider timed out.");
-    private final HttpClient http;
+    private final ApacheLlmTransport http;
     private final long overallNanos, firstNanos, idleNanos;
     private final int eventLimit;
     private final long heartbeatNanos;
@@ -38,12 +40,12 @@ final class OpenAiStreams implements AutoCloseable {
     private final ExecutorService usageWrites = Executors.newVirtualThreadPerTaskExecutor();
     private boolean closed;
 
-    OpenAiStreams(HttpClient http, Duration timeout, int limit, PlatformRuntimeMetrics metrics) {
+    OpenAiStreams(ApacheLlmTransport http, Duration timeout, int limit, PlatformRuntimeMetrics metrics) {
         this(http, timeout, Duration.ofSeconds(10), Duration.ofSeconds(30), limit, metrics);
     }
 
     OpenAiStreams(
-            HttpClient http,
+            ApacheLlmTransport http,
             Duration overall,
             Duration first,
             Duration idle,
@@ -59,7 +61,8 @@ final class OpenAiStreams implements AutoCloseable {
         deadlines.setRemoveOnCancelPolicy(true);
     }
 
-    GatewayResponse open(HttpRequest request, String alias, boolean includeUsage, RequestAbortSignal abort)
+    GatewayResponse open(
+            ApacheLlmTransport.Request request, String alias, boolean includeUsage, RequestAbortSignal abort)
             throws IOException, InterruptedException {
         return open(
                 request,
@@ -72,7 +75,7 @@ final class OpenAiStreams implements AutoCloseable {
     }
 
     GatewayResponse open(
-            HttpRequest request,
+            ApacheLlmTransport.Request request,
             String alias,
             boolean includeUsage,
             RequestAbortSignal abort,
@@ -97,8 +100,7 @@ final class OpenAiStreams implements AutoCloseable {
                 if (abort.isAborted()) attempt.finish(CLIENT_CLOSED);
                 else abort.whenAborted().thenRun(() -> attempt.finish(CLIENT_CLOSED));
             }
-            if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
-            return attempt.open(request);
+            return attempt.open(request, deadline);
         } catch (HttpTimeoutException e) {
             attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(e));
             throw e;
@@ -132,12 +134,11 @@ final class OpenAiStreams implements AutoCloseable {
     }
 
     private final class Attempt {
-        final OpenAiStreamInput input = new OpenAiStreamInput();
+        final ApacheLlmTransport.Stream input = new ApacheLlmTransport.Stream();
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
         final OpenAiStreamChunks chunks;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
-        CompletableFuture<HttpResponse<OpenAiStreamInput>> exchange;
         ScheduledFuture<?> timer;
         Thread writing;
         boolean terminalWrite;
@@ -150,28 +151,13 @@ final class OpenAiStreams implements AutoCloseable {
             chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
         }
 
-        GatewayResponse open(HttpRequest request) throws IOException, InterruptedException {
-            CompletableFuture<HttpResponse<OpenAiStreamInput>> headers;
-            synchronized (this) {
-                checkActive();
-                headers = exchange = http.sendAsync(request, info -> input);
-            }
-            HttpResponse<OpenAiStreamInput> response;
-            try {
-                response = headers.get(firstDeadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            } catch (TimeoutException e) {
-                throw new HttpTimeoutException("Provider stream timed out");
-            } catch (ExecutionException | CancellationException e) {
-                if (e.getCause() instanceof java.net.ConnectException connect) throw connect;
-                if (e.getCause() instanceof HttpTimeoutException timeout) throw timeout;
-                throw new IOException("Provider stream unavailable");
-            } finally {
-                // Keep pending headers cancellable until finish() on timeout or interruption.
-                if (headers.isDone())
-                    synchronized (this) {
-                        exchange = null;
-                    }
-            }
+        GatewayResponse open(ApacheLlmTransport.Request request, long deadline)
+                throws IOException, InterruptedException {
+            checkActive();
+            long budget = deadline - System.nanoTime();
+            if (budget <= 0) throw new HttpTimeoutException("Provider stream timed out");
+            http.open(request, Duration.ofNanos(budget), input);
+            var response = input.headers(firstDeadline);
             OpenAiChatAdapter.checkStatus(response.statusCode());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matchesEventStream(types.getFirst()))
@@ -263,7 +249,6 @@ final class OpenAiStreams implements AutoCloseable {
                 if (reason == CLIENT_CLOSED && terminalWrite) return;
                 outcome = reason;
                 input.cancel();
-                if (exchange != null) exchange.cancel(true);
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
                 if (usage != null && !beforeRetry) usage.finish(reason, chunks.counts, usageWrites);

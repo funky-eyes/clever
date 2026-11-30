@@ -176,8 +176,7 @@ class McpUpstreamClientTest {
                     Duration.ofSeconds(300),
                     Duration.ofSeconds(60));
             var transport = singleAttempt
-                    ? new icu.funkye.clever.localcatalog.SingleAttemptHttpClient(
-                            1, Duration.ofSeconds(2), http.sslContext(), null)
+                    ? new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), http.sslContext(), null, false)
                     : null;
             try (var client = new McpUpstreamClient(
                     http,

@@ -3,6 +3,8 @@ package icu.funkye.clever.localcatalog;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.slf4j.Logger;
@@ -61,7 +63,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             "accept-encoding");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^{}]+)}");
 
-    private final SingleAttemptHttpClient client;
+    private final ApacheAsyncHttpTransport client;
     private final Duration defaultTimeout;
     private final int maxRequestBytes;
     private final int maxResponseBytes;
@@ -77,6 +79,10 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     public LocalToolExecutor(CleverConfig config, PlatformRuntimeMetrics metrics) {
+        this(config, metrics, null);
+    }
+
+    public LocalToolExecutor(CleverConfig config, PlatformRuntimeMetrics metrics, ApacheHttpRuntime runtime) {
         this(
                 newHttpClient(config),
                 config.upstreamRequestTimeout(),
@@ -86,7 +92,7 @@ public final class LocalToolExecutor implements AutoCloseable {
                 new LocalToolOAuthTokenProvider(config, metrics),
                 metrics,
                 new JqFilterSandbox(JqFilterSettings.fromSystem(), config.upstreamMaxResponseBytes()),
-                config.workerThreads());
+                runtime);
     }
 
     LocalToolExecutor(
@@ -171,7 +177,7 @@ public final class LocalToolExecutor implements AutoCloseable {
                 oauthTokens,
                 metrics,
                 jqFilters,
-                Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
+                null);
     }
 
     private LocalToolExecutor(
@@ -183,16 +189,17 @@ public final class LocalToolExecutor implements AutoCloseable {
             LocalToolOAuthTokenProvider oauthTokens,
             PlatformRuntimeMetrics metrics,
             JqFilterSandbox jqFilters,
-            int networkThreads) {
+            ApacheHttpRuntime runtime) {
         java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
         if (maxResponseBytes <= 0) throw new IllegalArgumentException("maxResponseBytes must be positive");
-        this.client = new SingleAttemptHttpClient(
-                networkThreads,
-                client.connectTimeout().orElse(defaultTimeout),
-                client.sslContext(),
-                client.proxy().orElseGet(java.net.ProxySelector::getDefault));
+        var connectTimeout = client.connectTimeout().orElse(defaultTimeout);
+        var proxy = client.proxy().orElseGet(java.net.ProxySelector::getDefault);
+        var h2c = ApacheAsyncHttpTransport.configuredH2cHosts();
+        this.client = runtime == null
+                ? new ApacheAsyncHttpTransport(connectTimeout, client.sslContext(), proxy, h2c)
+                : new ApacheAsyncHttpTransport(runtime, connectTimeout, client.sslContext(), proxy, h2c);
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
@@ -254,7 +261,7 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
 
         ObjectNode requestRemaining = remaining.deepCopy();
-        SingleAttemptHttpClient.Response response = sendObserved(
+        ApacheAsyncHttpTransport.Response response = sendObserved(
                 method,
                 buildRequest(tool, args, requestRemaining, target, method, timeout, beforeDispatch),
                 timeout,
@@ -351,9 +358,9 @@ public final class LocalToolExecutor implements AutoCloseable {
         return result;
     }
 
-    private SingleAttemptHttpClient.Response sendObserved(
+    private ApacheAsyncHttpTransport.Response sendObserved(
             String method,
-            HttpRequest request,
+            OutboundRequest outbound,
             Duration timeout,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
@@ -362,19 +369,26 @@ public final class LocalToolExecutor implements AutoCloseable {
         long started = metrics.startTimer();
         try {
             // Enforce a cancellable, bounded deadline through the entire response body.
-            SingleAttemptHttpClient.Response response = client.send(request, timeout, maxResponseBytes, () -> {
-                long checkStarted = metrics.startTimer();
-                try {
-                    if (beforeDispatch != null) beforeDispatch.check();
-                } catch (Exception | Error failure) {
-                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                            "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:369", failure);
-                    authorizationFailure.set(failure);
-                    throw failure;
-                } finally {
-                    if (checkStarted != 0) authorizationNanos.addAndGet(System.nanoTime() - checkStarted);
-                }
-            });
+            ApacheAsyncHttpTransport.Response response = client.send(
+                    outbound.request(),
+                    outbound.body(),
+                    timeout,
+                    maxResponseBytes,
+                    () -> {
+                        long checkStarted = metrics.startTimer();
+                        try {
+                            if (beforeDispatch != null) beforeDispatch.check();
+                        } catch (Exception | Error failure) {
+                            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                                    "core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java:369",
+                                    failure);
+                            authorizationFailure.set(failure);
+                            throw failure;
+                        } finally {
+                            if (checkStarted != 0) authorizationNanos.addAndGet(System.nanoTime() - checkStarted);
+                        }
+                    },
+                    () -> {});
             metrics.observeRestTool(
                     method,
                     response.statusCode(),
@@ -387,7 +401,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (authorizationFailure.get() == failure) throw failure;
             metrics.observeRestTool(method, 0, "internal_error", started);
             logTransportFailure(failure);
-            if (SingleAttemptHttpClient.isResponseLimitFailure(failure)) {
+            if (ApacheAsyncHttpTransport.isResponseLimitFailure(failure)) {
                 throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
             }
             throw failure;
@@ -432,7 +446,9 @@ public final class LocalToolExecutor implements AutoCloseable {
         return "other";
     }
 
-    private HttpRequest buildRequest(
+    private record OutboundRequest(HttpRequest request, byte[] body) {}
+
+    private OutboundRequest buildRequest(
             LocalToolRecord tool,
             ObjectNode arguments,
             ObjectNode originalRemaining,
@@ -449,9 +465,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         applyCookieMapping(request, arguments, remaining, tool.cookieMapping());
         applyAuth(request, tool.authType(), tool.authConfig(), 0, beforeDispatch);
         request.setHeader("Accept-Encoding", "gzip, deflate");
-        if (isNoBodyMethod(method)) {
-            request.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
+        byte[] body = null;
+        if (!isNoBodyMethod(method)) {
             BodyPayload payload = buildBody(tool, arguments, remaining);
             if (payload.bytes().length > maxRequestBytes) {
                 throw new McpServiceException(-32602, "Local Tool request exceeds CLEVER_MAX_REQUEST_BYTES");
@@ -459,13 +474,10 @@ public final class LocalToolExecutor implements AutoCloseable {
             if (payload.contentType() != null && !payload.contentType().isBlank()) {
                 request.setHeader("content-type", payload.contentType());
             }
-            request.method(
-                    method,
-                    payload.bytes().length == 0
-                            ? HttpRequest.BodyPublishers.noBody()
-                            : HttpRequest.BodyPublishers.ofByteArray(payload.bytes()));
+            if (payload.bytes().length != 0) body = payload.bytes();
         }
-        return request.build();
+        return new OutboundRequest(
+                request.method(method, HttpRequest.BodyPublishers.noBody()).build(), body);
     }
 
     private boolean invalidateOAuthClientCredentials(String rawType, JsonNode config) {
