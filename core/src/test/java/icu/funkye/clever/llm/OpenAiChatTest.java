@@ -6,8 +6,11 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -123,6 +126,42 @@ class OpenAiChatTest {
     }
 
     @Test
+    void tlsHandshakeTimeoutRemainsEligibleForFailoverInBothResponseModes() throws Exception {
+        try (var client = new ApacheLlmTransport(1, Duration.ofMillis(400));
+                var adapter = new OpenAiChatAdapter(client, Duration.ofSeconds(5), 4096, 4096)) {
+            for (boolean stream : new boolean[] {false, true}) {
+                var hello = new CountDownLatch(1);
+                var release = new CountDownLatch(1);
+                try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                        var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var peer = worker.submit(() -> {
+                        try (var socket = server.accept()) {
+                            socket.setSoTimeout(3000);
+                            if (socket.getInputStream().read() >= 0) hello.countDown();
+                            release.await(5, TimeUnit.SECONDS);
+                            return null;
+                        }
+                    });
+                    try {
+                        var request = body().put("stream", stream);
+                        var endpoint = URI.create("https://127.0.0.1:" + server.getLocalPort());
+                        assertThatThrownBy(() ->
+                                        adapter.complete(request, MODEL, endpoint, "key", RequestAbortSignal.NONE))
+                                .isExactlyInstanceOf(HttpConnectTimeoutException.class)
+                                .satisfies(error ->
+                                        assertThat(OpenAiApi.safeToRetry(error)).isTrue());
+                        assertThat(hello.getCount()).isZero();
+                    } finally {
+                        release.countDown();
+                        if (!peer.isDone() && hello.getCount() != 0) server.close();
+                        peer.get(6, TimeUnit.SECONDS);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void boundsOversizeAndStalledBodiesAndCancelsDisconnectedRequests() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -162,7 +201,9 @@ class OpenAiChatTest {
                                 .isEqualTo("upstream_response_too_large"));
                 assertThatThrownBy(() ->
                                 bounded.complete(body(), MODEL, base(server, "/slow"), "key", RequestAbortSignal.NONE))
-                        .isInstanceOf(HttpTimeoutException.class);
+                        .isExactlyInstanceOf(HttpTimeoutException.class)
+                        .satisfies(error ->
+                                assertThat(OpenAiApi.safeToRetry(error)).isFalse());
                 var stopped = new CompletableFuture<Void>();
                 RequestAbortSignal signal = new RequestAbortSignal() {
                     public boolean isAborted() {

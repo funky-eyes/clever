@@ -2,6 +2,7 @@ package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.routing.RequestAbortSignal;
 import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.ChainElement;
 import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
 import org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner;
@@ -23,7 +24,9 @@ import org.apache.hc.core5.util.Timeout;
 
 import java.io.IOException;
 import java.net.ProxySelector;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
@@ -49,6 +52,13 @@ public final class ApacheLlmTransport implements AutoCloseable {
         client = ApacheAsyncSupport.client(threads, connectTimeout, SSLContexts.createSystemDefault(), false)
                 .setRoutePlanner(
                         new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()))
+                .addExecInterceptorBefore(
+                        ChainElement.MAIN_TRANSPORT.name(),
+                        "clever-llm-dispatch",
+                        (request, entity, scope, chain, callback) -> {
+                            ((RequestContext) scope.clientContext).dispatchStarted = true;
+                            chain.proceed(request, entity, scope, callback);
+                        })
                 .build();
         client.start();
     }
@@ -95,7 +105,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
     private <T> Future<T> execute(
             Request request, Duration budget, AsyncResponseConsumer<T> consumer, CompletableFuture<T> result) {
         var timeout = Timeout.of(budget);
-        var context = HttpClientContext.create();
+        var context = new RequestContext();
         context.setRequestConfig(RequestConfig.custom()
                 .setAuthenticationEnabled(false)
                 .setHardCancellationEnabled(true)
@@ -115,7 +125,10 @@ public final class ApacheLlmTransport implements AutoCloseable {
 
             @Override
             public void failed(Exception error) {
-                result.completeExceptionally(error);
+                // TLS can report SocketTimeoutException before the inference request reaches the wire.
+                if (error instanceof SocketTimeoutException && !context.dispatchStarted)
+                    result.completeExceptionally(new HttpConnectTimeoutException("Provider connection timed out"));
+                else result.completeExceptionally(error);
             }
 
             @Override
@@ -138,13 +151,15 @@ public final class ApacheLlmTransport implements AutoCloseable {
             throw new IOException("Provider request cancelled");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            if (cause instanceof org.apache.hc.client5.http.ConnectTimeoutException)
-                throw new java.net.http.HttpConnectTimeoutException("Provider connection timed out");
-            if (cause instanceof TimeoutException || cause instanceof java.net.SocketTimeoutException)
+            if (cause instanceof TimeoutException || cause instanceof SocketTimeoutException)
                 throw new HttpTimeoutException("Provider deadline expired");
             if (cause instanceof IOException io) throw io;
             throw new IOException("Provider request failed");
         }
+    }
+
+    private static final class RequestContext extends HttpClientContext {
+        private volatile boolean dispatchStarted;
     }
 
     public static final class Stream implements AsyncResponseConsumer<Void> {
