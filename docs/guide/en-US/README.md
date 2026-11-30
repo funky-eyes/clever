@@ -277,7 +277,7 @@ Choose **Capability → Responses API** on a supported alias and grant it to the
 
 Set the provider protocol to **Anthropic Messages** and provide the Anthropic API prefix and key. Use a Chat alias for Claude through `client.chat.completions`. JSON, SSE, function tools and usage are translated for the SDK. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
-Anthropic SDK clients can call `/v1/messages` with a Clever caller token as the API key and a granted Chat alias with an Anthropic target. Native SSE ends with `message_stop`. Use `/v1/messages/count_tokens` for an input Token estimate. Request and concurrency limits apply, and the estimate stays outside inference usage. [Anthropic client setup](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK clients can call `/v1/messages` with a Clever caller token as the API key and a granted Chat alias. Upstream targets can use Anthropic or a Chat Completions provider that supports the requested fields. SSE ends with `message_stop`. The `/v1/messages/count_tokens` endpoint requires a native Anthropic target. Request and concurrency limits apply, and the estimate stays outside inference usage. [Anthropic client setup](../../llm-registry.md#anthropic-messages-clients)
 
 Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tokens reset at UTC midnight. Each admission reserves one token. Reported usage settles once against the original window, so in-flight requests can overrun. Missing usage retains one unit. Cached tokens count within input. Unknown usage is displayed separately from zero. Concurrency is released on completion, disconnect or timeout. A crashed replica’s lease expires after the upstream request timeout plus one second.
 

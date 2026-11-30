@@ -23,6 +23,8 @@ TOOL = {"type": "function", "function": {"name": "lookup", "strict": True,
 ARGUMENT = {"city": "東京"}
 ARGUMENTS = json.dumps(ARGUMENT, ensure_ascii=False, separators=(",", ":"))
 USAGE = {"input_tokens": 5, "output_tokens": 3, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 4}
+CHAT_USAGE = {"prompt_tokens": 8, "completion_tokens": 3, "total_tokens": 11,
+              "prompt_tokens_details": {"cached_tokens": 2}}
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -46,7 +48,7 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply(502, {"error": "private diagnostic"})
             else:
                 self.reply(200, {"input_tokens": 37, "internal": "private diagnostic"})
-        elif self.path == "/v1/messages" and mode == "fallback":
+        elif self.path == "/v1/messages" and mode in ("fallback", "bridge-bad-event"):
             self.reply(429, {"error": "private diagnostic"})
         elif native and body.get("stream"):
             self.stream(body, mode)
@@ -61,12 +63,76 @@ class Provider(BaseHTTPRequestHandler):
             self.reply(200, {"id": "msg_1", "type": "message", "role": "assistant", "model": "private-model",
                              "content": content, "stop_reason": "tool_use" if call else "end_turn",
                              "stop_sequence": None, "usage": USAGE})
+        elif "max_completion_tokens" in body:
+            assert self.path == "/backup/v1/chat/completions"
+            self.chat(body, mode)
         else:
             assert self.path == "/backup/v1/chat/completions"
             self.reply(200, {"id": "cmpl_1", "object": "chat.completion", "created": 1, "model": "backup-private",
                              "choices": [{"index": 0, "finish_reason": "stop",
                                           "message": {"role": "assistant", "content": "fallback success"}}],
                              "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}})
+
+    def chat(self, request, mode):
+        envelope = {"id": "cmpl_bridge", "created": 1, "model": "backup-private"}
+        names = [item["function"]["name"] for item in request.get("tools", [])]
+        args = ('{"city":"x","city":"duplicate"}' if mode == "bad-tool" else ARGUMENTS)
+        if not request.get("stream"):
+            message = {"role": "assistant", "content": "fallback success"}
+            stop = "stop"
+            if names:
+                message["content"] = None
+                message["tool_calls"] = [{"type": "function", "id": "call_0",
+                    "function": {"name": names[0], "arguments": args}}]
+                stop = "tool_calls"
+            self.reply(200, dict(envelope, object="chat.completion", usage=CHAT_USAGE,
+                choices=[{"index": 0, "finish_reason": stop, "message": message}]))
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        def chunk(delta=None, stop=None, usage=None):
+            choice = [] if delta is None else [{"index": 0, "delta": delta, "finish_reason": stop}]
+            payload = json.dumps(dict(envelope, object="chat.completion.chunk", choices=choice, usage=usage),
+                                 ensure_ascii=False)
+            self.wfile.write(f"data: {payload}\r\n\r\n".encode())
+            self.wfile.flush()
+
+        try:
+            chunk({"role": "assistant"})
+            if names:
+                for index, name in enumerate(names):
+                    chunk({"tool_calls": [{"index": index, "id": f"call_{index}", "type": "function",
+                                          "function": {"name": name, "arguments": args[:9]}}]})
+                for index in reversed(range(len(names))):
+                    chunk({"tool_calls": [{"index": index, "function": {"arguments": args[9:]}}]})
+                chunk({}, "tool_calls")
+            else:
+                chunk({"content": "你好，"})
+                if mode == "bridge-gated" and not self.server.release.wait(3):
+                    return
+                if mode == "bridge-abort":
+                    self.connection.settimeout(5)
+                    if self.connection.recv(1) == b"":
+                        self.server.cancelled.set()
+                    return
+                if mode == "bridge-bad-event":
+                    self.wfile.write(b"data: private diagnostic\n\n")
+                    self.wfile.flush()
+                    return
+                chunk({"content": "OpenAI"})
+                chunk({}, "stop")
+            chunk(usage=CHAT_USAGE)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except socket.timeout:
+            pass
+        except (BrokenPipeError, ConnectionResetError):
+            if mode == "bridge-abort":
+                self.server.cancelled.set()
 
     def reply(self, status, value):
         raw = json.dumps(value).encode()
@@ -296,12 +362,12 @@ def exercise(installs, native_sdk=False):
         if native_sdk:
             native_clients(
                 stack, server, manage, first, second, team, root, public, b.api_key,
-                primary, backup, key, other_key, endpoint,
+                primary, backup, embed, key, backup_key, other_key, endpoint,
             )
 
 
 def native_clients(stack, server, manage, first, second, team, root, public, other_token,
-                   primary, backup, upstream_key, other_key, endpoint):
+                   primary, backup, embed, upstream_key, backup_key, other_key, endpoint):
     from anthropic import Anthropic, APIError as AnthropicError, APIStatusError as AnthropicStatus
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
@@ -344,10 +410,12 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
         "name": "openai-only", "provider_id": backup, "provider_model": "private-model",
     }, 201)["id"]
     issued = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
-        "permissions": ["llm.invoke"], "allowed_model_ids": [openai_only]}, 201)
-    incompatible = stack.enter_context(Anthropic(base_url=first, api_key=issued["access_token"], max_retries=0))
+        "permissions": ["llm.invoke"], "allowed_model_ids": [openai_only, embed]}, 201)
+    bridge = stack.enter_context(Anthropic(base_url=first, api_key=issued["access_token"], max_retries=0))
     before = len(server.hits)
-    denied(lambda: incompatible.messages.create(**dict(args, model="openai-only")), 403, "permission_error")
+    denied(lambda: bridge.messages.create(**dict(args, model="openai-only", top_k=8)), 403, "permission_error")
+    denied(lambda: bridge.messages.create(**dict(args, model="embedding", top_k=8)), 403, "permission_error")
+    denied(lambda: bridge.messages.create(**dict(args, model="embedding")), 403, "permission_error")
     denied(lambda: foreign.messages.create(**dict(args, model="openai-only")), 403, "permission_error")
     denied(lambda: native.messages.create(**dict(args, max_tokens=0)), 400, "invalid_request_error")
     denied(lambda: native.messages.create(**dict(args, messages=[{"role": "user", "content": [
@@ -396,7 +464,9 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
         {"provider_id": standby, "provider_model": "standby-private"},
     ]})
     server.mode = "fallback"
-    assert native.messages.create(**args).model == "public"
+    assert native.messages.create(**args).content[0].text == "fallback success"
+    assert [hit[0] for hit in server.hits[-2:]] == ["/v1/messages", "/backup/v1/chat/completions"]
+    assert native.messages.create(**args, top_k=4).model == "public"
     assert [hit[0] for hit in server.hits[-2:]] == ["/v1/messages", "/native-backup/v1/messages"]
     assert {k.lower(): v for k, v in server.hits[-1][2].items()}["x-api-key"] == standby_key
     server.mode = "bad-event"
@@ -415,7 +485,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     with native.messages.stream(**args) as stream:
         assert next(iter(stream.text_stream)) == "你好，"
     assert server.cancelled.wait(max(0, 1.1 - (time.monotonic() - started)))
-    print("PASS caller-facing Anthropic SDK JSON/SSE, tools, team grants, usage, native-only failover, "
+    print("PASS caller-facing Anthropic SDK JSON/SSE, tools, team grants, usage, compatible and native-only failover, "
           "sanitized stream failure and cancellation")
 
     count_path = "/v1/messages/count_tokens"
@@ -433,7 +503,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     manage("PUT", root + f"quotas/callers/{count_id}", {"version": 0, "daily_tokens": 1})
     server.mode = "ok"
     before = len(server.hits)
-    denied(lambda: incompatible.messages.count_tokens(**dict(count_args, model="openai-only")), 403, "permission_error")
+    denied(lambda: bridge.messages.count_tokens(**dict(count_args, model="openai-only")), 403, "permission_error")
     denied(lambda: foreign.messages.count_tokens(**dict(count_args, model="openai-only")), 403, "permission_error")
     denied(lambda: count_client.messages.count_tokens(**dict(count_args, messages=[])), 400, "invalid_request_error")
     assert raw(json.dumps(dict(count_args, stream=True)).encode(), 400, path=count_path)["type"] == "error"
@@ -470,6 +540,87 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     assert usage["tokens"] == {"input": 11, "output": 3, "total": 14, "cached": 2}
     print("PASS Anthropic SDK token counting, text/tool/image wire shape, zero-dispatch rejections, "
           "native failover and separation from inference Token quotas")
+
+
+    bridge_args = dict(count_args, model="openai-only", max_tokens=128, temperature=0.2,
+                       stop_sequences=["stop-here"])
+    result = bridge.messages.create(**bridge_args, tool_choice={"type": "tool", "name": "lookup",
+                                                               "disable_parallel_tool_use": True})
+    call = result.content[0]
+    assert (result.model, result.stop_reason, call.id, call.input) == ("openai-only", "tool_use", "call_0", ARGUMENT)
+    assert (result.usage.input_tokens, result.usage.output_tokens, result.usage.cache_read_input_tokens) == (6, 3, 2)
+    path, body, headers = server.hits[-1]
+    assert path == "/backup/v1/chat/completions" and body["model"] == "private-model"
+    assert body["max_completion_tokens"] == 128 and body["stop"] == ["stop-here"] and body["temperature"] == 0.2
+    assert body["parallel_tool_calls"] is False and body["tool_choice"] == {
+        "type": "function", "function": {"name": "lookup"}}
+    assert body["tools"][0]["function"]["parameters"] == tool["input_schema"]
+    assert body["messages"][0] == {"role": "system", "content": count_args["system"]}
+    assert body["messages"][1]["content"][1] == {
+        "type": "image_url", "image_url": {"url": "https://example.org/image.png"}}
+    headers = {k.lower(): v for k, v in headers.items()}
+    assert headers["authorization"] == "Bearer " + backup_key and "x-api-key" not in headers
+    assert "anthropic-version" not in headers
+    history = bridge_args["messages"] + [
+        {"role": "assistant", "content": [call.model_dump(exclude_none=True)]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call.id, "content": "observed"},
+                                     {"type": "text", "text": "continue"}]},
+    ]
+    simple = dict(args, model="openai-only")
+    assert bridge.messages.create(**dict(simple, messages=history)).content[0].text == "fallback success"
+    messages = server.hits[-1][1]["messages"]
+    assert json.loads(messages[-3]["tool_calls"][0]["function"]["arguments"]) == ARGUMENT
+    assert messages[-2] == {"role": "tool", "tool_call_id": call.id, "content": "observed"}
+    assert messages[-1] == {"role": "user", "content": [{"type": "text", "text": "continue"}]}
+
+    server.mode = "bridge-gated"
+    server.release.clear()
+    with bridge.messages.stream(**simple) as stream:
+        pieces = iter(stream.text_stream)
+        assert next(pieces) == "你好，"
+        server.release.set()
+        assert "".join(pieces) == "OpenAI"
+        result = stream.get_final_message()
+    assert result.model == "openai-only" and result.stop_reason == "end_turn"
+    assert (result.usage.input_tokens, result.usage.output_tokens, result.usage.cache_read_input_tokens) == (6, 3, 2)
+    assert server.hits[-1][1]["stream_options"] == {"include_usage": True}
+
+    server.mode = "ok"
+    with bridge.messages.stream(**simple, tools=[tool, dict(tool, name="weather")]) as stream:
+        result = stream.get_final_message()
+    assert result.stop_reason == "tool_use"
+    assert [(block.id, block.name, block.input) for block in result.content] == [
+        ("call_0", "lookup", ARGUMENT), ("call_1", "weather", ARGUMENT)]
+    bridge_id = issued["token"]["id"]
+    accounting = root + f"usage?model_id={openai_only}&provider_id={backup}&caller_id={bridge_id}"
+    for _ in range(40):
+        usage = manage("GET", accounting, replica=second)
+        if usage["tokens"]["total"] == 44:
+            break
+        time.sleep(0.05)
+    assert usage["requests"] == 4 and usage["tokens"] == {"input": 32, "output": 12, "total": 44, "cached": 8}
+
+    server.mode = "bad-tool"
+    denied(lambda: bridge.messages.create(**simple, tools=[tool]), 502, "api_error")
+    server.mode = "bridge-bad-event"
+    before = len(server.hits)
+    try:
+        with native.messages.stream(**args) as stream:
+            stream.get_final_message()
+    except AnthropicError as exc:
+        assert "private diagnostic" not in str(exc)
+    else:
+        raise AssertionError("Expected an Anthropic error after the bridged stream started")
+    assert [hit[0] for hit in server.hits[before:]] == ["/v1/messages", "/backup/v1/chat/completions"]
+
+    server.mode = "bridge-abort"
+    server.cancelled.clear()
+    started = time.monotonic()
+    with bridge.messages.stream(**simple) as stream:
+        assert next(iter(stream.text_stream)) == "你好，"
+    assert server.cancelled.wait(max(0, 1.1 - (time.monotonic() - started)))
+    print("PASS Anthropic SDK to Chat Completions JSON/SSE, tool history and parallel deltas, images, "
+          "usage, zero-dispatch fences, mixed failover, no stream replay and cancellation")
 
 
 if __name__ == "__main__":

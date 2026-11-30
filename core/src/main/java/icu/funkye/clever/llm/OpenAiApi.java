@@ -110,9 +110,13 @@ public final class OpenAiApi {
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
+        boolean openAiAvailable = anthropic == AnthropicAction.GENERATE
+                && routes.stream().anyMatch(route -> "openai".equals(route.adapter()));
+        var translated = openAiAvailable ? OpenAiAnthropicBridge.request(nativeInput) : null;
         if (anthropic != null)
             routes = routes.stream()
-                    .filter(route -> "anthropic".equals(route.adapter()))
+                    .filter(route -> "anthropic".equals(route.adapter())
+                            || (translated != null && "openai".equals(route.adapter())))
                     .toList();
         String requestId = java.util.UUID.randomUUID().toString();
         int attempt = 1;
@@ -127,6 +131,16 @@ public final class OpenAiApi {
                     if (model.capability() != capability) throw new LlmCallerAccess.Denied();
                     if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
                     if (nativeInput != null) {
+                        if ("openai".equals(wire) && translated != null)
+                            return adapter.messagesFromChat(
+                                    translated,
+                                    model,
+                                    base,
+                                    secret,
+                                    request.requestAborted(),
+                                    key,
+                                    credentialId,
+                                    deadline);
                         if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
                         if (anthropic == AnthropicAction.COUNT)
                             return adapter.countTokens(

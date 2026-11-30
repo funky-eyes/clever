@@ -113,6 +113,18 @@ final class OpenAiStreams implements AutoCloseable {
         return dispatch(request, abort, deadline, new Attempt(new AnthropicMessageEvents(alias, tools, usage), usage));
     }
 
+    GatewayResponse openMessagesFromChat(
+            ApacheLlmTransport.Request request,
+            String alias,
+            OpenAiTools.Selection tools,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
+            throws IOException, InterruptedException {
+        var events = new OpenAiAnthropicEvents(alias, tools, usage, eventLimit);
+        return dispatch(request, abort, deadline, new Attempt(events, usage));
+    }
+
     private GatewayResponse dispatch(
             ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, Attempt attempt)
             throws IOException, InterruptedException {
@@ -171,7 +183,7 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiStreamChunks chunks;
         final OpenAiResponseEvents responses;
         final AnthropicEvents anthropic;
-        final AnthropicMessageEvents messages;
+        final AnthropicOutputEvents messages;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
         ScheduledFuture<?> timer;
@@ -202,7 +214,7 @@ final class OpenAiStreams implements AutoCloseable {
             messages = null;
         }
 
-        Attempt(AnthropicMessageEvents messages, LlmUsageAttempt usage) {
+        Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage) {
             this.usage = usage;
             this.messages = messages;
             responses = null;
@@ -234,6 +246,10 @@ final class OpenAiStreams implements AutoCloseable {
             while (true) {
                 checkActive();
                 if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream timed out");
+                if (messages != null) {
+                    byte[] pending = messages.pending();
+                    if (pending != null) return boundedFrame(pending);
+                }
                 if (anthropic != null && anthropic.donePending()) return OpenAiStreamChunks.DONE;
                 if (batch == null || !batch.hasRemaining()) {
                     batch = null;
@@ -246,12 +262,15 @@ final class OpenAiStreams implements AutoCloseable {
                     else if (responses != null) frame = responses.project(data);
                     else frame = anthropic == null ? chunks.project(data) : anthropic.project(data);
                     if (frame != null) {
-                        if ((responses != null || messages != null) && frame.length > eventLimit)
-                            throw OpenAiApi.Failure.provider();
-                        return frame;
+                        return responses != null || messages != null ? boundedFrame(frame) : frame;
                     }
                 }
             }
+        }
+
+        private byte[] boundedFrame(byte[] frame) {
+            if (frame.length > eventLimit) throw OpenAiApi.Failure.provider();
+            return frame;
         }
 
         private void produce(GatewayStreamSink sink, byte[] frame) throws Exception {
@@ -327,7 +346,7 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (messages != null) counts = messages.counts;
+                if (messages != null) counts = messages.counts();
                 else counts = responses == null ? chunks.counts : responses.counts;
                 if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
             }

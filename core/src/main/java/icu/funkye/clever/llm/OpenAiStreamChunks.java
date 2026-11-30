@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -38,14 +39,22 @@ final class OpenAiStreamChunks {
     }
 
     byte[] project(byte[] data) {
-        if (Arrays.equals(data, MARKER)) {
-            if (!finished) throw OpenAiApi.Failure.provider();
-            return DONE;
-        }
+        if (done(data)) return DONE;
         return project(OpenAiChatJson.object(data));
     }
 
-    byte[] project(tools.jackson.databind.node.ObjectNode src) {
+    boolean done(byte[] data) {
+        if (!Arrays.equals(data, MARKER)) return false;
+        if (!finished) throw OpenAiApi.Failure.provider();
+        return true;
+    }
+
+    byte[] project(ObjectNode src) {
+        var result = transform(src);
+        return result == null ? null : frame(OpenAiChatJson.JSON.writeValueAsBytes(result));
+    }
+
+    ObjectNode transform(ObjectNode src) {
         if (src == null
                 || !OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
                 || !OpenAiChatJson.nonempty(src.path("id"))
@@ -121,7 +130,7 @@ final class OpenAiStreamChunks {
             sawContent = true;
             attempt.content();
         }
-        return frame(OpenAiChatJson.JSON.writeValueAsBytes(result));
+        return result;
     }
 
     private static final List<String> DELTA_TEXT = List.of("content", "refusal");

@@ -331,6 +331,34 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline,
             boolean anthropic)
             throws IOException, InterruptedException {
+        return complete(body, model, base, secret, abort, key, credential, deadline, anthropic, false);
+    }
+
+    GatewayResponse messagesFromChat(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        return complete(body, model, base, secret, abort, key, credential, deadline, false, true);
+    }
+
+    private GatewayResponse complete(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            boolean anthropic,
+            boolean messagesOutput)
+            throws IOException, InterruptedException {
         URI target = endpoint(base, anthropic ? "messages" : "chat/completions");
         // The public request remains unchanged across targets, including the client's usage preference.
         var upstream = anthropic
@@ -346,16 +374,21 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
-        if (streaming)
-            return streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools, anthropic);
+        if (streaming) {
+            return messagesOutput
+                    ? streams.openMessagesFromChat(request, model.name(), tools, abort, usage, deadline)
+                    : streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools, anthropic);
+        }
         try {
             var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic);
+            var response = OpenAiApi.json(200, messagesOutput ? OpenAiAnthropicBridge.response(result) : result);
+            if (messagesOutput && response.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
                 usage.finish(SUCCESS, OpenAiChatJson.reported(result.get("usage")), null);
             }
-            return OpenAiApi.json(200, result);
+            return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e);
             throw e;

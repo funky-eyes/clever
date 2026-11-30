@@ -93,7 +93,7 @@ class AnthropicMessagesTest {
                 """);
         assertThat(frame(events, "{\"type\":\"message_stop\"}")).contains("event: message_stop");
         assertThat(events.terminal()).isEqualTo(SUCCESS);
-        assertThat(events.counts).isEqualTo(new LlmUsageStore.Counts(11, 3, 2L, 14));
+        assertThat(events.counts()).isEqualTo(new LlmUsageStore.Counts(11, 3, 2L, 14));
     }
 
     @Test

@@ -14,7 +14,7 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
 
 /** Validates event order and relays native Anthropic events without OpenAI projection. */
-final class AnthropicMessageEvents {
+final class AnthropicMessageEvents implements AnthropicOutputEvents {
     private static final byte[] INVALID = AnthropicMessages.frame(
             "error", AnthropicMessages.error(502, "The model provider stream was interrupted."));
     private static final byte[] TIMEOUT =
@@ -31,7 +31,7 @@ final class AnthropicMessageEvents {
     private StringBuilder arguments;
     private boolean emptyToolInput;
     private LlmStreamOutcome terminal;
-    volatile LlmUsageStore.Counts counts;
+    private volatile LlmUsageStore.Counts counts;
 
     AnthropicMessageEvents(String alias, Set<String> tools, LlmUsageAttempt usage) {
         this.alias = alias;
@@ -39,15 +39,27 @@ final class AnthropicMessageEvents {
         this.usage = usage;
     }
 
-    LlmStreamOutcome terminal() {
+    @Override
+    public LlmStreamOutcome terminal() {
         return terminal;
     }
 
-    byte[] error(boolean timeout) {
+    @Override
+    public LlmUsageStore.Counts counts() {
+        return counts;
+    }
+
+    @Override
+    public byte[] error(boolean timeout) {
+        return failureFrame(timeout);
+    }
+
+    static byte[] failureFrame(boolean timeout) {
         return timeout ? TIMEOUT : INVALID;
     }
 
-    byte[] project(byte[] data) {
+    @Override
+    public byte[] project(byte[] data) {
         var event = OpenAiChatJson.object(data);
         if (event == null || !event.path("type").isTextual()) throw Failure.provider();
         String type = event.path("type").textValue();

@@ -230,7 +230,7 @@ Run `python3 scripts/smoke_llm_anthropic.py <first-installation> <second-install
 
 ### Anthropic Messages clients
 
-Use `POST /v1/messages` with a granted Chat alias that has at least one eligible Anthropic target. Set a Clever-issued caller Token as `x-api-key` or `Authorization: Bearer …`. Send one of those headers. The stable `anthropic-version: 2023-06-01` header is optional. Clever sends that version and the registered provider key upstream. Client credentials and other caller headers stay at the gateway.
+Use `POST /v1/messages` with a granted Chat alias backed by Anthropic or a compatible Chat Completions provider. Set a Clever-issued caller Token as `x-api-key` or `Authorization: Bearer …`. Send one of those headers. The stable `anthropic-version: 2023-06-01` header is optional. Clever uses the registered provider key and the provider’s authentication scheme upstream. Client credentials and other caller headers stay at the gateway.
 
 ```python
 import os
@@ -247,15 +247,17 @@ with Anthropic(base_url="http://localhost:6011", api_key=os.environ["CLEVER_CALL
 
 The stable request contract includes text and system instructions, user image blocks, custom tools with object input schemas, correlated tool results, standard sampling options and explicit ephemeral cache markers. Tool results must lead the user turn immediately following the tool call. Beta headers, thinking, server tools, and unsupported content blocks are rejected. Use the same JSON request size limit and authorization as Chat Completions.
 
-JSON responses use the native Message envelope. SSE relays the supported native message, content, and tool delta events in order and ends with `message_stop`. Both return the public alias as `model`. Usage reports include native input, output and cached tokens using the shared accounting rules below. Errors use the Anthropic envelope without upstream diagnostics. Eligible Anthropic targets retain their configured order and the shared failover rules. Once streaming begins, an interruption terminates the stream.
+JSON responses use the native Message envelope and SSE ends with `message_stop`. Both return the public alias as `model`. Errors use the Anthropic envelope without upstream diagnostics. Eligible targets retain their configured order and the shared failover rules. An interruption after streaming starts terminates the stream.
 
 | Registered target | `POST /v1/messages` |
 | --- | --- |
 | Anthropic with a Chat alias | Native JSON and SSE |
-| OpenAI-compatible (including in a mixed Chat alias) | Skipped on this endpoint |
+| OpenAI-compatible Chat alias | Translated JSON and SSE for the supported request subset |
 | Embeddings or Responses alias | Ineligible |
 
-An OpenAI-compatible translation would map Anthropic system instructions and text/image inputs to Chat messages, associate `tool_use` and `tool_result` IDs with OpenAI tool calls, and map Chat finish reasons, usage and deltas back to native Messages events. Its provider and field support must be verified before it becomes an eligible target. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
+The OpenAI-compatible target receives `POST /chat/completions` with the configured model, `max_completion_tokens`, system instructions, text and image parts, custom tools and correlated tool history. It must accept the Chat options in use, including `stream_options.include_usage` for streaming. Explicit cache markers, `top_k`, `metadata.user_id`, more than four stop sequences, image or error-marked tool results, and assistant history with text after a tool call require a native Anthropic target. Clever skips incompatible targets and returns an Anthropic permission error when no eligible target remains.
+
+On translated SSE, text deltas are sent as they arrive. Parallel tool inputs are buffered and validated as JSON objects before Clever emits their tool-use blocks in order. Aggregate buffered tool arguments are limited to the smaller of 128 Ki UTF-16 code units and the configured SSE event byte ceiling. A Chat stream must end with `[DONE]` after a valid finish reason. For a Chat `stop` result, Clever reports `end_turn` when the provider provides no specific stop reason or sequence. Cache reads appear as `cache_read_input_tokens` and are subtracted from the Anthropic response’s `input_tokens`; the usage store retains the provider’s total input and cached subset. The translated stream starts with zero counts and supplies reported counts in the final `message_delta`. If the provider omits usage, required response counts are zero and usage accounting records unknown counts. [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)
 
 Run the [Anthropic adapter smoke](#anthropic-messages-provider) with `--native-sdk` and both Anthropic and OpenAI Python SDKs installed to exercise this endpoint through two installed JVM gateways.
 
