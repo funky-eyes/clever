@@ -27,6 +27,7 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -198,10 +199,10 @@ class DirectProxyTaskPollingNettyE2ETest {
             assertThat(persisted.upstreamTaskId()).isEqualTo("private-upstream-task-1");
 
             UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
-            McpUpstreamClient upstream =
-                    UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
+            GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+            McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
             RegistryMcpGatewayService mcp = new RegistryMcpGatewayService(
                     registry,
                     upstream,

@@ -523,10 +523,10 @@ class ExternalMcpPluginHttpE2ETest {
     private static McpUpstreamClient client() {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 128 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 128 * 1024, 0, policy);
         return new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 128 * 1024,
                 policy,

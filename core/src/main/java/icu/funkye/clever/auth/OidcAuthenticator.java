@@ -1,6 +1,8 @@
 package icu.funkye.clever.auth;
 
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.BoundedHttpClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -9,9 +11,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -51,7 +51,7 @@ public final class OidcAuthenticator {
     private final Set<String> allowedDiscoveredJwksHosts;
     private final boolean allowHttp;
     private final long cacheTtlMillis;
-    private final HttpClient http;
+    private final BoundedHttpClient http;
     private final Duration metadataDeadline;
     private volatile URI discoveredJwksUri;
     private volatile long discoveredAtMillis;
@@ -60,6 +60,10 @@ public final class OidcAuthenticator {
     private final AtomicLong lastRefreshAttemptNanos = new AtomicLong();
 
     public OidcAuthenticator(CleverConfig config) {
+        this(config, null);
+    }
+
+    public OidcAuthenticator(CleverConfig config, ApacheHttpRuntime runtime) {
         this.issuer = config.oidcIssuer();
         this.audience = config.oidcAudience();
         this.allowHttp = config.oidcAllowHttp();
@@ -71,16 +75,12 @@ public final class OidcAuthenticator {
             URI value = issuerUri.orElseThrow();
             if (value.getRawQuery() != null) throw new IllegalArgumentException("OIDC issuer must not contain a query");
         }
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_2)
-                .build();
+        this.http = BoundedHttpClient.open(runtime, DEFAULT_METADATA_DEADLINE);
         this.metadataDeadline = DEFAULT_METADATA_DEADLINE;
     }
 
     /** Package-private transport injection for deterministic OIDC HTTP boundary tests. */
-    OidcAuthenticator(String issuer, String audience, URI jwksUri, Duration metadataDeadline, HttpClient http) {
+    OidcAuthenticator(String issuer, String audience, URI jwksUri, Duration metadataDeadline, BoundedHttpClient http) {
         this.issuer = Optional.of(Objects.requireNonNull(issuer, "issuer"));
         this.audience = Optional.of(Objects.requireNonNull(audience, "audience"));
         this.allowHttp = "http".equalsIgnoreCase(URI.create(issuer).getScheme())
@@ -304,7 +304,7 @@ public final class OidcAuthenticator {
                     .timeout(metadataDeadline)
                     .header("Accept", "application/json")
                     .build();
-            HttpResponse<byte[]> response = BoundedHttpClient.send(http, request, metadataDeadline, MAX_METADATA_BYTES);
+            ApacheAsyncHttpTransport.Response response = http.send(request, metadataDeadline, MAX_METADATA_BYTES);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new AuthenticationException("OIDC metadata endpoint returned HTTP " + response.statusCode());
             }

@@ -121,15 +121,15 @@ class GatewayDiagnosticServiceE2ETest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             AtomicReference<Principal> credentialPrincipal = new AtomicReference<>();
             PerUserCredentialProvider perUser = (gateway, principal) -> {
                 credentialPrincipal.set(principal);
                 return Map.of("Authorization", "Bearer per-user-secret");
             };
             McpUpstreamClient upstream = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(2),
                     1024 * 1024,
                     policy,
@@ -194,10 +194,10 @@ class GatewayDiagnosticServiceE2ETest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        return new GatewayDiagnosticService(
-                new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth));
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        return new GatewayDiagnosticService(new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, policy, oauth));
     }
 
     private static GatewayRecord gateway(String url) {

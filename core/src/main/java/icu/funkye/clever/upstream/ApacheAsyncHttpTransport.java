@@ -23,7 +23,9 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
@@ -46,7 +48,11 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
     private static final String EXCHANGE = "clever.upstream.http-exchange";
 
     public static Predicate<String> configuredH2cHosts() {
-        String configured = RuntimeSettings.getenv("CLEVER_UPSTREAM_H2C_HOSTS");
+        return configuredH2cHosts("CLEVER_UPSTREAM_H2C_HOSTS");
+    }
+
+    private static Predicate<String> configuredH2cHosts(String setting) {
+        String configured = RuntimeSettings.getenv(setting);
         if (configured == null || configured.isBlank()) return host -> false;
         var hosts = Arrays.stream(configured.split(","))
                 .map(String::strip)
@@ -75,6 +81,7 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
     private final boolean ownsRuntime;
     private final ApacheHttpRuntime.Profile profile;
     private final Duration connectTimeout;
+    private final boolean boundConnectionPhase;
     private final ProxySelector proxySelector;
     private final Predicate<String> h2cHosts;
     private final Lookup lookup;
@@ -105,7 +112,7 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             ProxySelector proxySelector,
             Predicate<String> h2cHosts,
             Lookup lookup) {
-        this(new ApacheHttpRuntime(threads), true, connectTimeout, sslContext, proxySelector, h2cHosts, lookup);
+        this(new ApacheHttpRuntime(threads), true, connectTimeout, sslContext, proxySelector, h2cHosts, lookup, false);
     }
 
     public ApacheAsyncHttpTransport(
@@ -117,7 +124,8 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                 sslContext,
                 proxySelector,
                 h2cHosts,
-                InetAddress::getByName);
+                InetAddress::getByName,
+                false);
     }
 
     public ApacheAsyncHttpTransport(
@@ -126,7 +134,20 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             SSLContext sslContext,
             ProxySelector proxySelector,
             Predicate<String> h2cHosts) {
-        this(runtime, false, connectTimeout, sslContext, proxySelector, h2cHosts, InetAddress::getByName);
+        this(runtime, false, connectTimeout, sslContext, proxySelector, h2cHosts, InetAddress::getByName, false);
+    }
+
+    ApacheAsyncHttpTransport(
+            ApacheHttpRuntime runtime, Duration connectTimeout, SSLContext sslContext, ProxySelector proxySelector) {
+        this(
+                runtime,
+                false,
+                connectTimeout,
+                sslContext,
+                proxySelector,
+                configuredH2cHosts("CLEVER_AUXILIARY_H2C_HOSTS"),
+                InetAddress::getByName,
+                true);
     }
 
     private ApacheAsyncHttpTransport(
@@ -136,10 +157,12 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             SSLContext sslContext,
             ProxySelector proxySelector,
             Predicate<String> h2cHosts,
-            Lookup lookup) {
+            Lookup lookup,
+            boolean boundConnectionPhase) {
         this.runtime = runtime;
         this.ownsRuntime = ownsRuntime;
         this.connectTimeout = connectTimeout;
+        this.boundConnectionPhase = boundConnectionPhase;
         this.proxySelector = proxySelector;
         this.h2cHosts = h2cHosts;
         this.lookup = lookup;
@@ -153,10 +176,6 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                 Integer.MAX_VALUE,
                 (host, context) -> exchange(context).route(),
                 this::beforeWrite);
-    }
-
-    ApacheHttpRuntime runtime() {
-        return runtime;
     }
 
     public Response send(
@@ -193,11 +212,25 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             Runnable dispatched) {
         if (deadline.isZero() || deadline.isNegative()) throw new IllegalArgumentException("deadline must be positive");
         if (maxBytes <= 0) throw new IllegalArgumentException("maxBytes must be positive");
-        long expires = System.nanoTime() + deadline.toNanos();
+        long now = System.nanoTime();
+        long expires = now + deadline.toNanos();
         var result = new CompletableFuture<Response>().orTimeout(deadline.toNanos(), TimeUnit.NANOSECONDS);
-        // Bound DNS separately and keep the system resolver off the I/O dispatcher.
-        var resolved = new CompletableFuture<HttpRoute>()
-                .orTimeout(Math.min(deadline.toNanos(), connectTimeout.toNanos()), TimeUnit.NANOSECONDS);
+        var resolved = new CompletableFuture<HttpRoute>();
+        ConnectionDeadline connection = boundConnectionPhase
+                ? new ConnectionDeadline(now + connectTimeout.toNanos(), new CompletableFuture<>())
+                : null;
+        if (connection == null) {
+            // The MCP and Local Tool profile keeps its existing DNS budget.
+            resolved.orTimeout(Math.min(deadline.toNanos(), connectTimeout.toNanos()), TimeUnit.NANOSECONDS);
+        } else {
+            // Apache detects transport timeouts on selector ticks. Race connection setup against its own deadline.
+            connection
+                    .ready()
+                    .orTimeout(connectTimeout.toNanos(), TimeUnit.NANOSECONDS)
+                    .whenComplete((ready, failure) -> {
+                        if (failure != null) result.completeExceptionally(connectTimeout());
+                    });
+        }
         var opening = workers.submit(() -> {
             try {
                 resolved.complete(route(request.uri()));
@@ -205,14 +238,15 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                 resolved.completeExceptionally(failure);
             }
             if (!result.isDone() && !resolved.isCompletedExceptionally()) {
-                open(request, body, maxBytes, check, dispatched, expires, resolved.join(), result);
+                open(request, body, maxBytes, check, dispatched, expires, resolved.join(), result, connection);
             }
         });
         resolved.whenComplete((route, failure) -> {
             if (failure != null) result.completeExceptionally(failure);
         });
         result.whenComplete((ignored, failure) -> {
-            if (failure instanceof TimeoutException || result.isCancelled()) {
+            if (connection != null) connection.ready().complete(null);
+            if (timedOut(failure) || result.isCancelled()) {
                 resolved.cancel(false);
                 opening.cancel(true);
             }
@@ -228,7 +262,8 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             Runnable dispatched,
             long expires,
             HttpRoute route,
-            CompletableFuture<Response> result) {
+            CompletableFuture<Response> result,
+            ConnectionDeadline connection) {
         try {
             long remaining = expires - System.nanoTime();
             if (result.isDone() || remaining <= 0) {
@@ -237,7 +272,7 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             }
             var context = HttpClientContext.create();
             context.setAttribute(
-                    EXCHANGE, new Exchange(route, result, expires, check, dispatched, new AtomicBoolean()));
+                    EXCHANGE, new Exchange(route, result, expires, check, dispatched, new AtomicBoolean(), connection));
             context.setRequestConfig(RequestConfig.custom()
                     .setAuthenticationEnabled(false)
                     .setHardCancellationEnabled(true)
@@ -257,7 +292,15 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
 
                         @Override
                         public void failed(Exception failure) {
-                            result.completeExceptionally(failure);
+                            if (connection != null && failure instanceof SocketTimeoutException) {
+                                result.completeExceptionally(
+                                        connection.ready().isDone()
+                                                ? new HttpTimeoutException(
+                                                        "HTTP response body exceeded request deadline")
+                                                : connectTimeout());
+                            } else {
+                                result.completeExceptionally(failure);
+                            }
                         }
 
                         @Override
@@ -266,7 +309,7 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                         }
                     });
             result.whenComplete((ignored, failure) -> {
-                if (failure instanceof TimeoutException || result.isCancelled()) network.cancel(true);
+                if (timedOut(failure) || result.isCancelled()) network.cancel(true);
             });
         } catch (Exception | Error failure) {
             result.completeExceptionally(failure);
@@ -303,6 +346,11 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             AsyncExecChain chain,
             AsyncExecCallback callback) {
         Exchange exchange = exchange(scope.clientContext);
+        if (exchange.connection() != null && !exchange.connection().established()) {
+            scope.execRuntime.markConnectionNonReusable();
+            callback.failed(connectTimeout());
+            return;
+        }
         try {
             var fenceTask = workers.submit(() -> {
                 try {
@@ -325,7 +373,7 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                 }
             });
             exchange.result().whenComplete((ignored, failure) -> {
-                if (failure instanceof TimeoutException || exchange.result().isCancelled()) fenceTask.cancel(true);
+                if (timedOut(failure) || exchange.result().isCancelled()) fenceTask.cancel(true);
             });
         } catch (RejectedExecutionException closed) {
             callback.failed(closed);
@@ -342,11 +390,27 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
             long expires,
             BeforeDispatch check,
             Runnable dispatched,
-            AtomicBoolean started) {
+            AtomicBoolean started,
+            ConnectionDeadline connection) {
         void ensureActive() throws IOException {
             if (result.isDone()) throw new InterruptedIOException("HTTP request cancelled");
             if (expires - System.nanoTime() <= 0)
                 throw new HttpTimeoutException("HTTP response body exceeded request deadline");
+        }
+    }
+
+    private static boolean timedOut(Throwable failure) {
+        return failure instanceof TimeoutException || failure instanceof HttpTimeoutException;
+    }
+
+    private static HttpConnectTimeoutException connectTimeout() {
+        return new HttpConnectTimeoutException("HTTP connection timed out");
+    }
+
+    private record ConnectionDeadline(long expires, CompletableFuture<Void> ready) {
+        boolean established() {
+            if (expires - System.nanoTime() <= 0) ready.completeExceptionally(new TimeoutException());
+            return ready.complete(null) || !ready.isCompletedExceptionally();
         }
     }
 

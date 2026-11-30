@@ -6,7 +6,6 @@ import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 
 /** Test-only access to package-private upstream constructors without widening the production API. */
@@ -14,7 +13,7 @@ public final class UpstreamTestAccess {
     private UpstreamTestAccess() {}
 
     public static GatewayOAuthTokenProvider oauthTokenProvider(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -23,7 +22,7 @@ public final class UpstreamTestAccess {
     }
 
     public static McpUpstreamClient mcpClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -32,7 +31,7 @@ public final class UpstreamTestAccess {
     }
 
     public static McpUpstreamClient mcpClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -44,7 +43,7 @@ public final class UpstreamTestAccess {
     }
 
     public static McpUpstreamClient mcpClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,

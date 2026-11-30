@@ -8,6 +8,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -17,7 +18,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -64,9 +64,7 @@ class A2AExecutorTest {
         try {
             PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newBuilder()
-                            .followRedirects(HttpClient.Redirect.NEVER)
-                            .build(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
@@ -144,7 +142,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -225,7 +223,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -288,7 +286,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -441,7 +439,7 @@ class A2AExecutorTest {
         try {
             String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(2),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -534,7 +532,7 @@ class A2AExecutorTest {
         try {
             String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(2),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -659,7 +657,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(2),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -836,7 +834,7 @@ class A2AExecutorTest {
                 null,
                 null,
                 null,
-                new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targets),
+                new A2AExecutor(ApacheHttpTestClients.bounded(), Duration.ofSeconds(2), 64 * 1024, targets),
                 targets);
 
         List<Map<String, List<String>>> invalidHeaders = List.of(
@@ -1332,7 +1330,7 @@ class A2AExecutorTest {
         try {
             UpstreamTargetPolicy targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             A2AExecutor executor =
-                    new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targets);
+                    new A2AExecutor(ApacheHttpTestClients.bounded(), Duration.ofSeconds(2), 64 * 1024, targets);
             A2AAgentRecord agent = new A2AAgentRecord(
                     "a1",
                     "planner",
@@ -1496,7 +1494,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(2),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -1614,7 +1612,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(2),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -1728,9 +1726,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newBuilder()
-                            .followRedirects(HttpClient.Redirect.NEVER)
-                            .build(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -1785,7 +1781,7 @@ class A2AExecutorTest {
         server.start();
         try {
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
@@ -1846,7 +1842,7 @@ class A2AExecutorTest {
             List<SpanData> spans = new ArrayList<>();
             TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
             A2AExecutor executor = new A2AExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),

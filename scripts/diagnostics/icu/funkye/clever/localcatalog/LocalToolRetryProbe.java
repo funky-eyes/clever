@@ -3,6 +3,7 @@ package icu.funkye.clever.localcatalog;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import java.io.BufferedReader;
@@ -10,7 +11,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.net.http.HttpClient;
+import javax.net.ssl.SSLContext;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -63,8 +64,8 @@ public class LocalToolRetryProbe {
                     json.createArrayNode().add("127.0.0.1:" + port),
                     json.createArrayNode(), json.createArrayNode(), true, Visibility.PUBLIC,
                     null, null, 1, 1, 0);
-            try (HttpClient client = HttpClient.newHttpClient();
-                    LocalToolExecutor executor = new LocalToolExecutor(client, Duration.ofSeconds(5),
+            try (LocalToolExecutor executor = new LocalToolExecutor(
+                    new ApacheAsyncHttpTransport(1, Duration.ofSeconds(5), SSLContext.getDefault(), null, false), Duration.ofSeconds(5),
                             1024 * 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {
                 String outcome = "error";
                 try {

@@ -26,9 +26,9 @@ final class ApplicationLifecycle implements AutoCloseable {
         LLM_STREAMS,
         SERVER,
         LLM_HTTP,
-        APACHE_HTTP,
         DATA_PLANE_AUDIT,
         TELEMETRY,
+        APACHE_HTTP,
         STORAGE
     }
 

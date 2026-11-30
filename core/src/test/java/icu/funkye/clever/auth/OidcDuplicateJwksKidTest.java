@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -9,7 +10,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -121,7 +121,7 @@ class OidcDuplicateJwksKidTest {
                     "clever-client",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(3),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             assertion.check(auth, base + "/issuer");
         } finally {
             server.stop(0);

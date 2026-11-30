@@ -170,7 +170,7 @@ class OAuthTokenEndpointClientTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         return new OAuthTokenEndpointClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 retries,

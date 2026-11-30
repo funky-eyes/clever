@@ -15,7 +15,6 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -36,7 +35,7 @@ public final class GatewayOAuthTokenProvider {
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int maxRetries;
@@ -66,11 +65,12 @@ public final class GatewayOAuthTokenProvider {
     }
 
     public GatewayOAuthTokenProvider(CleverConfig config, GatewayOAuthStore store, OAuthRuntimeMetrics metrics) {
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(config.upstreamConnectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_2)
-                .build();
+        this(config, store, metrics, null);
+    }
+
+    public GatewayOAuthTokenProvider(
+            CleverConfig config, GatewayOAuthStore store, OAuthRuntimeMetrics metrics, ApacheHttpRuntime runtime) {
+        BoundedHttpClient httpClient = BoundedHttpClient.open(runtime, config.upstreamConnectTimeout());
         UpstreamTargetPolicy policy =
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.client = httpClient;
@@ -103,7 +103,7 @@ public final class GatewayOAuthTokenProvider {
     }
 
     GatewayOAuthTokenProvider(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -120,7 +120,7 @@ public final class GatewayOAuthTokenProvider {
     }
 
     GatewayOAuthTokenProvider(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,

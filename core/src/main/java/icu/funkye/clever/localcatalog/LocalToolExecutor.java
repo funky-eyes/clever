@@ -7,6 +7,7 @@ import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
 import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.apache.hc.core5.ssl.SSLContexts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -21,11 +22,11 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.ProxySelector;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
 import java.nio.channels.ClosedChannelException;
@@ -84,19 +85,21 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     public LocalToolExecutor(CleverConfig config, PlatformRuntimeMetrics metrics, ApacheHttpRuntime runtime) {
         this(
-                newHttpClient(config),
+                openTransport(config, runtime),
                 config.upstreamRequestTimeout(),
                 config.maxRequestBytes(),
                 config.upstreamMaxResponseBytes(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
-                new LocalToolOAuthTokenProvider(config, metrics),
+                new LocalToolOAuthTokenProvider(config, metrics, runtime),
                 metrics,
-                new JqFilterSandbox(JqFilterSettings.fromSystem(), config.upstreamMaxResponseBytes()),
-                runtime);
+                new JqFilterSandbox(JqFilterSettings.fromSystem(), config.upstreamMaxResponseBytes()));
     }
 
     LocalToolExecutor(
-            HttpClient client, Duration defaultTimeout, int maxResponseBytes, UpstreamTargetPolicy targetPolicy) {
+            ApacheAsyncHttpTransport client,
+            Duration defaultTimeout,
+            int maxResponseBytes,
+            UpstreamTargetPolicy targetPolicy) {
         this(
                 client,
                 defaultTimeout,
@@ -108,7 +111,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     LocalToolExecutor(
-            HttpClient client,
+            ApacheAsyncHttpTransport client,
             Duration defaultTimeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -124,7 +127,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     LocalToolExecutor(
-            HttpClient client,
+            ApacheAsyncHttpTransport client,
             Duration defaultTimeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -141,7 +144,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     LocalToolExecutor(
-            HttpClient client,
+            ApacheAsyncHttpTransport client,
             Duration defaultTimeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -160,7 +163,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     }
 
     LocalToolExecutor(
-            HttpClient client,
+            ApacheAsyncHttpTransport client,
             Duration defaultTimeout,
             int maxRequestBytes,
             int maxResponseBytes,
@@ -168,38 +171,10 @@ public final class LocalToolExecutor implements AutoCloseable {
             LocalToolOAuthTokenProvider oauthTokens,
             PlatformRuntimeMetrics metrics,
             JqFilterSandbox jqFilters) {
-        this(
-                client,
-                defaultTimeout,
-                maxRequestBytes,
-                maxResponseBytes,
-                targetPolicy,
-                oauthTokens,
-                metrics,
-                jqFilters,
-                null);
-    }
-
-    private LocalToolExecutor(
-            HttpClient client,
-            Duration defaultTimeout,
-            int maxRequestBytes,
-            int maxResponseBytes,
-            UpstreamTargetPolicy targetPolicy,
-            LocalToolOAuthTokenProvider oauthTokens,
-            PlatformRuntimeMetrics metrics,
-            JqFilterSandbox jqFilters,
-            ApacheHttpRuntime runtime) {
-        java.util.Objects.requireNonNull(client, "client");
+        this.client = java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
         if (maxResponseBytes <= 0) throw new IllegalArgumentException("maxResponseBytes must be positive");
-        var connectTimeout = client.connectTimeout().orElse(defaultTimeout);
-        var proxy = client.proxy().orElseGet(java.net.ProxySelector::getDefault);
-        var h2c = ApacheAsyncHttpTransport.configuredH2cHosts();
-        this.client = runtime == null
-                ? new ApacheAsyncHttpTransport(connectTimeout, client.sslContext(), proxy, h2c)
-                : new ApacheAsyncHttpTransport(runtime, connectTimeout, client.sslContext(), proxy, h2c);
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
@@ -217,12 +192,13 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
     }
 
-    private static HttpClient newHttpClient(CleverConfig config) {
-        return HttpClient.newBuilder()
-                .connectTimeout(config.upstreamConnectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_2)
-                .build();
+    private static ApacheAsyncHttpTransport openTransport(CleverConfig config, ApacheHttpRuntime runtime) {
+        var ssl = SSLContexts.createSystemDefault();
+        var proxy = ProxySelector.getDefault();
+        var h2c = ApacheAsyncHttpTransport.configuredH2cHosts();
+        return runtime == null
+                ? new ApacheAsyncHttpTransport(config.upstreamConnectTimeout(), ssl, proxy, h2c)
+                : new ApacheAsyncHttpTransport(runtime, config.upstreamConnectTimeout(), ssl, proxy, h2c);
     }
 
     public JsonNode execute(LocalToolRecord tool, JsonNode arguments) throws Exception {
@@ -458,8 +434,7 @@ public final class LocalToolExecutor implements AutoCloseable {
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         ObjectNode remaining = originalRemaining.deepCopy();
-        HttpRequest.Builder request =
-                HttpRequest.newBuilder(target).timeout(timeout).version(HttpClient.Version.HTTP_2);
+        HttpRequest.Builder request = HttpRequest.newBuilder(target).timeout(timeout);
         applyHeaders(request, tool.headers());
         applyHeaderMapping(request, arguments, remaining, tool.headerMapping());
         applyCookieMapping(request, arguments, remaining, tool.cookieMapping());

@@ -136,15 +136,15 @@ class GatewayConnectivityDiagnosticE2ETest {
         })) {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             AtomicReference<Principal> credentialPrincipal = new AtomicReference<>();
             PerUserCredentialProvider perUser = (gateway, principal) -> {
                 credentialPrincipal.set(principal);
                 return Map.of("Authorization", "Bearer per-user-secret");
             };
             McpUpstreamClient upstream = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(2),
                     1024 * 1024,
                     policy,
@@ -207,9 +207,10 @@ class GatewayConnectivityDiagnosticE2ETest {
     private static McpUpstreamClient client(Set<String> allowedPrivateHosts) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(allowedPrivateHosts, false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        return new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        return new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, policy, oauth);
     }
 
     private static GatewayRecord openGateway(String url) {

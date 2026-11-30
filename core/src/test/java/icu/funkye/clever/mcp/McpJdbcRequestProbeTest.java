@@ -19,6 +19,7 @@ import icu.funkye.clever.servers.VirtualServerMcpHandler;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.*;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -165,9 +166,10 @@ class McpJdbcRequestProbeTest {
                     1L,
                     1L));
             var target = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            var oauth = UpstreamTestAccess.oauthTokenProvider(client, Duration.ofSeconds(5), 65536, 0, target);
+            var oauth = UpstreamTestAccess.oauthTokenProvider(
+                    ApacheHttpTestClients.bounded(client), Duration.ofSeconds(5), 65536, 0, target);
             var upstream = UpstreamTestAccess.mcpClient(
-                    client,
+                    ApacheHttpTestClients.bounded(client),
                     Duration.ofSeconds(5),
                     65536,
                     target,

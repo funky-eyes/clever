@@ -65,8 +65,9 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
 The Netty listener shares one worker group across TCP and QUIC with twice the CPU count visible to the runtime.
-Apache HttpClient Async also uses twice the visible CPU count in a single outbound I/O reactor shared by MCP,
-Local Tool, LLM, and upstream warmup. Each transport retains its own connection pool and TLS policy.
+Apache HttpClient Async uses twice the visible CPU count in one application-wide I/O reactor. It serves MCP,
+Local Tool, LLM, A2A, OAuth and OIDC, Vault, OpenAPI, OTLP, connectivity checks, and both sides of MCP warmup.
+Connection pools preserve the applicable TLS, proxy, and connection timeout policies.
 On the JVM, both counts follow `Runtime.availableProcessors()`. Existing `CLEVER_WORKER_THREADS` and
 `clever.worker.threads` settings have no effect.
 
@@ -101,25 +102,30 @@ lease, or every data-plane path free of synchronous database access.
 
 For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=mcp.internal.example,*.trusted.example`. The broader `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS=true` option **does not** automatically allow loopback, link-local or metadata endpoints. Do not disable SSRF checking to make tests or demo Gateways pass.
 
-Remote MCP operations and Local Tool HTTP requests use Apache HttpClient Async.
+Outbound HTTP requests use Apache HttpClient Async.
 The client preserves TLS certificate and hostname verification, negotiates
 HTTPS protocols through ALPN, and uses HTTP/1.1 for cleartext by default.
-Set `CLEVER_UPSTREAM_H2C_HOSTS` (properties key `clever.upstream.h2c.hosts`) to
-a comma-separated list of exact hostnames for direct cleartext HTTP/2 prior
-knowledge. Leave proxied upstreams out of this list so their HTTP forward proxy
+For MCP and Local Tool dispatch, set `CLEVER_UPSTREAM_H2C_HOSTS` (properties key
+`clever.upstream.h2c.hosts`) to a comma-separated list of exact hostnames for direct
+cleartext HTTP/2 prior knowledge. Leave proxied upstreams out of this list so their HTTP forward proxy
 uses HTTP/1.1. Existing MCP deployments with
 `CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c` retain prior-knowledge mode for
 direct cleartext MCP upstreams. Migrate that setting to the hostname list
-when mixing HTTP/1.1 and h2c upstreams. Cleartext HTTP/1.1 Upgrade is no longer
-sent by the outbound client.
+when mixing HTTP/1.1 and h2c upstreams.
+
+Use the separate `CLEVER_AUXILIARY_H2C_HOSTS` setting (properties key
+`clever.auxiliary.h2c.hosts`) for direct cleartext HTTP/2 prior knowledge from
+A2A, OAuth and OIDC, Vault, OpenAPI, OTLP, and Gateway connectivity checks.
+It accepts comma-separated exact hostnames. A cleartext upstream that requires
+HTTP/1.1 Upgrade needs to offer prior knowledge, HTTP/1.1, or HTTPS with ALPN.
 
 The transport resolves hostnames outside its I/O threads. Each resolution
 expires after the smaller of the request deadline and
 `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms). Cancellation interrupts
 the resolver task, although an operating-system resolver can finish later.
 Upstream target security validation does a separate DNS lookup.
-The client rechecks authorization before writing each request, bounds
-responses by both deadline and size, and disables automatic request replay.
+Clever retains its route-specific authorization checks before dispatch and its explicit OAuth
+and OTLP retry policies. The client bounds responses by deadline and size and disables automatic replay.
 
 ## Configuration import/export
 
