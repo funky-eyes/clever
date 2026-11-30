@@ -931,6 +931,7 @@ public final class JdbcIdentityStore implements IdentityStore {
 
     private static void insertRoleIfAbsent(Connection connection, RoleCatalog.RoleDefinition definition)
             throws SQLException {
+        if (rowExists(connection, "SELECT 1 FROM clever_role WHERE name=?", definition.name())) return;
         Savepoint savepoint = connection.setSavepoint();
         try (PreparedStatement ps = connection.prepareStatement(
                 "INSERT INTO clever_role (name,scope_type,built_in,version) VALUES (?,?,?,?)")) {
@@ -962,6 +963,11 @@ public final class JdbcIdentityStore implements IdentityStore {
 
     private static void insertPermissionIfAbsent(Connection connection, String role, String permission)
             throws SQLException {
+        if (rowExists(
+                connection,
+                "SELECT 1 FROM clever_role_permission WHERE role_name=? AND permission=?",
+                role,
+                permission)) return;
         Savepoint savepoint = connection.setSavepoint();
         try (PreparedStatement ps =
                 connection.prepareStatement("INSERT INTO clever_role_permission (role_name,permission) VALUES (?,?)")) {
@@ -979,6 +985,14 @@ public final class JdbcIdentityStore implements IdentityStore {
     private static void ensureRoleAssignment(
             Connection connection, String userId, String role, RoleCatalog.Scope scope, String scopeId)
             throws SQLException {
+        String effectiveScopeId = scopeId == null ? "" : scopeId;
+        if (rowExists(
+                connection,
+                "SELECT 1 FROM clever_user_role WHERE user_id=? AND role_name=? AND scope_type=? AND scope_id=?",
+                userId,
+                role,
+                scope.name(),
+                effectiveScopeId)) return;
         Savepoint savepoint = connection.setSavepoint();
         try (PreparedStatement ps = connection.prepareStatement(
                 "INSERT INTO clever_user_role (id,user_id,role_name,scope_type,scope_id,granted_at) VALUES (?,?,?,?,?,?)")) {
@@ -986,7 +1000,7 @@ public final class JdbcIdentityStore implements IdentityStore {
             ps.setString(2, userId);
             ps.setString(3, role);
             ps.setString(4, scope.name());
-            ps.setString(5, scopeId == null ? "" : scopeId);
+            ps.setString(5, effectiveScopeId);
             ps.setLong(6, System.currentTimeMillis());
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -994,6 +1008,15 @@ public final class JdbcIdentityStore implements IdentityStore {
                     "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java:992", e);
             if (!isIntegrityViolation(e)) throw e;
             connection.rollback(savepoint);
+        }
+    }
+
+    private static boolean rowExists(Connection connection, String sql, String... values) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            for (int i = 0; i < values.length; i++) ps.setString(i + 1, values[i]);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 
