@@ -72,7 +72,7 @@ function Console({ locale, onLocaleChange }: {
   const [tokenDraft, setTokenDraft] = useState('');
   const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions' | 'a2a' | 'servers' | 'catalog' | 'tokens' | 'roots' | 'password' | 'plugins' | 'importExport' | 'grpc' | 'registry' | 'observability' | 'workloads' | 'llm'>('gateways');
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
+  const [status, setStatus] = useState<Status | null>(null);
 
   const api = useCallback(async (path: string, init: RequestInit = {}) => {
     if (!token) throw new Error(tRef.current('authRequired'));
@@ -172,8 +172,8 @@ function Console({ locale, onLocaleChange }: {
             <Form.Item name="password" label={t('password')} rules={[{ required: true, message: t('passwordRequired') }]}>
               <Input.Password size="large" autoComplete="current-password" />
             </Form.Item>
-            {status.type === 'error' && <Alert className="login-error" showIcon type="error" message={status.text ?? t('loginFailed')} />}
-            {status.key === 'passwordChanged' && <Alert showIcon type="success" message={t('passwordChanged')} />}
+            {status?.type === 'error' && <Alert className="login-error" showIcon type="error" message={status.text ?? t('loginFailed')} />}
+            {status?.key === 'passwordChanged' && <Alert showIcon type="success" message={t('passwordChanged')} />}
             <Button block size="large" htmlType="submit" type="primary" loading={busy}>{t('signIn')}</Button>
           </Form>
           <Button type="link" disabled={busy} onClick={() => { setResetToken(null); setShowRecovery(true); }}>{t('passwordForgot')}</Button>
@@ -266,7 +266,7 @@ function Console({ locale, onLocaleChange }: {
           <SessionsPage api={api} authenticated={Boolean(token)} locale={locale} t={t}
             onCurrentRevoked={onCurrentRevoked} />
         )}
-        <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />
+        {status && <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />}
         </Layout.Content>
       <Layout.Footer className="console-footer">
         <Typography.Text type="secondary">{t('footer')}</Typography.Text>

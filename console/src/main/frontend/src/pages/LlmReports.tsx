@@ -17,7 +17,7 @@ import {
   type Policy,
 } from '../llm-data';
 
-type Props = { api: LlmApi; t: (key: MessageKey) => string; team: string; models: Model[]; providers: Provider[] };
+type Props = { api: LlmApi; t: (key: MessageKey) => string; team: string | null; models: Model[]; providers: Provider[] };
 const quotaLabels = {
   rpm: 'llmRpm',
   concurrency: 'llmConcurrency',
@@ -96,7 +96,7 @@ export function LlmQuotaPanel({ api, t, team, models, providers, manage }: Props
           api={api}
           t={t}
           manage={manage}
-          path={llmPath(team) + 'quotas/' + scope + '/' + encodeURIComponent(id)}
+          path={(team === null ? '/llm/' : llmPath(team)) + 'quotas/' + scope + '/' + encodeURIComponent(id)}
         />
       )}
     </Space>
@@ -200,7 +200,7 @@ export function LlmUsagePanel({ api, t, team, models, providers }: Props) {
     if (query.model) q.set('model_id', query.model);
     if (query.provider) q.set('provider_id', query.provider);
     if (query.caller) q.set('caller_id', query.caller);
-    void api(llmPath(team) + 'usage' + (q.size ? '?' + q : ''), { signal: c.signal, cache: 'no-store' })
+    void api((team === null ? '/llm/' : llmPath(team)) + 'usage' + (q.size ? '?' + q : ''), { signal: c.signal, cache: 'no-store' })
       .then((raw) => {
         if (!c.signal.aborted) setReport(readUsage(raw));
       })

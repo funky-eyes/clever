@@ -8,6 +8,7 @@ import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.MemberSeed;
+import icu.funkye.clever.auth.RoleCatalog;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.config.CleverConfig;
@@ -262,6 +263,15 @@ public class LlmRegistryContractTest {
                 String platformSession = sessions.issue(
                                 jwt, platformAdmin.id(), null, platformAdmin.version(), now, now + 3600)
                         .token();
+                var roleAdmin = identities.createUser("role-admin-" + suffix, null, null, "hash", false, List.of());
+                identities.assignRole(roleAdmin.id(), "platform_admin", RoleCatalog.Scope.GLOBAL, null);
+                String roleSession = sessions.issue(jwt, roleAdmin.id(), null, roleAdmin.version(), now, now + 3600)
+                        .token();
+                call(router, "GET", "/llm/providers", roleSession, "", 200);
+                String narrowedSession = sessions.issue(
+                                jwt, platformAdmin.id(), Set.of(team), platformAdmin.version(), now, now + 3600)
+                        .token();
+                call(router, "GET", "/llm/providers", narrowedSession, "", 403);
                 exerciseCatalog(
                         router,
                         replica,
@@ -312,6 +322,7 @@ public class LlmRegistryContractTest {
                 .put("secret", first)
                 .toString();
         call(router, "GET", providers, null, "", 401);
+        call(router, "GET", providers, teamSession, "", 403);
         call(router, "POST", providers, teamSession, payload, 403);
         call(router, "GET", "/teams/%40platform/llm/providers", teamSession, "", 403);
         var provider = call(router, "POST", providers, admin, payload, 201);

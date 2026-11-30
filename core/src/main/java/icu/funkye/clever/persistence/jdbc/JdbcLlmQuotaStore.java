@@ -45,6 +45,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         try (var c = db.getConnection()) {
             transaction(c);
             try {
+                if (!LlmRegistry.PLATFORM.equals(team)) JdbcLlmRegistry.ensureTeamScope(c, team);
                 checkTarget(c, team, scope, id, true);
                 String sql = expected == 0
                         ? """
@@ -94,10 +95,11 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
                 if (scope == Scope.CALLER) {
                     String raw = r.getString(1);
                     var teams = raw == null ? null : JSON.readTree(raw);
-                    if (teams == null
-                            || !teams.isArray()
-                            || teams.size() != 1
-                            || !team.equals(teams.get(0).textValue())) throw new NoSuchElementException();
+                    if (teams == null || !teams.isArray()) throw new NoSuchElementException();
+                    if (LlmRegistry.PLATFORM.equals(team)
+                            ? !teams.isEmpty()
+                            : teams.size() != 1 || !team.equals(teams.get(0).textValue()))
+                        throw new NoSuchElementException();
                 }
             }
         }

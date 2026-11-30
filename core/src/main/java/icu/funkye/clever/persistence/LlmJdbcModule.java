@@ -46,7 +46,19 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         7,
                         "Platform LLM catalog and team grants",
                         connection ->
-                                createPlatformCatalog(connection, dialect.id().equalsIgnoreCase("mysql"))));
+                                createPlatformCatalog(connection, dialect.id().equalsIgnoreCase("mysql"))),
+                new JdbcMigration(8, "Platform LLM usage and quotas", connection -> {
+                    boolean mysql = dialect.id().equalsIgnoreCase("mysql");
+                    try (var sql = connection.createStatement()) {
+                        for (String table : List.of("clever_llm_quota", "clever_llm_usage")) {
+                            sql.executeUpdate("INSERT INTO clever_llm_scope(id,team_id) SELECT DISTINCT t.id,t.id FROM "
+                                    + table + " x JOIN clever_team t ON t.id=x.team_id WHERE NOT EXISTS "
+                                    + "(SELECT 1 FROM clever_llm_scope s WHERE s.id=t.id)");
+                            addScopeForeignKey(connection, sql, table, "fk_" + table + "_scope");
+                            dropForeignKey(connection, sql, mysql, table, "team_id", "clever_team");
+                        }
+                    }
+                }));
     }
 
     private static void createPlatformCatalog(Connection c, boolean mysql) throws SQLException {

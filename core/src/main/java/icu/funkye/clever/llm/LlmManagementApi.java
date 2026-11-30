@@ -56,53 +56,56 @@ public final class LlmManagementApi {
 
     public void register(Router router, LlmUsageStore usage) {
         register(router);
-        router.get(BASE + "usage", secure("llm_usage", AuditAction.READ, r -> {
-            if (!Set.of("caller_id", "model_id", "provider_id")
-                    .containsAll(r.queryParams().keySet())) throw new BadInput("Unsupported usage filter");
-            var a = usage.aggregate(
-                    team(r), filter(r, "caller_id", 64), filter(r, "model_id", 36), filter(r, "provider_id", 36));
-            var result = JSON.createObjectNode()
-                    .put("requests", a.requests())
-                    .put("attempts", a.attempts())
-                    .put("first_content_events", a.firstContentEvents());
-            result.putObject("usage_states")
-                    .put("pending", a.pending())
-                    .put("provider_reported", a.reported())
-                    .put("unavailable", a.unavailable())
-                    .put("incomplete", a.incomplete());
-            result.putObject("outcomes")
-                    .put("success", a.succeeded())
-                    .put("client_closed", a.clientClosed())
-                    .put("timeout", a.timedOut())
-                    .put("upstream_error", a.upstreamErrors())
-                    .put("shutdown", a.shutdown());
-            result.putObject("tokens")
-                    .put("input", a.input())
-                    .put("output", a.output())
-                    .put("cached", a.cached())
-                    .put("total", a.total());
-            return json(200, result);
-        }));
+        for (String base : List.of(BASE, CATALOG))
+            router.get(base + "usage", secure("llm_usage", AuditAction.READ, r -> {
+                if (!Set.of("caller_id", "model_id", "provider_id")
+                        .containsAll(r.queryParams().keySet())) throw new BadInput("Unsupported usage filter");
+                var a = usage.aggregate(
+                        team(r), filter(r, "caller_id", 64), filter(r, "model_id", 36), filter(r, "provider_id", 36));
+                var result = JSON.createObjectNode()
+                        .put("requests", a.requests())
+                        .put("attempts", a.attempts())
+                        .put("first_content_events", a.firstContentEvents());
+                result.putObject("usage_states")
+                        .put("pending", a.pending())
+                        .put("provider_reported", a.reported())
+                        .put("unavailable", a.unavailable())
+                        .put("incomplete", a.incomplete());
+                result.putObject("outcomes")
+                        .put("success", a.succeeded())
+                        .put("client_closed", a.clientClosed())
+                        .put("timeout", a.timedOut())
+                        .put("upstream_error", a.upstreamErrors())
+                        .put("shutdown", a.shutdown());
+                result.putObject("tokens")
+                        .put("input", a.input())
+                        .put("output", a.output())
+                        .put("cached", a.cached())
+                        .put("total", a.total());
+                return json(200, result);
+            }));
     }
 
     public void register(Router router, LlmUsageStore usage, LlmQuotaStore quotas) {
         register(router, usage);
-        for (var scope : LlmQuotaStore.Scope.values()) {
-            String path = BASE + "quotas/"
-                    + (switch (scope) {
-                        case CALLER -> "callers";
-                        case MODEL -> "models";
-                        case TARGET -> "targets";
-                    }) + "/{id}";
-            router.get(
-                    path,
-                    secure("llm_quota", AuditAction.READ, r -> json(200, view(quotas.get(team(r), scope, id(r))))));
-            router.put(path, secure("llm_quota", AuditAction.UPDATE, r -> {
-                var b = body(r, "version", "rpm", "concurrency", "tpm", "daily_tokens");
-                var limits = new LlmQuotaStore.Limits(
-                        limit(b, "rpm"), limit(b, "concurrency"), limit(b, "tpm"), limit(b, "daily_tokens"));
-                return json(200, view(quotas.replace(team(r), scope, id(r), version(b, false), limits)));
-            }));
+        for (String base : List.of(BASE, CATALOG)) {
+            for (var scope : LlmQuotaStore.Scope.values()) {
+                String path = base + "quotas/"
+                        + (switch (scope) {
+                            case CALLER -> "callers";
+                            case MODEL -> "models";
+                            case TARGET -> "targets";
+                        }) + "/{id}";
+                router.get(
+                        path,
+                        secure("llm_quota", AuditAction.READ, r -> json(200, view(quotas.get(team(r), scope, id(r))))));
+                router.put(path, secure("llm_quota", AuditAction.UPDATE, r -> {
+                    var b = body(r, "version", "rpm", "concurrency", "tpm", "daily_tokens");
+                    var limits = new LlmQuotaStore.Limits(
+                            limit(b, "rpm"), limit(b, "concurrency"), limit(b, "tpm"), limit(b, "daily_tokens"));
+                    return json(200, view(quotas.replace(team(r), scope, id(r), version(b, false), limits)));
+                }));
+            }
         }
     }
 
@@ -232,8 +235,8 @@ public final class LlmManagementApi {
                 Principal who = auth.authenticate(request);
                 request = request.withPrincipal(who);
                 if (!who.authenticated()) response = error(401, "Authentication required");
-                else if (isPlatform(request) && !isPlatformAdmin(request))
-                    response = error(403, "Interactive platform administrator required");
+                else if (isPlatform(request) && !auth.hasUnscopedPermission(request, "llm.manage"))
+                    response = error(403, "Global LLM management permission required");
                 else if (!isPlatform(request)
                         && (!validTeam(team(request))
                                 || who.workloadIdentity() != null
@@ -263,19 +266,11 @@ public final class LlmManagementApi {
         };
     }
 
-    private boolean isPlatformAdmin(GatewayRequest request) {
-        try {
-            auth.requireLocalAdminSession(request);
-            return true;
-        } catch (AuthenticationException e) {
-            return false;
-        }
-    }
-
     private GatewayResponse listProviders(GatewayRequest request) throws Exception {
         var providers = registry.providers(team(request), after(request), PAGE_SIZE + 1);
         boolean canManage = isPlatform(request)
-                || PermissionPolicy.can(request.principal(), "llm.manage", Visibility.TEAM, team(request), null);
+                ? request.principal().hasGlobalPermission("llm.manage")
+                : PermissionPolicy.can(request.principal(), "llm.manage", Visibility.TEAM, team(request), null);
         var page = JSON.createObjectNode().put("can_manage", canManage);
         if (!isPlatform(request) && canManage)
             page.put("has_owned_providers", registry.hasOwnedProvider(team(request)));

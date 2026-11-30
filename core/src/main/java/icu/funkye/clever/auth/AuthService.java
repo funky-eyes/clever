@@ -217,6 +217,18 @@ public final class AuthService {
         return new ManagementSessionFence(claims.subject(), claims.jti(), claims.issuedAt(), claims.expiresAt());
     }
 
+    /** Check a global permission without expanding an explicitly team-scoped local session. */
+    public boolean hasUnscopedPermission(GatewayRequest request, String permission) throws AuthenticationException {
+        Principal principal = request.principal();
+        if (principal == null || principal.workloadIdentity() != null || !principal.hasGlobalPermission(permission))
+            return false;
+        if (principal.credentialType() != CredentialType.SESSION) return true;
+        LocalJwtService.TokenClaims claims = jwt.verify(requireBearer(request.header("authorization")));
+        return "session".equals(claims.tokenUse())
+                && !claims.teamsClaimPresent()
+                && principal.subject().equals(claims.subject());
+    }
+
     private Principal authenticatePrimary(String raw) throws AuthenticationException {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
         if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {

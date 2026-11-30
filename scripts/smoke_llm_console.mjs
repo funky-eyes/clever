@@ -48,6 +48,20 @@ try {
     await dialog.getByLabel('Provider model ID').fill('vendor-native');
     await ok();
     await button('Manage team access').waitFor();
+    await tab('Caller tokens');
+    await button('Create token').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('platform-caller');
+    await select(dialog.getByLabel('Granted models'), 'shared-chat');
+    await dialog.getByLabel('Name', { exact: true }).click();
+    await ok();
+    const issued = page.getByRole('alert').filter({ hasText: 'Copy this token now' });
+    const token = (await issued.locator('code').innerText()).trim();
+    assert.ok(token.length > 32);
+    await page.reload();
+    await page.getByRole('menuitem', { name: 'LLM gateway', exact: true }).click();
+    await page.getByRole('tab', { name: 'Platform catalog', exact: true }).waitFor();
+    assert.equal(await page.getByText('Authenticate to manage MCP services.', { exact: false }).count(), 0);
+    process.stdout.write(JSON.stringify({ token }));
   } else if (input.phase === 'platform-grant') {
     await tab('Model aliases');
     await button('Manage team access').click();

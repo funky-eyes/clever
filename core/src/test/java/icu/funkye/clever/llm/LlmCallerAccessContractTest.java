@@ -97,6 +97,60 @@ class LlmCallerAccessContractTest {
             upstream.start();
             try (var netty = new NettyHttp1TestServer(router)) {
                 String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
+                var catalogAdmin = identities.createUser("catalog-" + id(), null, null, "hash", false, List.of());
+                identities.assignRole(catalogAdmin.id(), "platform_admin", RoleCatalog.Scope.GLOBAL, null);
+                String catalogSession = sessions.issue(
+                                JWT, catalogAdmin.id(), null, catalogAdmin.version(), now, now + 3600)
+                        .token();
+                var platformProvider = new LlmRegistry.Provider(
+                        id(), LlmRegistry.PLATFORM, "provider-" + id(), endpoint, "openai", true, true, 0);
+                registry.createProvider(platformProvider, "provider-test-only");
+                var platformModel = model(LlmRegistry.PLATFORM, platformProvider.id(), "platform-" + id());
+                registry.createModel(platformModel);
+                var platformPayload = JSON.createObjectNode().put("name", "platform-client-" + id());
+                platformPayload.putArray("teams");
+                platformPayload.putArray("permissions").add("llm.invoke");
+                platformPayload.putArray("allowed_model_ids").add(platformModel.id());
+                assertThat(netty.post("/tokens", session, platformPayload.toString())
+                                .statusCode())
+                        .isEqualTo(403);
+                var platformKey = issue(netty, catalogSession, platformPayload.toString());
+                var platformRequest = request(platformKey.bearer());
+                var quotas = writer.require(LlmQuotaStore.class);
+                var limits = new LlmQuotaStore.Limits(10L, null, null, null);
+                quotas.replace(LlmRegistry.PLATFORM, LlmQuotaStore.Scope.CALLER, platformKey.id(), 0, limits);
+                assertThat(quotas.get(LlmRegistry.PLATFORM, LlmQuotaStore.Scope.CALLER, platformKey.id())
+                                .limits())
+                        .isEqualTo(limits);
+                assertThat(caller.discover(platformRequest))
+                        .containsExactly(new LlmCallerStore.Alias(platformModel.id(), platformModel.name()));
+                String platformResult =
+                        caller.invoke(platformRequest, platformModel.name(), (credential, m, adapter, uri, key) -> {
+                            assertThat(m.id()).isEqualTo(platformModel.id());
+                            assertThat(key).isEqualTo("provider-test-only");
+                            var usage = writer.require(LlmUsageStore.class);
+                            assertThat(usage.begin(
+                                            new LlmUsageStore.Key(id(), 1),
+                                            credential,
+                                            m,
+                                            false,
+                                            System.currentTimeMillis()))
+                                    .isTrue();
+                            return credential;
+                        });
+                assertThat(platformResult).isEqualTo(platformKey.id());
+                try (var connection = primary.getConnection();
+                        var statement = connection.prepareStatement(
+                                "DELETE FROM clever_user_role WHERE user_id=? AND role_name='platform_admin'")) {
+                    statement.setString(1, catalogAdmin.id());
+                    statement.executeUpdate();
+                }
+                assertThatThrownBy(() -> caller.discover(platformRequest)).isInstanceOf(AuthenticationException.class);
+                identities.assignRole(catalogAdmin.id(), "platform_admin", RoleCatalog.Scope.GLOBAL, null);
+                registry.deleteModel(LlmRegistry.PLATFORM, platformModel.id(), 0);
+                assertThat(caller.discover(platformRequest)).isEmpty();
+                assertThatThrownBy(() -> caller.invoke(platformRequest, platformModel.name(), (c, m, a, u, k) -> c))
+                        .isInstanceOf(LlmCallerAccess.Denied.class);
                 var enabled = new LlmRegistry.Provider(id(), team, "provider", endpoint, "openai", true, true, 0);
                 registry.createProvider(enabled, "provider-test-only");
                 var model = model(team, enabled.id(), "chat");
