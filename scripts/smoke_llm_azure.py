@@ -41,18 +41,40 @@ class AzureProvider(Provider):
             })
 
     def azure_stream(self, body):
-        assert body["stream_options"]["include_usage"] is True
+        prompt = body["messages"][-1]["content"]
+        image = isinstance(prompt, list)
+        if image:
+            assert "stream_options" not in body
+        else:
+            assert body["stream_options"]["include_usage"] is True
+        async_filter = prompt in ("async", "filtered")
+        prompt_key = "prompt_annotations" if async_filter else "prompt_filter_results"
         prompt_filter = {
             "id": "", "object": "", "created": 0, "model": "", "choices": [], "usage": None,
-            "prompt_filter_results": [{"prompt_index": 0, "content_filter_results": {}}],
+            prompt_key: [{"prompt_index": 0, "content_filter_results": {}}],
         }
         chunk = {"id": "azure-stream", "object": "chat.completion.chunk", "created": 1, "model": body["model"]}
+        annotations = dict(prompt_filter)
+        annotations.pop(prompt_key)
+        annotations["choices"] = [{
+            "index": 0, "finish_reason": "content_filter" if prompt == "filtered" else None,
+            "content_filter_offsets": {"check_offset": 1, "start_offset": 0, "end_offset": 1},
+            "content_filter_results": {"hate": {"filtered": prompt == "filtered"}},
+        }]
         events = [
             prompt_filter,
             dict(chunk, choices=[{"index": 0, "delta": {"role": "assistant", "content": "Azure"}, "finish_reason": None}]),
-            dict(chunk, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}]),
-            dict(chunk, choices=[], usage={"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}),
         ]
+        if prompt == "filtered":
+            events.append(annotations)
+        else:
+            if async_filter:
+                events.append(annotations)
+            events.append(dict(chunk, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}]))
+            if async_filter:
+                events.append(annotations)  # Azure can annotate earlier tokens after the finish chunk.
+        if not image:
+            events.append(dict(chunk, choices=[], usage={"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}))
         raw = b"".join(b"data: " + json.dumps(event).encode() + b"\n\n" for event in events)
         raw += b"data: [DONE]\n\n"
         self.send_response(200)
@@ -118,9 +140,9 @@ def verify(upstream, base, admin):
     }, 201)["access_token"]
 
     with OpenAI(base_url=base + "/v1", api_key=token, max_retries=0) as client:
-        def complete(alias, **options):
+        def complete(alias, content="Return an answer.", **options):
             return client.chat.completions.create(
-                model=alias, messages=[{"role": "user", "content": "Return an answer."}], **options
+                model=alias, messages=[{"role": "user", "content": content}], **options
             )
 
         def last(expected_path, deployment, expected_key):
@@ -134,6 +156,14 @@ def verify(upstream, base, admin):
         with complete("chat", stream=True, stream_options={"include_usage": True}) as stream:
             assert list(stream)[-1].usage.total_tokens == 5
         last(dated, "deploy-chat", key)
+        for prompt, finish in (("async", "stop"), ("filtered", "content_filter")):
+            with complete("chat", content=prompt, stream=True) as stream:
+                chunks = list(stream)
+            assert len(chunks) == 2 and chunks[-1].choices[0].finish_reason == finish
+        with complete("chat", content=[{
+            "type": "image_url", "image_url": {"url": "https://example.com/sample.png"},
+        }], stream=True, stream_options={"include_usage": True}) as stream:
+            assert list(stream)[-1].choices[0].finish_reason == "stop"
         embeddings = client.embeddings.create(model="embed", input="sample", encoding_format="float")
         assert embeddings.model == "embed" and embeddings.data[0].embedding == [0.1, 0.2]
         last("/openai/v1/embeddings", "deploy-embed", key)

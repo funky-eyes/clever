@@ -51,10 +51,21 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             int maxResponseBytes,
             icu.funkye.clever.observability.PlatformRuntimeMetrics metrics,
             LlmUsageStore usageStore) {
+        this(http, timeout, maxRequestBytes, maxResponseBytes, metrics, usageStore, new AzureOpenAi(http));
+    }
+
+    OpenAiChatAdapter(
+            ApacheLlmTransport http,
+            Duration timeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            icu.funkye.clever.observability.PlatformRuntimeMetrics metrics,
+            LlmUsageStore usageStore,
+            AzureOpenAi azure) {
         this.metrics = metrics;
         this.usageStore = usageStore;
         this.streams = new OpenAiStreams(http, timeout, maxResponseBytes, metrics);
-        this.azure = new AzureOpenAi(http);
+        this.azure = azure;
         this.http = http;
         this.timeout = timeout;
         this.maxRequestBytes = maxRequestBytes;
@@ -108,29 +119,19 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline)
             throws IOException, InterruptedException {
-        return embed(input, model, base, secret, abort, key, credential, deadline, null);
+        var request = upstreamRequest(
+                endpoint(base, "embeddings"), payload(modelPayload(input.body(), model)), secret, false, deadline);
+        return embed(input, model, request, abort, deadline, begin(key, credential, model, false));
     }
 
     private GatewayResponse embed(
             OpenAiEmbeddings.Request input,
             LlmRegistry.Model model,
-            URI base,
-            String secret,
+            ApacheLlmTransport.Request request,
             RequestAbortSignal abort,
-            LlmUsageStore.Key key,
-            String credential,
             long deadline,
-            AzureOpenAi.Authorization authorization)
+            LlmUsageAttempt usage)
             throws IOException, InterruptedException {
-        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
-        upstream.put("model", model.providerModel());
-        var payload = payload(upstream);
-        var request = authorization == null
-                ? upstreamRequest(endpoint(base, "embeddings"), payload, secret, false, deadline)
-                : azureRequest(base, model, "embeddings", payload, false, authorization, deadline);
-        var usage = usageStore == null
-                ? null
-                : LlmUsageAttempt.begin(usageStore, key, credential, model, false, timeout.toMillis() + 1000L, metrics);
         try {
             var upstreamResponse = boundedResponse(request, abort, remaining(deadline));
             checkStatus(upstreamResponse.statusCode());
@@ -376,12 +377,32 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             boolean anthropic,
             boolean messagesOutput)
             throws IOException, InterruptedException {
-        return complete(body, model, base, secret, abort, key, credential, deadline, anthropic, messagesOutput, null);
+        boolean streaming = body.path("stream").asBoolean(false);
+        var request = upstreamRequest(
+                endpoint(base, anthropic ? "messages" : "chat/completions"),
+                chatPayload(body, model, anthropic, streaming && !anthropic),
+                secret,
+                streaming,
+                deadline,
+                anthropic);
+        return complete(
+                body,
+                model,
+                request,
+                abort,
+                deadline,
+                anthropic,
+                messagesOutput,
+                false,
+                begin(key, credential, model, streaming));
     }
 
-    AzureOpenAi.Authorization authorizeAzure(URI base, String secret, long deadline, RequestAbortSignal abort)
-            throws IOException, InterruptedException {
-        return azure.authorize(base, secret, remaining(deadline), abort);
+    private LlmUsageAttempt begin(
+            LlmUsageStore.Key key, String credential, LlmRegistry.Model model, boolean streaming) {
+        return usageStore == null
+                ? null
+                : LlmUsageAttempt.begin(
+                        usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
     }
 
     GatewayResponse invokeAzure(
@@ -389,84 +410,70 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiEmbeddings.Request embeddings,
             LlmRegistry.Model model,
             URI base,
-            AzureOpenAi.Authorization authorization,
-            RequestAbortSignal abort,
-            LlmUsageStore.Key key,
-            String credential,
-            long deadline,
-            boolean messagesOutput)
-            throws IOException, InterruptedException {
-        if (embeddings != null)
-            return embed(embeddings, model, base, null, abort, key, credential, deadline, authorization);
-        return complete(
-                body, model, base, null, abort, key, credential, deadline, false, messagesOutput, authorization);
-    }
-
-    private ApacheLlmTransport.Request azureRequest(
-            URI base,
-            LlmRegistry.Model model,
-            String operation,
-            byte[] payload,
-            boolean streaming,
-            AzureOpenAi.Authorization authorization,
-            long deadline)
-            throws HttpTimeoutException {
-        remaining(deadline);
-        var headers = new java.util.HashMap<>(authorization.headers());
-        headers.put("Accept", streaming ? "text/event-stream" : "application/json");
-        return new ApacheLlmTransport.Request(
-                AzureOpenAi.endpoint(base, model.providerModel(), operation), headers, payload);
-    }
-
-    private GatewayResponse complete(
-            ObjectNode body,
-            LlmRegistry.Model model,
-            URI base,
             String secret,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
             long deadline,
+            boolean messagesOutput,
+            LlmCallerStore.Recheck afterExchange)
+            throws Exception {
+        boolean streaming = embeddings == null && body.path("stream").asBoolean(false);
+        var target = AzureOpenAi.endpoint(
+                base, model.providerModel(), embeddings == null ? "chat/completions" : "embeddings");
+        byte[] payload = embeddings == null
+                ? chatPayload(body, model, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
+                : payload(modelPayload(embeddings.body(), model));
+        remaining(deadline);
+        var usage = begin(key, credential, model, streaming);
+        ApacheLlmTransport.Request request;
+        try {
+            var authorization = azure.authorize(base, secret, remaining(deadline), abort);
+            if (authorization.exchanged()) afterExchange.run();
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+            var headers = new java.util.HashMap<>(authorization.headers());
+            headers.put("Accept", streaming ? "text/event-stream" : "application/json");
+            request = new ApacheLlmTransport.Request(target, headers, payload);
+        } catch (Exception e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+        if (embeddings != null) return embed(embeddings, model, request, abort, deadline, usage);
+        return complete(body, model, request, abort, deadline, false, messagesOutput, true, usage);
+    }
+
+    private static ObjectNode modelPayload(ObjectNode body, LlmRegistry.Model model) {
+        return OpenAiChatJson.JSON.createObjectNode().setAll(body).put("model", model.providerModel());
+    }
+
+    private byte[] chatPayload(ObjectNode body, LlmRegistry.Model model, boolean anthropic, boolean requestUsage) {
+        // Preserve the caller's response preferences across attempts.
+        var upstream = anthropic ? AnthropicChat.request(body, model.providerModel()) : modelPayload(body, model);
+        if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
+        else upstream.remove("stream_options");
+        return payload(upstream);
+    }
+
+    private GatewayResponse complete(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            long deadline,
             boolean anthropic,
             boolean messagesOutput,
-            AzureOpenAi.Authorization authorization)
+            boolean azure,
+            LlmUsageAttempt usage)
             throws IOException, InterruptedException {
-        // The public request remains unchanged across targets, including the client's usage preference.
-        var upstream = anthropic
-                ? AnthropicChat.request(body, model.providerModel())
-                : OpenAiChatJson.JSON.createObjectNode().setAll(body).put("model", model.providerModel());
         boolean streaming = body.path("stream").asBoolean(false);
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
-        if (streaming && !anthropic) upstream.putObject("stream_options").put("include_usage", true);
-        byte[] payload = payload(upstream);
-        var request = authorization == null
-                ? upstreamRequest(
-                        endpoint(base, anthropic ? "messages" : "chat/completions"),
-                        payload,
-                        secret,
-                        streaming,
-                        deadline,
-                        anthropic)
-                : azureRequest(base, model, "chat/completions", payload, streaming, authorization, deadline);
         var tools = OpenAiTools.selection(body);
-        var usage = usageStore == null
-                ? null
-                : LlmUsageAttempt.begin(
-                        usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
         if (streaming) {
             return messagesOutput
-                    ? streams.openMessagesFromChat(
-                            request, model.name(), tools, abort, usage, deadline, authorization != null)
+                    ? streams.openMessagesFromChat(request, model.name(), tools, abort, usage, deadline, azure)
                     : streams.open(
-                            request,
-                            model.name(),
-                            includeUsage,
-                            abort,
-                            usage,
-                            deadline,
-                            tools,
-                            anthropic,
-                            authorization != null);
+                            request, model.name(), includeUsage, abort, usage, deadline, tools, anthropic, azure);
         }
         try {
             var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic);

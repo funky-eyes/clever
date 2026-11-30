@@ -288,7 +288,7 @@ In **Platform catalog → Providers**, choose **Azure OpenAI** (`adapter: "azure
 
 The supported operations are `chat/completions` (JSON and SSE) and `embeddings`. A Chat alias also supports translated Anthropic Messages requests using the existing Chat translation. Use a deployment that supports the operation and its chosen API version. Responses and native Anthropic token counting require their existing compatible adapters. [AISIX Azure OpenAI](https://docs.api7.ai/ai-gateway/providers/azure-openai) · [Microsoft Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
 
-Azure may start an SSE stream with a prompt-filter annotation and empty choices. The adapter consumes that annotation and waits for the first completion event. [Microsoft Azure streaming](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming)
+Azure may start SSE with a prompt-filter annotation and empty choices. The adapter consumes filter metadata without answer content and preserves a terminal `content_filter` reason. Dated versions before September 2024 and image-input streams omit the upstream usage request for Azure compatibility. [Microsoft Azure streaming](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming)
 
 Set `secret` to the Azure resource API key, or paste a single-line JSON string for a public-cloud Microsoft Entra service principal.
 

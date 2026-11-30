@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -90,6 +92,113 @@ class AzureOpenAiTest {
                     .contains("scope=https://cognitiveservices.azure.com/.default");
             assertThat(URLDecoder.decode(exchanges.get(1), StandardCharsets.UTF_8))
                     .contains("scope=https://ai.azure.com/.default");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void quotaRejectionPreventsTokenExchangeAndStaleFencePreventsInference() throws Exception {
+        var deny = new AtomicBoolean(true);
+        var finished = new AtomicInteger();
+        LlmUsageStore store = new LlmUsageStore() {
+            @Override
+            public boolean begin(Key key, String caller, LlmRegistry.Model model, boolean stream, long started) {
+                if (deny.get()) throw new LlmQuotaStore.Exceeded(1);
+                return true;
+            }
+
+            @Override
+            public boolean finish(
+                    Key key,
+                    PlatformRuntimeMetrics.LlmStreamOutcome outcome,
+                    Counts usage,
+                    long duration,
+                    Long content) {
+                finished.incrementAndGet();
+                return true;
+            }
+
+            @Override
+            public Aggregate aggregate(String team, String caller, String model, String provider) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var identityCalls = new AtomicInteger();
+        var modelCalls = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/" + TENANT + "/oauth2/v2.0/token", exchange -> {
+            try (exchange) {
+                identityCalls.incrementAndGet();
+                byte[] bytes =
+                        """
+                        {"access_token":"fresh","expires_in":60,"token_type":"Bearer"}
+                        """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.createContext("/openai/v1/chat/completions", exchange -> {
+            try (exchange) {
+                modelCalls.incrementAndGet();
+                exchange.sendResponseHeaders(500, -1);
+            }
+        });
+        server.start();
+        var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        try (var http = new ApacheLlmTransport(1, BUDGET);
+                var adapter = new OpenAiChatAdapter(
+                        http,
+                        BUDGET,
+                        4096,
+                        4096,
+                        PlatformRuntimeMetrics.disabled(),
+                        store,
+                        new AzureOpenAi(http, origin))) {
+            var body = OpenAiChatJson.JSON.createObjectNode();
+            body.putArray("messages").addObject().put("role", "user").put("content", "hello");
+            var model = new LlmRegistry.Model("alias", "team", "chat", "provider", "deployment", true, 0);
+            var base = URI.create(origin + "?api-version=v1");
+            assertThatThrownBy(() -> adapter.invokeAzure(
+                            body,
+                            null,
+                            model,
+                            base,
+                            ENTRA,
+                            RequestAbortSignal.NONE,
+                            new LlmUsageStore.Key("denied", 1),
+                            "caller",
+                            adapter.deadline(),
+                            false,
+                            () -> {
+                                throw new AssertionError("Quota denied before the fence");
+                            }))
+                    .isInstanceOf(LlmQuotaStore.Exceeded.class);
+            assertThat(identityCalls.get()).isZero();
+            assertThat(finished.get()).isZero();
+
+            deny.set(false);
+            assertThatThrownBy(() -> adapter.invokeAzure(
+                            body,
+                            null,
+                            model,
+                            base,
+                            ENTRA,
+                            RequestAbortSignal.NONE,
+                            new LlmUsageStore.Key("stale", 1),
+                            "caller",
+                            adapter.deadline(),
+                            false,
+                            () -> {
+                                throw new LlmCallerAccess.Denied();
+                            }))
+                    .isInstanceOf(LlmCallerAccess.Denied.class);
+            assertThat(identityCalls.get()).isEqualTo(1);
+            assertThat(modelCalls.get()).isZero();
+            assertThat(finished.get()).isEqualTo(1);
         } finally {
             server.stop(0);
         }

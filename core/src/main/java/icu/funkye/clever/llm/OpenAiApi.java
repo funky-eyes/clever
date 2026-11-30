@@ -145,40 +145,29 @@ public final class OpenAiApi {
                     if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire))
                         throw new LlmCallerAccess.Denied();
                     if (AzureOpenAi.ADAPTER.equals(wire)) {
-                        var authorization = adapter.authorizeAzure(base, secret, deadline, request.requestAborted());
                         var azureBody = translated == null ? body : translated;
-                        if (authorization.exchanged()) {
-                            // An Entra exchange can outlast the authorization/registration read. Fence inference again.
-                            return callers.dispatch(
-                                    caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                                        if (!wire.equals(freshWire)
-                                                || !secret.equals(freshSecret)
-                                                || freshModel.capability() != capability)
-                                            throw new LlmCallerAccess.Denied();
-                                        return adapter.invokeAzure(
-                                                azureBody,
-                                                embeddings,
-                                                freshModel,
-                                                freshBase,
-                                                authorization,
-                                                request.requestAborted(),
-                                                key,
-                                                freshCredential,
-                                                deadline,
-                                                translated != null);
-                                    });
-                        }
                         return adapter.invokeAzure(
                                 azureBody,
                                 embeddings,
                                 model,
                                 base,
-                                authorization,
+                                secret,
                                 request.requestAborted(),
                                 key,
                                 credentialId,
                                 deadline,
-                                translated != null);
+                                translated != null,
+                                () -> callers.dispatch(
+                                        caller,
+                                        route,
+                                        (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                                            // The Entra exchange can outlast the first authorization read.
+                                            if (!wire.equals(freshWire)
+                                                    || !secret.equals(freshSecret)
+                                                    || !base.equals(freshBase)
+                                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                                            return null;
+                                        }));
                     }
                     if (nativeInput != null) {
                         if ("openai".equals(wire) && translated != null)

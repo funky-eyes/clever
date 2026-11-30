@@ -61,6 +61,15 @@ final class AzureOpenAi {
         return base.resolve("/openai/deployments/" + deployment + "/" + operation + "?api-version=" + version);
     }
 
+    static boolean supportsStreamUsage(URI base, tools.jackson.databind.JsonNode body) {
+        String version = version(base);
+        if (!"v1".equals(version) && version.substring(0, 10).compareTo("2024-09-01") < 0) return false;
+        for (var message : body.path("messages"))
+            for (var part : message.path("content"))
+                if (OpenAiChatJson.textEquals(part.path("type"), "image_url")) return false;
+        return true;
+    }
+
     static void validateCredential(String value) {
         if (value.startsWith("{")) {
             entra(value);

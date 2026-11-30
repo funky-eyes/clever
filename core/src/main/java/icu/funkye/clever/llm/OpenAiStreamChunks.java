@@ -16,6 +16,7 @@ final class OpenAiStreamChunks {
     private final boolean includeUsage;
     private final boolean azure;
     private String id;
+    private long created;
     private boolean finished;
     private boolean sawContent;
     private final OpenAiTools.Selection tools;
@@ -62,14 +63,42 @@ final class OpenAiStreamChunks {
     }
 
     ObjectNode transform(ObjectNode src) {
-        if (azure
-                && id == null
-                && src != null
-                && src.path("choices").isArray()
-                && src.path("choices").isEmpty()
-                && src.path("prompt_filter_results").isArray()
-                && OpenAiTools.absent(src.path("usage"))
-                && !src.has("error")) return null;
+        if (azure && src != null && !src.has("error") && OpenAiTools.absent(src.path("usage"))) {
+            var choices = src.path("choices");
+            if (id == null
+                    && choices.isArray()
+                    && choices.isEmpty()
+                    && (src.path("prompt_filter_results").isArray()
+                            || src.path("prompt_annotations").isArray())) return null;
+            if (id != null && choices.isArray() && choices.size() == 1) {
+                var choice = choices.get(0);
+                if (OpenAiTools.absent(choice.path("delta"))
+                        && choice.path("content_filter_offsets").isObject()
+                        && choice.path("content_filter_results").isObject()
+                        && OpenAiChatJson.whole(choice.path("index"))
+                        && choice.get("index").longValue() == 0) {
+                    var finish = choice.path("finish_reason");
+                    if (OpenAiTools.absent(finish)) {
+                        for (var category : choice.path("content_filter_results"))
+                            if (category.path("filtered").asBoolean(false)) throw OpenAiApi.Failure.provider();
+                        return null;
+                    }
+                    if (OpenAiChatJson.textEquals(finish, "content_filter")) {
+                        src = OpenAiChatJson.JSON
+                                .createObjectNode()
+                                .put("id", id)
+                                .put("model", alias)
+                                .put("object", "chat.completion.chunk")
+                                .put("created", created);
+                        src.putArray("choices")
+                                .addObject()
+                                .put("index", 0)
+                                .put("finish_reason", "content_filter")
+                                .putObject("delta");
+                    }
+                }
+            }
+        }
         if (src == null
                 || !OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
                 || !OpenAiChatJson.nonempty(src.path("id"))
@@ -79,11 +108,12 @@ final class OpenAiStreamChunks {
         String chunkId = src.get("id").textValue();
         if (id != null && !id.equals(chunkId)) throw OpenAiApi.Failure.provider();
         id = chunkId;
+        created = src.get("created").longValue();
         var result = OpenAiChatJson.JSON
                 .createObjectNode()
                 .put("id", id)
                 .put("object", "chat.completion.chunk")
-                .put("created", src.get("created").longValue())
+                .put("created", created)
                 .put("model", alias);
         var output = result.putArray("choices");
         var choices = src.get("choices");
