@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -62,7 +63,7 @@ class LocalToolExecutorTest {
             var metrics = new PlatformRuntimeMetrics();
             try (HttpClient client = HttpClient.newHttpClient();
                     LocalToolExecutor executor = new LocalToolExecutor(
-                            client,
+                            ApacheHttpTestClients.transport(client),
                             Duration.ofSeconds(5),
                             1024 * 1024,
                             1024 * 1024,
@@ -627,10 +628,15 @@ class LocalToolExecutorTest {
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
             var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
-                    client, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+                    ApacheHttpTestClients.bounded(client), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             var tokenProvider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
             LocalToolExecutor executor = new LocalToolExecutor(
-                    client, Duration.ofSeconds(2), 1024 * 1024, 1024 * 1024, policy, tokenProvider);
+                    ApacheHttpTestClients.transport(client),
+                    Duration.ofSeconds(2),
+                    1024 * 1024,
+                    1024 * 1024,
+                    policy,
+                    tokenProvider);
 
             var auth = JSON.createObjectNode()
                     .put("token_url", "http://127.0.0.1:" + port + "/token")
@@ -746,10 +752,15 @@ class LocalToolExecutorTest {
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
             var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
-                    client, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+                    ApacheHttpTestClients.bounded(client), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
             var tokenProvider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
             LocalToolExecutor executor = new LocalToolExecutor(
-                    client, Duration.ofSeconds(2), 1024 * 1024, 1024 * 1024, policy, tokenProvider);
+                    ApacheHttpTestClients.transport(client),
+                    Duration.ofSeconds(2),
+                    1024 * 1024,
+                    1024 * 1024,
+                    policy,
+                    tokenProvider);
 
             var oauth = JSON.createObjectNode()
                     .put("token_url", "http://127.0.0.1:" + port + "/retry-token")
@@ -824,7 +835,7 @@ class LocalToolExecutorTest {
     void oauthRuntimeRejectsUntrustedSpecDerivedCrossOriginTokenUrlBeforeNetwork() throws Exception {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
         var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
-                HttpClient.newHttpClient(), Duration.ofSeconds(2), 1024, 0, policy);
+                ApacheHttpTestClients.bounded(), Duration.ofSeconds(2), 1024, 0, policy);
         var provider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
         var config = JSON.createObjectNode()
                 .put("token_url", "http://127.0.0.1:9/token")
@@ -1042,7 +1053,10 @@ class LocalToolExecutorTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         return new LocalToolExecutor(
-                client, Duration.ofSeconds(5), 1024 * 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+                ApacheHttpTestClients.transport(client),
+                Duration.ofSeconds(5),
+                1024 * 1024,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
     }
 
     private static LocalToolRecord withJsonPathFilter(LocalToolRecord tool, String filter) {
@@ -1288,7 +1302,7 @@ class LocalToolExecutorTest {
                     JSON.createArrayNode(),
                     JSON.createArrayNode());
             try (LocalToolExecutor executor = new LocalToolExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.transport(),
                     Duration.ofMillis(900),
                     1024,
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {
@@ -1385,7 +1399,7 @@ class LocalToolExecutorTest {
                     JSON.createArrayNode(),
                     JSON.createArrayNode());
             try (LocalToolExecutor executor = new LocalToolExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.transport(),
                     Duration.ofSeconds(2),
                     1024,
                     256,
@@ -1431,7 +1445,7 @@ class LocalToolExecutorTest {
                     JSON.createArrayNode(),
                     JSON.createArrayNode());
             LocalToolExecutor ok = new LocalToolExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.transport(),
                     Duration.ofSeconds(2),
                     1024,
                     1024,
@@ -1443,7 +1457,7 @@ class LocalToolExecutorTest {
                     .isTrue();
 
             LocalToolExecutor bounded = new LocalToolExecutor(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.transport(),
                     Duration.ofSeconds(2),
                     1024,
                     16,

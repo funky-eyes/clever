@@ -14,7 +14,11 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.concurrent.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 
@@ -82,9 +86,6 @@ final class OpenAiStreams implements AutoCloseable {
             boolean anthropic)
             throws IOException, InterruptedException {
         var attempt = new Attempt(alias, includeUsage, usage, tools, anthropic);
-        synchronized (this) {
-            activate(attempt, deadline);
-        }
         return dispatch(request, abort, deadline, attempt);
     }
 
@@ -97,34 +98,28 @@ final class OpenAiStreams implements AutoCloseable {
             long deadline)
             throws IOException, InterruptedException {
         var attempt = new Attempt(new OpenAiResponseEvents(alias, spec, usage), usage);
-        synchronized (this) {
-            activate(attempt, deadline);
-        }
         return dispatch(request, abort, deadline, attempt);
-    }
-
-    // The lifecycle lock is held only while registering the deadline and active attempt.
-    private void activate(Attempt attempt, long deadline) throws IOException {
-        if (closed) {
-            if (attempt.usage != null) attempt.usage.finish(SHUTDOWN, null, null);
-            throw new IOException("LLM service is shutting down");
-        }
-        active.add(attempt);
-        synchronized (attempt) {
-            attempt.timer = deadlines.schedule(
-                    () -> attempt.finish(TIMEOUT), deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-        }
     }
 
     private GatewayResponse dispatch(
             ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, Attempt attempt)
             throws IOException, InterruptedException {
+        synchronized (this) {
+            if (closed) {
+                if (attempt.usage != null) attempt.usage.finish(SHUTDOWN, null, null);
+                throw new IOException("LLM service is shutting down");
+            }
+            active.add(attempt);
+            synchronized (attempt) {
+                attempt.timer = deadlines.schedule(
+                        () -> attempt.finish(TIMEOUT), deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            }
+        }
         try {
             if (abort != RequestAbortSignal.NONE) {
                 if (abort.isAborted()) attempt.finish(CLIENT_CLOSED);
                 else abort.whenAborted().thenRun(() -> attempt.finish(CLIENT_CLOSED));
             }
-            if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
             return attempt.open(request, deadline);
         } catch (HttpTimeoutException e) {
             attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(e));
@@ -162,10 +157,10 @@ final class OpenAiStreams implements AutoCloseable {
         final ApacheLlmTransport.Stream input = new ApacheLlmTransport.Stream();
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
         final OpenAiStreamChunks chunks;
-        private OpenAiResponseEvents responses;
+        final OpenAiResponseEvents responses;
+        final AnthropicEvents anthropic;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
-        private AnthropicEvents anthropic;
         ScheduledFuture<?> timer;
         Thread writing;
         boolean terminalWrite;
@@ -181,13 +176,15 @@ final class OpenAiStreams implements AutoCloseable {
                 boolean anthropic) {
             this.usage = usage;
             chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
-            if (anthropic) this.anthropic = new AnthropicEvents(chunks);
+            responses = null;
+            this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
         }
 
         Attempt(OpenAiResponseEvents responses, LlmUsageAttempt usage) {
             this.usage = usage;
-            this.chunks = null;
             this.responses = responses;
+            chunks = null;
+            anthropic = null;
         }
 
         GatewayResponse open(ApacheLlmTransport.Request request, long deadline)
@@ -224,8 +221,10 @@ final class OpenAiStreams implements AutoCloseable {
                     byte[] frame = responses != null
                             ? responses.project(data)
                             : anthropic == null ? chunks.project(data) : anthropic.project(data);
-                    if (responses != null && frame.length > eventLimit) throw OpenAiApi.Failure.provider();
-                    if (frame != null) return frame;
+                    if (frame != null) {
+                        if (responses != null && frame.length > eventLimit) throw OpenAiApi.Failure.provider();
+                        return frame;
+                    }
                 }
             }
         }

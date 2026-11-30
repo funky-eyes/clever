@@ -1,6 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLContext;
@@ -24,7 +25,8 @@ class SingleAttemptNoDefaultConcurrencyLimitTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 256);
         try (var serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
                 var callerExecutor = Executors.newVirtualThreadPerTaskExecutor();
-                var client = new SingleAttemptHttpClient(2, Duration.ofSeconds(10), SSLContext.getDefault())) {
+                var client =
+                        new ApacheAsyncHttpTransport(2, Duration.ofSeconds(10), SSLContext.getDefault(), null, false)) {
             server.setExecutor(serverExecutor);
             server.createContext("/", exchange -> {
                 try (exchange) {
@@ -38,13 +40,19 @@ class SingleAttemptNoDefaultConcurrencyLimitTest {
                     .GET()
                     .build();
             try {
-                var tasks = new ArrayList<java.util.concurrent.Future<SingleAttemptHttpClient.Response>>();
+                var tasks = new ArrayList<java.util.concurrent.Future<ApacheAsyncHttpTransport.Response>>();
                 for (int i = 0; i < count; i++) {
-                    tasks.add(callerExecutor.submit(() -> client.send(request, Duration.ofSeconds(30), 16, () -> {
-                        assertThat(Thread.currentThread().isVirtual()).isTrue();
-                        entered.countDown();
-                        release.await();
-                    })));
+                    tasks.add(callerExecutor.submit(() -> client.send(
+                            request,
+                            null,
+                            Duration.ofSeconds(30),
+                            16,
+                            () -> {
+                                assertThat(Thread.currentThread().isVirtual()).isTrue();
+                                entered.countDown();
+                                release.await();
+                            },
+                            () -> {})));
                 }
                 assertThat(entered.await(20, TimeUnit.SECONDS)).isTrue();
                 release.countDown();

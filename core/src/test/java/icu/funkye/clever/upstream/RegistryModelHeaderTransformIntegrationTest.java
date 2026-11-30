@@ -284,10 +284,10 @@ class RegistryModelHeaderTransformIntegrationTest {
     private static RegistryMcpGatewayService service(GatewayRecord gateway, ToolRecord tool, PluginPipeline pipeline) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
         McpUpstreamClient upstream = new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 64 * 1024,
                 targetPolicy,

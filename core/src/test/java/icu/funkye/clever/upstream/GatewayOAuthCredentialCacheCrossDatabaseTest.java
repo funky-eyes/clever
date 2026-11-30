@@ -358,7 +358,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             HttpClient http = HttpClient.newHttpClient();
             var first = new GatewayOAuthTokenProvider(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(10),
                     64 * 1024,
                     0,
@@ -367,7 +367,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     Duration.ofSeconds(300),
                     Duration.ofSeconds(60));
             var second = new GatewayOAuthTokenProvider(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(10),
                     64 * 1024,
                     0,

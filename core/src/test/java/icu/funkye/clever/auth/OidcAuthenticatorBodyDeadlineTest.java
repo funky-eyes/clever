@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -82,7 +83,12 @@ class OidcAuthenticatorBodyDeadlineTest {
                 .connectTimeout(Duration.ofSeconds(1))
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        return new OidcAuthenticator(base + "/issuer", "clever-test", URI.create(base + "/jwks"), deadline, http);
+        return new OidcAuthenticator(
+                base + "/issuer",
+                "clever-test",
+                URI.create(base + "/jwks"),
+                deadline,
+                ApacheHttpTestClients.bounded(http));
     }
 
     private static String unsignedProbeToken() {

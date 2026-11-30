@@ -1,6 +1,6 @@
 # Clever benchmark
 
-Use this Java module for new Clever MCP performance measurements. It runs on GraalVM JDK 25 and uses the same Reactor Netty 1.3.7 client for cleartext HTTP/1.1, h2c prior knowledge, and certificate-verified HTTP/3. The [Spring AI fixture](../examples/mcp-benchmark-server/README.md) provides the synthetic tools and upstream counters.
+Use this Java module for new Clever MCP performance measurements. It runs on GraalVM JDK 25 and uses Apache HttpClient Async for cleartext HTTP/1.1 and h2c prior knowledge, and Netty QUIC for certificate-verified HTTP/3. The [Spring AI fixture](../examples/mcp-benchmark-server/README.md) provides the synthetic tools and upstream counters.
 
 ## Gateway JVM configuration
 
@@ -48,7 +48,7 @@ for protocol in h1 h2 h3; do
 done
 ```
 
-Each invocation warms up `tools/list` and `tools/call`, waits five seconds, then measures one method. Each closed-loop worker allows one request in flight and owns one connection. Warmup and measurement reuse the same client. Use the same benchmark artifact, concurrency, warmup, topology, and JVM settings in A/B runs. Historical Python and standalone Java results used different client implementations.
+Each invocation warms up `tools/list` and `tools/call`, waits five seconds, then measures one method. Each closed-loop worker allows one request in flight and owns one connection. Warmup and measurement reuse the same client. Use the same benchmark artifact, concurrency, warmup, topology, and JVM settings in A/B runs. Historical Python and Java runs used different client implementations.
 
 The client checks the response HTTP version, content type, JSON-RPC ID, and result. The JSON summary includes successful QPS, failures by category, mean/P50/P95/P99/P99.9 for successful responses, failed-request latency, mean load-generator CPU cores, and the client and Java versions. Use gateway and upstream cgroup or Prometheus data alongside the client summary for CPU, memory and throttling. The optional gzip file records signed little-endian 64-bit nanoseconds in request ID order. Its SHA-256 is in the summary. Warmup errors stop the run before measurement. Failed requests or warmups return exit code 2.
 

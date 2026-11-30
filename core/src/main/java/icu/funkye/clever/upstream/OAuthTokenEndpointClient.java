@@ -14,9 +14,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -38,19 +36,19 @@ public final class OAuthTokenEndpointClient {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
 
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int maxRetries;
     private final UpstreamTargetPolicy targetPolicy;
 
     public OAuthTokenEndpointClient(CleverConfig config) {
+        this(config, null);
+    }
+
+    public OAuthTokenEndpointClient(CleverConfig config, ApacheHttpRuntime runtime) {
         this(
-                HttpClient.newBuilder()
-                        .connectTimeout(config.upstreamConnectTimeout())
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .version(HttpClient.Version.HTTP_2)
-                        .build(),
+                BoundedHttpClient.open(runtime, config.upstreamConnectTimeout()),
                 config.oauthRequestTimeout(),
                 config.oauthMaxResponseBytes(),
                 config.oauthMaxRetries(),
@@ -58,7 +56,7 @@ public final class OAuthTokenEndpointClient {
     }
 
     public OAuthTokenEndpointClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -92,7 +90,6 @@ public final class OAuthTokenEndpointClient {
 
         HttpRequest.Builder template = HttpRequest.newBuilder(tokenUri)
                 .timeout(requestTimeout)
-                .version(HttpClient.Version.HTTP_2)
                 .header("accept", "application/json, application/x-www-form-urlencoded")
                 .header("accept-encoding", "gzip, deflate")
                 .header("content-type", "application/x-www-form-urlencoded");
@@ -117,19 +114,15 @@ public final class OAuthTokenEndpointClient {
         // conservatively single-attempt because deployments may impose one-time subject-token semantics.
         int allowedRetries = replaySafe(baseFields) ? maxRetries : 0;
         Response last = null;
+        byte[] payload = encodeForm(fields).getBytes(StandardCharsets.UTF_8);
+        HttpRequest request = template.POST(HttpRequest.BodyPublishers.noBody()).build();
         for (int attempt = 0; attempt <= allowedRetries; attempt++) {
-            HttpRequest request = template.POST(
-                            HttpRequest.BodyPublishers.ofString(encodeForm(fields), StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<byte[]> response;
+            ApacheAsyncHttpTransport.Response response;
             String responseBody;
             // Outside the transport retry catch: a rejected fence is never an upstream failure.
             if (beforeDispatch != null) beforeDispatch.check();
             try {
-                // BodyHandlers.ofInputStream() returns as soon as headers arrive, so HttpRequest.timeout does not
-                // provide a portable full-body deadline. Keep a second explicit deadline around the bounded async
-                // body subscriber and cancel the exchange when the body stalls.
-                response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+                response = client.send(request, payload, requestTimeout, maxResponseBytes);
                 try (InputStream raw = new ByteArrayInputStream(response.body());
                         InputStream stream = decode(
                                 raw,
@@ -184,7 +177,8 @@ public final class OAuthTokenEndpointClient {
                 .collect(java.util.stream.Collectors.joining("&"));
     }
 
-    private static JsonNode parseTokenResponse(HttpResponse<?> response, String body) throws McpServiceException {
+    private static JsonNode parseTokenResponse(ApacheAsyncHttpTransport.Response response, String body)
+            throws McpServiceException {
         try {
             String contentType =
                     response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
@@ -211,7 +205,7 @@ public final class OAuthTokenEndpointClient {
         }
     }
 
-    private static JsonNode parseNonSuccessTokenResponse(HttpResponse<?> response, String body) {
+    private static JsonNode parseNonSuccessTokenResponse(ApacheAsyncHttpTransport.Response response, String body) {
         try {
             return parseTokenResponse(response, body);
         } catch (McpServiceException malformed) {

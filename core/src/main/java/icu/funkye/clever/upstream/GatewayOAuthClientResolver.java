@@ -12,9 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -36,7 +34,7 @@ final class GatewayOAuthClientResolver {
     private static final int MAX_CLIENT_ID_CHARS = 4096;
     private static final int MAX_SECRET_CHARS = 64 * 1024;
 
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int maxRetries;
@@ -56,7 +54,7 @@ final class GatewayOAuthClientResolver {
     private final ConcurrentHashMap<String, CachedMetadata> metadataCache = new ConcurrentHashMap<>();
 
     GatewayOAuthClientResolver(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -83,7 +81,7 @@ final class GatewayOAuthClientResolver {
     }
 
     GatewayOAuthClientResolver(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -118,7 +116,7 @@ final class GatewayOAuthClientResolver {
     }
 
     GatewayOAuthClientResolver(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             int maxRetries,
@@ -386,19 +384,19 @@ final class GatewayOAuthClientResolver {
         requestBody.put("token_endpoint_auth_method", authMethod);
         if (!scopes.isEmpty()) requestBody.put("scope", String.join(" ", scopes));
 
+        byte[] payload = requestBody.toString().getBytes(StandardCharsets.UTF_8);
         HttpRequest request = HttpRequest.newBuilder(endpoint)
                 .timeout(requestTimeout)
-                .version(HttpClient.Version.HTTP_2)
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(requestBody.toString(), StandardCharsets.UTF_8))
+                .POST(HttpRequest.BodyPublishers.noBody())
                 .build();
         // RFC 7591 registration is not automatically retried: a lost success response can otherwise create duplicate
         // clients.
-        HttpResponse<byte[]> response;
+        ApacheAsyncHttpTransport.Response response;
         if (beforeDispatch != null) beforeDispatch.check();
         try {
-            response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+            response = client.send(request, payload, requestTimeout, maxResponseBytes);
         } catch (IOException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthClientResolver.java:402", e);
@@ -525,7 +523,7 @@ final class GatewayOAuthClientResolver {
             String issuer, URI discoveryUri, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
         URI target = targetPolicy.validate(discoveryUri.toString());
-        HttpResponse<byte[]> response;
+        ApacheAsyncHttpTransport.Response response;
         Exception[] rejected = new Exception[1];
         McpUpstreamClient.PreDispatchAuthorizationCheck checked = beforeDispatch == null
                 ? null
@@ -593,18 +591,17 @@ final class GatewayOAuthClientResolver {
                 node.path("authorization_response_iss_parameter_supported").asBoolean(false));
     }
 
-    private HttpResponse<byte[]> getWithRetries(
+    private ApacheAsyncHttpTransport.Response getWithRetries(
             URI target, McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch) throws Exception {
-        HttpResponse<byte[]> last = null;
+        ApacheAsyncHttpTransport.Response last = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             HttpRequest request = HttpRequest.newBuilder(target)
                     .timeout(requestTimeout)
-                    .version(HttpClient.Version.HTTP_2)
                     .header("accept", "application/json")
                     .GET()
                     .build();
             if (beforeDispatch != null) beforeDispatch.check();
-            last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+            last = client.send(request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
         }

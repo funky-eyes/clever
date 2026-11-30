@@ -159,7 +159,7 @@ final class ApplicationRoutes {
         McpAppsPolicy mcpAppsPolicy = plugins.mcpAppsPolicy();
         var warmup = lifecycle.own(
                 ApplicationLifecycle.Resource.MCP_WARMUP,
-                McpWarmup.fromSystem(config, upstream, taskStore, platformMetrics));
+                McpWarmup.fromSystem(config, upstream, taskStore, platformMetrics, core.apacheHttp()));
         Router router = new Router(platformMetrics, telemetry, pluginPipeline, warmup::isInternalHttpRequest);
         router.get("/health", request -> {
             warmup.awaitCompletion();
@@ -484,9 +484,7 @@ final class ApplicationRoutes {
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
-                    new ApacheLlmTransport(
-                            Math.clamp(Runtime.getRuntime().availableProcessors(), 1, 4),
-                            config.upstreamConnectTimeout()));
+                    new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
             int requestLimit = Math.min(config.maxRequestBytes(), 1024 * 1024);
             var adapter = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_STREAMS,
@@ -651,7 +649,7 @@ final class ApplicationRoutes {
                             identities,
                             registryChanges,
                             audit,
-                            new OpenApiSchemaCompatibilityService(config),
+                            new OpenApiSchemaCompatibilityService(config, core.apacheHttp()),
                             mcpAppsPolicy)
                     .register(router);
             LocalToolPreviewApi.fromSystem(

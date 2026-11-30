@@ -62,10 +62,15 @@ class GatewayRegistrationRollbackE2ETest {
                     ds, SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32]))));
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             HttpClient http = HttpClient.newHttpClient();
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
             McpUpstreamClient upstream = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, PlatformRuntimeMetrics.disabled());
+                    ApacheHttpTestClients.bounded(http),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    PlatformRuntimeMetrics.disabled());
             GatewayRegistryService registry = new GatewayRegistryService(store, upstream);
             GatewayRecord candidate = new GatewayRecord(
                     "rollback-g",

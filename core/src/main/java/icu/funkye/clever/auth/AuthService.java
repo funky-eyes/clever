@@ -53,8 +53,8 @@ public final class AuthService {
         this(config, jwt, tokenStore, identities, sessions, workloadCredentials, new OidcAuthenticator(config));
     }
 
-    /** Package-private verifier injection for deterministic authentication-entry tests. */
-    AuthService(
+    /** Accepts the OIDC verifier configured by the application. */
+    public AuthService(
             CleverConfig config,
             LocalJwtService jwt,
             ApiTokenStore tokenStore,

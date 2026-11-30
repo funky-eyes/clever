@@ -8,7 +8,6 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.governance.GatewayGovernanceStore;
-import icu.funkye.clever.localcatalog.SingleAttemptHttpClient;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpHeaderCodec;
 import icu.funkye.clever.mcp.McpResultSemantics;
@@ -20,6 +19,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
+import org.apache.hc.core5.ssl.SSLContexts;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -27,15 +27,15 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import javax.net.ssl.SSLContext;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
@@ -68,9 +68,8 @@ public final class McpUpstreamClient implements AutoCloseable {
             "last-event-id");
     private static final Set<String> PASSTHROUGH_HEADERS = Set.of("traceparent", "tracestate", "baggage");
 
-    private final HttpClient client;
-    private final SingleAttemptHttpClient transport;
-    private final ApacheMcpToolTransport toolCallTransport;
+    private final BoundedHttpClient client;
+    private final ApacheAsyncHttpTransport transport;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final int cleverTcpPort;
@@ -116,11 +115,17 @@ public final class McpUpstreamClient implements AutoCloseable {
             PlatformRuntimeMetrics metrics,
             TelemetryTracer tracer,
             GatewayGovernanceService governance) {
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(config.upstreamConnectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_2)
-                .build();
+        this(config, oauthTokenProvider, metrics, tracer, governance, null);
+    }
+
+    public McpUpstreamClient(
+            CleverConfig config,
+            GatewayOAuthTokenProvider oauthTokenProvider,
+            PlatformRuntimeMetrics metrics,
+            TelemetryTracer tracer,
+            GatewayGovernanceService governance,
+            ApacheHttpRuntime runtime) {
+        this.client = BoundedHttpClient.open(runtime, config.upstreamConnectTimeout());
         this.requestTimeout = config.upstreamRequestTimeout();
         this.maxResponseBytes = config.upstreamMaxResponseBytes();
         this.cleverTcpPort = config.tcpPort();
@@ -128,29 +133,22 @@ public final class McpUpstreamClient implements AutoCloseable {
         this.targetPolicy =
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
-        this.perUserCredentialProvider = VaultPerUserCredentialProvider.fromSystem();
+        this.perUserCredentialProvider = VaultPerUserCredentialProvider.fromSystem(runtime);
         this.identityPropagation = IdentityPropagationSettings.fromSystem();
         this.identitySigner = IdentityPropagationSigner.fromSystem();
         this.governance = governance;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
-        int networkThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
-        var proxy = client.proxy().orElseGet(java.net.ProxySelector::getDefault);
-        var mode = ApacheMcpToolTransport.Mode.fromSettings();
-        this.transport = new SingleAttemptHttpClient(
-                networkThreads, config.upstreamConnectTimeout(), client.sslContext(), proxy);
-        this.toolCallTransport = mode == ApacheMcpToolTransport.Mode.REACTOR
-                ? null
-                : new ApacheMcpToolTransport(
-                        networkThreads,
-                        config.upstreamConnectTimeout(),
-                        client.sslContext(),
-                        proxy,
-                        mode == ApacheMcpToolTransport.Mode.APACHE_H2C);
+        var proxy = ProxySelector.getDefault();
+        var ssl = SSLContexts.createSystemDefault();
+        var h2c = ApacheAsyncHttpTransport.configuredMcpH2cHosts();
+        this.transport = runtime == null
+                ? new ApacheAsyncHttpTransport(config.upstreamConnectTimeout(), ssl, proxy, h2c)
+                : new ApacheAsyncHttpTransport(runtime, config.upstreamConnectTimeout(), ssl, proxy, h2c);
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -166,7 +164,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -183,7 +181,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -202,7 +200,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -223,7 +221,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -246,7 +244,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -271,7 +269,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -298,7 +296,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     McpUpstreamClient(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targetPolicy,
@@ -309,40 +307,9 @@ public final class McpUpstreamClient implements AutoCloseable {
             IdentityPropagationSettings identityPropagation,
             IdentityPropagationSigner identitySigner,
             GatewayGovernanceService governance,
-            SingleAttemptHttpClient transport) {
-        this(
-                client,
-                requestTimeout,
-                maxResponseBytes,
-                targetPolicy,
-                oauthTokenProvider,
-                metrics,
-                tracer,
-                perUserCredentialProvider,
-                identityPropagation,
-                identitySigner,
-                governance,
-                transport,
-                null);
-    }
-
-    McpUpstreamClient(
-            HttpClient client,
-            Duration requestTimeout,
-            int maxResponseBytes,
-            UpstreamTargetPolicy targetPolicy,
-            GatewayOAuthTokenProvider oauthTokenProvider,
-            PlatformRuntimeMetrics metrics,
-            TelemetryTracer tracer,
-            PerUserCredentialProvider perUserCredentialProvider,
-            IdentityPropagationSettings identityPropagation,
-            IdentityPropagationSigner identitySigner,
-            GatewayGovernanceService governance,
-            SingleAttemptHttpClient transport,
-            ApacheMcpToolTransport toolCallTransport) {
+            ApacheAsyncHttpTransport transport) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.transport = transport;
-        this.toolCallTransport = toolCallTransport;
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
         this.cleverTcpPort = -1;
@@ -360,11 +327,7 @@ public final class McpUpstreamClient implements AutoCloseable {
 
     @Override
     public void close() {
-        try {
-            if (toolCallTransport != null) toolCallTransport.close();
-        } finally {
-            if (transport != null) transport.close();
-        }
+        if (transport != null) transport.close();
     }
 
     /** Single-response byte budget used by higher-level bounded aggregation. */
@@ -377,14 +340,21 @@ public final class McpUpstreamClient implements AutoCloseable {
     }
 
     /** Isolated transport limited to the synthetic warmup registry's single loopback target. */
-    public McpUpstreamClient forLoopbackWarmup(HttpClient loopbackClient, boolean tls, boolean h2c, int port) {
+    public McpUpstreamClient forLoopbackWarmup(
+            ApacheHttpRuntime runtime, SSLContext ssl, Duration timeout, boolean tls, boolean h2c, int port) {
         if (port < 1 || port > 65535) throw new IllegalArgumentException("Warmup requires a fixed TCP port");
-        return new McpUpstreamClient(this, loopbackClient, tls, h2c, port);
+        return new McpUpstreamClient(this, runtime, ssl, timeout, tls, h2c, port);
     }
 
-    private McpUpstreamClient(McpUpstreamClient normal, HttpClient loopbackClient, boolean tls, boolean h2c, int port) {
-        client = loopbackClient;
-        requestTimeout = loopbackClient.connectTimeout().orElseThrow();
+    private McpUpstreamClient(
+            McpUpstreamClient normal,
+            ApacheHttpRuntime runtime,
+            SSLContext ssl,
+            Duration timeout,
+            boolean tls,
+            boolean h2c,
+            int port) {
+        requestTimeout = timeout;
         maxResponseBytes = normal.maxResponseBytes;
         cleverTcpPort = -1;
         warmupEndpoint =
@@ -397,17 +367,8 @@ public final class McpUpstreamClient implements AutoCloseable {
         identityPropagation = IdentityPropagationSettings.disabled();
         identitySigner = IdentityPropagationSigner.disabled();
         governance = null;
-        int networkThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
-        transport = new SingleAttemptHttpClient(
-                networkThreads,
-                requestTimeout,
-                loopbackClient.sslContext(),
-                HttpClient.Builder.NO_PROXY,
-                h2c ? reactor.netty.http.HttpProtocol.H2C : reactor.netty.http.HttpProtocol.HTTP11);
-        toolCallTransport = normal.toolCallTransport == null
-                ? null
-                : new ApacheMcpToolTransport(
-                        networkThreads, requestTimeout, loopbackClient.sslContext(), HttpClient.Builder.NO_PROXY, h2c);
+        transport = new ApacheAsyncHttpTransport(runtime, timeout, ssl, null, host -> h2c);
+        client = transport::send;
     }
 
     /** Static credentials may use a coherent snapshot only without per-user overrides. */
@@ -747,7 +708,6 @@ public final class McpUpstreamClient implements AutoCloseable {
                 : governance.headerRules(gateway.id(), gateway.removeHeaders()).removedHeaders();
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                 .timeout(requestTimeout)
-                .version(HttpClient.Version.HTTP_2)
                 .header(
                         "accept",
                         "GET".equals(httpMethod) ? "text/event-stream" : "application/json, text/event-stream");
@@ -784,24 +744,16 @@ public final class McpUpstreamClient implements AutoCloseable {
             applyConnectivityHeaders(builder, explicitHeaders, removed);
 
             long started = System.nanoTime();
-            HttpRequest request;
-            if ("GET".equals(httpMethod)) {
-                request = builder.GET().build();
-            } else if ("HEAD".equals(httpMethod)) {
-                request = builder.method("HEAD", HttpRequest.BodyPublishers.noBody())
-                        .build();
-            } else if (requestBody == null || requestBody.isNull()) {
-                request = builder.method(httpMethod, HttpRequest.BodyPublishers.noBody())
-                        .build();
-            } else {
-                String payload = requestBody.isTextual() ? requestBody.asText() : JSON.writeValueAsString(requestBody);
-                request = builder.method(
-                                httpMethod, HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
-                        .build();
-            }
-            HttpResponse<byte[]> response;
+            byte[] payload =
+                    "GET".equals(httpMethod) || "HEAD".equals(httpMethod) || requestBody == null || requestBody.isNull()
+                            ? null
+                            : (requestBody.isTextual() ? requestBody.textValue() : JSON.writeValueAsString(requestBody))
+                                    .getBytes(StandardCharsets.UTF_8);
+            HttpRequest request = builder.method(httpMethod, HttpRequest.BodyPublishers.noBody())
+                    .build();
+            ApacheAsyncHttpTransport.Response response;
             try {
-                response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+                response = client.send(request, payload, requestTimeout, maxResponseBytes);
             } catch (IOException failure) {
                 if (hasUnknownHostCause(failure)) {
                     throw UpstreamResolutionException.forUri(uri, failure);
@@ -942,7 +894,6 @@ public final class McpUpstreamClient implements AutoCloseable {
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                 .timeout(dispatchTimeout)
-                .version(HttpClient.Version.HTTP_2)
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", McpHeaderCodec.encodeHeaderValue(protocolVersion))
@@ -1430,7 +1381,6 @@ public final class McpUpstreamClient implements AutoCloseable {
         var fenceFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         var dispatched = new AtomicBoolean();
         var fenceNanos = new AtomicLong();
-        boolean apacheToolCall = toolCallTransport != null && "tools/call".equals(method);
         PreDispatchAuthorizationCheck check = () -> {
             long fenceStarted = metrics.startTimer();
             try {
@@ -1452,11 +1402,8 @@ public final class McpUpstreamClient implements AutoCloseable {
             }
             if (span.traceparent() != null) builder.setHeader("traceparent", span.traceparent());
             if (span.tracestate() != null) builder.setHeader("tracestate", span.tracestate());
-            byte[] apacheBody = apacheToolCall ? body.getBytes(StandardCharsets.UTF_8) : null;
-            HttpRequest request = builder.POST(
-                            apacheToolCall
-                                    ? HttpRequest.BodyPublishers.ofByteArray(apacheBody)
-                                    : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofByteArray(payload))
                     .build();
             // Validate arguments before marking an actual transport attempt.
             if (timeout.isZero() || timeout.isNegative())
@@ -1468,29 +1415,12 @@ public final class McpUpstreamClient implements AutoCloseable {
             try {
                 long roundTripStarted = metrics.startTimer();
                 try {
-                    if (apacheToolCall) {
-                        var response = toolCallTransport.send(
-                                request, apacheBody, timeout, maxResponseBytes, check::check, markDispatch);
-                        status = response.statusCode();
-                        responseHeaders = response.headers();
-                        responseBytes = response.body();
-                    } else if (transport == null) {
-                        check.check();
-                        markDispatch.run();
-                        HttpResponse<byte[]> response =
-                                BoundedHttpClient.send(client, request, timeout, maxResponseBytes);
-                        status = response.statusCode();
-                        responseHeaders = response.headers();
-                        responseBytes = response.body();
-                    } else {
-                        var response = transport.send(request, timeout, maxResponseBytes, () -> {
-                            check.check();
-                            markDispatch.run();
-                        });
-                        status = response.statusCode();
-                        responseHeaders = response.headers();
-                        responseBytes = response.body();
-                    }
+                    var response = transport == null
+                            ? client.exchange(request, payload, timeout, maxResponseBytes, check::check, markDispatch)
+                            : transport.send(request, payload, timeout, maxResponseBytes, check::check, markDispatch);
+                    status = response.statusCode();
+                    responseHeaders = response.headers();
+                    responseBytes = response.body();
                 } finally {
                     if (roundTripStarted != 0 && fenceFailure.get() == null)
                         metrics.observeUpstreamRoundTrip(
@@ -1503,11 +1433,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:1054", failure);
                 if (fenceFailure.get() != null) throw failure;
-                boolean tooLarge = apacheToolCall
-                        ? ApacheMcpToolTransport.isResponseLimitFailure(failure)
-                        : transport == null
-                                ? BoundedHttpClient.isResponseLimitFailure(failure)
-                                : SingleAttemptHttpClient.isResponseLimitFailure(failure);
+                boolean tooLarge = BoundedHttpClient.isResponseLimitFailure(failure);
                 if ("tools/call".equals(method) && dispatched.get()) throw transportOutcomeUnknown(false, tooLarge);
                 if (tooLarge) {
                     throw new McpServiceException(

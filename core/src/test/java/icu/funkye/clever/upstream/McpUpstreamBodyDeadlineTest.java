@@ -45,9 +45,10 @@ class McpUpstreamBodyDeadlineTest {
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 64 * 1024, 0, policy);
-            McpUpstreamClient client = new McpUpstreamClient(http, timeout, 64 * 1024, policy, oauth);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 64 * 1024, 0, policy);
+            McpUpstreamClient client =
+                    new McpUpstreamClient(ApacheHttpTestClients.bounded(http), timeout, 64 * 1024, policy, oauth);
             GatewayRecord gateway = new GatewayRecord(
                     "g",
                     "gateway",

@@ -13,8 +13,10 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.tasks.TaskStore;
-import icu.funkye.clever.upstream.BoundedHttpClient;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import org.apache.hc.core5.ssl.SSLContexts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.DeserializationFeature;
@@ -27,7 +29,6 @@ import javax.net.ssl.X509ExtendedTrustManager;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -67,6 +68,7 @@ public final class McpWarmup implements AutoCloseable {
     private final boolean h2c;
     private final Path certificatePath;
     private final McpUpstreamClient upstream;
+    private final ApacheHttpRuntime runtime;
     private final TaskStore tasks;
     private final PlatformRuntimeMetrics metrics;
     private final int requests;
@@ -89,7 +91,11 @@ public final class McpWarmup implements AutoCloseable {
     }
 
     public static McpWarmup fromSystem(
-            CleverConfig config, McpUpstreamClient upstream, TaskStore tasks, PlatformRuntimeMetrics metrics) {
+            CleverConfig config,
+            McpUpstreamClient upstream,
+            TaskStore tasks,
+            PlatformRuntimeMetrics metrics,
+            ApacheHttpRuntime runtime) {
         Map<String, String> env = RuntimeSettings.getenv();
         int requests = number(env, "CLEVER_MCP_WARMUP_REQUESTS", 10_000, 0, 100_000);
         int qps = number(env, "CLEVER_MCP_WARMUP_QPS", 1_000, 1, 10_000);
@@ -101,7 +107,8 @@ public final class McpWarmup implements AutoCloseable {
                 tasks,
                 metrics,
                 requests,
-                qps);
+                qps,
+                runtime);
     }
 
     McpWarmup(
@@ -113,6 +120,20 @@ public final class McpWarmup implements AutoCloseable {
             PlatformRuntimeMetrics metrics,
             int requests,
             int qps) {
+        this(port, h2c, certificatePath, upstream, tasks, metrics, requests, qps, null);
+    }
+
+    private McpWarmup(
+            int port,
+            boolean h2c,
+            Path certificatePath,
+            McpUpstreamClient upstream,
+            TaskStore tasks,
+            PlatformRuntimeMetrics metrics,
+            int requests,
+            int qps,
+            ApacheHttpRuntime runtime) {
+        this.runtime = runtime;
         this.port = port;
         this.h2c = h2c;
         this.certificatePath = certificatePath;
@@ -183,57 +204,62 @@ public final class McpWarmup implements AutoCloseable {
         var attempted = new AtomicInteger();
         var succeeded = new AtomicInteger();
         var firstFailure = new AtomicReference<String>();
-        try (HttpClient driver = newDriver();
-                McpUpstreamClient loopback = upstream.forLoopbackWarmup(driver, certificatePath != null, h2c, port)) {
-            String base = (certificatePath != null ? "https" : "http") + "://127.0.0.1:" + port;
-            byte[] secret = new byte[32];
-            new SecureRandom().nextBytes(secret);
-            String authorization =
-                    "Bearer " + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
-            var target = new GatewayRecord(
-                    TOOL_NAME,
-                    TOOL_NAME,
-                    base + UPSTREAM_PATH,
-                    "streamable-http",
-                    "static-bearer",
-                    null,
-                    true,
-                    Visibility.PUBLIC,
-                    null,
-                    null,
-                    Map.of("Authorization", authorization),
-                    List.of(),
-                    0,
-                    0,
-                    1,
-                    1,
-                    0,
-                    0);
-            var service = new RegistryMcpGatewayService(new WarmupRegistry(target), loopback, tasks);
-            active = new Session(
-                    authorization.getBytes(StandardCharsets.US_ASCII),
-                    new McpGatewayHandler(service, null, false, null, null, metrics));
-            URI mcp = URI.create(base + "/mcp");
-            var inFlight = new Semaphore(MAX_IN_FLIGHT);
-            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                long next = System.nanoTime();
-                for (int id = 1; id <= requests; id++) {
-                    inFlight.acquire();
-                    waitUntil(next);
-                    int requestId = id;
-                    executor.execute(() -> {
-                        try {
-                            attempted.incrementAndGet();
-                            String failure = send(driver, mcp, authorization, requestId);
-                            if (failure == null) succeeded.incrementAndGet();
-                            else firstFailure.compareAndSet(null, failure);
-                        } finally {
-                            inFlight.release();
-                        }
-                    });
-                    // Keep the average cadence without releasing a batch after a long JVM pause.
-                    long now = System.nanoTime();
-                    next = now - next > intervalNanos ? now + intervalNanos : next + intervalNanos;
+        try (var ownedRuntime = runtime == null ? new ApacheHttpRuntime() : null) {
+            ApacheHttpRuntime io = runtime == null ? ownedRuntime : runtime;
+            SSLContext ssl = loopbackSslContext();
+            try (var driver = new ApacheAsyncHttpTransport(io, REQUEST_TIMEOUT, ssl, null, host -> false);
+                    var loopback =
+                            upstream.forLoopbackWarmup(io, ssl, REQUEST_TIMEOUT, certificatePath != null, h2c, port)) {
+                String base = (certificatePath != null ? "https" : "http") + "://127.0.0.1:" + port;
+                byte[] secret = new byte[32];
+                new SecureRandom().nextBytes(secret);
+                String authorization =
+                        "Bearer " + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+                var target = new GatewayRecord(
+                        TOOL_NAME,
+                        TOOL_NAME,
+                        base + UPSTREAM_PATH,
+                        "streamable-http",
+                        "static-bearer",
+                        null,
+                        true,
+                        Visibility.PUBLIC,
+                        null,
+                        null,
+                        Map.of("Authorization", authorization),
+                        List.of(),
+                        0,
+                        0,
+                        1,
+                        1,
+                        0,
+                        0);
+                var service = new RegistryMcpGatewayService(new WarmupRegistry(target), loopback, tasks);
+                active = new Session(
+                        authorization.getBytes(StandardCharsets.US_ASCII),
+                        new McpGatewayHandler(service, null, false, null, null, metrics));
+                URI mcp = URI.create(base + "/mcp");
+                var inFlight = new Semaphore(MAX_IN_FLIGHT);
+                try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                    long next = System.nanoTime();
+                    for (int id = 1; id <= requests; id++) {
+                        inFlight.acquire();
+                        waitUntil(next);
+                        int requestId = id;
+                        executor.execute(() -> {
+                            try {
+                                attempted.incrementAndGet();
+                                String failure = send(driver, mcp, authorization, requestId);
+                                if (failure == null) succeeded.incrementAndGet();
+                                else firstFailure.compareAndSet(null, failure);
+                            } finally {
+                                inFlight.release();
+                            }
+                        });
+                        // Keep the average cadence without releasing a batch after a long JVM pause.
+                        long now = System.nanoTime();
+                        next = now - next > intervalNanos ? now + intervalNanos : next + intervalNanos;
+                    }
                 }
             }
         } catch (InterruptedException stopped) {
@@ -260,7 +286,7 @@ public final class McpWarmup implements AutoCloseable {
         }
     }
 
-    private static String send(HttpClient driver, URI uri, String authorization, int id) {
+    private static String send(ApacheAsyncHttpTransport driver, URI uri, String authorization, int id) {
         var body = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", id).put("method", METHOD);
         var params = body.putObject("params");
         params.put("name", TOOL_NAME).putObject("arguments");
@@ -270,6 +296,7 @@ public final class McpWarmup implements AutoCloseable {
                 .put("name", "clever-warmup")
                 .put("version", "1");
         meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         var request = HttpRequest.newBuilder(uri)
                 .timeout(REQUEST_TIMEOUT)
                 .header("authorization", authorization)
@@ -278,10 +305,10 @@ public final class McpWarmup implements AutoCloseable {
                 .header("MCP-Protocol-Version", VERSION)
                 .header("MCP-Method", METHOD)
                 .header("MCP-Name", TOOL_NAME)
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                .POST(HttpRequest.BodyPublishers.noBody())
                 .build();
         try {
-            var response = BoundedHttpClient.send(driver, request, REQUEST_TIMEOUT, 16 * 1024);
+            var response = driver.send(request, payload, REQUEST_TIMEOUT, 16 * 1024, () -> {}, () -> {});
             if (response.statusCode() != 200) return "HTTP " + response.statusCode();
             var json = JSON.readTree(response.body());
             return json.path("id").asInt(-1) == id
@@ -297,23 +324,16 @@ public final class McpWarmup implements AutoCloseable {
         }
     }
 
-    private HttpClient newDriver() throws Exception {
-        var builder = HttpClient.newBuilder()
-                .connectTimeout(REQUEST_TIMEOUT)
-                .proxy(HttpClient.Builder.NO_PROXY)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(certificatePath != null ? HttpClient.Version.HTTP_2 : HttpClient.Version.HTTP_1_1);
-        if (certificatePath != null) {
-            X509Certificate certificate;
-            try (var input = Files.newInputStream(certificatePath)) {
-                certificate = (X509Certificate)
-                        CertificateFactory.getInstance("X.509").generateCertificate(input);
-            }
-            var ssl = SSLContext.getInstance("TLS");
-            ssl.init(null, new TrustManager[] {new PinnedServerCertificate(certificate)}, null);
-            builder.sslContext(ssl);
+    private SSLContext loopbackSslContext() throws Exception {
+        if (certificatePath == null) return SSLContexts.createSystemDefault();
+        X509Certificate certificate;
+        try (var input = Files.newInputStream(certificatePath)) {
+            certificate =
+                    (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(input);
         }
-        return builder.build();
+        var ssl = SSLContext.getInstance("TLS");
+        ssl.init(null, new TrustManager[] {new PinnedServerCertificate(certificate)}, null);
+        return ssl;
     }
 
     @Override

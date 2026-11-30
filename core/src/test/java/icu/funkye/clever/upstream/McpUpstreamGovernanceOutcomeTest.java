@@ -217,11 +217,11 @@ class McpUpstreamGovernanceOutcomeTest {
 
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
         GatewayGovernanceService governance = new GatewayGovernanceService(store);
         McpUpstreamClient client = new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 64 * 1024,
                 policy,

@@ -71,12 +71,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
-        ApacheLlmTransport.Request request;
-        try {
-            request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), false);
-        } catch (IllegalArgumentException e) {
-            throw Failure.provider();
-        }
+        var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
@@ -115,12 +110,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         upstream.put("model", model.providerModel());
         var target = endpoint(base, "embeddings");
         var payload = payload(upstream);
-        ApacheLlmTransport.Request request;
-        try {
-            request = upstreamRequest(target, payload, secret, false, false);
-        } catch (IllegalArgumentException e) {
-            throw Failure.provider();
-        }
+        var request = upstreamRequest(target, payload, secret, false, deadline);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(usageStore, key, credential, model, false, timeout.toMillis() + 1000L, metrics);
@@ -165,10 +155,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return payload;
     }
 
-    private static ApacheLlmTransport.Request upstreamRequest(
-            URI target, byte[] payload, String secret, boolean streaming, boolean anthropic) {
+    private ApacheLlmTransport.Request upstreamRequest(
+            URI target, byte[] payload, String secret, boolean streaming, long deadline) throws HttpTimeoutException {
+        return upstreamRequest(target, payload, secret, streaming, deadline, false);
+    }
+
+    private ApacheLlmTransport.Request upstreamRequest(
+            URI target, byte[] payload, String secret, boolean streaming, long deadline, boolean anthropic)
+            throws HttpTimeoutException {
         if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
             throw Failure.provider();
+        remaining(deadline);
         String accept = streaming ? "text/event-stream" : "application/json";
         return new ApacheLlmTransport.Request(
                 target,
@@ -263,12 +260,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
         if (streaming && !anthropic) upstream.putObject("stream_options").put("include_usage", true);
         byte[] payload = payload(upstream);
-        ApacheLlmTransport.Request request;
-        try {
-            request = upstreamRequest(target, payload, secret, streaming, anthropic);
-        } catch (IllegalArgumentException e) {
-            throw Failure.provider();
-        }
+        var request = upstreamRequest(target, payload, secret, streaming, deadline, anthropic);
         var tools = OpenAiTools.selection(body);
         var usage = usageStore == null
                 ? null

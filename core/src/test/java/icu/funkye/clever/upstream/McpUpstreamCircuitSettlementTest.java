@@ -153,8 +153,8 @@ class McpUpstreamCircuitSettlementTest {
 
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
         McpUpstreamClient client = client(http, policy, oauth, store);
         GatewayRecord gateway = new GatewayRecord(
                 "g1",
@@ -233,8 +233,8 @@ class McpUpstreamCircuitSettlementTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
         McpUpstreamClient client = client(http, policy, oauthProvider, store);
         String jwt = jwt("user-1");
         Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
@@ -247,7 +247,7 @@ class McpUpstreamCircuitSettlementTest {
     private static McpUpstreamClient client(
             HttpClient http, UpstreamTargetPolicy policy, GatewayOAuthTokenProvider oauth, RecordingStore store) {
         return new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 1024 * 1024,
                 policy,

@@ -1,6 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
@@ -180,7 +181,7 @@ class OpenApiSchemaCompatibilityServiceTest {
         try {
             int port = server.getAddress().getPort();
             OpenApiSchemaCompatibilityService resolver = new OpenApiSchemaCompatibilityService(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
                     Duration.ofMillis(900),
                     4096);
@@ -259,7 +260,10 @@ class OpenApiSchemaCompatibilityServiceTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         OpenApiSchemaCompatibilityService service = new OpenApiSchemaCompatibilityService(
-                client, new UpstreamTargetPolicy(Set.of(), false), Duration.ofSeconds(2), 1024 * 1024);
+                ApacheHttpTestClients.bounded(client),
+                new UpstreamTargetPolicy(Set.of(), false),
+                Duration.ofSeconds(2),
+                1024 * 1024);
         assertThatThrownBy(() -> service.fetchAndExtract("http://127.0.0.1:8080/calculate", "POST", null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("allowlist");
@@ -271,6 +275,9 @@ class OpenApiSchemaCompatibilityServiceTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         return new OpenApiSchemaCompatibilityService(
-                client, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), Duration.ofSeconds(2), maxBytes);
+                ApacheHttpTestClients.bounded(client),
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                Duration.ofSeconds(2),
+                maxBytes);
     }
 }

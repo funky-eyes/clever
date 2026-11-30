@@ -97,7 +97,7 @@ class VaultCredentialBodyDeadlineTest {
                 .connectTimeout(Duration.ofSeconds(2))
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        return new VaultPerUserCredentialProvider(settings, http);
+        return new VaultPerUserCredentialProvider(settings, ApacheHttpTestClients.bounded(http));
     }
 
     private static Principal principal() {
