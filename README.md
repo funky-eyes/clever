@@ -2,25 +2,109 @@
 
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-Clever is a Java 25 / Netty-based AI and MCP gateway, with a JDBC-backed control plane and an MCP `2026-07-28` data plane. It is designed for ContextForge-style gateway use cases without a Redis runtime dependency.
+Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. It brings discovery, access control and observability together in one management console, with a JDBC-backed control plane and no Redis runtime dependency.
 
-**Release status:** the development version is `0.3.42-SNAPSHOT`; this source tree is **not a declared GA release**. Release candidates use a frozen non-SNAPSHOT version and must pass separate, exact-artifact JVM and Native Image gates; see [current state](docs/CURRENT_STATE.md) and [release runbooks](docs/README.md#release-and-validation).
+[Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
+
+**Release status.** The source version is `0.3.42-SNAPSHOT`. GA requires a frozen version and separate checks on the exact JVM and Native Image artifacts. [Current state](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
+
+## Capabilities
+
+| Area | What Clever supports |
+| --- | --- |
+| **MCP gateway** | Federate MCP servers and expose tools, resources and prompts through Virtual Servers. The downstream MCP protocol is `2026-07-28`, with discovery, Tasks and subscriptions. [MCP architecture](docs/ARCHITECTURE.md#mcp-and-the-unified-catalog) |
+| **Agent and API integration** | Invoke A2A agents, register local HTTP tools and import OpenAPI operations. Project eligible A2A agents and unary gRPC methods as MCP tools. [Operator guide](docs/guide/en-US/README.md) |
+| **LLM gateway** | OpenAI-compatible model discovery, chat in JSON or SSE, function tools, image input, embeddings and stateless Responses. Chat aliases can use the upstream Anthropic Messages adapter. [LLM guide](docs/llm-registry.md) |
+| **Management and governance** | Configure gateways, Virtual Servers, provider credentials, model aliases and caller tokens in the React console. Team permissions, ordered LLM failover, usage accounting and shared quotas control access to models. Local login, JWT, OIDC and role-based access cover gateway identity. [Operator guide](docs/guide/en-US/README.md) · [OAuth and security](docs/OAUTH_SECURITY.md) |
+| **Transport and observability** | Inbound HTTP/1.1, HTTP/2 and HTTP/3 over QUIC share routing and policy. Outbound HTTP uses Apache HttpClient Async. Prometheus metrics, logs, audit and optional OTLP tracing support operations. [Architecture](docs/ARCHITECTURE.md) · [Operations](docs/OPERATIONS.md) |
 
 ## Quick start
 
-Use **GraalVM JDK 25** (CI uses the GraalVM 25.4 release line) and Maven; the reactor compiles with `--release 25`.
+Use Linux amd64, GraalVM JDK 25 (25.4 release line), Maven, Python 3.9+ and OpenSSL. Start from a clean source checkout. Maven builds the console with the pinned Node/npm toolchain and includes it in the executable JVM JAR. Minimal Linux images may need the system libatomic runtime (`libatomic1` on Debian) for Node to run.
 
-To configure login without exporting variables on every start, copy `distribution/conf/clever.properties.example` to `clever.properties` in the working directory, then set `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. Environment variables override file values.
+### Build and unpack the JVM snapshot
 
 ```bash
-mvn clean test
-mvn clean package
-java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
+mvn -B -pl core -am -DskipTests package
 ```
 
-To run the backend from an IDE, start `icu.funkye.clever.CleverApplication` with the repository root as the working directory. The backend starts without a frontend build. If the console assets are missing, `/console/` returns HTTP 404. `mvn package` automatically runs npm and includes the built console in the JAR.
+After Maven reports `BUILD SUCCESS`, assemble and unpack the snapshot archive.
 
-The zero-configuration H2 database is for development only. For a real deployment configure a database, encryption key, authentication credentials and TLS explicitly; start with [configuration](docs/CONFIGURATION.md) and [storage](docs/STORAGE.md). Do not expose a development instance as a production service.
+```bash
+version=0.3.42-SNAPSHOT
+archive="clever-$version-jvm-linux-amd64"
+mkdir -p target
+out=$(mktemp -d target/quickstart.XXXXXX)
+python3 distribution/package.py build --snapshot --runtime jvm \
+  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
+  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
+tar -xzf "$out/$archive.tar.gz" -C "$out"
+cd "$out/$archive"
+```
+
+### Configure and run locally
+
+This example binds to loopback, uses an H2 file under `data/` and generates a private login configuration.
+
+```bash
+(
+  umask 077
+  cat > conf/clever.env <<EOF
+CLEVER_HOST=127.0.0.1
+CLEVER_PORT=6011
+CLEVER_AUTH_REQUIRED=true
+CLEVER_TCP_TLS_ENABLED=false
+CLEVER_HTTP3_ENABLED=false
+CLEVER_DB_DIALECT=h2
+CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
+CLEVER_DB_USER=sa
+CLEVER_DB_PASSWORD=''
+CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
+CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
+CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
+CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+EOF
+)
+CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+```
+
+Check health from a second terminal.
+
+```bash
+curl -fsS http://127.0.0.1:6011/health
+```
+
+Open the console and sign in as `admin` with the password generated in `conf/clever.env`. [Console](http://127.0.0.1:6011/console/)
+
+For deployments, the packaged launcher defaults to PostgreSQL. Configure database credentials, stable signing and encryption secrets, and TLS for your environment. [Distribution guide](distribution/README.md) · [Configuration](docs/CONFIGURATION.md)
+
+For a backend-only IDE run, start `icu.funkye.clever.CleverApplication` with GraalVM JDK 25 and the repository root as the working directory. When console assets have yet to be built, the backend runs and `/console/` returns HTTP 404. [IDE configuration](docs/CONFIGURATION.md#properties-and-environment)
+
+## Runtime settings
+
+Set launcher options in a private `conf/clever.env` file with mode `600`, or in the service environment. Assignments in `conf/clever.env` take precedence over inherited environment variables. Application environment variables take precedence over `clever.properties`. The JVM launcher uses these defaults when its sizing or collector variables are unset or empty.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CLEVER_JVM_XMS` | `2048m` | Initial Java heap (`-Xms`) |
+| `CLEVER_JVM_XMX` | `2048m` | Maximum Java heap (`-Xmx`) |
+| `CLEVER_JVM_XSS` | `512k` | Java thread stack size (`-Xss`) |
+| `CLEVER_JVM_GC` | `G1` | Choose `G1`, `Parallel`, `Serial` or `ZGC` |
+| `CLEVER_HOST`, `CLEVER_PORT` | `127.0.0.1`, `6011` | Inbound bind address and TCP port |
+| `CLEVER_DB_DIALECT`, `CLEVER_DB_URL`, `CLEVER_DB_USER` | `postgresql`, `jdbc:postgresql://127.0.0.1:5432/clever`, `clever` | Installed defaults. Supply `CLEVER_DB_PASSWORD` for your database. |
+| `CLEVER_JWT_SECRET`, `CLEVER_ENCRYPTION_KEY`, `CLEVER_BOOTSTRAP_ADMIN_*` | Set explicitly | Signing, credential encryption and initial administrator setup |
+| `CLEVER_LOG_HOME` | `$HOME/logs/clever` | Application and access logs |
+| `CLEVER_JAVA` | `$JAVA_HOME/bin/java`, then Java on `PATH` if `JAVA_HOME` is unset | Override the Java 25 executable |
+
+For example, add these settings to `conf/clever.env` and restart.
+
+```bash
+CLEVER_JVM_XMS=512m
+CLEVER_JVM_XMX=1536m
+CLEVER_JVM_GC=ZGC
+```
+
+[Full runtime configuration](docs/CONFIGURATION.md) · [JVM and Native launcher options](distribution/README.md#runtime-memory-settings)
 
 ## What is in this repository?
 

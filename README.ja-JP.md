@@ -2,25 +2,123 @@
 
 **言語:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-Clever は Java 25 / Netty ベースの AI・MCP ゲートウェイです。JDBC ベースのコントロールプレーンと MCP `2026-07-28` のデータプレーンを備え、Redis の実行時依存を必要としない ContextForge 型のゲートウェイ用途を想定しています。
+Clever は Java 25 / Netty ベースの AI ゲートウェイです。MCP のツール、エージェント、LLM をまとめて公開し、アクセス権と利用状況を一元管理できます。設定や運用データの永続化には JDBC を使い、実行時に Redis は不要です。
 
-**リリース状況：** 開発バージョンは `0.3.42-SNAPSHOT` で、このソースツリーは**GA リリースとして宣言されていません**。リリース候補では `-SNAPSHOT` のないバージョンを固定し、JVM と Native Image の成果物を個別に厳密検証します。[現在の状態](docs/CURRENT_STATE.md)と[リリース・検証](docs/README.ja-JP.md#リリースと検証)を参照してください。
+[主な機能](#capabilities) · [クイックスタート](#quick-start) · [ランタイム設定](#runtime-settings) · [ドキュメント](#ドキュメント) · [ベンチマーク](#mcp-ha-soak-2026-11-29)
+
+開発版は `0.3.42-SNAPSHOT` です。GA 向けのリリース候補ではバージョンを固定し、JVM と Native Image の配布物をそれぞれ検証します。[現在の状態](docs/CURRENT_STATE.md) · [リリースと検証](docs/README.ja-JP.md#リリースと検証)
+
+<a id="capabilities"></a>
+
+## 主な機能
+
+| 分野 | 対応機能 |
+| --- | --- |
+| MCP | MCP `2026-07-28` のツール、リソース、プロンプトをカタログに集約し、仮想サーバーごとに公開範囲を指定できます。Tasks とサブスクリプションにも対応します。[アーキテクチャ](docs/ARCHITECTURE.md) |
+| エージェントと API | A2A エージェントを呼び出し、HTTP/OpenAPI からローカルツールを作成できます。対象の A2A エージェントや gRPC の unary メソッドは MCP ツールとして公開できます。 [運用ガイド](docs/guide/ja-JP/README.md) |
+| LLM API | OpenAI 互換のモデル一覧、Chat Completions、Embeddings、ステートレスな Responses API に対応します。Chat は JSON/SSE、関数ツール、画像入力を扱えます。Anthropic Messages は Chat のアップストリームに設定できます。[LLM API](docs/llm-registry.md#use-an-openai-client) |
+| LLM の管理 | チーム単位でプロバイダーの認証情報、モデルエイリアス、呼び出し元の権限を管理できます。利用量の記録、呼び出し元・モデル・プロバイダーごとのクォータ、優先順位付きのフェイルオーバーに対応します。[LLM レジストリ](docs/llm-registry.md) |
+| 管理とセキュリティ | React 管理コンソールでユーザー、チーム、API トークン、LLM プロバイダー、モデルエイリアスを管理できます。ローカル認証、JWT、OIDC、ロールベースのアクセス制御を利用できます。[設定](docs/CONFIGURATION.md) |
+| 通信と可観測性 | 受信時は HTTP/1.1、HTTP/2、QUIC の HTTP/3 で共通のルーティングと認可を適用します。送信 HTTP は Apache HttpClient Async を使います。Prometheus メトリクス、JDBC 監査ログ、オプションの OTLP/HTTP トレースを利用できます。[運用](docs/OPERATIONS.md) |
+
+<a id="quick-start"></a>
 
 ## クイックスタート
 
-**GraalVM JDK 25**（CI は GraalVM 25.4 系列）と Maven を使用してください。Maven のマルチモジュールビルドは `--release 25` でコンパイルします。
+Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Python 3.9 以上、OpenSSL を用意します。ソースをチェックアウトし、変更のない作業ツリーのルートで実行してください。
 
-毎回環境変数を設定せずにログインを構成するには、`distribution/conf/clever.properties.example` を作業ディレクトリの `clever.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` を設定します。環境変数はファイルより優先されます。
+最小構成の Linux では、Node.js の実行にシステムの `libatomic` ランタイムが必要な場合があります。Debian のパッケージ名は `libatomic1` です。
+
+### 1. ビルドと展開
+
+Maven はバージョンを固定した Node/npm で管理コンソールをビルドし、実行可能な JVM JAR に同梱します。
 
 ```bash
-mvn clean test
-mvn clean package
-java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
+mvn -B -pl core -am -DskipTests package
 ```
 
-IDE でバックエンドを実行する場合は、リポジトリのルートを作業ディレクトリにして `icu.funkye.clever.CleverApplication` を起動します。フロントエンドの成果物がない場合もバックエンドは起動し、`/console/` は HTTP 404 を返します。`mvn package` は npm ビルドを自動実行し、コンソールを JAR に含めます。
+Maven が `BUILD SUCCESS` を表示したら、JAR を JVM SNAPSHOT アーカイブにまとめて展開します。
 
-設定なしで使える H2 データベースは**開発専用**です。本番デプロイ時はデータベース、暗号化キー、認証情報、TLS を明示的に設定してください。[設定](docs/CONFIGURATION.md)と[ストレージ](docs/STORAGE.md)を参照し、開発インスタンスを本番サービスとして公開しないでください。
+```bash
+version=0.3.42-SNAPSHOT
+archive="clever-$version-jvm-linux-amd64"
+mkdir -p target
+out=$(mktemp -d target/quickstart.XXXXXX)
+python3 distribution/package.py build --snapshot --runtime jvm \
+  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
+  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
+tar -xzf "$out/$archive.tar.gz" -C "$out"
+cd "$out/$archive"
+```
+
+### 2. ローカルインスタンスの起動
+
+ループバックアドレスで開発用インスタンスを起動します。H2 のデータは `data/` に保存し、初回起動用の管理者認証情報は所有者だけが読み書きできるファイルに生成します。
+
+```bash
+(
+  umask 077
+  cat > conf/clever.env <<EOF
+CLEVER_HOST=127.0.0.1
+CLEVER_PORT=6011
+CLEVER_AUTH_REQUIRED=true
+CLEVER_TCP_TLS_ENABLED=false
+CLEVER_HTTP3_ENABLED=false
+CLEVER_DB_DIALECT=h2
+CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
+CLEVER_DB_USER=sa
+CLEVER_DB_PASSWORD=''
+CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
+CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
+CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
+CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+EOF
+)
+CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+```
+
+別のターミナルで稼働状態を確認します。
+
+```bash
+curl -fsS http://127.0.0.1:6011/health
+```
+
+[管理コンソール](http://127.0.0.1:6011/console/) を開き、ユーザー名 `admin` と `conf/clever.env` に生成されたパスワードでログインします。配布版の既定のデータベースは PostgreSQL です。本番環境ではデータベース、暗号化キー、認証情報、TLS を設定してください。[設定](docs/CONFIGURATION.md) · [ストレージ](docs/STORAGE.md)
+
+IDE からバックエンドを起動する場合は、リポジトリのルートを作業ディレクトリにして `icu.funkye.clever.CleverApplication` を実行します。フロントエンドのビルド前でもバックエンドは起動し、`/console/` は HTTP 404 を返します。
+
+<a id="runtime-settings"></a>
+
+## ランタイム設定
+
+配布版の JVM ランチャーでは、次の設定を `run`、`start`、`restart` に適用します。
+
+| 環境変数 | 既定値 | 用途 |
+| --- | --- | --- |
+| `CLEVER_JVM_XMS` | `2048m` | 初期ヒープサイズ（`-Xms`） |
+| `CLEVER_JVM_XMX` | `2048m` | 最大ヒープサイズ（`-Xmx`） |
+| `CLEVER_JVM_XSS` | `512k` | スレッドスタックサイズ（`-Xss`） |
+| `CLEVER_JVM_GC` | `G1` | GC を選択。指定できる値は `G1`、`Parallel`、`Serial`、`ZGC` |
+
+設定を保存するには、次の例のように権限を `600` にした `conf/clever.env` またはサービスの環境変数に値を指定します。ファイル内の代入は起動元から継承した環境変数より優先されます。アプリケーションの環境変数は `conf/clever.properties` より優先されます。サイズや GC の値が空または未設定の場合は既定値が使われます。
+
+```bash
+CLEVER_JVM_XMS=512m
+CLEVER_JVM_XMX=1536m
+CLEVER_JVM_GC=ZGC
+```
+
+| よく使う環境変数 | 既定値または指定方法 |
+| --- | --- |
+| `CLEVER_HOST`、`CLEVER_PORT` | `127.0.0.1`、`6011` |
+| `CLEVER_AUTH_REQUIRED` | `true`。保護されたルートで認証を要求 |
+| `CLEVER_DB_DIALECT`、`CLEVER_DB_URL`、`CLEVER_DB_USER` | `postgresql`、`jdbc:postgresql://127.0.0.1:5432/clever`、`clever`。パスワードは `CLEVER_DB_PASSWORD` に設定 |
+| `CLEVER_JWT_SECRET`、`CLEVER_ENCRYPTION_KEY` | 署名用のシークレットと保存データの暗号化キーを設定 |
+| `CLEVER_BOOTSTRAP_ADMIN_USERNAME`、`CLEVER_BOOTSTRAP_ADMIN_PASSWORD` | 初回起動時に作成する管理者の認証情報を設定 |
+| `CLEVER_LOG_HOME` | `$HOME/logs/clever` |
+| `CLEVER_JAVA` | Java 実行ファイルのパス。未設定時は `JAVA_HOME/bin/java`、次いで `PATH` の `java` を使用 |
+
+[配布版ガイド](distribution/README.md) · [設定リファレンス](docs/CONFIGURATION.md)
 
 ## リポジトリの構成
 

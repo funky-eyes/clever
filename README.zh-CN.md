@@ -2,25 +2,109 @@
 
 **语言:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-Clever 是基于 Java 25 / Netty 的 AI 与 MCP 网关，控制面由 JDBC 支持，数据面采用 MCP `2026-07-28` 协议。它面向类似 ContextForge 的网关场景设计，运行时不依赖 Redis。
+Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供统一的资源发现、访问控制、可观测性和管理控制台。控制面使用 JDBC，运行时无需 Redis。
 
-**发布状态：** 当前开发版本为 `0.3.42-SNAPSHOT`，本源代码树**尚未声明正式 GA**。发布候选会冻结为不含 `-SNAPSHOT` 的版本，并须分别通过精确产物的 JVM 与 Native Image 验收；参见[当前状态](docs/CURRENT_STATE.md)和[发布与验证](docs/README.zh-CN.md#发布与验证)。
+[能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
+
+**发布状态**　当前源码版本为 `0.3.42-SNAPSHOT`。正式 GA 需要冻结版本，并分别对精确的 JVM 和 Native Image 产物完成验收。[当前状态](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+
+## 能力总览
+
+| 能力 | Clever 支持的功能 |
+| --- | --- |
+| **MCP 网关** | 聚合上游 MCP 服务，通过 Virtual Server 暴露工具、资源和提示词。面向客户端支持 MCP `2026-07-28`，涵盖发现、Tasks 与订阅。[MCP 架构](docs/ARCHITECTURE.md#mcp-and-the-unified-catalog) |
+| **Agent 与 API 接入** | 调用 A2A Agent、注册本地 HTTP 工具、导入 OpenAPI 操作。符合条件的 A2A Agent 和 unary gRPC 方法可映射为 MCP 工具。[操作指南](docs/guide/zh-CN/README.md) |
+| **LLM 网关** | 支持 OpenAI 兼容的模型发现、JSON/SSE 对话、函数工具、图片输入、Embeddings 和无状态 Responses。对话模型别名可通过 Anthropic Messages 适配器连接上游。[LLM 指南](docs/llm-registry.md) |
+| **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和共享配额。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
+| **传输与可观测性** | 入站 HTTP/1.1、HTTP/2 和基于 QUIC 的 HTTP/3 共用路由与策略，出站 HTTP 使用 Apache HttpClient Async。提供 Prometheus 指标、日志、审计与可选 OTLP 链路追踪。[架构](docs/ARCHITECTURE.md) · [运维](docs/OPERATIONS.md) |
 
 ## 快速开始
 
-使用 **GraalVM JDK 25**（CI 使用 GraalVM 25.4 系列）和 Maven；Maven 多模块工程使用 `--release 25` 编译。
+准备 Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Python 3.9+ 和 OpenSSL，从干净的源码检出目录开始。Maven 会用锁定的 Node/npm 工具链构建控制台，并将它打入可执行 JVM JAR。最小化 Linux 镜像上，运行 Node 可能需要安装系统 libatomic 运行库（Debian 的 `libatomic1` 包）。
 
-如需免去每次启动前导出变量，可将 `distribution/conf/clever.properties.example` 复制为工作目录下的 `clever.properties`，填写 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password`。环境变量优先于文件配置。
+### 构建并解包 JVM 快照
 
 ```bash
-mvn clean test
-mvn clean package
-java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
+mvn -B -pl core -am -DskipTests package
 ```
 
-只运行后端时，可以在 IDE 中以仓库根目录为工作目录，直接启动 `icu.funkye.clever.CleverApplication`。缺少前端构建产物时，后端照常运行，`/console/` 返回 HTTP 404。`mvn package` 会自动执行 npm 构建，并将控制台打包进 JAR。
+Maven 输出 `BUILD SUCCESS` 后，生成并解压快照归档。
 
-零配置的 H2 数据库**仅用于开发环境**。实际部署必须明确配置数据库、加密密钥、认证凭证和 TLS；请阅读[配置](docs/CONFIGURATION.md)和[存储](docs/STORAGE.md)。不要将开发实例直接暴露为生产服务。
+```bash
+version=0.3.42-SNAPSHOT
+archive="clever-$version-jvm-linux-amd64"
+mkdir -p target
+out=$(mktemp -d target/quickstart.XXXXXX)
+python3 distribution/package.py build --snapshot --runtime jvm \
+  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
+  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
+tar -xzf "$out/$archive.tar.gz" -C "$out"
+cd "$out/$archive"
+```
+
+### 配置并在本机运行
+
+本例仅绑定回环地址，在 `data/` 下使用 H2 文件数据库，并生成仅当前用户可读写的登录配置。
+
+```bash
+(
+  umask 077
+  cat > conf/clever.env <<EOF
+CLEVER_HOST=127.0.0.1
+CLEVER_PORT=6011
+CLEVER_AUTH_REQUIRED=true
+CLEVER_TCP_TLS_ENABLED=false
+CLEVER_HTTP3_ENABLED=false
+CLEVER_DB_DIALECT=h2
+CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
+CLEVER_DB_USER=sa
+CLEVER_DB_PASSWORD=''
+CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
+CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
+CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
+CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+EOF
+)
+CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+```
+
+另开一个终端检查健康状态。
+
+```bash
+curl -fsS http://127.0.0.1:6011/health
+```
+
+打开控制台，用 `admin` 和 `conf/clever.env` 中生成的密码登录。[管理控制台](http://127.0.0.1:6011/console/)
+
+发行包默认使用 PostgreSQL。部署时请配置数据库凭证、持久的签名与加密密钥，以及适用的 TLS 设置。[发行包指南](distribution/README.md) · [配置说明](docs/CONFIGURATION.md)
+
+只运行后端时，在 IDE 中使用 GraalVM JDK 25，以仓库根目录为工作目录启动 `icu.funkye.clever.CleverApplication`。未构建前端时，后端可以正常运行，访问 `/console/` 返回 HTTP 404。[IDE 配置](docs/CONFIGURATION.md#properties-and-environment)
+
+## 运行参数
+
+可在权限为 `600` 的私有 `conf/clever.env` 或服务环境中设置启动参数。`conf/clever.env` 中的赋值优先于继承的环境变量，应用读取的环境变量优先于 `clever.properties`。JVM 堆、线程栈和 GC 变量为空或未设置时，启动脚本使用下列默认值。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `CLEVER_JVM_XMS` | `2048m` | 初始堆大小（`-Xms`） |
+| `CLEVER_JVM_XMX` | `2048m` | 最大堆大小（`-Xmx`） |
+| `CLEVER_JVM_XSS` | `512k` | Java 线程栈大小（`-Xss`） |
+| `CLEVER_JVM_GC` | `G1` | 可选 `G1`、`Parallel`、`Serial` 或 `ZGC` |
+| `CLEVER_HOST`、`CLEVER_PORT` | `127.0.0.1`、`6011` | 入站监听地址和 TCP 端口 |
+| `CLEVER_DB_DIALECT`、`CLEVER_DB_URL`、`CLEVER_DB_USER` | `postgresql`、`jdbc:postgresql://127.0.0.1:5432/clever`、`clever` | 发行包默认数据库设置。按实际数据库设置 `CLEVER_DB_PASSWORD`。 |
+| `CLEVER_JWT_SECRET`、`CLEVER_ENCRYPTION_KEY`、`CLEVER_BOOTSTRAP_ADMIN_*` | 请显式设置 | 签名、凭证加密和首次创建管理员 |
+| `CLEVER_LOG_HOME` | `$HOME/logs/clever` | 应用日志和访问日志目录 |
+| `CLEVER_JAVA` | `$JAVA_HOME/bin/java`，未设置 `JAVA_HOME` 时从 `PATH` 查找 | 显式指定 Java 25 可执行文件 |
+
+例如，将下列配置加入 `conf/clever.env`，然后重启服务。
+
+```bash
+CLEVER_JVM_XMS=512m
+CLEVER_JVM_XMX=1536m
+CLEVER_JVM_GC=ZGC
+```
+
+[完整运行配置](docs/CONFIGURATION.md) · [JVM 与 Native 启动参数](distribution/README.md#runtime-memory-settings)
 
 ## 仓库包含哪些模块？
 

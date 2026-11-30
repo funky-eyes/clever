@@ -207,6 +207,39 @@ Keep `CLEVER_AUTH_REQUIRED=true` and configure the necessary signing and
 bootstrap secrets. In container environments that require `0.0.0.0`, make
 this an intentional deployment setting rather than an implicit default.
 
+## Build a JVM snapshot from source
+
+Use GraalVM JDK 25 and Maven to build the shaded JAR from a clean checkout.
+The standard Maven build also compiles the management console. Python 3.9
+or later runs the archive builder and verifier. Minimal Linux images may also
+need the system libatomic runtime for Node.js (`libatomic1` on Debian).
+
+```sh
+mvn -B -pl core -am -DskipTests package
+```
+
+After Maven reports `BUILD SUCCESS`, assemble and verify the archive.
+
+```sh
+version=0.3.42-SNAPSHOT
+archive="clever-$version-jvm-linux-amd64"
+mkdir -p target
+out=$(mktemp -d target/quickstart.XXXXXX)
+package_snapshot() {
+  python3 distribution/package.py "$@" --snapshot --runtime jvm \
+    --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
+    --payload "core/target/clever-core-$version.jar"
+}
+package_snapshot build --out-dir "$out"
+package_snapshot verify --archive "$out/$archive.tar.gz"
+tar -xzf "$out/$archive.tar.gz" -C "$out"
+```
+
+Set the database and credentials in the unpacked installation before running
+`./bin/clever run`. Use `--snapshot` for both build and verification of a
+development JVM archive. Release-grade and AOT packaging require a frozen
+`x.y.z` version.
+
 ## From immutable release-candidate binaries
 
     python3 distribution/package.py build --runtime jvm \
