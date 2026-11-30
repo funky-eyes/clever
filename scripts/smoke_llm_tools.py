@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Exercise OpenAI function tools on two packaged JVMs using real HTTP and the OpenAI SDK."""
+
+import argparse
+import base64
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import tempfile
+import threading
+import time
+from urllib.parse import urlencode
+
+from openai import APIError, OpenAI
+from smoke_llm_openai_sdk import api, expect_error, gateway, setup
+
+
+def tool(name):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "parameters": {
+                "type": "object",
+                "properties": {"place": {"type": "string"}},
+            },
+        },
+    }
+
+
+def call(index, name, arguments):
+    return {
+        "id": "call_" + str(index),
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
+USAGE = {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
+ARGUMENTS = '{"place":"東京"}'
+
+
+class Provider(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        authorized = self.headers.get_all("Authorization") == [
+            "Bearer " + self.server.key
+        ]
+        self.server.hits.append((authorized, self.path, payload))
+        mode = payload["messages"][-1]["content"]
+        if payload.get("stream"):
+            self.stream(mode)
+            return
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [call(0, "weather", ARGUMENTS)],
+        }
+        reason = "tool_calls"
+        if mode == "unknown-output":
+            message["tool_calls"][0]["function"]["name"] = "other"
+        if payload["messages"][-1]["role"] == "tool":
+            message = {"role": "assistant", "content": "東京 17°C"}
+            reason = "stop"
+        result = {
+            "object": "chat.completion",
+            "id": "tools-buffered",
+            "created": 1,
+            "model": "vendor-native",
+            "choices": [{"index": 0, "finish_reason": reason, "message": message}],
+            "usage": USAGE,
+        }
+        response = json.dumps(result, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+    def stream(self, mode):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def send(delta=None, reason=None, usage=None):
+            packet = {
+                "object": "chat.completion.chunk",
+                "id": "tools-stream",
+                "created": 1,
+                "model": "vendor-native",
+                "choices": []
+                if delta is None
+                else [{"index": 0, "delta": delta, "finish_reason": reason}],
+            }
+            if usage is not None:
+                packet["usage"] = usage
+            self.wfile.write(
+                b"data: " + json.dumps(packet, ensure_ascii=False).encode() + b"\n\n"
+            )
+            self.wfile.flush()
+
+        try:
+            first = {"index": 0, **call(0, "weather", ARGUMENTS[:10])}
+            if mode == "bad-first":
+                first["index"] = 128
+            send({"role": "assistant", "tool_calls": [first]})
+            if mode == "bad-first":
+                return
+            if mode == "bad-mid":
+                send(
+                    {
+                        "tool_calls": [
+                            {"index": 3, "function": {"arguments": "out of order"}}
+                        ]
+                    }
+                )
+                return
+            if not self.server.release.wait(5):
+                return
+            send(
+                {
+                    "tool_calls": [
+                        {"index": 0, "function": {"arguments": ARGUMENTS[10:]}},
+                        {"index": 1, **call(1, "time", "{}")},
+                    ],
+                }
+            )
+            send({}, "tool_calls")
+            send(usage=USAGE)
+            self.wfile.write(b"data: [DONE]\n\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def verify(jar):
+    settings = {
+        "CLEVER_DB_DIALECT": "postgresql",
+        "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
+        "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
+        "CLEVER_DB_PASSWORD": os.environ["CLEVER_TEST_POSTGRES_PASSWORD"],
+        "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
+        "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
+        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "8000",
+    }
+    with ExitStack() as stack:
+        providers = []
+        for _ in range(2):
+            upstream = stack.enter_context(
+                ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+            )
+            upstream.key, upstream.hits, upstream.release = (
+                secrets.token_urlsafe(32),
+                [],
+                threading.Event(),
+            )
+            threading.Thread(target=upstream.serve_forever, daemon=True).start()
+            stack.callback(upstream.shutdown)
+            providers.append(upstream)
+        primary, backup = providers
+
+        def replica():
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            return stack.enter_context(gateway(jar, root, settings))[:2]
+
+        first, admin = replica()
+        second, _ = replica()
+        token = setup(
+            first, admin, f"http://127.0.0.1:{primary.server_port}/v1", primary.key
+        )
+        team = token["token"]["teams"][0]
+        root = f"/teams/{team}/llm/"
+        status, models = api(first, "GET", root + "models", bearer=admin)
+        assert status == 200
+        model = next(m for m in models["items"] if m["name"] == "chat")
+        status, alternate = api(
+            first,
+            "POST",
+            root + "providers",
+            {
+                "name": "backup",
+                "base_url": f"http://127.0.0.1:{backup.server_port}/v1",
+                "secret": backup.key,
+            },
+            admin,
+        )
+        assert status == 201
+        status, _ = api(
+            first,
+            "PUT",
+            root + "models/" + model["id"] + "/fallbacks",
+            {
+                "version": model["version"],
+                "targets": [
+                    {"provider_id": alternate["id"], "provider_model": "backup-native"}
+                ],
+            },
+            admin,
+        )
+        assert status == 200
+        sdk = stack.enter_context(
+            OpenAI(
+                base_url=second + "/v1", api_key=token["access_token"], max_retries=0
+            )
+        )
+        tools = [tool("weather"), tool("time")]
+
+        def chat(content, **kwargs):
+            return sdk.chat.completions.create(
+                model="chat", messages=[{"role": "user", "content": content}], **kwargs
+            )
+
+        for bad in (
+            {"tools": [tool("bad name")]},
+            {"tools": [tool("time"), tool("time")]},
+            {
+                "tools": tools,
+                "tool_choice": {"type": "function", "function": {"name": "missing"}},
+            },
+        ):
+            expect_error(lambda: chat("invalid", **bad), 400, "invalid_request")
+        status, _ = api(
+            second,
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": "chat",
+                "messages": [{"role": "tool", "content": "missing ID"}],
+            },
+            token["access_token"],
+        )
+        assert status == 400 and not primary.hits and not backup.hits
+
+        choice = {"type": "function", "function": {"name": "weather"}}
+        buffered = chat(
+            "buffered", tools=tools, tool_choice=choice, parallel_tool_calls=False
+        )
+        item = buffered.choices[0]
+        emitted = item.message.tool_calls[0]
+        assert (
+            buffered.model == "chat"
+            and item.finish_reason == "tool_calls"
+            and item.message.content is None
+        )
+        assert (
+            buffered.usage.total_tokens == 5 and emitted.function.arguments == ARGUMENTS
+        )
+        assert (
+            primary.hits[-1][2]["tool_choice"] == choice
+            and primary.hits[-1][2]["parallel_tool_calls"] is False
+        )
+
+        follow_up = [
+            {"role": "user", "content": "weather"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [emitted.model_dump()],
+            },
+            {"role": "tool", "tool_call_id": emitted.id, "content": "17°C"},
+        ]
+        result = sdk.chat.completions.create(
+            model="chat", messages=follow_up, tools=tools, tool_choice="none"
+        )
+        assert result.choices[0].message.content == "東京 17°C"
+        assert primary.hits[-1][2]["messages"] == follow_up
+        for requested in (
+            {},
+            {"tools": tools, "tool_choice": "none"},
+            {"tools": tools},
+        ):
+            expect_error(
+                lambda: chat("unknown-output", **requested), 502, "upstream_error"
+            )
+        expect_error(
+            lambda: chat("bad-first", stream=True, tools=tools), 502, "upstream_error"
+        )
+
+        with chat(
+            "stream",
+            tools=tools,
+            tool_choice="required",
+            stream=True,
+            stream_options={"include_usage": True},
+        ) as stream:
+            try:
+                frame = next(stream)
+                delta = frame.choices[0].delta.tool_calls[0]
+                assert (
+                    frame.model == "chat"
+                    and delta.id == "call_0"
+                    and delta.function.name == "weather"
+                )
+                assert delta.function.arguments == ARGUMENTS[:10]
+            finally:
+                primary.release.set()
+            fragments, finished, usage = list(stream)
+            follow, second_call = fragments.choices[0].delta.tool_calls
+            assert (
+                follow.index == 0
+                and delta.function.arguments + follow.function.arguments == ARGUMENTS
+            )
+            assert second_call.index == 1 and second_call.function.name == "time"
+            assert (
+                finished.choices[0].finish_reason == "tool_calls"
+                and usage.usage.total_tokens == 5
+            )
+
+        with chat("bad-mid", stream=True, tools=tools) as stream:
+            assert next(stream).choices[0].delta.tool_calls[0].id == "call_0"
+            try:
+                list(stream)
+            except APIError as e:
+                assert e.code == "upstream_error", e.code
+            else:
+                raise AssertionError("Accepted malformed continuation")
+        assert len(primary.hits) == 8 and not backup.hits
+        assert all(
+            auth and path == "/v1/chat/completions" and p["model"] == "vendor-native"
+            for auth, path, p in primary.hits
+        )
+
+        query = urlencode({"model_id": model["id"]})
+        for _ in range(100):
+            status, usage = api(first, "GET", root + "usage?" + query, bearer=admin)
+            assert status == 200
+            if usage["usage_states"]["pending"] == 0:
+                break
+            time.sleep(0.05)
+        assert (usage["requests"], usage["attempts"], usage["tokens"]["total"]) == (
+            8,
+            8,
+            15,
+        )
+        assert usage["usage_states"]["pending"] == 0
+        assert usage["first_content_events"] == 4
+        print(
+            "PASS function tools via OpenAI SDK on two replicas; JSON, tool result, incremental SSE, zero replay, usage 8 attempts/15 tokens"
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jar", type=Path)
+    verify(parser.parse_args().jar.resolve())
