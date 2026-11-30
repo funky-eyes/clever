@@ -16,47 +16,66 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /** Every operation reads the shared primary; neither routing metadata nor secrets are cached. */
 public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String PROVIDER =
             """
-            SELECT id, team_id, name, base_url, adapter, enabled, (secret_enc IS NOT NULL), version
-            FROM clever_llm_provider WHERE team_id=?
+            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version
+            FROM clever_llm_provider p WHERE
             """;
+    static final String TEAM_PROVIDER =
+            """
+            (p.team_id=? OR (p.team_id='@platform' AND EXISTS (
+                SELECT 1 FROM clever_llm_model m JOIN clever_llm_model s ON s.id=m.catalog_model_id
+                WHERE m.team_id=? AND s.team_id=p.team_id AND
+                  (s.provider_id=p.id OR EXISTS (SELECT 1 FROM clever_llm_fallback f
+                      WHERE f.team_id=s.team_id AND f.model_id=s.id AND f.provider_id=p.id)))))
+            """;
+    private static final String MODEL_SOURCE =
+            " FROM clever_llm_model m LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id";
+    private static final String MODEL_VERSION = "COALESCE(s.version,m.version)";
+    private static final String MODEL_ENABLED = "m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE)";
     private static final String MODEL =
             """
-            SELECT id, team_id, name, provider_id, provider_model, enabled, version, capability
-            FROM clever_llm_model WHERE team_id=?
-            """;
-    private static final String PRIMARY =
-            " FROM clever_llm_model m JOIN clever_llm_provider p" + " ON p.team_id=m.team_id AND p.id=m.provider_id";
-    private static final String BACKUP = " FROM clever_llm_model m JOIN clever_llm_fallback f"
-            + " ON f.team_id=m.team_id AND f.model_id=m.id JOIN clever_llm_provider p"
+            SELECT m.id,m.team_id,m.name,COALESCE(s.provider_id,m.provider_id),COALESCE(s.provider_model,m.provider_model),
+            """
+                    + "(" + MODEL_ENABLED + ")," + MODEL_VERSION
+                    + ",COALESCE(s.capability,m.capability),m.catalog_model_id"
+                    + MODEL_SOURCE + " WHERE m.team_id=?";
+    private static final String PRIMARY = MODEL_SOURCE + " JOIN clever_llm_provider p"
+            + " ON p.team_id=COALESCE(s.team_id,m.team_id) AND p.id=COALESCE(s.provider_id,m.provider_id)";
+    private static final String BACKUP = MODEL_SOURCE + " JOIN clever_llm_fallback f"
+            + " ON f.team_id=COALESCE(s.team_id,m.team_id) AND f.model_id=COALESCE(s.id,m.id) JOIN clever_llm_provider p"
             + " ON p.team_id=f.team_id AND p.id=f.provider_id";
-    private static final String ELIGIBLE = " WHERE m.team_id=? AND m.enabled=TRUE AND p.enabled=TRUE"
-            + " AND p.secret_enc IS NOT NULL AND (p.adapter='openai' OR (p.adapter='anthropic' AND m.capability='chat'))";
+    private static final String ELIGIBLE = " WHERE m.team_id=? AND " + MODEL_ENABLED + " AND p.enabled=TRUE"
+            + " AND p.secret_enc IS NOT NULL AND (p.adapter='openai' OR"
+            + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability)='chat'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """
              AND EXISTS (SELECT 1 FROM clever_llm_token_model g JOIN clever_api_token t ON t.jti=g.token_id
+             JOIN clever_team owner_team ON owner_team.id=g.team_id
                          WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
                            AND t.revoked_at IS NULL AND t.expires_at>?)
             """;
     private static final String ROUTE_COLUMNS =
-            "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
+            "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority" + PRIMARY + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority" + BACKUP + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
-    private static final String VERIFY_META = ",m.enabled,m.version,m.capability,p.adapter,p.secret_enc,p.base_url";
-    private static final String VERSIONS = " AND m.id=? AND m.version=? AND p.id=? AND p.version=?";
-    private static final String VERIFIED =
-            VERIFY_COLUMNS + "m.provider_model" + VERIFY_META + PRIMARY + BY_ALIAS + VERSIONS;
+    private static final String VERIFY_META =
+            ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url";
+    private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
+    private static final String VERIFIED = VERIFY_COLUMNS + "COALESCE(s.provider_model,m.provider_model)" + VERIFY_META
+            + PRIMARY + BY_ALIAS + VERSIONS;
     private static final String VERIFIED_BACKUP =
             VERIFY_COLUMNS + "f.provider_model" + VERIFY_META + BACKUP + BY_ALIAS + VERSIONS;
 
@@ -70,13 +89,24 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public List<Provider> providers(String team, String after, int limit) throws SQLException {
-        return query(PROVIDER + " AND id>? ORDER BY id LIMIT ?", JdbcLlmRegistry::readProvider, team, after, limit);
+        String page = " AND p.id>? ORDER BY p.id LIMIT ?";
+        if (PLATFORM.equals(team))
+            return query(PROVIDER + "p.team_id=?" + page, JdbcLlmRegistry::readProvider, team, after, limit);
+        return query(PROVIDER + TEAM_PROVIDER + page, JdbcLlmRegistry::readProvider, team, team, after, limit);
+    }
+
+    @Override
+    public boolean hasOwnedProvider(String team) throws SQLException {
+        return !query("SELECT id FROM clever_llm_provider WHERE team_id=? LIMIT 1", row -> row.getString(1), team)
+                .isEmpty();
     }
 
     @Override
     public Optional<Provider> provider(String team, String id) throws SQLException {
-        return query(PROVIDER + " AND id=?", JdbcLlmRegistry::readProvider, team, id).stream()
-                .findFirst();
+        var rows = PLATFORM.equals(team)
+                ? query(PROVIDER + "p.team_id=? AND p.id=?", JdbcLlmRegistry::readProvider, team, id)
+                : query(PROVIDER + TEAM_PROVIDER + " AND p.id=?", JdbcLlmRegistry::readProvider, team, team, id);
+        return rows.stream().findFirst();
     }
 
     private static Provider readProvider(ResultSet row) throws SQLException {
@@ -93,18 +123,32 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public void createProvider(Provider p, String secret) throws SQLException {
-        write(
-                """
-                INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version)
-                VALUES(?,?,?,?,?,?,?,0)
-                """,
-                p.id(),
-                p.teamId(),
-                p.name(),
-                p.baseUrl(),
-                p.adapter(),
-                p.enabled(),
-                cipher.encrypt(secret));
+        try (Connection c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                if (!PLATFORM.equals(p.teamId())) ensureTeamScope(c, p.teamId());
+                try (var s = prepare(
+                        c,
+                        """
+                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version)
+                        VALUES(?,?,?,?,?,?,?,0)
+                        """,
+                        p.id(),
+                        p.teamId(),
+                        p.name(),
+                        p.baseUrl(),
+                        p.adapter(),
+                        p.enabled(),
+                        cipher.encrypt(secret))) {
+                    s.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                if (e instanceof SQLException sql && constraintViolation(sql)) throw new Conflict();
+                throw e;
+            }
+        }
     }
 
     @Override
@@ -169,11 +213,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         id)) {
                     if (delete.executeUpdate() != 1) throw new Conflict();
                 }
-                try (var quota = prepare(
-                        c,
-                        "DELETE FROM clever_llm_quota WHERE team_id=? AND scope_kind='TARGET' AND target_id=?",
-                        team,
-                        id)) {
+                try (var quota =
+                        prepare(c, "DELETE FROM clever_llm_quota WHERE scope_kind='TARGET' AND target_id=?", id)) {
                     quota.executeUpdate();
                 }
                 c.commit();
@@ -186,16 +227,25 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public List<Model> models(String team, String after, int limit) throws SQLException {
-        return query(MODEL + " AND id>? ORDER BY id LIMIT ?", JdbcLlmRegistry::readModel, team, after, limit);
+        return query(
+                MODEL + " AND m.id>? ORDER BY m.id LIMIT ?", JdbcLlmRegistry::readModelProjection, team, after, limit);
     }
 
     @Override
     public Optional<Model> model(String team, String id) throws SQLException {
-        return query(MODEL + " AND id=?", JdbcLlmRegistry::readModel, team, id).stream()
+        return query(MODEL + " AND m.id=?", JdbcLlmRegistry::readModelProjection, team, id).stream()
                 .findFirst();
     }
 
     private static Model readModel(ResultSet row) throws SQLException {
+        return readModel(row, null);
+    }
+
+    private static Model readModelProjection(ResultSet row) throws SQLException {
+        return readModel(row, row.getString(9));
+    }
+
+    private static Model readModel(ResultSet row, String catalogModelId) throws SQLException {
         return new Model(
                 row.getString(1),
                 row.getString(2),
@@ -204,7 +254,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getString(5),
                 row.getBoolean(6),
                 row.getLong(7),
-                Capability.fromWireName(row.getString(8)));
+                Capability.fromWireName(row.getString(8)),
+                catalogModelId);
     }
 
     @Override
@@ -228,7 +279,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         write(
                 """
                 UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,capability=?,version=version+1
-                WHERE team_id=? AND id=? AND version=? AND NOT EXISTS
+                WHERE team_id=? AND id=? AND version=? AND catalog_model_id IS NULL AND NOT EXISTS
                   (SELECT 1 FROM clever_llm_fallback WHERE team_id=? AND model_id=? AND provider_id=?)
                 """,
                 m.providerId(),
@@ -245,7 +296,76 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public void deleteModel(String team, String id, long version) throws SQLException {
-        write("DELETE FROM clever_llm_model WHERE team_id=? AND id=? AND version=?", team, id, version);
+        write(
+                "DELETE FROM clever_llm_model WHERE team_id=? AND id=? AND version=? AND catalog_model_id IS NULL",
+                team,
+                id,
+                version);
+    }
+
+    @Override
+    public void grantModel(String modelId, String team) throws SQLException {
+        try (Connection c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                ensureTeamScope(c, team);
+                try (var s = prepare(
+                        c,
+                        """
+                        INSERT INTO clever_llm_model
+                          (id,team_id,name,provider_model,enabled,version,capability,catalog_model_id)
+                        SELECT ?,?,name,'',TRUE,0,capability,id
+                        FROM clever_llm_model WHERE team_id=? AND id=?
+                        """,
+                        UUID.randomUUID().toString(),
+                        team,
+                        PLATFORM,
+                        modelId)) {
+                    if (s.executeUpdate() != 1) throw new NoSuchElementException();
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                if (e instanceof SQLException sql && constraintViolation(sql)) throw new Conflict();
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public void revokeModel(String modelId, String team) throws SQLException {
+        write("DELETE FROM clever_llm_model WHERE team_id=? AND catalog_model_id=?", team, modelId);
+    }
+
+    @Override
+    public List<String> modelTeams(String modelId, String after, int limit) throws SQLException {
+        return query(
+                """
+                SELECT team_id FROM clever_llm_model
+                WHERE catalog_model_id=? AND team_id>? ORDER BY team_id LIMIT ?
+                """,
+                r -> r.getString(1),
+                modelId,
+                after,
+                limit);
+    }
+
+    private static void ensureTeamScope(Connection c, String team) throws SQLException {
+        try (var s = prepare(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
+                var r = s.executeQuery()) {
+            if (!r.next() || !team.equals(r.getString(1))) throw new NoSuchElementException();
+        }
+        try (var s = prepare(
+                c,
+                """
+                INSERT INTO clever_llm_scope(id,team_id)
+                SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM clever_llm_scope WHERE id=?)
+                """,
+                team,
+                team,
+                team)) {
+            s.executeUpdate();
+        }
     }
 
     @Override
@@ -394,7 +514,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 try (var ps = c.prepareStatement(
                         """
                         INSERT INTO clever_llm_token_model(token_id,team_id,model_id)
-                        SELECT ?,team_id,id FROM clever_llm_model WHERE team_id=? AND id=?
+                        SELECT ?,m.team_id,m.id FROM clever_llm_model m
+JOIN clever_team owner_team ON owner_team.id=m.team_id WHERE m.team_id=? AND m.id=?
                         """)) {
                     ps.setString(1, record.jti());
                     ps.setString(2, team);
@@ -417,8 +538,10 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 var s = prepare(
                         c,
                         """
-                SELECT m.version,f.provider_id,f.provider_model FROM clever_llm_model m LEFT JOIN clever_llm_fallback f
-                  ON m.team_id=f.team_id AND m.id=f.model_id WHERE m.team_id=? AND m.id=? ORDER BY f.priority
+                SELECT COALESCE(s.version,m.version),f.provider_id,f.provider_model FROM clever_llm_model m
+                  LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
+                  LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
+                  AND COALESCE(s.id,m.id)=f.model_id WHERE m.team_id=? AND m.id=? ORDER BY f.priority
                 """,
                         team,
                         modelId);
@@ -441,7 +564,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             try {
                 try (var s = prepare(
                                 c,
-                                "SELECT provider_id FROM clever_llm_model WHERE team_id=? AND id=? AND version=? FOR UPDATE",
+                                "SELECT provider_id FROM clever_llm_model WHERE team_id=? AND id=? AND version=?"
+                                        + " AND catalog_model_id IS NULL FOR UPDATE",
                                 team,
                                 modelId,
                                 version);
@@ -474,9 +598,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 c.commit();
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
-                if (e instanceof SQLException sql
-                        && sql.getSQLState() != null
-                        && sql.getSQLState().startsWith("23")) throw new Conflict();
+                if (e instanceof SQLException sql && constraintViolation(sql)) throw new Conflict();
                 throw e;
             }
         }
@@ -487,9 +609,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 var ps = prepare(c, sql, args)) {
             if (ps.executeUpdate() != 1) throw new Conflict();
         } catch (SQLException e) {
-            if (e.getSQLState() != null && e.getSQLState().startsWith("23")) throw new Conflict();
+            if (constraintViolation(e)) throw new Conflict();
             throw e;
         }
+    }
+
+    private static boolean constraintViolation(SQLException e) {
+        return e.getSQLState() != null && e.getSQLState().startsWith("23");
     }
 
     @FunctionalInterface

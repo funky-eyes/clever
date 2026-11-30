@@ -92,8 +92,22 @@ def verify(jar):
 
         first, admin = replica()
         second, _ = replica()
+        operator = {"username": "smoke", "password": settings["CLEVER_BOOTSTRAP_ADMIN_PASSWORD"]}
+        status, teams = api(first, "GET", "/teams", bearer=admin)
+        assert status == 200 and teams["total"] == 0
+        browser(
+            first,
+            operator,
+            "platform",
+            provider=f"http://127.0.0.1:{server.server_port}/v1",
+            key=secrets.token_urlsafe(32),
+        )
         actor, session = configure(first, admin, secrets.token_hex(6))
         other, second_session = configure(first, admin, secrets.token_hex(6))
+        browser(first, operator, "platform-grant", teams=[actor["username"], other["username"]])
+        for target, bearer, expected in ((actor, session, []), (other, second_session, ["shared-chat"])):
+            status, page = api(second, "GET", f"/teams/{target['team']}/llm/models", bearer=bearer)
+            assert status == 200 and [row["name"] for row in page["items"]] == expected
         original, rotated = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         root = f"/teams/{actor['team']}/llm/"
         status, standby = api(

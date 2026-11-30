@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
-  AutoComplete,
   Button,
   Card,
+  Empty,
+  Flex,
   Form,
   Input,
   Modal,
   Popconfirm,
   Select,
+  Skeleton,
   Space,
   Switch,
   Table,
@@ -20,6 +22,7 @@ import { readTeams, type TeamRecord } from '../identity-data';
 import { ApiHttpError } from '../api-error';
 import {
   llmPath,
+  modelTeamPage,
   registryPage,
   registryPayload,
   type Collection,
@@ -34,63 +37,151 @@ import { LlmFallbacks } from './LlmFallbacks';
 import { LlmQuotaPanel, LlmUsagePanel } from './LlmReports';
 
 export type LlmProps = { api: LlmApi; t: (key: MessageKey) => string };
+type EntryProps = LlmProps & { onOpenTeams: () => void };
+type TeamList = { status: 'loading' | 'forbidden' | 'error' } | { status: 'ready'; teams: TeamRecord[] };
 const enc = encodeURIComponent;
 const err = (cause: unknown, fallback: string) => (cause instanceof ApiHttpError ? cause.message : fallback);
 
-export function LlmPage({ api, t }: LlmProps) {
-  const [teams, setTeams] = useState<TeamRecord[]>([]);
+export function LlmPage({ api, t, onOpenTeams }: EntryProps) {
+  const [platformAccess, setPlatformAccess] = useState<boolean>();
+  const [platformFailed, setPlatformFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const c = new AbortController();
+    void api('/llm/providers', { signal: c.signal, cache: 'no-store' })
+      .then((body) => {
+        if (!c.signal.aborted) setPlatformAccess(registryPage('providers', null, body).canManage);
+      })
+      .catch((cause: unknown) => {
+        if (c.signal.aborted) return;
+        if (!(cause instanceof ApiHttpError && (cause.status === 403 || cause.status === 404))) {
+          setPlatformFailed(true);
+        }
+        setPlatformAccess(false);
+      });
+    return () => c.abort();
+  }, [api, revision]);
+  const teamAccess = <TeamAccess api={api} t={t} onOpenTeams={onOpenTeams} />;
+  if (platformAccess === undefined) return <Card><Skeleton active /></Card>;
+  if (platformFailed) return (
+    <Space orientation="vertical" style={{ width: '100%' }}>
+      <Alert type="error" showIcon title={t('llmCatalogFailed')} action={<Button onClick={() => {
+        setPlatformFailed(false);
+        setPlatformAccess(undefined);
+        setRevision((n) => n + 1);
+      }}>{t('refreshView')}</Button>} />
+      {teamAccess}
+    </Space>
+  );
+  if (!platformAccess) return teamAccess;
+  return (
+    <Tabs destroyOnHidden defaultActiveKey="platform" items={[
+      { key: 'platform', label: t('llmPlatformCatalog'), children: <Workspace api={api} t={t} team={null} /> },
+      { key: 'teams', label: t('llmTeamAccess'), children: teamAccess },
+    ]} />
+  );
+}
+
+function TeamAccess({ api, t, onOpenTeams }: EntryProps) {
+  const [list, setList] = useState<TeamList>({ status: 'loading' });
+  const [listRevision, setListRevision] = useState(0);
+  const [manualOpen, setManualOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [team, setTeam] = useState('');
   useEffect(() => {
     const c = new AbortController();
-    void api('/teams', { signal: c.signal })
+    void api('/teams', { signal: c.signal, cache: 'no-store' })
       .then((r) => {
-        if (!c.signal.aborted) setTeams(readTeams(r));
+        if (c.signal.aborted) return;
+        const teams = readTeams(r);
+        setList({ status: 'ready', teams });
+        if (teams.length === 1) setTeam((current) => current || teams[0].id);
       })
-      .catch(() => {
-        /* A scoped token may know the team ID without permission to list teams. */
+      .catch((cause: unknown) => {
+        if (!c.signal.aborted) {
+          setList({ status: cause instanceof ApiHttpError && cause.status === 403 ? 'forbidden' : 'error' });
+        }
       });
     return () => c.abort();
-  }, [api]);
+  }, [api, listRevision]);
+  const teams = list.status === 'ready' ? list.teams : [];
+  const teamName = teams.find((row) => row.id === team)?.name;
+
+  function openManualTeam() {
+    const id = draft.trim();
+    if (!id) return;
+    setTeam(id);
+    setManualOpen(false);
+  }
+
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
-      <Space wrap>
-        <AutoComplete
-          aria-label={t('llmTeam')}
-          placeholder={t('llmTeam')}
-          value={draft}
-          onChange={setDraft}
-          style={{ width: 340 }}
-          options={teams.map((v) => ({ value: v.id, label: v.name + ' · ' + v.id }))}
-          filterOption={(s, v) => String(v?.label).toLowerCase().includes(s.toLowerCase())}
-          onSelect={(id) => {
-            setDraft(id);
-            setTeam(id);
-          }}
-        />
-        <Button onClick={() => setTeam(draft.trim())} disabled={!draft.trim()}>
-          {t('llmOpenTeam')}
-        </Button>
-      </Space>
-      {team && <TeamWorkspace key={team} team={team} api={api} t={t} />}
+      <Card size="small">
+        <Space orientation="vertical" style={{ width: '100%' }}>
+          {list.status === 'loading' && <Skeleton active title={false} paragraph={{ rows: 1 }} />}
+          {list.status === 'error' && (
+            <Alert showIcon type="error" title={t('llmTeamsFailed')}
+              action={<Button onClick={() => {
+                setList({ status: 'loading' });
+                setListRevision((n) => n + 1);
+              }}>{t('refreshView')}</Button>} />
+          )}
+          {list.status === 'forbidden' && <Alert showIcon type="info" title={t('llmTeamsForbidden')} />}
+          {list.status === 'ready' && !teams.length && !team && (
+            <Empty description={t('llmNoTeams')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
+              <Button type="primary" onClick={onOpenTeams}>{t('navIdentity')}</Button>
+            </Empty>
+          )}
+          {list.status !== 'loading' && (
+            <Flex align="center" gap={12} wrap="wrap">
+              {teams.length > 0 && <>
+                <Typography.Text strong>{t('llmTeam')}</Typography.Text>
+                <Select
+                  aria-label={t('llmTeam')}
+                  placeholder={t('llmSelectTeam')}
+                  value={team || undefined}
+                  onChange={setTeam}
+                  style={{ width: 'min(320px, 100%)' }}
+                  options={teams.map(({ id, name }) => ({ value: id, label: name }))}
+                  showSearch={{ filterOption: (query, option) =>
+                    `${option?.label} ${option?.value}`.toLowerCase().includes(query.toLowerCase()) }}
+                  optionRender={({ data }) => (
+                    <Space orientation="vertical" size={0}>
+                      {data.label}
+                      <Typography.Text type="secondary">{data.value}</Typography.Text>
+                    </Space>
+                  )}
+                />
+              </>}
+              <Button type="link" onClick={() => { setDraft(''); setManualOpen(true); }}>{t('llmOpenById')}</Button>
+            </Flex>
+          )}
+        </Space>
+      </Card>
+      <Modal title={t('llmOpenById')} open={manualOpen} okText={t('llmOpenTeam')} cancelText={t('cancel')}
+        onCancel={() => setManualOpen(false)} onOk={openManualTeam} okButtonProps={{ disabled: !draft.trim() }}>
+        <Input aria-label={t('teamId')} placeholder={t('teamId')} value={draft} autoComplete="off"
+          onChange={(event) => setDraft(event.target.value)} onPressEnter={openManualTeam} />
+      </Modal>
+      {team && <Workspace key={team} team={team} teamName={teamName} api={api} t={t} />}
     </Space>
   );
 }
 
 type Pages = Record<Collection, ReturnType<typeof registryPage>>;
-function TeamWorkspace({ team, api, t }: LlmProps & { team: string }) {
-  const root = llmPath(team);
+function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null; teamName?: string }) {
+  const root = team === null ? '/llm/' : llmPath(team);
   const [pages, setPages] = useState<Pages>();
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const active = useRef<AbortController | null>(null);
-  function refresh(reason = '') {
+  const refresh = useCallback((reason = '') => {
     active.current?.abort();
     setPages(undefined);
     setError(reason);
     setRevision((v) => v + 1);
-  }
+  }, []);
   useEffect(() => {
     const c = new AbortController();
     active.current = c;
@@ -131,16 +222,18 @@ function TeamWorkspace({ team, api, t }: LlmProps & { team: string }) {
   const models = (pages?.models.rows ?? []) as Model[];
   const providers = (pages?.providers.rows ?? []) as Provider[];
   const manage = pages?.providers.canManage === true;
-  const [tab, setTab] = useState('providers');
+  const hasLocalProviders = pages?.providers.hasOwnedProviders ?? providers.some((provider) => !provider.shared);
+  const [tab, setTab] = useState<string>();
   return (
     <Card
-      title={<Typography.Text copyable>{team}</Typography.Text>}
+      title={team && <Typography.Text copyable={{ text: team }}>{teamName ?? team}</Typography.Text>}
       extra={<Button onClick={() => refresh()}>{t('refreshView')}</Button>}
     >
       {error && <Alert type="error" title={error} showIcon />}
+      {!pages && !error && <Skeleton active />}
       {pages && (
         <Tabs
-          activeKey={tab}
+          activeKey={tab ?? (team === null || hasLocalProviders ? 'providers' : 'models')}
           onChange={setTab}
           destroyOnHidden
           items={[
@@ -156,6 +249,8 @@ function TeamWorkspace({ team, api, t }: LlmProps & { team: string }) {
                   rows={pages[kind].rows}
                   providers={providers}
                   manage={manage}
+                  allowCreate={team === null || hasLocalProviders}
+                  platform={team === null}
                   next={Boolean(pages[kind].next)}
                   more={() => void more(kind)}
                   loading={loadingMore}
@@ -163,7 +258,7 @@ function TeamWorkspace({ team, api, t }: LlmProps & { team: string }) {
                 />
               ),
             })),
-            {
+            ...(team === null ? [] : [{
               key: 'callers',
               label: t('llmCallers'),
               children: <TokensPage authenticated api={api} t={t} llm={{ team, models }} />,
@@ -179,7 +274,7 @@ function TeamWorkspace({ team, api, t }: LlmProps & { team: string }) {
               key: 'usage',
               label: t('llmUsage'),
               children: <LlmUsagePanel api={api} t={t} team={team} models={models} providers={providers} />,
-            },
+            }]),
           ]}
         />
       )}
@@ -193,11 +288,118 @@ type RegistryProps = LlmProps & {
   rows: RegistryRow[];
   providers: Provider[];
   manage: boolean;
+  allowCreate: boolean;
+  platform: boolean;
   next: boolean;
   more: () => void;
   loading: boolean;
   refresh: (reason?: string) => void;
 };
+
+function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
+  model: Model; close: () => void; accessDenied: (message: string) => void;
+}) {
+  const path = '/llm/models/' + enc(model.id) + '/teams';
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [granted, setGranted] = useState<string[]>();
+  const [selected, setSelected] = useState<string>();
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const c = new AbortController();
+    request.current = c;
+    async function load() {
+      const rows = readTeams(await api('/teams', { signal: c.signal, cache: 'no-store' }));
+      const ids: string[] = [];
+      let after: string | undefined;
+      do {
+        const page = modelTeamPage(await api(path + (after ? '?after=' + enc(after) : ''), {
+          signal: c.signal, cache: 'no-store',
+        }));
+        if (page.next && (ids.length > 50_000 || (after && page.next <= after))) {
+          throw new Error('invalid_team_grant_cursor');
+        }
+        ids.push(...page.items);
+        after = page.next;
+      } while (after);
+      if (!c.signal.aborted) {
+        setTeams(rows);
+        setGranted(ids);
+      }
+    }
+    void load().catch((cause) => {
+      if (!c.signal.aborted) {
+        if (cause instanceof ApiHttpError && cause.status === 403) accessDenied(cause.message);
+        else setError(err(cause, t('llmGrantFailed')));
+      }
+    });
+    return () => c.abort();
+  }, [accessDenied, api, path, revision, t]);
+
+  async function change(teamId: string, method: 'PUT' | 'DELETE') {
+    const c = request.current;
+    if (!c || c.signal.aborted || !granted || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api(path + '/' + enc(teamId), {
+        method, signal: c.signal, body: method === 'PUT' ? '{}' : undefined,
+      });
+      if (!c.signal.aborted) setSelected(undefined);
+    } catch (cause) {
+      if (!c.signal.aborted) {
+        if (cause instanceof ApiHttpError && cause.status === 403) accessDenied(cause.message);
+        else setError(err(cause, t('llmGrantFailed')));
+      }
+    } finally {
+      if (!c.signal.aborted) {
+        setBusy(false);
+        setGranted(undefined);
+        setRevision((n) => n + 1);
+      }
+    }
+  }
+  const assigned = new Set(granted);
+  const names = new Map(teams.map((team) => [team.id, team.name]));
+  return (
+    <Modal title={t('llmGrantTeams') + ' · ' + model.name} open onCancel={close} footer={null}
+      mask={{ closable: false }}>
+      <Space orientation="vertical" style={{ width: '100%' }}>
+        {error && <Alert type="error" title={error} showIcon action={
+          <Button disabled={busy} onClick={() => {
+            setError('');
+            setGranted(undefined);
+            setRevision((n) => n + 1);
+          }}>{t('refreshView')}</Button>
+        } />}
+        <Flex align="center" gap={8}>
+          <Select<string> aria-label={t('llmTeam')} placeholder={t('llmSelectTeam')} value={selected}
+            style={{ flex: 1 }} onChange={setSelected} disabled={!granted || busy}
+            showSearch={{ optionFilterProp: 'label' }}
+            getPopupContainer={(trigger) => trigger.parentElement ?? document.body}
+            options={teams.filter((team) => !assigned.has(team.id)).map((team) => ({
+              value: team.id, label: team.name + ' · ' + team.id,
+            }))} />
+          <Button type="primary" disabled={!selected || !granted || assigned.has(selected)}
+            loading={busy} onClick={() => selected && void change(selected, 'PUT')}>{t('llmGrantTeam')}</Button>
+        </Flex>
+        <Table rowKey="id" size="small" loading={!granted && !error} dataSource={
+          (granted ?? []).map((id) => ({ id, name: names.get(id) ?? id }))
+        } columns={[
+          { title: t('llmTeam'), dataIndex: 'name' },
+          { title: t('actions'), render: (_, row) => (
+            <Popconfirm title={t('llmRevokeTeamConfirm')} onConfirm={() => change(row.id, 'DELETE')}>
+              <Button danger disabled={busy}>{t('llmRevokeTeam')}</Button>
+            </Popconfirm>
+          ) },
+        ]} />
+      </Space>
+    </Modal>
+  );
+}
+
 const adapterLabels = {
   openai: 'llmAdapterOpenAi',
   anthropic: 'llmAdapterAnthropic',
@@ -209,8 +411,15 @@ const capabilityLabels = {
   responses: 'llmCapabilityResponses',
 } as const;
 
-function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more, loading, refresh }: RegistryProps) {
+function RegistryPanel({
+  api, t, root, kind, rows, providers, manage, allowCreate, platform, next, more, loading, refresh,
+}: RegistryProps) {
   const [routing, setRouting] = useState<Model>();
+  const [granting, setGranting] = useState<Model>();
+  const handleGrantAccessDenied = useCallback((message: string) => {
+    setGranting(undefined);
+    refresh(message);
+  }, [refresh]);
   const isProvider = kind === 'providers';
   const [form] = Form.useForm<RegistryFields>();
   const secretMode = Form.useWatch('secretMode', form);
@@ -275,7 +484,7 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
       {error && <Alert type="error" title={error} showIcon />}
-      {manage && (
+      {manage && allowCreate && (
         <Button type="primary" onClick={() => open()}>
           {t(isProvider ? 'llmAddProvider' : 'llmAddModel')}
         </Button>
@@ -317,16 +526,23 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
             title: t(isProvider ? 'llmCredential' : 'llmProvider'),
             render: (_, row) =>
               'has_secret' in row
-                ? t(row.has_secret ? 'llmStored' : 'llmEmpty')
+                ? t(row.shared ? 'llmPlatformManaged' : row.has_secret ? 'llmStored' : 'llmEmpty')
                 : (providers.find((v) => v.id === row.provider_id)?.name ?? row.provider_id),
           },
           { title: t('llmEnabled'), render: (_, row) => t(row.enabled ? 'llmOn' : 'llmOff') },
           {
             title: t('actions'),
             render: (_, row) => (
-              <Space>
-                {'provider_id' in row && <Button onClick={() => setRouting(row)}>{t('llmFallbacks')}</Button>}
-                {manage && (
+              <Space wrap>
+                {'catalog_model_id' in row && row.catalog_model_id ? (
+                  <Typography.Text type="secondary">{t('llmPlatformManaged')}</Typography.Text>
+                ) : 'provider_id' in row && (
+                  <Button onClick={() => setRouting(row)}>{t('llmFallbacks')}</Button>
+                )}
+                {platform && manage && 'provider_id' in row && (
+                  <Button onClick={() => setGranting(row)}>{t('llmGrantTeams')}</Button>
+                )}
+                {manage && !('shared' in row && row.shared) && !('catalog_model_id' in row && row.catalog_model_id) && (
                   <>
                     <Button onClick={() => open(row)}>{t('llmEdit')}</Button>
                     <Popconfirm title={t('llmDeleteConfirm')} onConfirm={() => write('DELETE', row)}>
@@ -341,11 +557,15 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
           },
         ]}
       />
+      {granting && (
+        <ModelTeamGrants api={api} t={t} model={granting} close={() => setGranting(undefined)}
+          accessDenied={handleGrantAccessDenied} />
+      )}
       {routing && (
         <LlmFallbacks
           key={routing.id}
           model={routing}
-          providers={providers}
+          providers={providers.filter((provider) => !provider.shared)}
           api={api}
           t={t}
           path={root + 'models/' + encodeURIComponent(routing.id) + '/fallbacks'}
@@ -415,7 +635,8 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
                 <Select
                   showSearch
                   optionFilterProp="label"
-                  options={providers.filter((p) => p.adapter === 'openai' || capability === 'chat').map((p) => ({ value: p.id, label: p.name }))}
+                  options={providers.filter((p) => !p.shared && (p.adapter === 'openai' || capability === 'chat'))
+                    .map((p) => ({ value: p.id, label: p.name }))}
                 />
               </Form.Item>
               <Form.Item label={t('llmCapability')} name="capability" rules={[{ required: true }]}>

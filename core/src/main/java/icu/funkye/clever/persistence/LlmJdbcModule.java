@@ -41,7 +41,92 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         6,
                         "LLM model capability",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "capability", "VARCHAR(16) NOT NULL DEFAULT 'chat'")));
+                                connection, "clever_llm_model", "capability", "VARCHAR(16) NOT NULL DEFAULT 'chat'")),
+                new JdbcMigration(
+                        7,
+                        "Platform LLM catalog and team grants",
+                        connection ->
+                                createPlatformCatalog(connection, dialect.id().equalsIgnoreCase("mysql"))));
+    }
+
+    private static void createPlatformCatalog(Connection c, boolean mysql) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_scope (
+                      id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) UNIQUE,
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+            sql.executeUpdate(
+                    """
+                    INSERT INTO clever_llm_scope(id,team_id)
+                    SELECT DISTINCT p.team_id,p.team_id FROM clever_llm_provider p
+                    WHERE p.team_id <> '@platform'
+                    AND NOT EXISTS (SELECT 1 FROM clever_llm_scope s WHERE s.id=p.team_id)
+                    """);
+            sql.executeUpdate(
+                    """
+                    INSERT INTO clever_llm_scope(id)
+                    SELECT '@platform' WHERE NOT EXISTS (SELECT 1 FROM clever_llm_scope WHERE id='@platform')
+                    """);
+            addScopeForeignKey(c, sql, "clever_llm_provider", "fk_llm_provider_scope");
+            dropForeignKey(c, sql, mysql, "clever_llm_provider", "team_id", "clever_team");
+            addScopeForeignKey(c, sql, "clever_llm_model", "fk_llm_model_scope");
+            JdbcSchemaMigrator.ensureColumn(c, "clever_llm_model", "catalog_model_id", "VARCHAR(36)");
+            if (mysql) dropForeignKey(c, sql, true, "clever_llm_model", "provider_id", "clever_llm_provider");
+            sql.execute(
+                    mysql
+                            ? "ALTER TABLE clever_llm_model MODIFY COLUMN provider_id VARCHAR(36) NULL"
+                            : "ALTER TABLE clever_llm_model ALTER COLUMN provider_id DROP NOT NULL");
+            if (llmForeignKey(c, "clever_llm_model", "provider_id", "clever_llm_provider") == null)
+                sql.execute(
+                        """
+                        ALTER TABLE clever_llm_model ADD CONSTRAINT fk_llm_model_provider
+                        FOREIGN KEY(team_id,provider_id) REFERENCES clever_llm_provider(team_id,id) ON DELETE CASCADE
+                        """);
+            if (llmForeignKey(c, "clever_llm_model", "catalog_model_id", "clever_llm_model") == null)
+                sql.execute(
+                        """
+                        ALTER TABLE clever_llm_model ADD CONSTRAINT fk_llm_model_catalog
+                        FOREIGN KEY(catalog_model_id) REFERENCES clever_llm_model(id)
+                        """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                c, "uq_llm_team_catalog_model", "clever_llm_model", true, "team_id", "catalog_model_id");
+        JdbcSchemaMigrator.ensureIndex(
+                c, "idx_llm_catalog_model_team", "clever_llm_model", false, "catalog_model_id", "team_id");
+    }
+
+    private static void addScopeForeignKey(Connection c, Statement sql, String table, String name) throws SQLException {
+        if (llmForeignKey(c, table, "team_id", "clever_llm_scope") == null)
+            sql.execute("ALTER TABLE " + table + " ADD CONSTRAINT " + name
+                    + " FOREIGN KEY(team_id) REFERENCES clever_llm_scope(id) ON DELETE CASCADE");
+    }
+
+    private static void dropForeignKey(
+            Connection c, Statement sql, boolean mysql, String table, String column, String parent)
+            throws SQLException {
+        String key = llmForeignKey(c, table, column, parent);
+        if (key != null) {
+            String quote = c.getMetaData().getIdentifierQuoteString().strip();
+            sql.execute("ALTER TABLE " + table + " DROP " + (mysql ? "FOREIGN KEY " : "CONSTRAINT ") + quote
+                    + key.replace(quote, quote + quote) + quote);
+        }
+    }
+
+    private static String llmForeignKey(Connection c, String table, String column, String parent) throws SQLException {
+        var metadata = c.getMetaData();
+        for (String name : List.of(table, table.toUpperCase(java.util.Locale.ROOT))) {
+            try (var keys = metadata.getImportedKeys(c.getCatalog(), c.getSchema(), name)) {
+                while (keys.next()) {
+                    if (column.equalsIgnoreCase(keys.getString("FKCOLUMN_NAME"))
+                            && parent.equalsIgnoreCase(keys.getString("PKTABLE_NAME")))
+                        return keys.getString("FK_NAME");
+                }
+            }
+        }
+        return null;
     }
 
     private static void createTargets(Connection c) throws SQLException {

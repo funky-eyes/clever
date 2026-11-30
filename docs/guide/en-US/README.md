@@ -235,9 +235,9 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 
 ## LLM gateway quick start
 
-1. Use a shared primary database, JWT signing secret and encryption key on both replicas. Sign in to `/console/` as a team administrator. Open **LLM gateway**, select your team or enter its ID.
-2. Under **Providers**, add a name, the provider's API base URL (including its API prefix, e.g. `https://api.openai.com/v1`) and key. Under **Model aliases**, add `chat`, select that provider and enter its actual upstream model ID. Keep both enabled. To rotate a provider key, edit the provider and select **Set a new credential**. Changing a destination with a stored key requires replacing or clearing it.
-3. Under **Caller tokens**, create a named token, select `chat` and copy the one-time value into your secret manager. The console issues `llm.invoke` for this team. Empty grants allow zero aliases. To rotate, issue a replacement, switch the client, then revoke the old token. **Granted models** shows the current grants.
+1. Use the same primary database, JWT signing secret, and encryption key on both replicas. Sign in to `/console/` as a platform administrator and open **LLM gateway → Platform catalog**.
+2. Add an upstream provider URL and credential in **Providers**. Create a `chat` alias in **Model aliases**, select its provider, and enter the upstream model ID. Use **Manage team access** on the alias to grant it to a team. Changing a provider URL with a stored key requires replacing or clearing the key.
+3. In **Team access → Caller tokens**, create a named token and grant `chat`. Save the token value in a secret manager when it appears. An empty model list grants no models. To rotate, issue a replacement token, switch clients, and revoke the old token.
 4. Under **Quotas**, select a model or enter the caller token ID. Save any positive RPM, concurrency, TPM and UTC daily token limits. Blank fields clear limits. **Usage** accepts model and caller filters. Reads require `llm.read`, configuration changes require `llm.manage`, and token administration requires an authorized interactive session.
 
 Install the OpenAI Python SDK. Set `CLEVER_BASE_URL` to the gateway origin and `CLEVER_CALLER_TOKEN` to the caller token.

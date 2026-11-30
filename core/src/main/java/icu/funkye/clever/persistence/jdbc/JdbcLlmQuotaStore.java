@@ -81,12 +81,14 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         String sql =
                 switch (scope) {
                     case MODEL -> "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?";
-                    case TARGET -> "SELECT team_id FROM clever_llm_provider WHERE id=? AND team_id=?";
+                    case TARGET ->
+                        "SELECT p.team_id FROM clever_llm_provider p WHERE p.id=? AND " + JdbcLlmRegistry.TEAM_PROVIDER;
                     case CALLER -> "SELECT teams_json FROM clever_api_token WHERE jti=?";
                 };
         try (var s = c.prepareStatement(sql + (lock ? " FOR UPDATE" : ""))) {
             s.setString(1, id);
             if (scope != Scope.CALLER) s.setString(2, team);
+            if (scope == Scope.TARGET) s.setString(3, team);
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NoSuchElementException();
                 if (scope == Scope.CALLER) {

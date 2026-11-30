@@ -7,8 +7,10 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 
-/** Team-scoped registry. Management projections never contain credential material. */
+/** LLM catalog and team grants. Management projections never contain credential material. */
 public interface LlmRegistry {
+    String PLATFORM = "@platform";
+
     record Provider(
             String id,
             String teamId,
@@ -52,7 +54,20 @@ public interface LlmRegistry {
             String providerModel,
             boolean enabled,
             long version,
-            Capability capability) {
+            Capability capability,
+            String catalogModelId) {
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability) {
+            this(id, teamId, name, providerId, providerModel, enabled, version, capability, null);
+        }
+
         public Model(
                 String id,
                 String teamId,
@@ -71,6 +86,8 @@ public interface LlmRegistry {
 
     List<Provider> providers(String team, String after, int limit) throws SQLException;
 
+    boolean hasOwnedProvider(String team) throws SQLException;
+
     Optional<Provider> provider(String team, String id) throws SQLException;
 
     void createProvider(Provider provider, String secret) throws SQLException;
@@ -88,6 +105,12 @@ public interface LlmRegistry {
     void updateModel(Model model) throws SQLException;
 
     void deleteModel(String team, String id, long version) throws SQLException;
+
+    void grantModel(String modelId, String team) throws SQLException;
+
+    void revokeModel(String modelId, String team) throws SQLException;
+
+    List<String> modelTeams(String modelId, String after, int limit) throws SQLException;
 
     /** A secret-free selection that can be authorized by stable model ID before dispatch. */
     record Route(

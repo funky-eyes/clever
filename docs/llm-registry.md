@@ -1,8 +1,20 @@
 # LLM provider credentials and model aliases
 
-Each team owns its provider credentials and model aliases. Multiple aliases can share one provider ID. Each alias has its own stable ID, public name and provider-native model ID. Rotating the provider secret updates all attached aliases. This follows the AISIX ProviderKey and Model relationship. [ProviderKey](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/provider_key.rs) · [Model](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/model.rs)
+The platform catalog holds upstream credentials, model aliases, and fallback targets. A platform administrator can register providers and models before creating any teams. Multiple aliases can share one provider credential. Rotating that credential applies to every granted model that references it. [AISIX resource model](https://docs.api7.ai/ai-gateway/models/resource-model)
 
-## Set up a provider and alias
+## Set up the platform catalog
+
+1. Sign in as a platform administrator. Open **LLM gateway → Platform catalog → Providers** and add the upstream endpoint and credential.
+2. In **Model aliases**, create an alias, choose its provider and upstream model ID, and configure fallback targets if needed.
+3. Open **Manage team access** on the model and select an existing team. In **Team access**, a team administrator can issue a caller token for that model and manage the team's quotas and usage.
+
+The same workflow is available through `POST /llm/providers`, `POST /llm/models`, and `PUT /llm/models/{model-id}/teams/{team-id}` with an empty JSON object. Platform catalog reads and writes require an unrestricted local session for a platform administrator with `is_admin=true`. Registry payloads and version handling match the team API below.
+
+`GET /llm/models/{model-id}/teams` lists the team IDs with access. `DELETE /llm/models/{model-id}/teams/{team-id}` revokes the team's model grant. Each team receives its own stable model ID for caller grants and quota accounting. Revoking the team grant also removes the caller grants for that ID. Granting the model to the team again creates a fresh ID. A platform model can be deleted after its team grants are removed.
+
+The JDBC migration preserves existing team-owned registrations and caller IDs. They continue to use the original team management routes alongside the platform catalog.
+
+## Manage existing team-owned providers and aliases
 
 Use a management bearer credential with `llm.manage` for the target team. Team administrators receive this permission. Reads require `llm.read` on the same team. Configure the same `CLEVER_ENCRYPTION_KEY` on every replica before saving secrets.
 
