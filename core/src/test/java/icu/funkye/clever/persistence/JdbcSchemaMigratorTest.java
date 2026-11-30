@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence;
 
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
@@ -11,12 +12,70 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.ServiceLoader;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcSchemaMigratorTest {
+    @Test
+    void existingLlmAliasDefaultsToChatWhenCapabilityIsAdded() throws Exception {
+        DataSource ds =
+                dataSource("jdbc:h2:mem:llm-capability-upgrade;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        var dialect = StandardDatabaseDialect.H2;
+        var llm = new LlmJdbcModule();
+        var previous = new JdbcMigrationModule() {
+            @Override
+            public String id() {
+                return llm.id();
+            }
+
+            @Override
+            public List<JdbcMigration> migrations(DatabaseDialect requestedDialect) {
+                return llm.migrations(requestedDialect).stream()
+                        .filter(m -> m.version() <= 5)
+                        .toList();
+            }
+        };
+        var modules = ServiceLoader.load(JdbcMigrationModule.class).stream()
+                .map(ServiceLoader.Provider::get)
+                .map(module -> module.id().equals(previous.id()) ? previous : module)
+                .toList();
+        new JdbcSchemaMigrator(ds, dialect, modules).migrate();
+        var team = new JdbcIdentityStore(ds).createTeam("legacy-llm", "", null, List.of());
+        try (var c = ds.getConnection();
+                var provider = c.prepareStatement(
+                        """
+                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,version)
+                        VALUES('legacy-provider',?,'hosted','https://api.example/v1','openai',TRUE,2)
+                        """);
+                var model = c.prepareStatement(
+                        """
+                        INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version)
+                        VALUES('legacy-model',?,'public-chat','legacy-provider','wire-model',TRUE,7)
+                        """)) {
+            provider.setString(1, team.id());
+            provider.executeUpdate();
+            model.setString(1, team.id());
+            model.executeUpdate();
+        }
+        new JdbcSchemaMigrator(ds, dialect).migrate();
+        try (var c = ds.getConnection();
+                var query = c.prepareStatement(
+                        """
+                        SELECT name,provider_model,version,capability FROM clever_llm_model WHERE id='legacy-model'
+                        """);
+                var row = query.executeQuery()) {
+            assertThat(row.next()).isTrue();
+            assertThat(row.getString(1)).isEqualTo("public-chat");
+            assertThat(row.getString(2)).isEqualTo("wire-model");
+            assertThat(row.getInt(3)).isEqualTo(7);
+            assertThat(row.getString(4)).isEqualTo("chat");
+            assertThat(row.next()).isFalse();
+        }
+    }
+
     @Test
     void concurrentH2CompatibilityModeMigrationsAreSerialized() throws Exception {
         for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {

@@ -198,6 +198,12 @@ type RegistryProps = LlmProps & {
   loading: boolean;
   refresh: (reason?: string) => void;
 };
+const capabilityLabels = {
+  chat: 'llmCapabilityChat',
+  embeddings: 'llmCapabilityEmbeddings',
+  responses: 'llmCapabilityResponses',
+} as const;
+
 function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more, loading, refresh }: RegistryProps) {
   const [routing, setRouting] = useState<Model>();
   const isProvider = kind === 'providers';
@@ -226,6 +232,7 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
       base_url: row && 'base_url' in row ? row.base_url : undefined,
       provider_id: row && 'provider_id' in row ? row.provider_id : undefined,
       provider_model: row && 'provider_model' in row ? row.provider_model : undefined,
+      capability: !isProvider && row && 'capability' in row ? row.capability : 'chat',
     });
     setEditor(row ?? 'new');
   }
@@ -283,7 +290,15 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
           },
           {
             title: t(isProvider ? 'llmBaseUrl' : 'llmUpstreamModel'),
-            render: (_, row) => ('base_url' in row ? row.base_url : row.provider_model),
+            render: (_, row) =>
+              'base_url' in row ? row.base_url : (
+                <Space direction="vertical" size={0}>
+                  {row.provider_model}
+                  <Typography.Text type="secondary">
+                    {t(capabilityLabels[row.capability])}
+                  </Typography.Text>
+                </Space>
+              ),
           },
           {
             title: t(isProvider ? 'llmCredential' : 'llmProvider'),
@@ -379,6 +394,15 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
                   showSearch
                   optionFilterProp="label"
                   options={providers.map((p) => ({ value: p.id, label: p.name }))}
+                />
+              </Form.Item>
+              <Form.Item label={t('llmCapability')} name="capability" rules={[{ required: true }]}>
+                <Select
+                  options={[
+                    { value: 'chat', label: t('llmCapabilityChat') },
+                    { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
+                    { value: 'responses', label: t('llmCapabilityResponses') },
+                  ]}
                 />
               </Form.Item>
               <Form.Item label={t('llmUpstreamModel')} name="provider_model" rules={[{ required: true }]}>

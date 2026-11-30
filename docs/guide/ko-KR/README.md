@@ -264,10 +264,16 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | --- | --- |
 | `GET /v1/models` | 권한이 있고 활성 상태이며 라우팅 가능한 별칭 |
 | `POST /v1/chat/completions` | 공개 별칭을 사용한 단일 JSON 또는 SSE 텍스트 응답 |
+| `POST /v1/embeddings` | 임베딩 기능을 사용하는 별칭으로 단일 또는 일괄 벡터 반환 |
+| `POST /v1/responses` | JSON과 SSE를 지원하는 상태 비저장 텍스트 및 함수 도구 Responses |
 | `messages` | 비어 있지 않은 배열, developer/system/user/assistant 역할과 문자열 본문 |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 순서대로 0–2, 0–1, −2–2, −2–2 |
 | `max_tokens` 또는 `max_completion_tokens`, `n`, `stop` | 양의 32비트 상한 하나, 후보 하나, 문자열 하나 또는 1–4개 |
 | `stream`, `stream_options.include_usage` | 불리언. 최종 사용량은 공급자 보고에 따름 |
+
+임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
+
+지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. [Responses API](../../llm-registry.md#responses-api)
 
 호출자와 모델 한도를 모두 통과해야 합니다. RPM/TPM은 UTC 분 단위로, 일일 한도는 UTC 자정에 초기화됩니다. 승인 시 토큰 하나를 예약하고 최초 시간대에 실제 사용량을 한 번 반영합니다. 처리 중인 요청은 한도를 넘길 수 있습니다. 사용량이 없으면 예약량 하나를 유지합니다. 캐시 입력은 입력 합계에 포함되며 알 수 없는 값은 0과 구분합니다. 완료, 연결 해제 또는 시간 초과 시 동시 실행 슬롯을 반환합니다. 복제본 장애 시 업스트림 요청 제한 시간에 1초를 더한 뒤 임대가 만료됩니다.
 

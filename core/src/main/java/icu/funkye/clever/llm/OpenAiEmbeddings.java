@@ -1,0 +1,152 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.llm.OpenAiApi.Failure;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.exc.JsonNodeException;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Base64;
+import java.util.Set;
+
+/** The bounded, buffered subset of the OpenAI Embeddings wire contract. */
+final class OpenAiEmbeddings {
+    private static final int MAX_BATCH = 2048;
+    private static final int MAX_TOKEN_IDS = 8192;
+    private static final int MAX_DIMENSIONS = 8192;
+    private static final int MAX_BASE64_CHARS = ((MAX_DIMENSIONS * Float.BYTES + 2) / 3) * 4;
+    private static final Set<String> FIELDS = Set.of("model", "input", "encoding_format", "dimensions", "user");
+
+    record Request(ObjectNode body, int count, boolean base64, int dimensions) {}
+
+    private OpenAiEmbeddings() {}
+
+    static Request request(byte[] bytes) {
+        var body = OpenAiChatJson.object(bytes);
+        if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
+        if (!FIELDS.containsAll(body.propertyNames()))
+            throw Failure.invalid(null, "Unsupported embeddings request field.");
+        if (!text(body.path("model"), 128)) throw Failure.invalid("model", "Expected a model alias.");
+        if (body.has("user") && !text(body.path("user"), 128))
+            throw Failure.invalid("user", "Expected a nonblank string of up to 128 characters.");
+        var format = body.path("encoding_format");
+        boolean base64 = format.isTextual() && "base64".equals(format.textValue());
+        if (body.has("encoding_format") && !base64 && !matches(format, "float"))
+            throw Failure.invalid("encoding_format", "Expected float or base64.");
+        var length = body.path("dimensions");
+        if (body.has("dimensions") && (!index(length, MAX_DIMENSIONS + 1) || length.intValue() == 0))
+            throw Failure.invalid("dimensions", "Expected an integer from 1 to 8192.");
+        return new Request(body, inputs(body.path("input")), base64, length.asInt(0));
+    }
+
+    private static int inputs(JsonNode input) {
+        if (text(input, Integer.MAX_VALUE)) return 1;
+        if (input.isArray() && !input.isEmpty()) {
+            JsonNode first = input.get(0);
+            if (first.isIntegralNumber() && tokens(input)) return 1;
+            if (input.size() <= MAX_BATCH) {
+                boolean valid = true;
+                for (JsonNode item : input) {
+                    if (first.isArray() ? !tokens(item) : !text(item, Integer.MAX_VALUE)) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid) return input.size();
+            }
+        }
+        throw Failure.invalid("input", "Expected nonblank text or token IDs, or a homogeneous batch.");
+    }
+
+    private static boolean tokens(JsonNode input) {
+        if (!input.isArray() || input.isEmpty() || input.size() > MAX_TOKEN_IDS) return false;
+        for (JsonNode id : input)
+            if (!id.isIntegralNumber() || !id.canConvertToInt() || id.intValue() < 0) return false;
+        return true;
+    }
+
+    static ObjectNode response(byte[] bytes, String alias, Request request) {
+        var src = OpenAiChatJson.object(bytes);
+        if (src == null || !matches(src.path("object"), "list") || !text(src.path("model"), 255))
+            throw Failure.provider();
+        var data = src.path("data");
+        if (!data.isArray() || data.size() != request.count()) throw Failure.provider();
+        var vectors = new ObjectNode[request.count()];
+        int dimensions = request.dimensions();
+        for (var item : data) {
+            var position = item.path("index");
+            if (!matches(item.path("object"), "embedding") || !index(position, vectors.length))
+                throw Failure.provider();
+            int i = position.intValue();
+            if (vectors[i] != null) throw Failure.provider();
+            var vector = item.path("embedding");
+            int size = request.base64() ? base64Dimensions(vector) : floatDimensions(vector);
+            if (dimensions != 0 && size != dimensions) throw Failure.provider();
+            dimensions = size;
+            var entry = OpenAiChatJson.JSON
+                    .createObjectNode()
+                    .put("object", "embedding")
+                    .put("index", i);
+            entry.set("embedding", vector);
+            vectors[i] = entry;
+        }
+        var result =
+                OpenAiChatJson.JSON.createObjectNode().put("object", "list").put("model", alias);
+        var output = result.putArray("data");
+        for (var entry : vectors) output.add(entry);
+        if (src.has("usage")) {
+            var usage = src.path("usage");
+            var prompt = usage.path("prompt_tokens");
+            var total = usage.path("total_tokens");
+            if (!prompt.isIntegralNumber()
+                    || !prompt.canConvertToLong()
+                    || prompt.longValue() < 0
+                    || !total.isIntegralNumber()
+                    || !total.canConvertToLong()
+                    || total.longValue() != prompt.longValue()) throw Failure.provider();
+            result.putObject("usage").put("prompt_tokens", prompt.longValue()).put("total_tokens", total.longValue());
+        }
+        return result;
+    }
+
+    private static int floatDimensions(JsonNode vector) {
+        if (!vector.isArray() || vector.isEmpty() || vector.size() > MAX_DIMENSIONS) throw Failure.provider();
+        try {
+            for (JsonNode value : vector)
+                if (!value.isNumber() || !Float.isFinite((float) value.doubleValue())) throw Failure.provider();
+            return vector.size();
+        } catch (JsonNodeException e) {
+            throw Failure.provider();
+        }
+    }
+
+    private static int base64Dimensions(JsonNode vector) {
+        if (!text(vector, MAX_BASE64_CHARS)) throw Failure.provider();
+        byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(vector.textValue());
+        } catch (IllegalArgumentException e) {
+            throw Failure.provider();
+        }
+        if (decoded.length == 0 || decoded.length % Float.BYTES != 0 || decoded.length / Float.BYTES > MAX_DIMENSIONS)
+            throw Failure.provider();
+        var values = ByteBuffer.wrap(decoded).order(ByteOrder.LITTLE_ENDIAN);
+        while (values.hasRemaining()) if (!Float.isFinite(values.getFloat())) throw Failure.provider();
+        return decoded.length / Float.BYTES;
+    }
+
+    private static boolean text(JsonNode node, int limit) {
+        return node.isTextual()
+                && node.textValue().length() <= limit
+                && !node.textValue().isBlank();
+    }
+
+    private static boolean matches(JsonNode node, String expected) {
+        return node.isTextual() && expected.equals(node.textValue());
+    }
+
+    private static boolean index(JsonNode value, int bound) {
+        return value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0 && value.intValue() < bound;
+    }
+}

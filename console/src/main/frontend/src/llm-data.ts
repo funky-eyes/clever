@@ -8,12 +8,14 @@ export type Provider = {
   has_secret: boolean;
   version: number;
 };
+export type ModelCapability = 'chat' | 'embeddings' | 'responses';
 export type Model = {
   id: string;
   team_id: string;
   name: string;
   provider_id: string;
   provider_model: string;
+  capability: ModelCapability;
   enabled: boolean;
   version: number;
 };
@@ -24,6 +26,7 @@ export type RegistryFields = {
   base_url?: string;
   provider_id?: string;
   provider_model?: string;
+  capability?: ModelCapability;
   enabled: boolean;
   secretMode?: 'keep' | 'replace' | 'clear';
   secret?: string;
@@ -65,8 +68,13 @@ export function registryPage(kind: Collection, team: string, raw: unknown) {
     const common = { team_id: team, id: v.id, name: v.name, enabled: v.enabled, version: v.version };
     if (kind === 'providers' && typeof v.base_url === 'string' && typeof v.has_secret === 'boolean')
       return { ...common, base_url: v.base_url, has_secret: v.has_secret };
-    if (kind === 'models' && typeof v.provider_model === 'string' && typeof v.provider_id === 'string')
-      return { ...common, provider_id: v.provider_id, provider_model: v.provider_model };
+    if (
+      kind === 'models' &&
+      typeof v.provider_model === 'string' &&
+      typeof v.provider_id === 'string' &&
+      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' || v.capability === 'responses')
+    )
+      return { ...common, provider_id: v.provider_id, provider_model: v.provider_model, capability: v.capability ?? 'chat' };
     throw new Error('invalid_registry_row');
   });
   return { rows, next: raw.next as string | undefined, canManage: raw.can_manage === true };
@@ -74,7 +82,8 @@ export function registryPage(kind: Collection, team: string, raw: unknown) {
 
 export function registryPayload(kind: Collection, values: RegistryFields, old?: RegistryRow) {
   const common = { name: values.name, enabled: values.enabled, ...(old ? { version: old.version } : {}) };
-  if (kind === 'models') return { ...common, provider_model: values.provider_model, provider_id: values.provider_id };
+  if (kind === 'models')
+    return { ...common, provider_model: values.provider_model, provider_id: values.provider_id, capability: values.capability };
   const secret =
     values.secretMode === 'replace'
       ? { secret: values.secret }

@@ -902,7 +902,7 @@ public final class PlatformRuntimeMetrics {
     }
 
     private void appendLlmUsage(StringBuilder out) {
-        scalarCounter(out, "clever_llm_requests_total", "Admitted client chat requests.", llmRequests.sum());
+        scalarCounter(out, "clever_llm_requests_total", "Admitted client LLM requests.", llmRequests.sum());
         scalarCounter(out, "clever_llm_attempts_total", "Admitted provider attempts.", llmAttempts.sum());
         scalarCounter(
                 out,

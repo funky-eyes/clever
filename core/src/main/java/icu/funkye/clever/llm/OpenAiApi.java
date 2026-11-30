@@ -15,7 +15,7 @@ import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
 import java.util.Map;
 
-/** OpenAI-compatible chat data plane. All public model names come from the caller's registry grants. */
+/** OpenAI-compatible LLM data plane. All public model names come from the caller's registry grants. */
 public final class OpenAiApi {
     private static final Map<String, String> JSON_HEADERS = Map.of(
             "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
@@ -32,6 +32,8 @@ public final class OpenAiApi {
     public void register(Router router) {
         router.get("/v1/models", guarded(this::models));
         router.post("/v1/chat/completions", guarded(this::chat));
+        router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
+        router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
     }
 
     private GatewayResponse models(GatewayRequest request) throws Exception {
@@ -48,6 +50,10 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse chat(GatewayRequest request) throws Exception {
+        return invoke(request, LlmRegistry.Capability.CHAT);
+    }
+
+    private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability) throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
         if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
@@ -55,7 +61,15 @@ public final class OpenAiApi {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst()))
             throw new Failure(
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
-        ObjectNode body = OpenAiChatJson.request(request.body());
+        var embeddings =
+                capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
+        var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
+        ObjectNode body =
+                switch (capability) {
+                    case CHAT -> OpenAiChatJson.request(request.body());
+                    case EMBEDDINGS -> embeddings.body();
+                    case RESPONSES -> responses.body();
+                };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
         String requestId = java.util.UUID.randomUUID().toString();
@@ -68,7 +82,14 @@ public final class OpenAiApi {
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
             try {
                 return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
+                    if (model.capability() != capability) throw new LlmCallerAccess.Denied();
                     if (!"openai".equals(wire)) throw Failure.provider();
+                    if (embeddings != null)
+                        return adapter.embed(
+                                embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                    if (responses != null)
+                        return adapter.respond(
+                                responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                     return adapter.complete(
                             body, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 });
@@ -170,11 +191,7 @@ public final class OpenAiApi {
 
         static Failure tooLarge() {
             return new Failure(
-                    413,
-                    "invalid_request_error",
-                    "request_too_large",
-                    null,
-                    "The chat request exceeds the size limit.");
+                    413, "invalid_request_error", "request_too_large", null, "The LLM request exceeds the size limit.");
         }
 
         static Failure provider() {

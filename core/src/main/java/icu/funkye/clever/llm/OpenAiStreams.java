@@ -82,16 +82,41 @@ final class OpenAiStreams implements AutoCloseable {
             throws IOException, InterruptedException {
         var attempt = new Attempt(alias, includeUsage, usage, tools);
         synchronized (this) {
-            if (closed) {
-                if (usage != null) usage.finish(SHUTDOWN, null, null);
-                throw new IOException("Chat service is shutting down");
-            }
-            active.add(attempt);
-            synchronized (attempt) {
-                attempt.timer = deadlines.schedule(
-                        () -> attempt.finish(TIMEOUT), deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            }
+            activate(attempt, deadline);
         }
+        return dispatch(request, abort, deadline, attempt);
+    }
+
+    GatewayResponse openResponses(
+            HttpRequest request,
+            String alias,
+            OpenAiResponses.Request spec,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
+            throws IOException, InterruptedException {
+        var attempt = new Attempt(new OpenAiResponseEvents(alias, spec, usage), usage);
+        synchronized (this) {
+            activate(attempt, deadline);
+        }
+        return dispatch(request, abort, deadline, attempt);
+    }
+
+    // The lifecycle lock is held only while registering the deadline and active attempt.
+    private void activate(Attempt attempt, long deadline) throws IOException {
+        if (closed) {
+            if (attempt.usage != null) attempt.usage.finish(SHUTDOWN, null, null);
+            throw new IOException("LLM service is shutting down");
+        }
+        active.add(attempt);
+        synchronized (attempt) {
+            attempt.timer = deadlines.schedule(
+                    () -> attempt.finish(TIMEOUT), deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+        }
+    }
+
+    private GatewayResponse dispatch(HttpRequest request, RequestAbortSignal abort, long deadline, Attempt attempt)
+            throws IOException, InterruptedException {
         try {
             if (abort != RequestAbortSignal.NONE) {
                 if (abort.isAborted()) attempt.finish(CLIENT_CLOSED);
@@ -135,6 +160,7 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiStreamInput input = new OpenAiStreamInput();
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
         final OpenAiStreamChunks chunks;
+        private OpenAiResponseEvents responses;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
         CompletableFuture<HttpResponse<OpenAiStreamInput>> exchange;
@@ -148,6 +174,12 @@ final class OpenAiStreams implements AutoCloseable {
         Attempt(String alias, boolean includeUsage, LlmUsageAttempt usage, OpenAiTools.Selection tools) {
             this.usage = usage;
             chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
+        }
+
+        Attempt(OpenAiResponseEvents responses, LlmUsageAttempt usage) {
+            this.usage = usage;
+            this.chunks = null;
+            this.responses = responses;
         }
 
         GatewayResponse open(HttpRequest request) throws IOException, InterruptedException {
@@ -195,7 +227,8 @@ final class OpenAiStreams implements AutoCloseable {
                 }
                 byte[] data = decoder.next(batch);
                 if (data != null) {
-                    byte[] frame = chunks.project(data);
+                    byte[] frame = responses == null ? chunks.project(data) : responses.project(data);
+                    if (responses != null && frame.length > eventLimit) throw OpenAiApi.Failure.provider();
                     if (frame != null) return frame;
                 }
             }
@@ -205,8 +238,11 @@ final class OpenAiStreams implements AutoCloseable {
             try {
                 long idleDeadline = 0;
                 while (sink.isOpen()) {
-                    if (frame == OpenAiStreamChunks.DONE) {
-                        write(sink, frame, SUCCESS);
+                    var terminal = responses == null
+                            ? (frame == OpenAiStreamChunks.DONE ? SUCCESS : null)
+                            : responses.terminal();
+                    if (terminal != null) {
+                        write(sink, frame, terminal);
                         return;
                     }
                     write(sink, frame, null);
@@ -222,9 +258,11 @@ final class OpenAiStreams implements AutoCloseable {
                             continue;
                         }
                         boolean timeout = outcome == TIMEOUT || e instanceof HttpTimeoutException;
-                        if (outcome == null)
-                            write(sink, timeout ? TIMEOUT_FRAME : INVALID, timeout ? TIMEOUT : UPSTREAM_ERROR);
-                        else if (outcome == TIMEOUT) throw new IOException("Stream exceeded its overall deadline");
+                        if (outcome == null) {
+                            byte[] error =
+                                    responses == null ? (timeout ? TIMEOUT_FRAME : INVALID) : responses.error(timeout);
+                            write(sink, error, timeout ? TIMEOUT : UPSTREAM_ERROR);
+                        } else if (outcome == TIMEOUT) throw new IOException("Stream exceeded its overall deadline");
                         return;
                     }
                 }
@@ -256,6 +294,7 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         private void finish(LlmStreamOutcome reason, boolean beforeRetry) {
+            LlmUsageStore.Counts counts;
             synchronized (this) {
                 if (outcome != null) return;
                 // A client may close immediately on reading [DONE] or an error. Let the terminal write
@@ -266,12 +305,14 @@ final class OpenAiStreams implements AutoCloseable {
                 if (exchange != null) exchange.cancel(true);
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (usage != null && !beforeRetry) usage.finish(reason, chunks.counts, usageWrites);
+                counts = responses == null ? chunks.counts : responses.counts;
+                if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
             }
             synchronized (OpenAiStreams.this) {
                 active.remove(this);
             }
-            metrics.llmStreamFinished(reason, chunks.totalTokens());
+            metrics.llmStreamFinished(
+                    reason, responses == null ? chunks.totalTokens() : counts == null ? -1 : counts.total());
             // Release the shared caller/alias lease on the request thread before the next admission.
             if (beforeRetry && usage != null) usage.finishBeforeRetry(reason);
         }

@@ -153,6 +153,60 @@ The first-event deadline is 10 seconds, the idle deadline between complete event
 
 The SDK smoke covers incremental delivery and cancellation over HTTP/1.1. Run `python3 scripts/smoke_llm_stream_transports.py <jar>` with OpenSSL, h2 and aioquic for the HTTP/2 and HTTP/3 socket checks.
 
+### Embeddings
+
+Set an alias to **Embeddings** under **LLM gateway → Model aliases**, or include `"capability":"embeddings"` in the model management request. The migration assigns `chat` to existing aliases. New aliases default to `chat`, and an update that omits `capability` keeps the saved value. Capability changes use the alias version. Each primary and fallback provider model for the alias must support the selected endpoint. A token with an explicit alias grant receives HTTP 403 when the alias capability does not match the endpoint.
+
+Use `POST /v1/embeddings` with the same Clever token and public alias. Set the provider URL to its API prefix. Clever appends `/embeddings` and sends the registered native model ID with the managed provider credential. The response uses the public alias. [AISIX Embeddings](https://docs.api7.ai/ai-gateway/endpoints/embeddings) · [OpenAI Embeddings API](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
+
+```python
+reply = client.embeddings.create(
+    model="search-embedding",
+    input=["first document", "second document"],
+    encoding_format="float",
+)
+vectors = [row.embedding for row in reply.data]
+```
+
+| Request field | Supported values |
+| --- | --- |
+| `model` | Granted alias with the `embeddings` capability |
+| `input` | Nonblank text, an array of up to 2,048 nonblank strings, up to 8,192 nonnegative 32-bit token IDs in one array, or up to 2,048 such token arrays |
+| `encoding_format` | `float` by default, or `base64` for little-endian float32 values |
+| `dimensions` | Optional integer from 1 through 8,192, subject to model support |
+| `user` | Optional nonblank string of up to 128 characters |
+
+Send one UTF-8 JSON object with `Content-Type: application/json`. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The provider enforces its model-specific text token limit. Success contains one indexed vector per input in input order, with consistent dimensions and finite numeric components. Clever bounds the full upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the same request deadline as Chat Completions.
+
+When supplied, provider usage contains nonnegative `prompt_tokens` and matching `total_tokens`; Clever records those counts with zero output tokens. Missing usage follows the existing provisional quota charge. Embeddings use the same caller, model and provider limits and fallback rules as buffered Chat Completions. For embeddings, first content is recorded once the vector response has been validated and serialized.
+
+Run `python3 scripts/smoke_llm_embeddings.py <first-installation> <second-installation>` with two separate unpacked JVM distributions, GraalVM 25 and the OpenAI Python SDK. Set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD` for a fresh disposable PostgreSQL database shared by both processes. The script starts and stops both installations through `bin/clever run` and creates test registrations in that database.
+
+### Responses API
+
+Set **Capability → Responses API** on an alias whose provider and fallback models support the native OpenAI-compatible `/responses` endpoint. In the management API use `"capability":"responses"`. Use that alias with a Clever caller token that has its model grant. The adapter appends `/responses` to the provider URL and uses the managed key and native model ID. Responses delivered to the caller use the public alias. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility) · [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+
+```python
+response = client.responses.create(model="respond", input="Summarize this request.")
+print(response.id, response.model, response.output_text)
+
+with client.responses.stream(model="respond", input="Summarize this request.") as stream:
+    for event in stream:
+        if event.type == "response.output_text.delta":
+            print(event.delta, end="")
+    final_response = stream.get_final_response()
+```
+
+Requests accept one UTF-8 JSON object with `model` and `input`. Input is a string or up to 128 items. Message items accept system, developer, user and assistant roles, with strings or `input_text` parts. Replayed assistant messages can include `output_text` or `refusal` parts. Replay a `function_call` and a later `function_call_output` with the same `call_id` to continue a turn. Each function result is a string. Preserve the tool's argument string and validate it in the application before executing the function.
+
+The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. It sends `store:false` to the provider on every attempt. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, reasoning items, and provider-native translation are outside this endpoint's supported shape.
+
+Response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
+
+The endpoint uses the same alias authorization, deadline, target selection, and caller/model/provider quotas as the other inference routes. Failover is restricted to eligible pre-commit attempts, including an explicit upstream 429. Once the SSE response is committed, an interruption ends that stream. Provider token counts, including cached input when supplied, feed the existing durable usage reports. Closing the downstream response cancels the upstream body.
+
+Run `python3 scripts/smoke_llm_responses.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured with `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. The script starts both JVM installations with `bin/clever run` and stops them at exit.
+
 ### Team usage
 
 `GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.

@@ -19,6 +19,31 @@ public interface LlmRegistry {
             boolean hasSecret,
             long version) {}
 
+    enum Capability {
+        CHAT("chat"),
+        EMBEDDINGS("embeddings"),
+        RESPONSES("responses");
+
+        private final String wireName;
+
+        Capability(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static Capability fromWireName(String value) {
+            return switch (value) {
+                case "chat" -> CHAT;
+                case "embeddings" -> EMBEDDINGS;
+                case "responses" -> RESPONSES;
+                default -> throw new IllegalArgumentException("Invalid model capability");
+            };
+        }
+    }
+
     record Model(
             String id,
             String teamId,
@@ -26,7 +51,19 @@ public interface LlmRegistry {
             String providerId,
             String providerModel,
             boolean enabled,
-            long version) {}
+            long version,
+            Capability capability) {
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version) {
+            this(id, teamId, name, providerId, providerModel, enabled, version, Capability.CHAT);
+        }
+    }
 
     List<Provider> providers(String team, String after, int limit) throws SQLException;
 

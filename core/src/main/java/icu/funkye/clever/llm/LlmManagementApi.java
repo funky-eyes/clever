@@ -307,7 +307,7 @@ public final class LlmManagementApi {
 
     private GatewayResponse saveModel(GatewayRequest r) throws Exception {
         boolean create = id(r) == null;
-        ObjectNode b = body(r, "name", "provider_id", "provider_model", "enabled", "version");
+        ObjectNode b = body(r, "name", "provider_id", "provider_model", "enabled", "version", "capability");
         LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
         long version = version(b, create);
         if (!create && old.version() != version) throw new LlmRegistry.Conflict();
@@ -317,6 +317,13 @@ public final class LlmManagementApi {
         String provider = field(b, "provider_id", 36, create ? null : old.providerId());
         if (registry.provider(team(r), provider).isEmpty()) throw new NoSuchElementException();
         String upstream = field(b, "provider_model", 255, create ? null : old.providerModel());
+        LlmRegistry.Capability capability;
+        try {
+            capability = LlmRegistry.Capability.fromWireName(field(
+                    b, "capability", 16, create ? "chat" : old.capability().wireName()));
+        } catch (IllegalArgumentException e) {
+            throw new BadInput("Expected chat, embeddings or responses model capability");
+        }
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),
@@ -324,7 +331,8 @@ public final class LlmManagementApi {
                 provider,
                 upstream,
                 enabled(b, create || old.enabled()),
-                version);
+                version,
+                capability);
         if (create) registry.createModel(m);
         else registry.updateModel(m);
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
@@ -349,6 +357,7 @@ public final class LlmManagementApi {
                 .put("name", m.name())
                 .put("provider_id", m.providerId())
                 .put("provider_model", m.providerModel())
+                .put("capability", m.capability().wireName())
                 .put("enabled", m.enabled())
                 .put("version", m.version());
     }
