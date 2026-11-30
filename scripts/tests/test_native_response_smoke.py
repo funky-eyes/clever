@@ -133,23 +133,34 @@ class NativeResponseVerifierTest(unittest.TestCase):
             self.assertEqual(1, bad.returncode, bad.stderr)
             self.assertNotIn("Traceback", bad.stderr)
 
-    def test_snapshot_wait_accepts_only_a_valid_list_missing_the_tool_as_pending(self):
+    def test_snapshot_wait_accepts_missing_tool_and_correlated_snapshot_change_as_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "response.json"
             command = [sys.executable, str(ROOT / "verify_native_smoke_response.py"),
                        "--file", str(target), "--kind", "mcp-list", "--http-status", "200",
-                       "--id", "3", "--expected-name", "fixture", "--retry-while-tool-missing"]
+                       "--id", "3", "--expected-name", "fixture", "--wait-for-tool"]
+            changed = {"jsonrpc": "2.0", "id": 3, "error": {
+                "code": -32003, "message": "Caller snapshot changed during request"}}
             for body, expected in (
                 (rpc(3, {"resultType": "complete", "tools": []}), 3),
                 (rpc(3, {"resultType": "complete", "tools": [{"name": "fixture"}]}), 0),
                 (rpc(3, {"resultType": "complete", "tools": [{"name": "fixture"}] * 2}), 1),
                 (rpc(3, {"resultType": "complete", "tools": [None]}), 1),
                 (rpc(4, {"resultType": "complete", "tools": []}), 1),
+                (changed, 3),
+                (dict(changed, id=4), 1),
+                (dict(changed, jsonrpc="1.0"), 1),
+                (dict(changed, result={}), 1),
+                (dict(changed, error={"code": -32003, "message": "Forbidden"}), 1),
+                (dict(changed, error=dict(changed["error"], code=-32003.0)), 1),
             ):
                 with self.subTest(body=body):
                     target.write_text(json.dumps(body))
                     result = subprocess.run(command, capture_output=True, text=True, timeout=4)
                     self.assertEqual(expected, result.returncode, result.stderr)
+            target.write_text(json.dumps(changed))
+            result = subprocess.run(command[:-1], capture_output=True, text=True, timeout=4)
+            self.assertEqual(1, result.returncode, result.stderr)
 
 
 class NativeSmokeWiringTest(unittest.TestCase):

@@ -26,7 +26,7 @@ from smoke_session_auth import SessionHttpsClient, SESSION_TOKEN
 from measure_jvm_mcp_load import measure as measure_mcp
 from smoke_jvm_restart import strict_json
 from jvm_driver_command import jvm_command
-from verify_native_smoke_response import ToolNotVisible, check_response
+from verify_native_smoke_response import ToolListPending, check_response
 
 VERSION = "2026-07-28"
 PORTS = (18081, 18082)
@@ -102,9 +102,9 @@ def wait_for_mcp_fixture(client: SessionHttpsClient, token: str, tool: str) -> N
         try:
             with client.opener.open(call, timeout=min(remaining, 2)) as response:
                 check_response(response.read(1024 * 1024 + 1), "mcp-list", response.status,
-                               request_id=18, expected_name=tool)
+                               request_id=18, expected_name=tool, wait_for_tool=True)
             return
-        except ToolNotVisible:
+        except ToolListPending:
             pass
         except error.HTTPError as exc:
             exc.close()
