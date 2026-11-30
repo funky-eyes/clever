@@ -42,7 +42,11 @@ public final class ApacheLlmTransport implements AutoCloseable {
     private final ApacheHttpRuntime.Profile profile;
     private final boolean ownsRuntime;
 
-    public record Request(URI target, Map<String, String> headers, byte[] body) {}
+    public record Request(URI target, Map<String, String> headers, byte[] body, ContentType contentType) {
+        public Request(URI target, Map<String, String> headers, byte[] body) {
+            this(target, headers, body, ContentType.APPLICATION_JSON);
+        }
+    }
 
     public record Response(int statusCode, HttpHeaders headers, byte[] body) {}
 
@@ -122,10 +126,10 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 .setResponseTimeout(timeout)
                 .build());
         var outgoing = new BasicHttpRequest("POST", request.target());
-        outgoing.setHeader("Content-Type", "application/json");
+        outgoing.setHeader("Content-Type", request.contentType().getMimeType());
         request.headers().forEach(outgoing::setHeader);
-        var producer = new BasicRequestProducer(
-                outgoing, AsyncEntityProducers.create(request.body(), ContentType.APPLICATION_JSON));
+        var producer =
+                new BasicRequestProducer(outgoing, AsyncEntityProducers.create(request.body(), request.contentType()));
         return profile.execute(producer, consumer, context, new FutureCallback<>() {
             @Override
             public void completed(T value) {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
-import type { LlmApi, Model, Provider } from '../llm-data';
+import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
 
 type Target = { provider_id: string; provider_model: string };
 type Props = {
@@ -94,7 +94,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                       showSearch
                       optionFilterProp="label"
                       options={providers
-                        .filter((p) => p.id !== model.provider_id && (p.adapter === 'openai' || model.capability === 'chat'))
+                        .filter((p) => p.id !== model.provider_id && supportsModelCapability(p.adapter, model.capability))
                         .map((p) => ({ label: p.name, value: p.id }))}
                     />
                   </Form.Item>

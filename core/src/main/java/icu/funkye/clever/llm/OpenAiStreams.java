@@ -73,6 +73,7 @@ final class OpenAiStreams implements AutoCloseable {
                 null,
                 System.nanoTime() + overallNanos,
                 OpenAiTools.Selection.NONE,
+                false,
                 false);
     }
 
@@ -84,9 +85,10 @@ final class OpenAiStreams implements AutoCloseable {
             LlmUsageAttempt usage,
             long deadline,
             OpenAiTools.Selection tools,
-            boolean anthropic)
+            boolean anthropic,
+            boolean azure)
             throws IOException, InterruptedException {
-        var attempt = new Attempt(alias, includeUsage, usage, tools, anthropic);
+        var attempt = new Attempt(alias, includeUsage, usage, tools, anthropic, azure);
         return dispatch(request, abort, deadline, attempt);
     }
 
@@ -119,9 +121,10 @@ final class OpenAiStreams implements AutoCloseable {
             OpenAiTools.Selection tools,
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
-            long deadline)
+            long deadline,
+            boolean azure)
             throws IOException, InterruptedException {
-        var events = new OpenAiAnthropicEvents(alias, tools, usage, eventLimit);
+        var events = new OpenAiAnthropicEvents(alias, tools, usage, eventLimit, azure);
         return dispatch(request, abort, deadline, new Attempt(events, usage));
     }
 
@@ -198,9 +201,10 @@ final class OpenAiStreams implements AutoCloseable {
                 boolean includeUsage,
                 LlmUsageAttempt usage,
                 OpenAiTools.Selection tools,
-                boolean anthropic) {
+                boolean anthropic,
+                boolean azure) {
             this.usage = usage;
-            chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
+            chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure);
             responses = null;
             this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
             messages = null;

@@ -32,7 +32,12 @@ final class OpenAiAnthropicEvents implements AnthropicOutputEvents {
     private record Tool(String id, String name, StringBuilder arguments) {}
 
     OpenAiAnthropicEvents(String alias, OpenAiTools.Selection selection, LlmUsageAttempt usage, int eventLimit) {
-        chunks = new OpenAiStreamChunks(alias, true, null, selection);
+        this(alias, selection, usage, eventLimit, false);
+    }
+
+    OpenAiAnthropicEvents(
+            String alias, OpenAiTools.Selection selection, LlmUsageAttempt usage, int eventLimit, boolean azure) {
+        chunks = new OpenAiStreamChunks(alias, true, null, selection, azure);
         this.usage = usage;
         argumentLimit = Math.min(eventLimit, MAX_ARGUMENT_CHARS);
         fragmentLimit = Math.max(1, Math.min(8192, (eventLimit - 256) / 6));
@@ -46,6 +51,7 @@ final class OpenAiAnthropicEvents implements AnthropicOutputEvents {
             return pending();
         }
         var normalized = chunks.transform(OpenAiChatJson.object(data));
+        if (normalized == null) return null;
         if (!started) {
             event("message_start").set("message", OpenAiAnthropicBridge.message(normalized, null));
             started = true;

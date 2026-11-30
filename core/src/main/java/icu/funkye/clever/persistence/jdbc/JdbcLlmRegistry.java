@@ -54,7 +54,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " ON p.team_id=f.team_id AND p.id=f.provider_id";
     private static final String ELIGIBLE = " WHERE m.team_id=? AND " + MODEL_ENABLED + " AND p.enabled=TRUE"
             + " AND p.secret_enc IS NOT NULL AND (p.adapter='openai' OR"
-            + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability)='chat'))";
+            + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability)='chat') OR"
+            + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings')))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """

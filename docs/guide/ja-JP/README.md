@@ -277,6 +277,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 プロバイダーのプロトコルに **Anthropic Messages** を選び、Anthropic API のプレフィックスとキーを入力します。Claude 用の Chat エイリアスを `client.chat.completions` で呼び出せます。JSON、SSE、関数ツール、使用量が変換されます。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+Azure OpenAI を使用する場合は、プロバイダーのプロトコルで **Azure OpenAI** を選び、リソースのオリジンを入力します。上流モデル ID には Azure のデプロイ名を指定し、API キーまたは Entra サービス プリンシパルの資格情報を使用します。[Azure の設定と API バージョン](../../llm-registry.md#azure-openai-provider)
+
 Anthropic SDK は Clever の呼び出しトークンを API キーに使い、許可済みの Chat エイリアスで `/v1/messages` を呼び出せます。Anthropic または指定したフィールドに対応する OpenAI 互換 Chat プロバイダーを利用できます。SSE は `message_stop` で終了します。`/v1/messages/count_tokens` にはネイティブの Anthropic ターゲットが必要です。リクエスト数と同時実行数の制限が適用され、見積もりは推論使用量に含まれません。 [Anthropic クライアント設定](../../llm-registry.md#anthropic-messages-clients)
 
 呼び出し元とモデルの両方で受付可能なことが条件です。RPM/TPM は UTC の分単位、日次上限は UTC の午前零時に更新されます。受付時に1トークンを仮計上し、元の時間枠に一度だけ実績を反映します。実行中の要求により上限を超える場合があります。未報告時は1を維持します。キャッシュ分は入力に含まれ、不明はゼロと区別されます。 完了、切断、タイムアウトで同時実行枠を解放します。レプリカ停止時は上流要求の制限時間に1秒を加えた時点でリースが失効します。

@@ -111,18 +111,18 @@ public final class OpenAiApi {
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
         boolean openAiAvailable = anthropic == AnthropicAction.GENERATE
-                && routes.stream().anyMatch(route -> "openai".equals(route.adapter()));
+                && routes.stream().anyMatch(route -> LlmRegistry.openAiChatWire(route.adapter()));
         var translated = openAiAvailable ? OpenAiAnthropicBridge.request(nativeInput) : null;
         if (anthropic != null)
             routes = routes.stream()
                     .filter(route -> "anthropic".equals(route.adapter())
-                            || (translated != null && "openai".equals(route.adapter())))
+                            || (translated != null && LlmRegistry.openAiChatWire(route.adapter())))
                     .toList();
         String openAiParameter =
                 nativeInput == null && capability == LlmRegistry.Capability.CHAT ? openAiChatParameter(body) : null;
         if (openAiParameter != null) {
             routes = routes.stream()
-                    .filter(route -> "openai".equals(route.adapter()))
+                    .filter(route -> LlmRegistry.openAiChatWire(route.adapter()))
                     .toList();
             if (routes.isEmpty()) {
                 caller.current();
@@ -142,7 +142,44 @@ public final class OpenAiApi {
                 return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
                     if (model.capability() != capability) throw new LlmCallerAccess.Denied();
                     if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
-                    if (openAiParameter != null && !"openai".equals(wire)) throw new LlmCallerAccess.Denied();
+                    if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire))
+                        throw new LlmCallerAccess.Denied();
+                    if (AzureOpenAi.ADAPTER.equals(wire)) {
+                        var authorization = adapter.authorizeAzure(base, secret, deadline, request.requestAborted());
+                        var azureBody = translated == null ? body : translated;
+                        if (authorization.exchanged()) {
+                            // An Entra exchange can outlast the authorization/registration read. Fence inference again.
+                            return callers.dispatch(
+                                    caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                                        if (!wire.equals(freshWire)
+                                                || !secret.equals(freshSecret)
+                                                || freshModel.capability() != capability)
+                                            throw new LlmCallerAccess.Denied();
+                                        return adapter.invokeAzure(
+                                                azureBody,
+                                                embeddings,
+                                                freshModel,
+                                                freshBase,
+                                                authorization,
+                                                request.requestAborted(),
+                                                key,
+                                                freshCredential,
+                                                deadline,
+                                                translated != null);
+                                    });
+                        }
+                        return adapter.invokeAzure(
+                                azureBody,
+                                embeddings,
+                                model,
+                                base,
+                                authorization,
+                                request.requestAborted(),
+                                key,
+                                credentialId,
+                                deadline,
+                                translated != null);
+                    }
                     if (nativeInput != null) {
                         if ("openai".equals(wire) && translated != null)
                             return adapter.messagesFromChat(

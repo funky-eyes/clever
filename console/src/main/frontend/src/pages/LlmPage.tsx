@@ -23,8 +23,10 @@ import { ApiHttpError } from '../api-error';
 import {
   llmPath,
   modelTeamPage,
+  providerAdapters,
   registryPage,
   registryPayload,
+  supportsModelCapability,
   type Collection,
   type LlmApi,
   type Model,
@@ -403,6 +405,7 @@ function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
 const adapterLabels = {
   openai: 'llmAdapterOpenAi',
   anthropic: 'llmAdapterAnthropic',
+  'azure-openai': 'llmAdapterAzure',
 } as const;
 
 const capabilityLabels = {
@@ -606,13 +609,14 @@ function RegistryPanel({
               <Form.Item label={t('llmAdapter')} name="adapter" rules={[{ required: true }]}>
                 <Select
                   disabled={editor !== 'new'}
-                  options={(['openai', 'anthropic'] as const).map((value) => ({
+                  options={providerAdapters.map((value) => ({
                     value,
                     label: t(adapterLabels[value]),
                   }))}
                 />
               </Form.Item>
-              <Form.Item label={t('llmBaseUrl')} name="base_url" rules={[{ required: true }]}>
+              <Form.Item label={t('llmBaseUrl')} name="base_url" rules={[{ required: true }]}
+                extra={adapter === 'azure-openai' ? t('llmAzureEndpointHelp') : undefined}>
                 <Input maxLength={2048} placeholder={adapter === 'anthropic' ? 'https://api.anthropic.com/v1' : undefined} />
               </Form.Item>
               <Form.Item label={t('llmCredential')} name="secretMode">
@@ -624,7 +628,8 @@ function RegistryPanel({
                 />
               </Form.Item>
               {secretMode === 'replace' && (
-                <Form.Item label={t('llmNewSecret')} name="secret" rules={[{ required: true }]}>
+                <Form.Item label={t('llmNewSecret')} name="secret" rules={[{ required: true }]}
+                  extra={adapter === 'azure-openai' ? t('llmAzureCredentialHelp') : undefined}>
                   <Input.Password autoComplete="new-password" maxLength={8192} />
                 </Form.Item>
               )}
@@ -635,7 +640,7 @@ function RegistryPanel({
                 <Select
                   showSearch
                   optionFilterProp="label"
-                  options={providers.filter((p) => !p.shared && (p.adapter === 'openai' || capability === 'chat'))
+                  options={providers.filter((p) => !p.shared && supportsModelCapability(p.adapter, capability))
                     .map((p) => ({ value: p.id, label: p.name }))}
                 />
               </Form.Item>

@@ -14,6 +14,7 @@ final class OpenAiStreamChunks {
     private static final byte[] PREFIX = "data: ".getBytes(StandardCharsets.US_ASCII);
     private final String alias;
     private final boolean includeUsage;
+    private final boolean azure;
     private String id;
     private boolean finished;
     private boolean sawContent;
@@ -32,10 +33,16 @@ final class OpenAiStreamChunks {
     }
 
     OpenAiStreamChunks(String alias, boolean includeUsage, LlmUsageAttempt attempt, OpenAiTools.Selection tools) {
+        this(alias, includeUsage, attempt, tools, false);
+    }
+
+    OpenAiStreamChunks(
+            String alias, boolean includeUsage, LlmUsageAttempt attempt, OpenAiTools.Selection tools, boolean azure) {
         this.tools = tools;
         this.attempt = attempt;
         this.alias = alias;
         this.includeUsage = includeUsage;
+        this.azure = azure;
     }
 
     byte[] project(byte[] data) {
@@ -55,6 +62,14 @@ final class OpenAiStreamChunks {
     }
 
     ObjectNode transform(ObjectNode src) {
+        if (azure
+                && id == null
+                && src != null
+                && src.path("choices").isArray()
+                && src.path("choices").isEmpty()
+                && src.path("prompt_filter_results").isArray()
+                && OpenAiTools.absent(src.path("usage"))
+                && !src.has("error")) return null;
         if (src == null
                 || !OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
                 || !OpenAiChatJson.nonempty(src.path("id"))

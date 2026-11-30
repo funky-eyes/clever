@@ -81,7 +81,13 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
-        return "openai".equals(adapter) || ("anthropic".equals(adapter) && capability == Capability.CHAT);
+        return "openai".equals(adapter)
+                || ("anthropic".equals(adapter) && capability == Capability.CHAT)
+                || (AzureOpenAi.ADAPTER.equals(adapter) && capability != Capability.RESPONSES);
+    }
+
+    static boolean openAiChatWire(String adapter) {
+        return "openai".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter);
     }
 
     List<Provider> providers(String team, String after, int limit) throws SQLException;
