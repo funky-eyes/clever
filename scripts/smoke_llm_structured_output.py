@@ -135,6 +135,10 @@ def verify(upstream, base, admin):
             assert status == 400 and error["error"]["param"] == "response_format", (status, error)
         expect_error(lambda: chat("native-only", response_format=json_mode), 400, "invalid_request")
         expect_error(lambda: chat("hidden", response_format=json_mode), 403, "model_access_denied")
+        for top_p in ("1.0000000000000000000000001", "-1e-400"):
+            payload = '{"model":"plain","messages":[{"role":"user","content":"JSON"}],"top_p":' + top_p + '}'
+            status, error = api(base, "POST", "/v1/chat/completions", payload.encode(), token)
+            assert status == 400 and error["error"]["param"] == "top_p"
         assert len(upstream.calls) == raw_calls
         assert manage("GET", f"/teams/{team}/llm/usage")["attempts"] == 0
 

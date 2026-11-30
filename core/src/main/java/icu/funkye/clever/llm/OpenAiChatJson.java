@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -183,9 +184,12 @@ final class OpenAiChatJson {
             throw Failure.invalid(key, "Expected a positive token limit.");
     }
 
-    private static void range(ObjectNode body, String key, double min, double max) {
+    private static void range(ObjectNode body, String key, long min, long max) {
         var n = body.get(key);
-        if (n != null && !(n.isNumber() && n.doubleValue() >= min && n.doubleValue() <= max))
+        if (n == null) return;
+        if (!n.isNumber()) throw Failure.invalid(key, "Expected a numeric generation parameter.");
+        var value = n.decimalValue();
+        if (value.compareTo(BigDecimal.valueOf(min)) < 0 || value.compareTo(BigDecimal.valueOf(max)) > 0)
             throw Failure.invalid(key, "Generation parameter outside its supported range.");
     }
 
