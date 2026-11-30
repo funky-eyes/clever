@@ -54,7 +54,7 @@ export function LlmPage({ api, t, onOpenTeams }: EntryProps) {
       })
       .catch((cause: unknown) => {
         if (c.signal.aborted) return;
-        if (!(cause instanceof ApiHttpError && (cause.status === 403 || cause.status === 404))) {
+        if (!(cause instanceof ApiHttpError && cause.status === 403)) {
           setPlatformFailed(true);
         }
         setPlatformAccess(false);
@@ -73,7 +73,12 @@ export function LlmPage({ api, t, onOpenTeams }: EntryProps) {
       {teamAccess}
     </Space>
   );
-  if (!platformAccess) return teamAccess;
+  if (!platformAccess) return (
+    <Space orientation="vertical" style={{ width: '100%' }}>
+      <Alert type="info" showIcon title={t('llmPlatformSessionRequired')} />
+      {teamAccess}
+    </Space>
+  );
   return (
     <Tabs destroyOnHidden defaultActiveKey="platform" items={[
       { key: 'platform', label: t('llmPlatformCatalog'), children: <Workspace api={api} t={t} team={null} /> },

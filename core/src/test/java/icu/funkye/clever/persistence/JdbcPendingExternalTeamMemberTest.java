@@ -1,5 +1,8 @@
 package icu.funkye.clever.persistence;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PendingExternalMemberSeed;
 import icu.funkye.clever.auth.PendingExternalTeamMemberRecord;
@@ -25,13 +28,30 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcPendingExternalTeamMemberTest {
     private static final String ISSUER = "https://login.example.com/oidc";
+
+    @Test
+    void repeatedIdentityInitializationDoesNotProduceConstraintErrors() throws Exception {
+        JdbcIdentityStore store = store("repeat_identity_initialization");
+        store.ensureBootstrapAdmin("admin", null, "hash");
+        Logger logger = (Logger) org.slf4j.LoggerFactory.getLogger("icu.funkye.clever.caught-exceptions");
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            store.ensureBuiltInRoles();
+            store.ensureBootstrapAdmin("admin", null, "hash");
+            assertThat(events.list).isEmpty();
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
 
     @Test
     void pendingSubjectAuthorizesFirstLoginWhenGlobalJitIsDisabled() throws Exception {
@@ -276,7 +296,7 @@ class JdbcPendingExternalTeamMemberTest {
         }
 
         @Override
-        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+        public java.util.logging.Logger getParentLogger() throws SQLFeatureNotSupportedException {
             throw new SQLFeatureNotSupportedException();
         }
 
