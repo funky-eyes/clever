@@ -207,6 +207,8 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
     setLoadingMore(true);
     try {
       const page = registryPage(kind, team, await api(root + kind + '?after=' + enc(after), { signal: c.signal }));
+      if ((page.next && page.next <= after) || page.rows.some((row) => row.id <= after))
+        throw new Error('invalid_registry_cursor');
       if (!c.signal.aborted)
         setPages(
           (current) => current && { ...current, [kind]: { ...page, rows: [...current[kind].rows, ...page.rows] } },
@@ -225,6 +227,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
   const manage = pages?.providers.canManage === true;
   const hasLocalProviders = pages?.providers.hasOwnedProviders ?? providers.some((provider) => !provider.shared);
   const [tab, setTab] = useState<string>();
+  const activeTab = tab ?? (team === null || hasLocalProviders ? 'providers' : 'models');
   return (
     <Card
       title={team && <Typography.Text copyable={{ text: team }}>{teamName ?? team}</Typography.Text>}
@@ -232,9 +235,13 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
     >
       {error && <Alert type="error" title={error} showIcon />}
       {!pages && !error && <Skeleton active />}
+      {pages && <Space wrap>
+        {pages.providers.next && activeTab !== 'providers' && <Button loading={loadingMore} onClick={() => void more('providers')}>{t('llmMoreProviders')}</Button>}
+        {pages.models.next && activeTab !== 'models' && <Button loading={loadingMore} onClick={() => void more('models')}>{t('llmMoreModels')}</Button>}
+      </Space>}
       {pages && (
         <Tabs
-          activeKey={tab ?? (team === null || hasLocalProviders ? 'providers' : 'models')}
+          activeKey={activeTab}
           onChange={setTab}
           destroyOnHidden
           items={[

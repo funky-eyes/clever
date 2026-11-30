@@ -7,10 +7,13 @@ test('only the precise export and A2A invocation routes receive raw response tex
     ['/audit/export?limit=250', 'GET'], ['/export?include_inactive=false', 'GET'],
     ['/export/selective?include_dependencies=true', 'POST'], ['/a2a/agent/invoke', 'POST'],
     ['/a2a/name%2Fencoded/invoke', 'POST'],
+    ['/llm/usage', 'GET'], ['/llm/usage?model_id=m', 'GET'],
+    ['/llm/quotas/callers/c', 'GET'], ['/llm/quotas/models/m', 'GET'], ['/llm/quotas/targets/p', 'GET'],
   ]) assert.equal(wantsRawApiResponse(path, method), true, `${method} ${path}`);
   for (const [path, method] of [
     ['/a2a/agent/invoke', 'GET'], ['/a2a/agent/invoke?unexpected=1', 'POST'],
     ['/a2a/agent/sub/invoke', 'POST'], ['/a2a//invoke', 'POST'], ['/a2a/agent/jsonrpc', 'POST'],
     ['/export?x=1', 'POST'], ['/export/selective?x=1', 'GET'], ['/audit/export?x=1', 'POST'],
+    ['/llm/usage', 'POST'], ['/llm/usage-extra', 'GET'], ['/llm/quotas/models/m/extra', 'GET'],
   ]) assert.equal(wantsRawApiResponse(path, method), false, `${method} ${path}`);
 });

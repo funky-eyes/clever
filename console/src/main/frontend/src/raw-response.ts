@@ -7,7 +7,7 @@ export function isRawConfigurationExport(path: string, method: string): boolean 
 /** Paths whose successful response is displayed or saved without JSON number coercion. */
 export function wantsRawApiResponse(path: string, method: string): boolean {
   return (method === 'GET' && path.startsWith('/audit/export?'))
-    || (method === 'GET' && /^\/teams\/[^/?#]+\/llm\/(usage(?:\?|$)|quotas\/(?:callers|models|targets)\/[^/?#]+$)/.test(path))
+    || (method === 'GET' && /^\/(?:teams\/[^/?#]+\/)?llm\/(usage(?:\?|$)|quotas\/(?:callers|models|targets)\/[^/?#]+$)/.test(path))
     || isRawConfigurationExport(path, method)
     || (method === 'POST' && /^\/a2a\/[^/?#]+\/invoke$/.test(path));
 }

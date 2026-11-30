@@ -61,7 +61,64 @@ try {
     await page.getByRole('menuitem', { name: 'LLM gateway', exact: true }).click();
     await page.getByRole('tab', { name: 'Platform catalog', exact: true }).waitFor();
     assert.equal(await page.getByText('Authenticate to manage MCP services.', { exact: false }).count(), 0);
+    await tab('Quotas');
+    await select(page.getByRole('combobox', { name: 'Model alias' }), 'shared-chat');
+    await page.getByLabel('Tokens per UTC day').fill('1000');
+    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/models/'));
+    await button('Save quotas').click();
+    assert.equal((await saved).status(), 200);
     process.stdout.write(JSON.stringify({ token }));
+  } else if (input.phase === 'platform-usage') {
+    await tab('Usage');
+    await page.getByText('Upstream attempts', { exact: true }).waitFor();
+    const requests = page.getByText('Requests', { exact: true });
+    const value = await requests.evaluate((el) =>
+      el.closest('th')?.nextElementSibling?.textContent ??
+      el.closest('.ant-descriptions-item')?.querySelector('.ant-descriptions-item-content')?.textContent,
+    );
+    assert.equal(value?.trim(), '1');
+  } else if (input.phase === 'platform-pagination') {
+    let template;
+    await page.route('**/llm/models**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has('after')) {
+        assert.ok(template);
+        await route.fulfill({ json: { items: [{ ...template, id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', name: 'second-page-model' }] } });
+      } else {
+        const response = await route.fetch();
+        const body = await response.json();
+        assert.equal(body.items.length, 1);
+        template = body.items[0];
+        await route.fulfill({ response, json: { ...body, next: template.id } });
+      }
+    });
+    await button('Refresh view').click();
+    await tab('Caller tokens');
+    await button('Load more model aliases').click();
+    await button('Create token').click();
+    await select(dialog.getByLabel('Granted models'), 'second-page-model');
+    await dialog.getByLabel('Name', { exact: true }).click();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    let providerTemplate;
+    await page.route('**/llm/providers**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has('after')) {
+        assert.ok(providerTemplate);
+        await route.fulfill({ json: { items: [{ ...providerTemplate, id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', name: 'second-page-provider' }], can_manage: true } });
+      } else {
+        const response = await route.fetch();
+        const body = await response.json();
+        assert.equal(body.items.length, 1);
+        providerTemplate = body.items[0];
+        await route.fulfill({ response, json: { ...body, next: providerTemplate.id } });
+      }
+    });
+    await button('Refresh view').first().click();
+    await button('Load more providers').click();
+    await tab('Model aliases');
+    await button('Add model alias').click();
+    await select(dialog.getByLabel('Provider', { exact: true }), 'second-page-provider');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   } else if (input.phase === 'platform-grant') {
     await tab('Model aliases');
     await button('Manage team access').click();
