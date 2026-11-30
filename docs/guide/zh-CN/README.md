@@ -285,6 +285,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools)
 
+需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output)
+
 调用支持视觉的模型时，可在用户消息中混用 `text` 和 `image_url` 内容片段。HTTPS 图片由供应商读取，内联 Base64 图片计入请求体大小上限。[图片输入格式](../../llm-registry.md#typed-content-and-image-input)
 
 **401** 检查令牌过期或撤销；**403** 检查团队、会话权限、模型授权和启用状态；**409** 刷新版本；**429** 查看错误码并遵循返回的 `Retry-After`；**502/504** 检查供应商配置及超时；**503** 检查依赖服务或数据库。SSE 开始后如收到错误或未见 `[DONE]` 即结束，此次响应不完整。[API 与租约规则](../../llm-registry.md)
