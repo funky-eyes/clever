@@ -40,13 +40,19 @@ class McpUpstreamProtocolObservabilityTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
             PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
             List<SpanData> spans = new ArrayList<>();
             TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
-            McpUpstreamClient client =
-                    new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, metrics, tracer);
+            McpUpstreamClient client = new McpUpstreamClient(
+                    ApacheHttpTestClients.bounded(http),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    oauth,
+                    metrics,
+                    tracer);
             GatewayRecord gateway = new GatewayRecord(
                     "g1",
                     "gateway",

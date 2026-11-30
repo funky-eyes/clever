@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -71,12 +70,12 @@ class VaultCredentialHttpE2ETest {
                     Duration.ofSeconds(2),
                     Duration.ofSeconds(2),
                     65536);
-            PerUserCredentialProvider provider = new VaultPerUserCredentialProvider(s, HttpClient.newHttpClient());
+            PerUserCredentialProvider provider = new VaultPerUserCredentialProvider(s, ApacheHttpTestClients.bounded());
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(HttpClient.newHttpClient(), Duration.ofSeconds(2), 65536, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(), Duration.ofSeconds(2), 65536, 0, policy);
             McpUpstreamClient client = new McpUpstreamClient(
-                    HttpClient.newHttpClient(),
+                    ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(2),
                     65536,
                     policy,

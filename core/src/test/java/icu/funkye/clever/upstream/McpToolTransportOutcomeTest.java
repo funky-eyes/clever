@@ -19,7 +19,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -226,7 +225,7 @@ class McpToolTransportOutcomeTest {
     @Test
     void synchronousTransportFailureAndStaleSettlementOnlyClaimsAttempt() throws Exception {
         AtomicBoolean started = new AtomicBoolean();
-        HttpClient http = new ThrowingHttpClient(started);
+        BoundedHttpClient http = new ThrowingHttpClient(started);
         var client = client(http, Duration.ofSeconds(2), new AtomicInteger(), new AtomicBoolean());
         var gateway = new GatewayRecord(
                 "g1",
@@ -277,11 +276,11 @@ class McpToolTransportOutcomeTest {
     }
 
     private static McpUpstreamClient client(Duration timeout, AtomicInteger failures, AtomicBoolean failSettlement) {
-        return client(HttpClient.newHttpClient(), timeout, failures, failSettlement);
+        return client(ApacheHttpTestClients.bounded(), timeout, failures, failSettlement);
     }
 
     private static McpUpstreamClient client(
-            HttpClient http, Duration timeout, AtomicInteger failures, AtomicBoolean failSettlement) {
+            BoundedHttpClient http, Duration timeout, AtomicInteger failures, AtomicBoolean failSettlement) {
         GatewayGovernanceStore store = (GatewayGovernanceStore) Proxy.newProxyInstance(
                 McpToolTransportOutcomeTest.class.getClassLoader(),
                 new Class<?>[] {GatewayGovernanceStore.class},
@@ -311,66 +310,20 @@ class McpToolTransportOutcomeTest {
                 new GatewayGovernanceService(store));
     }
 
-    private static final class ThrowingHttpClient extends HttpClient {
-        private final HttpClient delegate = HttpClient.newHttpClient();
-        private final AtomicBoolean started;
-
-        ThrowingHttpClient(AtomicBoolean started) {
-            this.started = started;
-        }
-
-        public Optional<java.net.CookieHandler> cookieHandler() {
-            return delegate.cookieHandler();
-        }
-
-        public Optional<Duration> connectTimeout() {
-            return delegate.connectTimeout();
-        }
-
-        public Redirect followRedirects() {
-            return delegate.followRedirects();
-        }
-
-        public Optional<java.net.ProxySelector> proxy() {
-            return delegate.proxy();
-        }
-
-        public javax.net.ssl.SSLContext sslContext() {
-            return delegate.sslContext();
-        }
-
-        public javax.net.ssl.SSLParameters sslParameters() {
-            return delegate.sslParameters();
-        }
-
-        public Optional<java.net.Authenticator> authenticator() {
-            return delegate.authenticator();
-        }
-
-        public Version version() {
-            return delegate.version();
-        }
-
-        public Optional<java.util.concurrent.Executor> executor() {
-            return delegate.executor();
-        }
-
-        public <T> java.net.http.HttpResponse<T> send(
-                java.net.http.HttpRequest request, java.net.http.HttpResponse.BodyHandler<T> handler) {
-            throw new UnsupportedOperationException();
-        }
-
-        public <T> java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<T>> sendAsync(
-                java.net.http.HttpRequest request, java.net.http.HttpResponse.BodyHandler<T> handler) {
+    private record ThrowingHttpClient(AtomicBoolean started) implements BoundedHttpClient {
+        @Override
+        public ApacheAsyncHttpTransport.Response exchange(
+                java.net.http.HttpRequest request,
+                byte[] body,
+                Duration deadline,
+                int maxBytes,
+                ApacheAsyncHttpTransport.BeforeDispatch check,
+                Runnable dispatched)
+                throws Exception {
+            check.check();
+            dispatched.run();
             started.set(true);
             throw new IllegalStateException("sensitive-transport-detail");
-        }
-
-        public <T> java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<T>> sendAsync(
-                java.net.http.HttpRequest request,
-                java.net.http.HttpResponse.BodyHandler<T> handler,
-                java.net.http.HttpResponse.PushPromiseHandler<T> pushPromiseHandler) {
-            return sendAsync(request, handler);
         }
     }
 

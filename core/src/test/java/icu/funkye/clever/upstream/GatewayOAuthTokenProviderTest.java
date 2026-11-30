@@ -861,7 +861,7 @@ class GatewayOAuthTokenProviderTest {
                         "POST", "/mcp", null, Map.of(), new byte[0], new InetSocketAddress("127.0.0.1", 1000))
                 .withPrincipal(user);
         try (var client = new McpUpstreamClient(
-                HttpClient.newHttpClient(),
+                ApacheHttpTestClients.bounded(),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 new UpstreamTargetPolicy(Set.of("localhost"), false),
@@ -997,7 +997,7 @@ class GatewayOAuthTokenProviderTest {
         long now = Instant.now().getEpochSecond();
         store.saveRegisteredClient(registeredClient(issuer, "first", now));
         var resolver = new GatewayOAuthClientResolver(
-                HttpClient.newHttpClient(),
+                ApacheHttpTestClients.bounded(),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 0,
@@ -1288,7 +1288,7 @@ class GatewayOAuthTokenProviderTest {
             }
         };
         var provider = new GatewayOAuthTokenProvider(
-                HttpClient.newHttpClient(),
+                ApacheHttpTestClients.bounded(),
                 Duration.ofMillis(800),
                 1024 * 1024,
                 0,
@@ -1937,7 +1937,7 @@ class GatewayOAuthTokenProviderTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         GatewayOAuthClientResolver resolver = new GatewayOAuthClientResolver(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024,
                 0,
@@ -2001,7 +2001,7 @@ class GatewayOAuthTokenProviderTest {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port));
         GatewayOAuthClientResolver conservative = new GatewayOAuthClientResolver(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 0,
@@ -2017,7 +2017,7 @@ class GatewayOAuthTokenProviderTest {
                 Duration.ofSeconds(3600),
                 "Clever ({gateway_name})");
         GatewayOAuthClientResolver compatibility = new GatewayOAuthClientResolver(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 0,
@@ -2169,7 +2169,7 @@ class GatewayOAuthTokenProviderTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         GatewayOAuthClientResolver resolver = new GatewayOAuthClientResolver(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 0,
@@ -2308,9 +2308,7 @@ class GatewayOAuthTokenProviderTest {
 
     private static GatewayOAuthTokenProvider provider(int maxResponseBytes, int retries) {
         return new GatewayOAuthTokenProvider(
-                HttpClient.newBuilder()
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build(),
+                ApacheHttpTestClients.bounded(),
                 Duration.ofSeconds(2),
                 maxResponseBytes,
                 retries,
@@ -2319,9 +2317,7 @@ class GatewayOAuthTokenProviderTest {
 
     private static GatewayOAuthTokenProvider provider(int maxResponseBytes, int retries, GatewayOAuthStore store) {
         return new GatewayOAuthTokenProvider(
-                HttpClient.newBuilder()
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build(),
+                ApacheHttpTestClients.bounded(),
                 Duration.ofSeconds(2),
                 maxResponseBytes,
                 retries,

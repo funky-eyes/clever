@@ -3,6 +3,7 @@ package icu.funkye.clever.auth;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -10,7 +11,6 @@ import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -64,7 +64,7 @@ class McpOidcSnapshotAuthenticationTest {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
             String issuer = "https://issuer.example/issuer";
             var oidc = new OidcAuthenticator(
-                    issuer, CLIENT, URI.create(base + "/jwks"), Duration.ofSeconds(3), HttpClient.newHttpClient());
+                    issuer, CLIENT, URI.create(base + "/jwks"), Duration.ofSeconds(3), ApacheHttpTestClients.bounded());
             var jwt = new LocalJwtService(Optional.of("snapshot-oidc-local-test-secret-at-least-32-characters"));
             var auth = new AuthService(
                     CleverConfig.fromSystem(),

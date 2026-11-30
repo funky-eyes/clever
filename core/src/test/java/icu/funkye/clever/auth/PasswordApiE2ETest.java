@@ -10,6 +10,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -18,7 +19,6 @@ import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -107,7 +107,7 @@ class PasswordApiE2ETest {
                 "clever-test-client",
                 URI.create("http://127.0.0.1:1/jwks"),
                 Duration.ofMillis(100),
-                HttpClient.newHttpClient());
+                ApacheHttpTestClients.bounded());
         AuthService withOidc = new AuthService(
                 CleverConfig.fromSystem(),
                 new LocalJwtService(Optional.of(JWT_SECRET)),
@@ -175,7 +175,7 @@ class PasswordApiE2ETest {
                     "clever-api",
                     URI.create(base + "/jwks"),
                     Duration.ofSeconds(3),
-                    HttpClient.newHttpClient());
+                    ApacheHttpTestClients.bounded());
             AuthService withOidc = new AuthService(
                     CleverConfig.fromSystem(),
                     new LocalJwtService(Optional.of(JWT_SECRET)),

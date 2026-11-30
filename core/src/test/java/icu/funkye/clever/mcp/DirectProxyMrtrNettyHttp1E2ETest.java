@@ -25,6 +25,7 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -378,10 +379,10 @@ class DirectProxyMrtrNettyHttp1E2ETest {
                     throw new AssertionError("MRTR must not access asynchronous Task records");
                 });
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
         McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 64 * 1024,
                 policy,

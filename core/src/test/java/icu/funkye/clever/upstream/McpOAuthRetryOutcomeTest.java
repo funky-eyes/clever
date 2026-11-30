@@ -122,7 +122,7 @@ class McpOAuthRetryOutcomeTest {
             HttpClient http = HttpClient.newHttpClient();
             var targets = new UpstreamTargetPolicy(Set.of("localhost"), false);
             var provider = new GatewayOAuthTokenProvider(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(2),
                     1024 * 1024,
                     0,
@@ -133,7 +133,7 @@ class McpOAuthRetryOutcomeTest {
             if (useApache)
                 transport = new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), http.sslContext(), null, false);
             var client = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(2),
                     1024 * 1024,
                     targets,
