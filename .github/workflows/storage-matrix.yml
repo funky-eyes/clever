@@ -83,6 +83,57 @@ jobs:
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 
+      # These opt-in tests need disposable databases and are skipped in the
+      # ordinary JVM suite. Select only their real-database methods so H2 is
+      # not tested a second time. Keep their fixtures apart from the matrix
+      # databases used above, and fail if any expected case silently skips.
+      - name: Verify snapshot and OAuth contracts on both databases
+        env:
+          CLEVER_SNAPSHOT_ISOLATED_DB: 'true'
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_snapshot_matrix
+          CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_snapshot_matrix?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres \
+            --no-psqlrc -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_snapshot_matrix OWNER clever'
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
+            -e 'CREATE DATABASE clever_snapshot_matrix'
+          mvn -B -ntp -pl core -am -Dskip.installnodenpm -Dskip.npm \
+            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract' \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              'GatewayOAuthCredentialCacheCrossDatabaseTest': {'postgres', 'mysql'},
+              'JdbcOAuthExchangeCleanupCrossDatabaseTest': {'postgres', 'mysql'},
+              'JdbcCompositeSnapshotCrossDatabaseTest': {'postgres', 'mysql'},
+              'JdbcDiscoverySnapshotCrossDatabaseTest': {'postgres', 'mysql'},
+              'JdbcGovernanceSnapshotCrossDatabaseTest': {
+                  'postgresTransactionRetainsOneGeneration', 'mysqlTransactionRetainsOneGeneration',
+                  'postgresReplicaPolicyRefreshAndCircuitStateAreIndependent',
+                  'mysqlReplicaPolicyRefreshAndCircuitStateAreIndependent'},
+              'JdbcPluginPolicySnapshotCrossDatabaseTest': {
+                  'postgresCollationAndProductionFence', 'mysqlCollationAndProductionFence'},
+              'JdbcJsonScopeCrossDatabaseTest': {'postgres', 'mysql'},
+              'JdbcToolSnapshotHashContractTest': {'postgres', 'mysql'},
+              'JdbcOidcIdentitySnapshotTest': {'postgres', 'mysql'},
+              'JdbcResourcePromptContractTest': {'postgresContract', 'mysqlContract'},
+          }
+          reports = Path('core/target/surefire-reports')
+          for name, methods in expected.items():
+              matches = list(reports.glob(f'TEST-*.{name}.xml'))
+              if len(matches) != 1:
+                  raise SystemExit(f'Expected one report for {name}, found {len(matches)}')
+              cases = ET.parse(matches[0]).getroot().findall('testcase')
+              passed = {case.get('name') for case in cases
+                        if not any(case.find(tag) is not None for tag in ('skipped', 'failure', 'error'))}
+              if passed != methods or len(cases) != len(methods):
+                  raise SystemExit(f'{name}: expected {sorted(methods)}, passed {sorted(passed)}')
+          print('All 22 PostgreSQL/MySQL snapshot and OAuth cases ran and passed')
+          PY
+
       # Only the database matrix performs packaged JVM runtime acceptance.
       # This reuses the existing MySQL service and does not repeat the full JVM
       # unit suite, nor build a Native Image.
