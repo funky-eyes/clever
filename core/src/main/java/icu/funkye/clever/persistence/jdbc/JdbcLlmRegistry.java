@@ -37,7 +37,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " ON f.team_id=m.team_id AND f.model_id=m.id JOIN clever_llm_provider p"
             + " ON p.team_id=f.team_id AND p.id=f.provider_id";
     private static final String ELIGIBLE = " WHERE m.team_id=? AND m.enabled=TRUE AND p.enabled=TRUE"
-            + " AND p.secret_enc IS NOT NULL AND p.adapter='openai'";
+            + " AND p.secret_enc IS NOT NULL AND (p.adapter='openai' OR (p.adapter='anthropic' AND m.capability='chat'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """

@@ -178,6 +178,8 @@ public final class LlmManagementApi {
         var input = b.path("targets");
         if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
             throw new BadInput("Expected at most two ordered fallback targets");
+        var model = registry.model(team(r), id(r)).orElseThrow();
+        if (model.version() != version) throw new LlmRegistry.Conflict();
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         for (var item : input) {
@@ -186,6 +188,8 @@ public final class LlmManagementApi {
                 throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
+            var candidate = registry.provider(team(r), provider).orElseThrow(LlmRegistry.Conflict::new);
+            requireCompatible(candidate, model.capability());
             targets.add(new LlmRegistry.Target(provider, field(o, "provider_model", 255, null)));
         }
         registry.replaceFallbacks(team(r), id(r), version, targets);
@@ -269,8 +273,9 @@ public final class LlmManagementApi {
         if (!create && old.version() != version) throw new LlmRegistry.Conflict();
         String name = field(b, "name", 128, create ? null : old.name());
         String base = field(b, "base_url", 2048, create ? null : old.baseUrl());
-        String adapter = field(b, "adapter", 32, ADAPTER);
-        if (!ADAPTER.equals(adapter)) throw new BadInput("Unsupported adapter");
+        String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
+        if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)) throw new BadInput("Unsupported adapter");
+        if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
         String secret = replace && !b.get("secret").isNull() ? field(b, "secret", 8192, null) : null;
         if (secret != null && !secret.chars().allMatch(c -> c >= 33 && c <= 126))
@@ -315,7 +320,6 @@ public final class LlmManagementApi {
         if (!name.matches("[a-z0-9][a-z0-9._-]{0,127}") || (!create && !name.equals(old.name())))
             throw new BadInput("Expected a stable lowercase model alias");
         String provider = field(b, "provider_id", 36, create ? null : old.providerId());
-        if (registry.provider(team(r), provider).isEmpty()) throw new NoSuchElementException();
         String upstream = field(b, "provider_model", 255, create ? null : old.providerModel());
         LlmRegistry.Capability capability;
         try {
@@ -324,6 +328,10 @@ public final class LlmManagementApi {
         } catch (IllegalArgumentException e) {
             throw new BadInput("Expected chat, embeddings or responses model capability");
         }
+        requireCompatible(team(r), provider, capability);
+        if (!create && old.capability() != capability)
+            for (var target : registry.fallbacks(team(r), old.id()).targets())
+                requireCompatible(team(r), target.providerId(), capability);
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),
@@ -336,6 +344,16 @@ public final class LlmManagementApi {
         if (create) registry.createModel(m);
         else registry.updateModel(m);
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
+    }
+
+    private void requireCompatible(String team, String provider, LlmRegistry.Capability capability)
+            throws java.sql.SQLException {
+        requireCompatible(registry.provider(team, provider).orElseThrow(), capability);
+    }
+
+    private static void requireCompatible(LlmRegistry.Provider provider, LlmRegistry.Capability capability) {
+        if (!LlmRegistry.supports(provider.adapter(), capability))
+            throw new BadInput("Provider adapter does not support this model capability");
     }
 
     private static ObjectNode view(LlmRegistry.Provider p) {

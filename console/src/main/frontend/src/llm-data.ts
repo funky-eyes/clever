@@ -1,9 +1,11 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
+export type ProviderAdapter = 'openai' | 'anthropic';
 export type Provider = {
   id: string;
   team_id: string;
   name: string;
   base_url: string;
+  adapter: ProviderAdapter;
   enabled: boolean;
   has_secret: boolean;
   version: number;
@@ -24,6 +26,7 @@ export type Collection = 'providers' | 'models';
 export type RegistryFields = {
   name: string;
   base_url?: string;
+  adapter?: ProviderAdapter;
   provider_id?: string;
   provider_model?: string;
   capability?: ModelCapability;
@@ -66,8 +69,13 @@ export function registryPage(kind: Collection, team: string, raw: unknown) {
     )
       throw new Error('invalid_registry_row');
     const common = { team_id: team, id: v.id, name: v.name, enabled: v.enabled, version: v.version };
-    if (kind === 'providers' && typeof v.base_url === 'string' && typeof v.has_secret === 'boolean')
-      return { ...common, base_url: v.base_url, has_secret: v.has_secret };
+    if (
+      kind === 'providers' &&
+      typeof v.base_url === 'string' &&
+      typeof v.has_secret === 'boolean' &&
+      (v.adapter === undefined || v.adapter === 'openai' || v.adapter === 'anthropic')
+    )
+      return { ...common, base_url: v.base_url, has_secret: v.has_secret, adapter: v.adapter ?? 'openai' };
     if (
       kind === 'models' &&
       typeof v.provider_model === 'string' &&
@@ -90,7 +98,7 @@ export function registryPayload(kind: Collection, values: RegistryFields, old?: 
       : values.secretMode === 'clear'
         ? { secret: null }
         : {};
-  return { ...common, base_url: values.base_url, ...secret };
+  return { ...common, base_url: values.base_url, adapter: values.adapter, ...secret };
 }
 
 // Database BIGINT limits and DECIMAL usage totals must survive JSON parsing without rounding.

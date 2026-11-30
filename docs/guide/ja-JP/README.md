@@ -275,6 +275,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 [Responses API](../../llm-registry.md#responses-api)
 
+プロバイダーのプロトコルに **Anthropic Messages** を選び、Anthropic API のプレフィックスとキーを入力します。Claude 用の Chat エイリアスを `client.chat.completions` で呼び出せます。JSON、SSE、関数ツール、使用量が変換されます。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
+
 呼び出し元とモデルの両方で受付可能なことが条件です。RPM/TPM は UTC の分単位、日次上限は UTC の午前零時に更新されます。受付時に1トークンを仮計上し、元の時間枠に一度だけ実績を反映します。実行中の要求により上限を超える場合があります。未報告時は1を維持します。キャッシュ分は入力に含まれ、不明はゼロと区別されます。 完了、切断、タイムアウトで同時実行枠を解放します。レプリカ停止時は上流要求の制限時間に1秒を加えた時点でリースが失効します。
 
 モデル別名の「Fallback targets」で、同じチームの別のプロバイダーを最大 2 件追加します。それぞれのモデル ID を入力して優先順に保存します。最初にプライマリを使います。Quotas ではプロバイダーの共有上限を設定でき、Usage ではプロバイダー別の試行数を確認できます。ストリーム開始後に中断すると、そのリクエストは終了します。

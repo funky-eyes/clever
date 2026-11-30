@@ -157,16 +157,21 @@ public final class OpenAiChatAdapter implements AutoCloseable {
 
     private ApacheLlmTransport.Request upstreamRequest(
             URI target, byte[] payload, String secret, boolean streaming, long deadline) throws HttpTimeoutException {
+        return upstreamRequest(target, payload, secret, streaming, deadline, false);
+    }
+
+    private ApacheLlmTransport.Request upstreamRequest(
+            URI target, byte[] payload, String secret, boolean streaming, long deadline, boolean anthropic)
+            throws HttpTimeoutException {
         if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
             throw Failure.provider();
         remaining(deadline);
+        String accept = streaming ? "text/event-stream" : "application/json";
         return new ApacheLlmTransport.Request(
                 target,
-                Map.of(
-                        "Accept",
-                        streaming ? "text/event-stream" : "application/json",
-                        "Authorization",
-                        "Bearer " + secret),
+                anthropic
+                        ? Map.of("Accept", accept, "x-api-key", secret, "anthropic-version", "2023-06-01")
+                        : Map.of("Accept", accept, "Authorization", "Bearer " + secret),
                 payload);
     }
 
@@ -232,23 +237,39 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline)
             throws IOException, InterruptedException {
-        URI target = endpoint(base, "chat/completions");
+        return complete(body, model, base, secret, abort, key, credential, deadline, false);
+    }
+
+    GatewayResponse complete(
+            ObjectNode body,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            boolean anthropic)
+            throws IOException, InterruptedException {
+        URI target = endpoint(base, anthropic ? "messages" : "chat/completions");
         // The public request remains unchanged across targets, including the client's usage preference.
-        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(body);
-        upstream.put("model", model.providerModel());
+        var upstream = anthropic
+                ? AnthropicChat.request(body, model.providerModel())
+                : OpenAiChatJson.JSON.createObjectNode().setAll(body).put("model", model.providerModel());
         boolean streaming = body.path("stream").asBoolean(false);
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
-        if (streaming) upstream.putObject("stream_options").put("include_usage", true);
+        if (streaming && !anthropic) upstream.putObject("stream_options").put("include_usage", true);
         byte[] payload = payload(upstream);
-        var request = upstreamRequest(target, payload, secret, streaming, deadline);
+        var request = upstreamRequest(target, payload, secret, streaming, deadline, anthropic);
         var tools = OpenAiTools.selection(body);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
-        if (streaming) return streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools);
+        if (streaming)
+            return streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools, anthropic);
         try {
-            var result = buffered(request, abort, model.name(), remaining(deadline), tools);
+            var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic);
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
@@ -266,13 +287,16 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             RequestAbortSignal abort,
             String alias,
             Duration budget,
-            OpenAiTools.Selection tools)
+            OpenAiTools.Selection tools,
+            boolean anthropic)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget);
         checkStatus(response.statusCode());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-        return OpenAiChatJson.response(response.body(), alias, tools);
+        return anthropic
+                ? OpenAiChatJson.response(AnthropicChat.response(response.body()), alias, tools)
+                : OpenAiChatJson.response(response.body(), alias, tools);
     }
 
     @Override

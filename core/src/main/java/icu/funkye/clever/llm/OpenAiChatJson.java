@@ -146,7 +146,10 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode response(byte[] bytes, String alias, OpenAiTools.Selection tools) {
-        var src = object(bytes);
+        return response(object(bytes), alias, tools);
+    }
+
+    static ObjectNode response(ObjectNode src, String alias, OpenAiTools.Selection tools) {
         if (src == null
                 || !textEquals(src.path("object"), "chat.completion")
                 || !nonempty(src.path("id"))

@@ -65,6 +65,10 @@ public interface LlmRegistry {
         }
     }
 
+    static boolean supports(String adapter, Capability capability) {
+        return "openai".equals(adapter) || ("anthropic".equals(adapter) && capability == Capability.CHAT);
+    }
+
     List<Provider> providers(String team, String after, int limit) throws SQLException;
 
     Optional<Provider> provider(String team, String id) throws SQLException;
