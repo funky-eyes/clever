@@ -101,7 +101,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 
 | Request field | Supported values |
 | --- | --- |
-| `model`, `messages` | Registered public alias and a nonempty array of messages. Text messages use `developer`, `system`, `user` or `assistant` and string `content`. Assistant tool-call messages and tool results use the shapes below. |
+| `model`, `messages` | Registered public alias and a nonempty array of messages. Use a text string or [typed content](#typed-content-and-image-input) for a message. Assistant tool-call messages and tool results use the shapes below. |
 | `temperature`, `top_p` | Numbers in [0, 2] and [0, 1] respectively. |
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
@@ -115,6 +115,23 @@ Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields
 A provider rate limit returns 429. A provider timeout or expiration of the full-body deadline returns 504. Other upstream failures, redirects, malformed completions and responses exceeding `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` return 502. Upstream error text and response headers stay private. Configure the connection and request deadlines with `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` and `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`.
 
 The SDK acceptance script launches the packaged JVM server with a temporary H2 database and a loopback provider. With GraalVM JDK 25 and the OpenAI Python SDK installed, run `python3 scripts/smoke_llm_openai_sdk.py core/target/clever-core-<version>.jar`.
+
+### Typed content and image input
+
+Use a text string or a nonempty array of `{"type":"text","text":"…"}` parts for `developer`, `system`, `user`, `assistant` and `tool` messages. A tool result still requires `tool_call_id`. The existing assistant tool-call message can omit content or supply null.
+
+Only user messages can include `image_url` parts. Parts are sent in their original order for both buffered and streaming chat. For example:
+
+```json
+[
+  {"type":"text","text":"Describe this image."},
+  {"type":"image_url","image_url":{"url":"https://images.example.com/photo.jpg","detail":"low"}}
+]
+```
+
+Use an absolute HTTPS URL with a hostname, without user info or a fragment. Signed query strings are preserved. Inline images use `data:image/<format>;base64,<payload>` with JPEG (`jpeg`), PNG, WebP or GIF and standard Base64 with padding where needed. Optional `detail` accepts `auto`, `low` or `high`. Clever validates the field shapes and URL or Base64 syntax within the existing request-byte limit. The provider retrieves remote images and validates image bytes. Choose a model that supports vision and follow its format and size limits. The response uses the existing text and function-call formats. [OpenAI Images and Vision](https://developers.openai.com/api/docs/guides/images-vision)
+
+Run `python3 scripts/smoke_llm_multimodal.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance).
 
 ### Function tools
 

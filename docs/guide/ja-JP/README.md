@@ -275,4 +275,6 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 `/v1/chat/completions` で `tools` に関数を定義し、応答の `tool_calls` を読み取ります。アプリケーションで引数を検証して実行し、`tool_call_id` を含む `tool` メッセージで結果を返します。[関数呼び出しの形式](../../llm-registry.md#function-tools)
 
+画像対応モデルでは、ユーザーメッセージに `text` と `image_url` のパートを混在させられます。HTTPS の画像はプロバイダーが取得し、インラインの Base64 画像はリクエストサイズの上限に含まれます。[画像の入力形式](../../llm-registry.md#typed-content-and-image-input)
+
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)

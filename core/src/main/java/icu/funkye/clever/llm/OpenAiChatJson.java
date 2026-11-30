@@ -65,7 +65,7 @@ final class OpenAiChatJson {
             throw Failure.invalid("messages", "Expected a nonempty messages array.");
         for (JsonNode message : messages) {
             if (!message.isObject() || !validMessage(message))
-                throw Failure.invalid("messages", "Invalid text message, assistant tool call or tool result.");
+                throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
         OpenAiTools.validateOptions(body);
         if (body.has("stream") && !body.get("stream").isBoolean())
@@ -104,18 +104,20 @@ final class OpenAiChatJson {
         var content = message.path("content");
         if (!role.isTextual()) return false;
         return switch (role.textValue()) {
-            case "developer", "system", "user" ->
-                MESSAGE_FIELDS.containsAll(message.propertyNames()) && content.isTextual();
+            case "developer", "system" ->
+                MESSAGE_FIELDS.containsAll(message.propertyNames()) && OpenAiChatContent.valid(content, false);
+            case "user" ->
+                MESSAGE_FIELDS.containsAll(message.propertyNames()) && OpenAiChatContent.valid(content, true);
             case "tool" ->
                 TOOL_RESULT_FIELDS.containsAll(message.propertyNames())
-                        && content.isTextual()
+                        && OpenAiChatContent.valid(content, false)
                         && OpenAiTools.id(message.path("tool_call_id"));
             case "assistant" -> {
                 var calls = message.path("tool_calls");
                 yield ASSISTANT_FIELDS.containsAll(message.propertyNames())
                         && (OpenAiTools.absent(calls)
-                                ? content.isTextual()
-                                : (content.isTextual() || OpenAiTools.absent(content))
+                                ? OpenAiChatContent.valid(content, false)
+                                : (OpenAiTools.absent(content) || OpenAiChatContent.valid(content, false))
                                         && OpenAiTools.calls(calls, null));
             }
             default -> false;
