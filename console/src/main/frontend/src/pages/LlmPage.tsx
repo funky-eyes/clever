@@ -412,6 +412,7 @@ const capabilityLabels = {
   chat: 'llmCapabilityChat',
   embeddings: 'llmCapabilityEmbeddings',
   responses: 'llmCapabilityResponses',
+  completions: 'llmCapabilityCompletions',
 } as const;
 
 function RegistryPanel({
@@ -650,6 +651,7 @@ function RegistryPanel({
                     { value: 'chat', label: t('llmCapabilityChat') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
+                    { value: 'completions', label: t('llmCapabilityCompletions') },
                   ]}
                 />
               </Form.Item>

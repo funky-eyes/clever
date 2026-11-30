@@ -12,7 +12,7 @@ export type Provider = {
   version: number;
   shared?: boolean;
 };
-export type ModelCapability = 'chat' | 'embeddings' | 'responses';
+export type ModelCapability = 'chat' | 'embeddings' | 'responses' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability) =>
   adapter === 'openai' || capability === 'chat' || (adapter === 'azure-openai' && capability === 'embeddings');
 export type Model = {
@@ -88,7 +88,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       kind === 'models' &&
       typeof v.provider_model === 'string' &&
       typeof v.provider_id === 'string' &&
-      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' || v.capability === 'responses') &&
+      (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' || v.capability === 'responses' || v.capability === 'completions') &&
       (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0))
     )
       return {

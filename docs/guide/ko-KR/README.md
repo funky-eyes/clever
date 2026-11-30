@@ -275,6 +275,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. [Responses API](../../llm-registry.md#responses-api)
 
+레거시 엔드포인트를 지원하는 OpenAI 호환 공급자의 별칭 기능을 **Text Completions**로 지정하고 호출 토큰에 부여합니다. `client.completions.create(model="text", prompt="한 문장을 써 주세요.")`로 JSON을 받고, `stream=True`를 추가하면 SSE를 사용할 수 있습니다. [레거시 텍스트 완성](../../llm-registry.md#legacy-text-completions)
+
 공급자 프로토콜을 **Anthropic Messages**로 설정하고 Anthropic API 접두사와 키를 입력합니다. Claude의 Chat 별칭을 `client.chat.completions`로 호출합니다. 게이트웨이가 JSON, SSE, 함수 도구 및 사용량을 변환합니다. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
 Azure OpenAI를 사용하려면 공급자 프로토콜로 **Azure OpenAI**를 선택하고 리소스 주소를 입력합니다. 업스트림 모델 ID에는 Azure 배포 이름을 지정합니다. API 키 또는 Entra 서비스 주체 자격 증명을 사용할 수 있습니다. [Azure 설정 및 API 버전](../../llm-registry.md#azure-openai-provider)

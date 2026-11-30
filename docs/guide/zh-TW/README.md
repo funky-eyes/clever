@@ -275,6 +275,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 [Responses API](../../llm-registry.md#responses-api)
 
+為支援舊版補全的 OpenAI 相容供應商設定別名，將**模型能力**設為**文字補全**並授權給呼叫權杖。使用 `client.completions.create(model="text", prompt="寫一句話。")` 取得 JSON，或加入 `stream=True` 以使用 SSE。[舊版文字補全](../../llm-registry.md#legacy-text-completions)
+
 將**供應商協定**選為 **Anthropic Messages**，填入 Anthropic API 前綴和金鑰。為 Claude 設定 Chat 別名後，可用 `client.chat.completions` 呼叫。閘道轉換 JSON、SSE、函式工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
 接入 Azure OpenAI 時，將**供應商協定**選為 **Azure OpenAI**，填寫資源位址，並將上游模型 ID 設為 Azure 部署名稱。可使用 API Key 或 Entra 服務主體認證。[Azure 設定及 API 版本](../../llm-registry.md#azure-openai-provider)

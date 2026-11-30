@@ -109,6 +109,48 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    GatewayResponse completeText(
+            OpenAiTextCompletions.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = upstreamRequest(
+                endpoint(base, "completions"),
+                payload(modelPayload(input.body(), model)),
+                secret,
+                input.stream(),
+                deadline);
+        var usage = begin(key, credential, model, input.stream());
+        if (input.stream()) return streams.openText(request, model.name(), input, abort, usage, deadline);
+        try {
+            var response = boundedResponse(request, abort, remaining(deadline));
+            checkStatus(response.statusCode());
+            var types = response.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiTextCompletions.response(response.body(), model.name(), input);
+            var output = OpenAiApi.json(200, result);
+            if (output.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                for (var choice : result.path("choices")) {
+                    if (!choice.get("text").textValue().isEmpty()) {
+                        usage.content();
+                        break;
+                    }
+                }
+                usage.finish(SUCCESS, OpenAiChatJson.reported(result.get("usage")), null);
+            }
+            return output;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     GatewayResponse embed(
             OpenAiEmbeddings.Request input,
             LlmRegistry.Model model,

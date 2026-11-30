@@ -8,7 +8,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /** State for one completion, including usage the caller chose to omit from its stream. */
-final class OpenAiStreamChunks {
+final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private static final byte[] MARKER = "[DONE]".getBytes(StandardCharsets.US_ASCII);
     static final byte[] DONE = "data: [DONE]\n\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] PREFIX = "data: ".getBytes(StandardCharsets.US_ASCII);
@@ -23,11 +23,6 @@ final class OpenAiStreamChunks {
     private OpenAiTools.Stream toolCalls;
     private final LlmUsageAttempt attempt;
     volatile LlmUsageStore.Counts counts;
-
-    long totalTokens() {
-        var known = counts;
-        return known == null ? -1 : known.total();
-    }
 
     OpenAiStreamChunks(String alias, boolean includeUsage) {
         this(alias, includeUsage, null, OpenAiTools.Selection.NONE);
@@ -46,7 +41,13 @@ final class OpenAiStreamChunks {
         this.azure = azure;
     }
 
-    byte[] project(byte[] data) {
+    @Override
+    public LlmUsageStore.Counts counts() {
+        return counts;
+    }
+
+    @Override
+    public byte[] project(byte[] data) {
         if (done(data)) return DONE;
         return project(OpenAiChatJson.object(data));
     }

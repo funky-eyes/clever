@@ -275,6 +275,8 @@ Set **Capability → Embeddings** when configuring an embedding alias and grant 
 
 Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. [Responses API](../../llm-registry.md#responses-api)
 
+Set the alias capability to **Text Completions** on an OpenAI-compatible provider that supports the legacy endpoint, and grant the alias to the caller token. Use `client.completions.create(model="text", prompt="Write a sentence.")` for JSON or add `stream=True` for SSE. [Legacy text completions](../../llm-registry.md#legacy-text-completions)
+
 Set the provider protocol to **Anthropic Messages** and provide the Anthropic API prefix and key. Use a Chat alias for Claude through `client.chat.completions`. JSON, SSE, function tools and usage are translated for the SDK. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
 For Azure OpenAI, select **Azure OpenAI** as the provider protocol and enter the resource origin. Set the upstream model ID to the Azure deployment name. Use an API key or an Entra service principal credential. [Azure setup and API versions](../../llm-registry.md#azure-openai-provider)

@@ -39,6 +39,7 @@ public final class OpenAiApi {
     public void register(Router router) {
         router.get("/v1/models", guarded(this::models));
         router.post("/v1/chat/completions", guarded(this::chat));
+        router.post("/v1/completions", guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS)));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
         router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
         router.post("/v1/messages", anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)));
@@ -102,11 +103,14 @@ public final class OpenAiApi {
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
         var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
+        var completions =
+                capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
                     case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RESPONSES -> responses.body();
+                    case COMPLETIONS -> completions.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
@@ -207,6 +211,16 @@ public final class OpenAiApi {
                     if (responses != null)
                         return adapter.respond(
                                 responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                    if (completions != null)
+                        return adapter.completeText(
+                                completions,
+                                model,
+                                base,
+                                secret,
+                                request.requestAborted(),
+                                key,
+                                credentialId,
+                                deadline);
                     return adapter.complete(
                             body,
                             model,

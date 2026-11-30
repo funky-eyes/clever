@@ -24,7 +24,8 @@ public interface LlmRegistry {
     enum Capability {
         CHAT("chat"),
         EMBEDDINGS("embeddings"),
-        RESPONSES("responses");
+        RESPONSES("responses"),
+        COMPLETIONS("completions");
 
         private final String wireName;
 
@@ -41,6 +42,7 @@ public interface LlmRegistry {
                 case "chat" -> CHAT;
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
+                case "completions" -> COMPLETIONS;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
         }
@@ -83,7 +85,8 @@ public interface LlmRegistry {
     static boolean supports(String adapter, Capability capability) {
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter) && capability == Capability.CHAT)
-                || (AzureOpenAi.ADAPTER.equals(adapter) && capability != Capability.RESPONSES);
+                || (AzureOpenAi.ADAPTER.equals(adapter)
+                        && (capability == Capability.CHAT || capability == Capability.EMBEDDINGS));
     }
 
     static boolean openAiChatWire(String adapter) {

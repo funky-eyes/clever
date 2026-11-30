@@ -88,8 +88,21 @@ final class OpenAiStreams implements AutoCloseable {
             boolean anthropic,
             boolean azure)
             throws IOException, InterruptedException {
-        var attempt = new Attempt(alias, includeUsage, usage, tools, anthropic, azure);
+        var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure);
+        var attempt = new Attempt(chunks, anthropic ? new AnthropicEvents(chunks) : null, usage);
         return dispatch(request, abort, deadline, attempt);
+    }
+
+    GatewayResponse openText(
+            ApacheLlmTransport.Request request,
+            String alias,
+            OpenAiTextCompletions.Request spec,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
+            throws IOException, InterruptedException {
+        var chunks = new OpenAiTextCompletions.Stream(alias, spec, usage, eventLimit);
+        return dispatch(request, abort, deadline, new Attempt(chunks, null, usage));
     }
 
     GatewayResponse openResponses(
@@ -180,10 +193,16 @@ final class OpenAiStreams implements AutoCloseable {
         return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(root));
     }
 
+    interface CompletionChunks {
+        byte[] project(byte[] data);
+
+        LlmUsageStore.Counts counts();
+    }
+
     private final class Attempt {
         final ApacheLlmTransport.Stream input = new ApacheLlmTransport.Stream();
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
-        final OpenAiStreamChunks chunks;
+        final CompletionChunks chunks;
         final OpenAiResponseEvents responses;
         final AnthropicEvents anthropic;
         final AnthropicOutputEvents messages;
@@ -196,17 +215,11 @@ final class OpenAiStreams implements AutoCloseable {
 
         final LlmUsageAttempt usage;
 
-        Attempt(
-                String alias,
-                boolean includeUsage,
-                LlmUsageAttempt usage,
-                OpenAiTools.Selection tools,
-                boolean anthropic,
-                boolean azure) {
+        Attempt(CompletionChunks chunks, AnthropicEvents anthropic, LlmUsageAttempt usage) {
             this.usage = usage;
-            chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure);
+            this.chunks = chunks;
             responses = null;
-            this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
+            this.anthropic = anthropic;
             messages = null;
         }
 
@@ -351,14 +364,13 @@ final class OpenAiStreams implements AutoCloseable {
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
                 if (messages != null) counts = messages.counts();
-                else counts = responses == null ? chunks.counts : responses.counts;
+                else counts = responses == null ? chunks.counts() : responses.counts;
                 if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
             }
             synchronized (OpenAiStreams.this) {
                 active.remove(this);
             }
-            metrics.llmStreamFinished(
-                    reason, chunks != null ? chunks.totalTokens() : counts == null ? -1 : counts.total());
+            metrics.llmStreamFinished(reason, counts == null ? -1 : counts.total());
             // Release the shared caller/alias lease on the request thread before the next admission.
             if (beforeRetry && usage != null) usage.finishBeforeRetry(reason);
         }

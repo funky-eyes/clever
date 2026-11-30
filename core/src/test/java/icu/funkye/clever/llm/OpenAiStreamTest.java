@@ -115,7 +115,7 @@ class OpenAiStreamTest {
             byte[] frame = chunks.project(bytes(USAGE));
             if (show) assertThat(new String(frame, StandardCharsets.UTF_8)).contains("\"total_tokens\":6");
             else assertThat(frame).isNull();
-            assertThat(chunks.totalTokens()).isEqualTo(6);
+            assertThat(chunks.counts().total()).isEqualTo(6);
             assertThat(chunks.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
         }
     }
