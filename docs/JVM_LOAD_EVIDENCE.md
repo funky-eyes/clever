@@ -61,7 +61,7 @@ duration/warm-up, load shape, real authenticated MCP tools/call scenario,
 error rate, throughput, p95/p99, CPU/memory/GC, and recoverability during
 replica restart, network partition and database outage. Perform this work on
 dedicated capacity with explicit release-owner thresholds and a human review.
-Do not use this local tool as a shortcut to mark the GA performance gate green.
+Use the [GA checklist](https://github.com/funky-eyes/clever/issues/72) and [HA acceptance plan](https://github.com/funky-eyes/clever/issues/86) for release evidence.
 
 Run contract tests:
 

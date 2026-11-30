@@ -5,7 +5,7 @@
 This runbook defines the release path for Clever. The validation pull request is evidence only and is not merged.
 Promotion uses a canonical single-parent commit whose tree is byte-for-byte identical to the final validated tree.
 
-**Mandatory performance gate:** Public GA additionally requires the exact candidate to pass the [comparison against Context Forge's published benchmark results](MCP_PERFORMANCE_BASELINE_2026-11-20.md#mandatory-context-forge-comparison-and-pass-criteria). Benchmark Clever independently, compare with verifiable published results and disclose differences in workloads, protocol and environments; do not infer missing numbers. No paired Context Forge run or identical hardware is required. Run the JVM comparison on the exact JVM candidate; if a Native artifact is later to be published as GA, separately assess the exact Native candidate. A missing, incomplete, inconclusive or failing report blocks GA. This is an additional independently reviewed gate; the current workflow does **not** automatically perform or attest the comparison. Do not compile Native during routine development or the JVM-only validation stage.
+Use [Context Forge](COMPATIBILITY.md) only as a functional reference. The published [benchmark comparison](benchmarks/README.md#java-comparison-500k) is historical evidence. Evaluate the Native candidate against the supported Clever scope and the runtime, durability and artifact checks in this runbook.
 
 ## 1. Freeze the release version
 
@@ -158,7 +158,7 @@ The separate exact-SHA audit Draft contains five files: the resolved Maven tree,
 
 ## 5. Promote
 
-Only after the exact-candidate workflow is green and the required same-candidate performance reports have been independently reviewed and passed may `main` move to `CANONICAL_SHA` for GA promotion. Promotion must be a fast-forward from the recorded base.
+Only after the exact-candidate workflow is green and the applicable release acceptance has been signed off may `main` move to `CANONICAL_SHA` for GA promotion. Promotion must be a fast-forward from the recorded base.
 
 Do not rebuild or rewrite the release tree between the successful RC run and promotion. Any source/tree change requires a new canonical SHA, new RC tag, and a complete exact-candidate run.
 

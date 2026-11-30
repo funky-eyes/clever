@@ -37,7 +37,7 @@
 - [JVM 부하 검증 근거](JVM_LOAD_EVIDENCE.md) / [날짜가 명시된 ContextForge v1.0.11 감사](CONTEXTFORGE_V1_0_11_PARITY.md).
 - [MCP 과거 진단](archive/mcp-diagnostics-2026-11-21.md) — 2026-11-21 조사 요약과 전체 보고서 조회 방법.
 - 설계: [MCP 데이터 플레인](MCP_DATA_PLANE_DESIGN_REVIEW.md), [단일 디스패치](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md), [공급자 간 연결 보호](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md), [HTTP 다중 프로토콜 검토](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md).
-- 성능: [기준선과 GA 기준](MCP_PERFORMANCE_BASELINE_2026-11-20.md), [2 CPU / 2 GiB 계획](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md), [2026-11-24 측정과 프로파일링](benchmarks/README.ko-KR.md#historical-diagnostics). 원시 벤치마크 데이터는 저장소에 포함되지 않습니다.
+- 성능: [기준선과 측정 절차](MCP_PERFORMANCE_BASELINE_2026-11-20.md), [2 CPU / 2 GiB 계획](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md), [2026-11-24 측정과 프로파일링](benchmarks/README.ko-KR.md#historical-diagnostics). 원시 벤치마크 데이터는 저장소에 포함되지 않습니다.
 - 운영과 범위: [지표](GATEWAY_METRICS.md), [스냅샷 섀도 모드](snapshot-shadow.md), [콘솔 검증](CONSOLE_PARITY_STATUS.md), [외부 Bearer 프로파일 제안](architecture/external-bearer-auth-profiles.md).
 
 ## 문서 유지보수 기준
