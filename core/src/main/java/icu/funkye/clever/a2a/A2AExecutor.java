@@ -5,6 +5,8 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.JsonNode;
@@ -14,9 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -51,7 +51,7 @@ public final class A2AExecutor {
             "content-type",
             "accept");
 
-    private final HttpClient client;
+    private final BoundedHttpClient client;
     private final Duration requestTimeout;
     private final int maxResponseBytes;
     private final UpstreamTargetPolicy targets;
@@ -67,11 +67,13 @@ public final class A2AExecutor {
     }
 
     public A2AExecutor(CleverConfig config, PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this(config, metrics, tracer, null);
+    }
+
+    public A2AExecutor(
+            CleverConfig config, PlatformRuntimeMetrics metrics, TelemetryTracer tracer, ApacheHttpRuntime runtime) {
         this(
-                HttpClient.newBuilder()
-                        .connectTimeout(config.upstreamConnectTimeout())
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build(),
+                BoundedHttpClient.open(runtime, config.upstreamConnectTimeout()),
                 config.upstreamRequestTimeout(),
                 config.upstreamMaxResponseBytes(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
@@ -79,7 +81,7 @@ public final class A2AExecutor {
                 tracer);
     }
 
-    A2AExecutor(HttpClient client, Duration requestTimeout, int maxResponseBytes, UpstreamTargetPolicy targets) {
+    A2AExecutor(BoundedHttpClient client, Duration requestTimeout, int maxResponseBytes, UpstreamTargetPolicy targets) {
         this(
                 client,
                 requestTimeout,
@@ -90,7 +92,7 @@ public final class A2AExecutor {
     }
 
     A2AExecutor(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targets,
@@ -99,7 +101,7 @@ public final class A2AExecutor {
     }
 
     A2AExecutor(
-            HttpClient client,
+            BoundedHttpClient client,
             Duration requestTimeout,
             int maxResponseBytes,
             UpstreamTargetPolicy targets,
@@ -189,14 +191,13 @@ public final class A2AExecutor {
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
                 .header("A2A-Version", normalizedVersion(agent.protocolVersion()))
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+                .POST(HttpRequest.BodyPublishers.noBody());
         applyPassthroughHeaders(builder, agent, incoming, pluginHeaderOverride, tracer.enabled());
         applyConfiguredAuth(builder, agent);
 
-        // A direct API request can spend time validating/parsing and building the
-        // HTTP request after its first registry lookup. Verify the durable Agent
-        // again immediately before any network dispatch, not in a distant route
-        // handler. Do not count rejected stale calls as upstream failures.
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+        // Preparation validates the endpoint and configured headers before checking the durable registration.
+        // Keep rejection outside upstream timing and error accounting.
         if (beforeDispatch != null) beforeDispatch.verify();
 
         long started = metrics.startTimer();
@@ -208,15 +209,10 @@ public final class A2AExecutor {
         try {
             if (span.traceparent() != null) builder.setHeader("traceparent", span.traceparent());
             if (span.tracestate() != null) builder.setHeader("tracestate", span.tracestate());
-            // The HttpClient InputStream body handler completes once headers
-            // arrive, so reading it directly can exceed HttpRequest.timeout.
-            // Reuse MCP's bounded subscriber to enforce both the total body
-            // deadline and the size cap while releasing the transport on
-            // timeout/overflow.
-            HttpResponse<byte[]> response;
+            ApacheAsyncHttpTransport.Response response;
             long roundTripStarted = metrics.startTimer();
             try {
-                response = BoundedHttpClient.send(client, builder.build(), timeout, maxResponseBytes);
+                response = client.send(builder.build(), payload, timeout, maxResponseBytes);
             } catch (IOException failed) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/a2a/A2AExecutor.java:220", failed);
@@ -346,7 +342,7 @@ public final class A2AExecutor {
 
     /**
      * Reuse exactly the runtime authentication/header policy at registration time,
-     * without opening a connection or committing the agent. HttpClient validates
+     * without opening a connection or committing the agent. HttpRequest.Builder validates
      * header syntax on builder.header(), so invalid names/values also fail early.
      */
     static void validateConfiguredAuth(A2AAgentRecord agent) {

@@ -18,11 +18,15 @@ import org.apache.hc.core5.http.protocol.HttpContext;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.reactor.IOReactorConfig;
+import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 
 import javax.net.ssl.SSLContext;
+import java.net.ProxySelector;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.function.Predicate;
 
@@ -30,6 +34,8 @@ import java.util.function.Predicate;
 public final class ApacheHttpRuntime implements AutoCloseable {
     private final ApacheConnectionPools pools = new ApacheConnectionPools();
     private final CloseableHttpAsyncClient client;
+    private final Map<Duration, ApacheAsyncHttpTransport> boundedTransports = new HashMap<>();
+    private boolean closed;
 
     public ApacheHttpRuntime() {
         this(2 * Runtime.getRuntime().availableProcessors());
@@ -51,6 +57,14 @@ public final class ApacheHttpRuntime implements AutoCloseable {
                 .disableCookieManagement()
                 .disableContentCompression()
                 .build();
+    }
+
+    synchronized BoundedHttpClient boundedClient(Duration connectTimeout) {
+        if (closed) throw new IllegalStateException("Apache HTTP runtime is closed");
+        return boundedTransports.computeIfAbsent(
+                connectTimeout,
+                duration -> new ApacheAsyncHttpTransport(
+                        this, duration, SSLContexts.createSystemDefault(), ProxySelector.getDefault()))::send;
     }
 
     private static Profile profile(HttpContext context) {
@@ -117,6 +131,12 @@ public final class ApacheHttpRuntime implements AutoCloseable {
 
     @Override
     public void close() {
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            boundedTransports.values().forEach(ApacheAsyncHttpTransport::close);
+            boundedTransports.clear();
+        }
         client.initiateShutdown();
         try {
             client.awaitShutdown(TimeValue.ofMilliseconds(250));

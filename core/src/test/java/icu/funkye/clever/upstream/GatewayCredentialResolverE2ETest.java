@@ -27,14 +27,15 @@ class GatewayCredentialResolverE2ETest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            var oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            var oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
             var calls = new java.util.concurrent.atomic.AtomicInteger();
             PerUserCredentialProvider perUser = (gateway, principal) -> {
                 calls.incrementAndGet();
                 return Map.of("Authorization", "Bearer vault-user");
             };
             var client = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     policy,
@@ -118,11 +119,11 @@ class GatewayCredentialResolverE2ETest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
             PerUserCredentialProvider perUser = (gateway, principal) -> Map.of("Authorization", "Bearer per-user");
             McpUpstreamClient client = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     policy,
@@ -150,7 +151,7 @@ class GatewayCredentialResolverE2ETest {
                 throw new IllegalStateException("vault unavailable secret=must-not-surface");
             };
             McpUpstreamClient fallback = new McpUpstreamClient(
-                    http,
+                    ApacheHttpTestClients.bounded(http),
                     Duration.ofSeconds(5),
                     64 * 1024,
                     policy,
@@ -198,10 +199,15 @@ class GatewayCredentialResolverE2ETest {
     private static McpUpstreamClient client() {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
         return new McpUpstreamClient(
-                http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, PlatformRuntimeMetrics.disabled());
+                ApacheHttpTestClients.bounded(http),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                policy,
+                oauth,
+                PlatformRuntimeMetrics.disabled());
     }
 
     private static GatewayRecord gateway(HttpServer server, String authType, Map<String, String> headers) {

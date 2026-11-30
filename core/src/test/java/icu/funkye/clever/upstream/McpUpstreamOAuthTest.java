@@ -97,8 +97,10 @@ class McpUpstreamOAuthTest {
                 0);
         var http = HttpClient.newHttpClient();
         var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        var provider = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(3), 64 * 1024, 0, policy);
-        try (var client = new McpUpstreamClient(http, Duration.ofSeconds(3), 64 * 1024, policy, provider)) {
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(3), 64 * 1024, 0, policy);
+        try (var client = new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(3), 64 * 1024, policy, provider)) {
             var params = JSON.createObjectNode().put("name", "echo");
             params.putObject("arguments");
             assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", params, null))
@@ -220,7 +222,7 @@ class McpUpstreamOAuthTest {
         var http = HttpClient.newHttpClient();
         var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
         var provider = new GatewayOAuthTokenProvider(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 0,
@@ -228,7 +230,8 @@ class McpUpstreamOAuthTest {
                 store,
                 Duration.ofMinutes(10),
                 Duration.ofSeconds(60));
-        var client = new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, provider);
+        var client = new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, policy, provider);
         var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
         var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
         if (preparedTool) {
@@ -350,10 +353,10 @@ class McpUpstreamOAuthTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        McpUpstreamClient client =
-                new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
+        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        McpUpstreamClient client = new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
 
         JsonNode result = client.invoke(gateway, "tools/list");
         assertThat(result.path("resultType").asText()).isEqualTo("complete");
@@ -425,12 +428,12 @@ class McpUpstreamOAuthTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
         List<SpanData> spans = new ArrayList<>();
         TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
         McpUpstreamClient client = new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(2),
                 1024 * 1024,
                 policy,
@@ -515,8 +518,10 @@ class McpUpstreamOAuthTest {
                 0);
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        var provider = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 1024 * 1024, 0, policy);
-        var client = new McpUpstreamClient(http, Duration.ofSeconds(5), 1024 * 1024, policy, provider);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 1024 * 1024, 0, policy);
+        var client = new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 1024 * 1024, policy, provider);
         Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
         GatewayRequest inbound = new GatewayRequest(
                         "POST",
@@ -591,10 +596,10 @@ class McpUpstreamOAuthTest {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
-        GatewayOAuthTokenProvider oauthProvider =
-                new GatewayOAuthTokenProvider(http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
-        McpUpstreamClient client =
-                new McpUpstreamClient(http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
+        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        McpUpstreamClient client = new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
         String jwt = jwt("user-1");
         Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of("tools.execute"), Set.of(), false);
         GatewayRequest inbound = new GatewayRequest(

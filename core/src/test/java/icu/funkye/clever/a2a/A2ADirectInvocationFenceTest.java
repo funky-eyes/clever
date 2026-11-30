@@ -5,6 +5,7 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -13,7 +14,6 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -55,7 +55,7 @@ class A2ADirectInvocationFenceTest {
         try {
             UpstreamTargetPolicy targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             A2AExecutor executor =
-                    new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targets);
+                    new A2AExecutor(ApacheHttpTestClients.bounded(), Duration.ofSeconds(2), 64 * 1024, targets);
             String endpoint = "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a";
 
             for (String route : List.of("invoke", "jsonrpc")) {

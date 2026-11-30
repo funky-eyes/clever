@@ -1,6 +1,7 @@
 package icu.funkye.clever.localcatalog;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.OAuthTokenEndpointClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
@@ -54,7 +55,8 @@ class LocalToolOAuthConcurrencyTest {
             });
             server.start();
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            var endpoint = new OAuthTokenEndpointClient(http, Duration.ofSeconds(10), 1024 * 1024, 0, policy);
+            var endpoint = new OAuthTokenEndpointClient(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(10), 1024 * 1024, 0, policy);
             var provider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
             var config = JSON.createObjectNode()
                     .put("token_url", "http://127.0.0.1:" + server.getAddress().getPort() + "/token")
@@ -113,7 +115,8 @@ class LocalToolOAuthConcurrencyTest {
             server.start();
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var provider = new LocalToolOAuthTokenProvider(
-                    new OAuthTokenEndpointClient(http, Duration.ofSeconds(10), 1024 * 1024, 0, policy),
+                    new OAuthTokenEndpointClient(
+                            ApacheHttpTestClients.bounded(http), Duration.ofSeconds(10), 1024 * 1024, 0, policy),
                     Duration.ofSeconds(60));
             var config = JSON.createObjectNode()
                     .put("token_url", "http://127.0.0.1:" + server.getAddress().getPort() + "/token")

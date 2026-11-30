@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -66,8 +67,12 @@ class OidcAuthorizedPartyBindingTest {
                     .connectTimeout(Duration.ofSeconds(2))
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
-            OidcAuthenticator auth =
-                    new OidcAuthenticator(issuer, CLIENT_ID, URI.create(base + "/jwks"), Duration.ofSeconds(3), client);
+            OidcAuthenticator auth = new OidcAuthenticator(
+                    issuer,
+                    CLIENT_ID,
+                    URI.create(base + "/jwks"),
+                    Duration.ofSeconds(3),
+                    ApacheHttpTestClients.bounded(client));
 
             assertThat(auth.verify(token(signingKey, issuer, CLIENT_ID, null)).subject())
                     .isEqualTo("test-user");

@@ -166,9 +166,10 @@ class McpGovernanceSnapshotTest {
     private static McpUpstreamClient client(GatewayGovernanceStore store) {
         HttpClient http = HttpClient.newHttpClient();
         var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        var oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        var oauth = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
         return new McpUpstreamClient(
-                http,
+                ApacheHttpTestClients.bounded(http),
                 Duration.ofSeconds(5),
                 64 * 1024,
                 policy,

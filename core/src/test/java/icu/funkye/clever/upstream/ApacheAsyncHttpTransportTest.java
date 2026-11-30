@@ -10,9 +10,13 @@ import org.junit.jupiter.api.Test;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -22,6 +26,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -131,6 +136,32 @@ class ApacheAsyncHttpTransportTest {
         } finally {
             release.countDown();
             plain.stop(0);
+        }
+    }
+
+    @Test
+    void boundedClientCancelsAStalledTlsHandshakeAtTheConnectDeadline() throws Exception {
+        try (var server = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+                var executor = Executors.newVirtualThreadPerTaskExecutor();
+                var runtime = new ApacheHttpRuntime(1)) {
+            server.setSoTimeout(2500);
+            var accepted = new CountDownLatch(1);
+            var peer = executor.submit(() -> {
+                try (var socket = server.accept()) {
+                    socket.setSoTimeout(2500);
+                    accepted.countDown();
+                    socket.getInputStream().transferTo(OutputStream.nullOutputStream());
+                    return null;
+                }
+            });
+            var client = BoundedHttpClient.open(runtime, Duration.ofMillis(350));
+            var attempt = executor.submit(
+                    () -> client.send(request("https://127.0.0.1:" + server.getLocalPort()), TIMEOUT, 128));
+
+            assertThat(accepted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> attempt.get(850, TimeUnit.MILLISECONDS))
+                    .hasCauseInstanceOf(HttpConnectTimeoutException.class);
+            peer.get(2, TimeUnit.SECONDS);
         }
     }
 

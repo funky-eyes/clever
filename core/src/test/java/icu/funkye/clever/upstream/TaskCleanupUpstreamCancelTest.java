@@ -68,9 +68,10 @@ class TaskCleanupUpstreamCancelTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-            McpUpstreamClient upstream = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient upstream = new McpUpstreamClient(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, policy, oauth);
 
             GatewayRecord gateway = new GatewayRecord(
                     "g1",
@@ -193,9 +194,10 @@ class TaskCleanupUpstreamCancelTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth =
-                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-            McpUpstreamClient upstream = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient upstream = new McpUpstreamClient(
+                    ApacheHttpTestClients.bounded(http), Duration.ofSeconds(5), 64 * 1024, policy, oauth);
 
             GatewayRecord gateway = new GatewayRecord(
                     "g1",
