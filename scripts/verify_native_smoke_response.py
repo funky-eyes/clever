@@ -24,6 +24,10 @@ class ResponseError(ValueError):
     """The response cannot be accepted as exact-candidate smoke evidence."""
 
 
+class ToolNotVisible(ResponseError):
+    """A valid tools/list result does not yet include the created Tool."""
+
+
 def strict_object(body: bytes) -> dict[str, Any]:
     if len(body) > MAX_BYTES:
         raise ResponseError("response exceeds 1 MiB limit")
@@ -87,9 +91,15 @@ def check_response(body: bytes, kind: str, http_status: int, *, request_id: int 
             tools = result.get("tools")
             if not isinstance(tools, list):
                 raise ResponseError("mcp-list: tools must be an array")
-            if expected_name is not None and sum(
-                    isinstance(t, dict) and t.get("name") == expected_name for t in tools) != 1:
-                raise ResponseError("mcp-list: required tool missing or ambiguous")
+            if expected_name is not None:
+                if any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str)
+                       or not tool["name"] for tool in tools):
+                    raise ResponseError("mcp-list: malformed Tool entry")
+                count = sum(tool["name"] == expected_name for tool in tools)
+                if count == 0:
+                    raise ToolNotVisible("mcp-list: required Tool is missing")
+                if count != 1:
+                    raise ResponseError("mcp-list: required Tool is ambiguous")
         else:
             if (result.get("isError") is not False
                     or not isinstance(result.get("content"), list)):
@@ -131,6 +141,7 @@ def main() -> int:
     parser.add_argument("--expected-name")
     parser.add_argument("--expected-source")
     parser.add_argument("--require-output-schema", action="store_true")
+    parser.add_argument("--retry-while-tool-missing", action="store_true")
     args = parser.parse_args()
     if (args.kind in RPC_KINDS) != (args.id is not None):
         parser.error("--id must be supplied exactly for MCP responses")
@@ -142,6 +153,8 @@ def main() -> int:
         parser.error("management responses require --expected-name")
     if args.kind not in {"mcp-list"} | MANAGEMENT_KINDS and args.expected_name:
         parser.error("--expected-name is not supported for this response")
+    if args.retry_while_tool_missing and (args.kind != "mcp-list" or not args.expected_name):
+        parser.error("--retry-while-tool-missing requires mcp-list and --expected-name")
     try:
         with args.file.open("rb") as stream:
             body = stream.read(MAX_BYTES + 1)
@@ -149,6 +162,8 @@ def main() -> int:
                        expected_name=args.expected_name, expected_source=args.expected_source,
                        require_output_schema=args.require_output_schema)
     except (OSError, ResponseError) as exc:
+        if args.retry_while_tool_missing and isinstance(exc, ToolNotVisible):
+            return 3
         print(f"Native response smoke FAILED: {exc}", file=sys.stderr)
         return 1
     print(f"Native response smoke: {args.kind} verified")

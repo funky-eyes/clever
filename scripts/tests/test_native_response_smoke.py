@@ -133,6 +133,24 @@ class NativeResponseVerifierTest(unittest.TestCase):
             self.assertEqual(1, bad.returncode, bad.stderr)
             self.assertNotIn("Traceback", bad.stderr)
 
+    def test_snapshot_wait_accepts_only_a_valid_list_missing_the_tool_as_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "response.json"
+            command = [sys.executable, str(ROOT / "verify_native_smoke_response.py"),
+                       "--file", str(target), "--kind", "mcp-list", "--http-status", "200",
+                       "--id", "3", "--expected-name", "fixture", "--retry-while-tool-missing"]
+            for body, expected in (
+                (rpc(3, {"resultType": "complete", "tools": []}), 3),
+                (rpc(3, {"resultType": "complete", "tools": [{"name": "fixture"}]}), 0),
+                (rpc(3, {"resultType": "complete", "tools": [{"name": "fixture"}] * 2}), 1),
+                (rpc(3, {"resultType": "complete", "tools": [None]}), 1),
+                (rpc(4, {"resultType": "complete", "tools": []}), 1),
+            ):
+                with self.subTest(body=body):
+                    target.write_text(json.dumps(body))
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=4)
+                    self.assertEqual(expected, result.returncode, result.stderr)
+
 
 class NativeSmokeWiringTest(unittest.TestCase):
     def test_openapi_smoke_request_is_a_single_valid_json_document(self):
@@ -165,14 +183,14 @@ class NativeSmokeWiringTest(unittest.TestCase):
         self.assertEqual("boolean", schema["properties"]["ok"]["type"])
         self.assertEqual(["source", "ok"], schema["required"])
 
-    def test_exact_candidate_validates_health_and_all_ten_positive_responses(self):
+    def test_exact_candidate_validates_health_and_each_positive_response(self):
         shell = (ROOT / "smoke-native.sh").read_text()
         items = (("MCP_DISCOVERY", "mcp-discover", 1), ("MCP_TOOLS", "mcp-list", 2),
-                 ("TOOL_CREATE", "tool-create", None), ("TOOL_LIST", "mcp-list", 3),
+                 ("TOOL_CREATE", "tool-create", None),
                  ("TOOL_CALL", "mcp-call", 4), ("GATEWAY_CREATE", "gateway-create", None),
-                 ("FEDERATED_LIST", "mcp-list", 5), ("FEDERATED_CALL", "mcp-call", 6),
+                 ("FEDERATED_CALL", "mcp-call", 6),
                  ("OPENAPI_IMPORT", "openapi-import", None), ("OPENAPI_CALL", "mcp-call", 7))
-        self.assertEqual(len(items) + 1, shell.count("python3 scripts/verify_native_smoke_response.py"))
+        self.assertEqual(len(items) + 2, shell.count("python3 scripts/verify_native_smoke_response.py"))
         health_check = 'python3 scripts/verify_native_smoke_response.py --file "$HEALTH" --kind health --http-status 200'
         self.assertIn(health_check, shell)
         self.assertIn("health_status=$(smoke_curl -sS -o", shell)
@@ -186,6 +204,10 @@ class NativeSmokeWiringTest(unittest.TestCase):
                 if request_id is not None:
                     self.assertIn('--kind ' + kind + ' --id ' + str(request_id), shell)
                 self.assertNotRegex(shell, r'(?m)^[ \t]*grep -q [^\n]*"\$' + name + '"')
+        for command in ('smoke_wait_for_tool "$TOOL_LIST" 3 native_smoke_local',
+                        'smoke_wait_for_tool "$FEDERATED_LIST" 5 remote_smoke',
+                        'smoke_wait_for_tool "$OPENAPI_LIST" 8 openapi_smoke'):
+            self.assertIn(command, shell)
         self.assertIn('--expected-source openapi-native-smoke --require-output-schema', shell)
         self.assertIn('if [ "$actual_status" != "$expected_status" ]; then', shell)
 
