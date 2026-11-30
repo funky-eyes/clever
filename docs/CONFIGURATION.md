@@ -97,6 +97,22 @@ For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALL
 
 The Local Tool outbound transport resolves hostnames with the JDK's system resolver outside Netty I/O threads. Each resolution expires after `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms); this is separate from the full request deadline. Cancellation interrupts the resolver task, but an operating-system resolver call that does not respond to interruption can continue after its result expires. There is no default concurrent lookup limit. Upstream target security validation performs a separate hostname lookup before transport and is not covered by this deadline.
 
+For a staged rollout of the Apache HttpClient Async transport, set
+`CLEVER_MCP_TOOL_CALL_TRANSPORT` (properties key `clever.mcp.tool.call.transport`).
+
+| Value | Federated MCP `tools/call` egress |
+| --- | --- |
+| `reactor` (default) | Existing HTTP/1.1, TLS ALPN and cleartext HTTP/2 upgrade behavior. |
+| `apache` | Apache NIO with HTTP/1.1 for cleartext and ALPN for TLS. |
+| `apache-h2c` | Apache NIO with HTTP/2 prior knowledge for direct cleartext upstreams and ALPN for TLS. Plain HTTP proxies require `apache`. |
+
+The Apache options apply to federated Tool calls, including the synthetic
+Tool warm-up. The transport bounds the connection pool at 2,048 connections
+and uses the configured full-response deadline and byte limit. It rechecks
+authorization after opening the connection and disables automatic request
+replay. Local Tools and other outbound paths use their existing transports.
+Keep `reactor` for upstreams that require cleartext HTTP/2 upgrade.
+
 ## Configuration import/export
 
 `GET /export` and `POST /import` support an encrypted portable secret envelope. `POST /import` supports `dry_run`, `conflict_strategy=skip|update|rename|fail` and `rekey_secret`. Imported owner/team/visibility data must never become authorization without re-binding to the importing principal; the source environment's UUIDs are not an authorization grant. gRPC/A2A extensions live under versioned `clever_extensions`, with gRPC entries under `clever_extensions.grpc_services`.
