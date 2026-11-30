@@ -4,35 +4,22 @@ import icu.funkye.clever.config.RuntimeSettings;
 import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.async.AsyncExecCallback;
 import org.apache.hc.client5.http.async.AsyncExecChain;
-import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.ChainElement;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
-import org.apache.hc.client5.http.impl.async.HttpAsyncClients;
-import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
-import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
-import org.apache.hc.core5.http.EntityDetails;
-import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpHost;
-import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.message.BasicHttpRequest;
 import org.apache.hc.core5.http.nio.AsyncEntityProducer;
-import org.apache.hc.core5.http.nio.AsyncResponseConsumer;
-import org.apache.hc.core5.http.nio.CapacityChannel;
 import org.apache.hc.core5.http.nio.entity.AsyncEntityProducers;
 import org.apache.hc.core5.http.nio.support.BasicRequestProducer;
 import org.apache.hc.core5.http.protocol.HttpContext;
-import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.io.CloseMode;
-import org.apache.hc.core5.reactor.IOReactorConfig;
 import org.apache.hc.core5.util.Timeout;
 
 import javax.net.ssl.SSLContext;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.InetAddress;
@@ -43,11 +30,8 @@ import java.net.URI;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
-import java.nio.ByteBuffer;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -61,7 +45,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class ApacheMcpToolTransport implements AutoCloseable {
     static final String SETTING = "CLEVER_MCP_TOOL_CALL_TRANSPORT";
     private static final String EXCHANGE = "clever.mcp.tool-exchange";
-    private static final int MAX_CONNECTIONS = 2048;
 
     enum Mode {
         REACTOR,
@@ -100,31 +83,9 @@ final class ApacheMcpToolTransport implements AutoCloseable {
             int threads, Duration connectTimeout, SSLContext sslContext, ProxySelector proxySelector, boolean h2c) {
         this.proxySelector = proxySelector;
         this.h2c = h2c;
-        Timeout timeout = Timeout.of(connectTimeout);
-        TlsConfig priorKnowledge = TlsConfig.custom()
-                .setVersionPolicy(HttpVersionPolicy.FORCE_HTTP_2)
-                .build();
-        var pool = PoolingAsyncClientConnectionManagerBuilder.create()
-                .setMaxConnTotal(MAX_CONNECTIONS)
-                .setMaxConnPerRoute(MAX_CONNECTIONS)
-                .setDefaultConnectionConfig(
-                        ConnectionConfig.custom().setConnectTimeout(timeout).build())
-                .setTlsConfigResolver(host ->
-                        h2c && "http".equalsIgnoreCase(host.getSchemeName()) ? priorKnowledge : TlsConfig.DEFAULT)
-                .setTlsStrategy(ClientTlsStrategyBuilder.create()
-                        .setSslContext(sslContext)
-                        .buildAsync())
-                .build();
-        client = HttpAsyncClients.custom()
-                .setConnectionManager(pool)
-                .setIOReactorConfig(
-                        IOReactorConfig.custom().setIoThreadCount(threads).build())
+        client = ApacheAsyncSupport.client(threads, connectTimeout, sslContext, h2c)
                 .setRoutePlanner((host, context) -> exchange(context).route())
                 .addExecInterceptorBefore(ChainElement.MAIN_TRANSPORT.name(), "clever-tool-fence", this::beforeWrite)
-                .disableAutomaticRetries()
-                .disableRedirectHandling()
-                .disableCookieManagement()
-                .disableContentCompression()
                 .build();
         client.start();
     }
@@ -201,22 +162,23 @@ final class ApacheMcpToolTransport implements AutoCloseable {
             request.headers().map().forEach((name, values) -> values.forEach(value -> outgoing.addHeader(name, value)));
             var producer =
                     new BasicRequestProducer(outgoing, AsyncEntityProducers.create(body, ContentType.APPLICATION_JSON));
-            var network = client.execute(producer, new BoundedResponse(maxBytes), context, new FutureCallback<>() {
-                @Override
-                public void completed(Response response) {
-                    result.complete(response);
-                }
+            var network = client.execute(
+                    producer, new ApacheBufferedResponse<>(maxBytes, Response::new), context, new FutureCallback<>() {
+                        @Override
+                        public void completed(Response response) {
+                            result.complete(response);
+                        }
 
-                @Override
-                public void failed(Exception failure) {
-                    result.completeExceptionally(failure);
-                }
+                        @Override
+                        public void failed(Exception failure) {
+                            result.completeExceptionally(failure);
+                        }
 
-                @Override
-                public void cancelled() {
-                    result.cancel(false);
-                }
-            });
+                        @Override
+                        public void cancelled() {
+                            result.cancel(false);
+                        }
+                    });
             result.whenComplete((ignored, failure) -> {
                 if (failure instanceof TimeoutException || result.isCancelled()) network.cancel(true);
             });
@@ -300,86 +262,7 @@ final class ApacheMcpToolTransport implements AutoCloseable {
     }
 
     static boolean isResponseLimitFailure(Throwable failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof LimitExceeded) return true;
-        }
-        return false;
-    }
-
-    private static final class LimitExceeded extends IOException {
-        LimitExceeded() {
-            super("HTTP response exceeded configured maximum");
-        }
-    }
-
-    private static final class BoundedResponse implements AsyncResponseConsumer<Response> {
-        private final int limit;
-        private int status;
-        private HttpHeaders headers;
-        private ByteArrayOutputStream body;
-        private FutureCallback<Response> callback;
-
-        BoundedResponse(int limit) {
-            this.limit = limit;
-        }
-
-        @Override
-        public void consumeResponse(
-                HttpResponse response, EntityDetails entity, HttpContext context, FutureCallback<Response> callback)
-                throws IOException {
-            this.callback = callback;
-            status = response.getCode();
-            var values = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
-            for (Header header : response.getHeaders())
-                values.computeIfAbsent(header.getName(), ignored -> new ArrayList<>())
-                        .add(header.getValue());
-            headers = HttpHeaders.of(values, (name, value) -> true);
-            if (entity == null) {
-                callback.completed(new Response(status, headers, new byte[0]));
-                return;
-            }
-            long length = entity.getContentLength();
-            if (length > limit) throw new LimitExceeded();
-            body = new ByteArrayOutputStream((int) (length < 0 ? Math.min(256, limit) : Math.min(8192, length)));
-        }
-
-        @Override
-        public void informationResponse(HttpResponse response, HttpContext context) {}
-
-        @Override
-        public void updateCapacity(CapacityChannel channel) throws IOException {
-            // Allow one extra byte at the limit so an oversized chunk fails instead of stalling.
-            channel.update((int) Math.min(8192L, (long) limit - body.size() + 1));
-        }
-
-        @Override
-        public void consume(ByteBuffer data) throws IOException {
-            int size = data.remaining();
-            if (size > limit - body.size()) throw new LimitExceeded();
-            if (data.hasArray()) {
-                body.write(data.array(), data.arrayOffset() + data.position(), size);
-                data.position(data.limit());
-            } else {
-                byte[] chunk = new byte[size];
-                data.get(chunk);
-                body.writeBytes(chunk);
-            }
-        }
-
-        @Override
-        public void streamEnd(List<? extends Header> trailers) {
-            callback.completed(new Response(status, headers, body.toByteArray()));
-        }
-
-        @Override
-        public void failed(Exception failure) {
-            if (callback != null) callback.failed(failure);
-        }
-
-        @Override
-        public void releaseResources() {
-            body = null;
-        }
+        return ApacheBufferedResponse.isLimitFailure(failure);
     }
 
     @Override

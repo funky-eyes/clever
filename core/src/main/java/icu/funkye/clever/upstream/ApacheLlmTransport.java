@@ -1,0 +1,293 @@
+package icu.funkye.clever.upstream;
+
+import icu.funkye.clever.routing.RequestAbortSignal;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.ChainElement;
+import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
+import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
+import org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
+import org.apache.hc.core5.concurrent.FutureCallback;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.EntityDetails;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.message.BasicHttpRequest;
+import org.apache.hc.core5.http.nio.AsyncResponseConsumer;
+import org.apache.hc.core5.http.nio.CapacityChannel;
+import org.apache.hc.core5.http.nio.entity.AsyncEntityProducers;
+import org.apache.hc.core5.http.nio.support.BasicRequestProducer;
+import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.io.CloseMode;
+import org.apache.hc.core5.ssl.SSLContexts;
+import org.apache.hc.core5.util.Timeout;
+
+import java.io.IOException;
+import java.net.ProxySelector;
+import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.*;
+
+/** One lifecycle-owned Apache NIO client for buffered inference and bounded SSE deliveries. */
+public final class ApacheLlmTransport implements AutoCloseable {
+    public static final int MAX_BATCH_BYTES = 64 * 1024;
+    private static final int CREDIT = 8192;
+    private final CloseableHttpAsyncClient client;
+
+    public record Request(URI target, Map<String, String> headers, byte[] body) {}
+
+    public record Response(int statusCode, HttpHeaders headers, byte[] body) {}
+
+    public record StreamHeaders(int statusCode, HttpHeaders headers) {}
+
+    public ApacheLlmTransport(int threads, Duration connectTimeout) {
+        client = ApacheAsyncSupport.client(threads, connectTimeout, SSLContexts.createSystemDefault(), false)
+                .setRoutePlanner(
+                        new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()))
+                .addExecInterceptorBefore(
+                        ChainElement.MAIN_TRANSPORT.name(),
+                        "clever-llm-dispatch",
+                        (request, entity, scope, chain, callback) -> {
+                            ((RequestContext) scope.clientContext).dispatchStarted = true;
+                            chain.proceed(request, entity, scope, callback);
+                        })
+                .build();
+        client.start();
+    }
+
+    public CompletableFuture<Response> sendAsync(
+            Request request, Duration budget, int limit, RequestAbortSignal abort) {
+        var result = new CompletableFuture<Response>().orTimeout(budget.toNanos(), TimeUnit.NANOSECONDS);
+        if (abort.isAborted()) {
+            result.cancel(false);
+            return result;
+        }
+        if (abort != RequestAbortSignal.NONE) abort.whenAborted().thenRun(() -> result.cancel(false));
+        if (result.isDone()) return result;
+        Future<Response> operation;
+        try {
+            operation = execute(request, budget, new ApacheBufferedResponse<>(limit, Response::new), result);
+        } catch (RuntimeException failure) {
+            result.completeExceptionally(failure);
+            return result;
+        }
+        result.whenComplete((response, failure) -> {
+            if (failure instanceof TimeoutException || result.isCancelled()) operation.cancel(true);
+        });
+        return result;
+    }
+
+    public Response send(Request request, Duration budget, int limit, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        var result = sendAsync(request, budget, limit, abort);
+        try {
+            return await(result, budget.toNanos());
+        } catch (InterruptedException | HttpTimeoutException e) {
+            result.cancel(true);
+            throw e;
+        }
+    }
+
+    public void open(Request request, Duration budget, Stream stream) {
+        if (stream.closed()) return;
+        var operation = execute(request, budget, stream, stream.completed);
+        stream.attach(operation);
+    }
+
+    private <T> Future<T> execute(
+            Request request, Duration budget, AsyncResponseConsumer<T> consumer, CompletableFuture<T> result) {
+        var timeout = Timeout.of(budget);
+        var context = new RequestContext();
+        context.setRequestConfig(RequestConfig.custom()
+                .setAuthenticationEnabled(false)
+                .setHardCancellationEnabled(true)
+                .setConnectionRequestTimeout(timeout)
+                .setResponseTimeout(timeout)
+                .build());
+        var outgoing = new BasicHttpRequest("POST", request.target());
+        outgoing.setHeader("Content-Type", "application/json");
+        request.headers().forEach(outgoing::setHeader);
+        var producer = new BasicRequestProducer(
+                outgoing, AsyncEntityProducers.create(request.body(), ContentType.APPLICATION_JSON));
+        return client.execute(producer, consumer, context, new FutureCallback<>() {
+            @Override
+            public void completed(T value) {
+                result.complete(value);
+            }
+
+            @Override
+            public void failed(Exception error) {
+                // TLS can report SocketTimeoutException before the inference request reaches the wire.
+                if (error instanceof SocketTimeoutException && !context.dispatchStarted)
+                    result.completeExceptionally(new HttpConnectTimeoutException("Provider connection timed out"));
+                else result.completeExceptionally(error);
+            }
+
+            @Override
+            public void cancelled() {
+                result.cancel(false);
+            }
+        });
+    }
+
+    public static boolean isResponseLimitFailure(Throwable failure) {
+        return ApacheBufferedResponse.isLimitFailure(failure);
+    }
+
+    private static <T> T await(CompletableFuture<T> future, long nanos) throws IOException, InterruptedException {
+        try {
+            return future.get(nanos, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            throw new HttpTimeoutException("Provider deadline expired");
+        } catch (CancellationException e) {
+            throw new IOException("Provider request cancelled");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof TimeoutException || cause instanceof SocketTimeoutException)
+                throw new HttpTimeoutException("Provider deadline expired");
+            if (cause instanceof IOException io) throw io;
+            throw new IOException("Provider request failed");
+        }
+    }
+
+    private static final class RequestContext extends HttpClientContext {
+        private volatile boolean dispatchStarted;
+    }
+
+    public static final class Stream implements AsyncResponseConsumer<Void> {
+        private final CompletableFuture<StreamHeaders> headers = new CompletableFuture<>();
+        private final CompletableFuture<Void> completed = new CompletableFuture<>();
+        private FutureCallback<Void> callback;
+        private Future<?> operation;
+        private CapacityChannel capacity;
+        private byte[] pending;
+        private int size;
+        private boolean ended;
+        private boolean cancelled;
+
+        public Stream() {
+            completed.whenComplete((value, failure) -> {
+                synchronized (this) {
+                    ended = true;
+                    operation = null;
+                    capacity = null;
+                    if (failure != null) headers.completeExceptionally(failure);
+                    notifyAll();
+                }
+            });
+        }
+
+        private synchronized boolean closed() {
+            return cancelled;
+        }
+
+        private void attach(Future<?> value) {
+            synchronized (this) {
+                if (!ended) {
+                    operation = value;
+                    return;
+                }
+            }
+            value.cancel(true);
+        }
+
+        public StreamHeaders headers(long deadline) throws IOException, InterruptedException {
+            return await(headers, deadline - System.nanoTime());
+        }
+
+        @Override
+        public synchronized void consumeResponse(
+                HttpResponse response, EntityDetails entity, HttpContext context, FutureCallback<Void> callback) {
+            this.callback = callback;
+            headers.complete(new StreamHeaders(response.getCode(), ApacheAsyncSupport.headers(response)));
+            if (entity == null) callback.completed(null);
+        }
+
+        @Override
+        public void informationResponse(HttpResponse response, HttpContext context) {}
+
+        @Override
+        public synchronized void updateCapacity(CapacityChannel channel) throws IOException {
+            if (ended) return;
+            if (size == 0) channel.update(CREDIT);
+            else capacity = channel;
+        }
+
+        @Override
+        public synchronized void consume(ByteBuffer data) throws IOException {
+            int length = data.remaining();
+            if (cancelled) {
+                data.position(data.limit());
+                return;
+            }
+            if (length > MAX_BATCH_BYTES - size) throw new IOException("Provider stream delivery exceeded limit");
+            if (pending == null) pending = new byte[length];
+            else if (length > pending.length - size)
+                pending =
+                        Arrays.copyOf(pending, Math.min(MAX_BATCH_BYTES, Math.max(size + length, pending.length * 2)));
+            data.get(pending, size, length);
+            size += length;
+            notifyAll();
+        }
+
+        public synchronized ByteBuffer read(long deadline) throws IOException, InterruptedException {
+            while (size == 0 && !ended) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            if (size == 0) throw new IOException("Provider stream closed before its terminal event");
+            var batch = ByteBuffer.wrap(pending, 0, size);
+            pending = null;
+            size = 0;
+            var window = capacity;
+            capacity = null;
+            if (window != null && !ended) window.update(CREDIT);
+            return batch;
+        }
+
+        @Override
+        public synchronized void streamEnd(List<? extends Header> trailers) {
+            callback.completed(null);
+        }
+
+        @Override
+        public synchronized void failed(Exception failure) {
+            if (callback != null) callback.failed(failure);
+        }
+
+        @Override
+        public synchronized void releaseResources() {
+            callback = null;
+            capacity = null;
+        }
+
+        public void cancel() {
+            Future<?> active;
+            synchronized (this) {
+                cancelled = ended = true;
+                pending = null;
+                size = 0;
+                active = operation;
+                operation = null;
+                capacity = null;
+                notifyAll();
+            }
+            headers.cancel(false);
+            if (active != null) active.cancel(true);
+        }
+    }
+
+    @Override
+    public void close() {
+        client.close(CloseMode.IMMEDIATE);
+    }
+}
