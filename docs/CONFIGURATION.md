@@ -62,7 +62,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
 | Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_ENABLED` | Opt-in tracing / asynchronous best-effort data-plane audit; see [operations](OPERATIONS.md) |
-| MCP snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000) | Use verified JDBC request snapshots; see the scope and freshness limits below |
+| MCP snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` | Use verified JDBC request snapshots with independently configurable refresh and maximum age |
 | Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
@@ -87,10 +87,17 @@ CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
 
 The production snapshot path defaults to enabled for a verified JDBC store domain. Set
 `CLEVER_SNAPSHOT_ENABLED=false` to disable it, or explicitly set it to `true` to require support at
-startup; with the implicit default, unsupported storage uses the established routes. The maximum age
-defaults to five seconds and the refresh interval is one quarter of that value. A selected snapshot
-that is missing or expired fails closed instead of silently using stale data. This age limit is local
-to each process; it is not proof of a five-second propagation bound across replicas or proxies.
+startup. With the implicit default, unsupported storage uses the established routes. The maximum age
+defaults to five seconds. The delay after each completed refresh attempt defaults to the smaller of
+1,250 ms and one quarter of the maximum age. To set the delay explicitly, use a positive integer
+`CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` below the maximum age. These timing settings also apply to
+the replica governance and shadow snapshots.
+
+A failed refresh leaves the last successful snapshot usable until its original age limit. The next
+attempt runs after the configured delay, including during database recovery. Choose a maximum age
+that covers the intended interruption plus refresh time only if that window is acceptable for
+permission and credential revocations. Missing or expired snapshots fail closed. Each process
+measures age independently, and database proxy or replication lag can affect when changes arrive.
 
 Supported Tool discovery and calls use a combined authentication and catalog generation. Resource and
 prompt list requests use a separate generation. MCP-projected A2A calls recheck that generation before

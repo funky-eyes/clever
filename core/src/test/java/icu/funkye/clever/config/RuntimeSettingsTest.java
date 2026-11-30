@@ -1,5 +1,6 @@
 package icu.funkye.clever.config;
 
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
 import icu.funkye.clever.snapshot.ShadowSnapshotSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,6 +53,17 @@ class RuntimeSettingsTest {
         assertThatThrownBy(() -> ShadowSnapshotSettings.from(
                         RuntimeSettings.load(Map.of("CLEVER_SNAPSHOT_MAX_STALENESS_MS", "0"), directory)))
                 .isInstanceOf(IllegalArgumentException.class);
+
+        Files.writeString(
+                directory.resolve("clever.properties"),
+                "clever.snapshot.max.staleness.ms=30000\nclever.snapshot.refresh.interval.ms=900\n");
+        var production = ProductionSnapshotSettings.from(RuntimeSettings.load(Map.of(), directory));
+        assertThat(production.maxStaleness().toMillis()).isEqualTo(30000);
+        assertThat(production.refreshInterval().toMillis()).isEqualTo(900);
+        var override = ProductionSnapshotSettings.from(
+                RuntimeSettings.load(Map.of("CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS", "1200"), directory));
+        assertThat(override.maxStaleness()).isEqualTo(production.maxStaleness());
+        assertThat(override.refreshInterval().toMillis()).isEqualTo(1200);
     }
 
     @Test
