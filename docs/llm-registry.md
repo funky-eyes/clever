@@ -207,6 +207,27 @@ The endpoint uses the same alias authorization, deadline, target selection, and 
 
 Run `python3 scripts/smoke_llm_responses.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured with `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. The script starts both JVM installations with `bin/clever run` and stops them at exit.
 
+### Anthropic Messages provider
+
+Choose **Provider protocol → Anthropic Messages** when creating a provider. Use `https://api.anthropic.com/v1` (or a permitted Messages-compatible API prefix), `"adapter":"anthropic"`, and the Anthropic API key as `secret`. The adapter appends `/messages` and sends the managed key through `x-api-key` with `anthropic-version: 2023-06-01`. An existing provider retains its adapter during rotation. Create a separate provider registration to use a different protocol. [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages) · [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
+
+This adapter supports aliases with `capability: "chat"` on `POST /v1/chat/completions`, in JSON and SSE. Choose a Claude model ID as `provider_model`. Embeddings and Responses require an eligible OpenAI-compatible provider. Both primary and fallback selections check capability. A Chat alias can use an Anthropic primary and an OpenAI-compatible fallback under the existing retry rules.
+
+| OpenAI Chat input | Anthropic Messages conversion |
+| --- | --- |
+| Leading `system` and `developer` messages | Ordered `system` text blocks |
+| User and assistant turns | Native text blocks, plus supported user image URL and Base64 parts |
+| Function definitions and selection | `tools.input_schema`, `tool_choice` and parallel control |
+| Assistant calls and tool results | Native `tool_use` with object arguments, followed by `tool_result` with the correlated ID |
+| `max_tokens` or `max_completion_tokens` | `max_tokens`, defaulting to 1,024 |
+| `stop`, `temperature`, `top_p` | Stop sequences and sampling options. Anthropic temperature is limited to 0–1. Nonzero penalties are rejected. |
+
+The adapter returns the public alias and projects text, tool calls, finish reasons and use of cached input into OpenAI Chat output. Anthropic prompt tokens include ordinary input, cache creation and cache reads. Cached tokens record the cache-read subset. SSE relays native text and input JSON fragments in order, sends usage when requested, and completes with `[DONE]` after Anthropic's `message_stop`. If the stream has started, cancellation or a malformed event ends that stream.
+
+LLM upstream I/O uses the lifecycle-owned Apache HttpClient 5 async NIO transport. It shares the MCP Apache connection-pool policies and bounded JSON response consumer. The SSE relay requests bounded byte capacity, retains no transport-owned buffers and cancels its upstream exchange when the client disconnects or the deadline expires.
+
+Run `python3 scripts/smoke_llm_anthropic.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured through `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`.
+
 ### Team usage
 
 `GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.

@@ -83,7 +83,7 @@ public final class OpenAiApi {
             try {
                 return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
                     if (model.capability() != capability) throw new LlmCallerAccess.Denied();
-                    if (!"openai".equals(wire)) throw Failure.provider();
+                    if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
                     if (embeddings != null)
                         return adapter.embed(
                                 embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
@@ -91,7 +91,15 @@ public final class OpenAiApi {
                         return adapter.respond(
                                 responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                     return adapter.complete(
-                            body, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                            body,
+                            model,
+                            base,
+                            secret,
+                            request.requestAborted(),
+                            key,
+                            credentialId,
+                            deadline,
+                            "anthropic".equals(wire));
                 });
             } catch (LlmQuotaStore.Exceeded e) {
                 if (!e.targetOnly() || last) throw e;

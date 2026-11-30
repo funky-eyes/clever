@@ -42,7 +42,10 @@ final class OpenAiStreamChunks {
             if (!finished) throw OpenAiApi.Failure.provider();
             return DONE;
         }
-        var src = OpenAiChatJson.object(data);
+        return project(OpenAiChatJson.object(data));
+    }
+
+    byte[] project(tools.jackson.databind.node.ObjectNode src) {
         if (src == null
                 || !OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
                 || !OpenAiChatJson.nonempty(src.path("id"))

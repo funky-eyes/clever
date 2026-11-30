@@ -198,6 +198,11 @@ type RegistryProps = LlmProps & {
   loading: boolean;
   refresh: (reason?: string) => void;
 };
+const adapterLabels = {
+  openai: 'llmAdapterOpenAi',
+  anthropic: 'llmAdapterAnthropic',
+} as const;
+
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
   embeddings: 'llmCapabilityEmbeddings',
@@ -209,6 +214,8 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
   const isProvider = kind === 'providers';
   const [form] = Form.useForm<RegistryFields>();
   const secretMode = Form.useWatch('secretMode', form);
+  const capability = Form.useWatch('capability', form) ?? 'chat';
+  const adapter = Form.useWatch('adapter', form) ?? 'openai';
   const [editor, setEditor] = useState<RegistryRow | 'new'>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -230,6 +237,7 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
       enabled: row?.enabled ?? true,
       secretMode: !row && isProvider ? 'replace' : 'keep',
       base_url: row && 'base_url' in row ? row.base_url : undefined,
+      adapter: row && 'adapter' in row ? row.adapter : 'openai',
       provider_id: row && 'provider_id' in row ? row.provider_id : undefined,
       provider_model: row && 'provider_model' in row ? row.provider_model : undefined,
       capability: !isProvider && row && 'capability' in row ? row.capability : 'chat',
@@ -291,7 +299,12 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
           {
             title: t(isProvider ? 'llmBaseUrl' : 'llmUpstreamModel'),
             render: (_, row) =>
-              'base_url' in row ? row.base_url : (
+              'base_url' in row ? (
+                <Space orientation="vertical" size={0}>
+                  {row.base_url}
+                  <Typography.Text type="secondary">{t(adapterLabels[row.adapter])}</Typography.Text>
+                </Space>
+              ) : (
                 <Space direction="vertical" size={0}>
                   {row.provider_model}
                   <Typography.Text type="secondary">
@@ -370,8 +383,17 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
           </Form.Item>
           {isProvider ? (
             <>
+              <Form.Item label={t('llmAdapter')} name="adapter" rules={[{ required: true }]}>
+                <Select
+                  disabled={editor !== 'new'}
+                  options={(['openai', 'anthropic'] as const).map((value) => ({
+                    value,
+                    label: t(adapterLabels[value]),
+                  }))}
+                />
+              </Form.Item>
               <Form.Item label={t('llmBaseUrl')} name="base_url" rules={[{ required: true }]}>
-                <Input maxLength={2048} />
+                <Input maxLength={2048} placeholder={adapter === 'anthropic' ? 'https://api.anthropic.com/v1' : undefined} />
               </Form.Item>
               <Form.Item label={t('llmCredential')} name="secretMode">
                 <Select
@@ -393,7 +415,7 @@ function RegistryPanel({ api, t, root, kind, rows, providers, manage, next, more
                 <Select
                   showSearch
                   optionFilterProp="label"
-                  options={providers.map((p) => ({ value: p.id, label: p.name }))}
+                  options={providers.filter((p) => p.adapter === 'openai' || capability === 'chat').map((p) => ({ value: p.id, label: p.name }))}
                 />
               </Form.Item>
               <Form.Item label={t('llmCapability')} name="capability" rules={[{ required: true }]}>

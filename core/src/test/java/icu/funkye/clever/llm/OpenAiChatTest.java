@@ -2,12 +2,12 @@ package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -108,7 +108,7 @@ class OpenAiChatTest {
             }
         });
         server.start();
-        try (var http = HttpClient.newHttpClient()) {
+        try (var http = new ApacheLlmTransport(1, Duration.ofSeconds(3))) {
             var adapter = new OpenAiChatAdapter(http, Duration.ofSeconds(3), 4096, 4096);
             var res = adapter.complete(
                     body(), MODEL, base(server, "/vendor/v1/"), "managed-key", RequestAbortSignal.NONE);
@@ -129,7 +129,7 @@ class OpenAiChatTest {
         var dispatched = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try (var workers = Executors.newVirtualThreadPerTaskExecutor();
-                var client = HttpClient.newHttpClient()) {
+                var client = new ApacheLlmTransport(1, Duration.ofSeconds(3))) {
             server.setExecutor(workers);
             server.createContext("/", e -> {
                 try (e) {

@@ -94,7 +94,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                       showSearch
                       optionFilterProp="label"
                       options={providers
-                        .filter((p) => p.id !== model.provider_id)
+                        .filter((p) => p.id !== model.provider_id && (p.adapter === 'openai' || model.capability === 'chat'))
                         .map((p) => ({ label: p.name, value: p.id }))}
                     />
                   </Form.Item>

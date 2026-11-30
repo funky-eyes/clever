@@ -1,0 +1,221 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.llm.OpenAiApi.Failure;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.HashSet;
+
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.OpenAiChatJson.nonempty;
+import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
+import static icu.funkye.clever.llm.OpenAiChatJson.whole;
+
+final class AnthropicChat {
+    private AnthropicChat() {}
+
+    static ObjectNode request(ObjectNode input, String model) {
+        for (String key : new String[] {"presence_penalty", "frequency_penalty"})
+            if (input.path(key).asDouble(0) != 0) throw Failure.invalid(key, "Anthropic does not accept this penalty.");
+        if (input.path("temperature").asDouble(0) > 1)
+            throw Failure.invalid("temperature", "Anthropic temperature must be from zero to one.");
+        var result = JSON.createObjectNode()
+                .put("model", model)
+                .put(
+                        "max_tokens",
+                        input.path("max_completion_tokens")
+                                .asInt(input.path("max_tokens").asInt(1024)));
+        for (String key : new String[] {"stream", "temperature", "top_p"})
+            if (input.has(key)) result.set(key, input.get(key));
+        var stop = input.path("stop");
+        if (stop.isArray()) result.set("stop_sequences", stop);
+        else if (stop.isTextual()) result.putArray("stop_sequences").add(stop);
+
+        var messages = result.putArray("messages");
+        ArrayNode system = null;
+        HashSet<String> pending = null;
+        for (var message : input.path("messages")) {
+            String role = message.path("role").textValue();
+            var content = message.path("content");
+            if ("system".equals(role) || "developer".equals(role)) {
+                if (!messages.isEmpty())
+                    throw Failure.invalid("messages", "Anthropic instructions must precede turns.");
+                if (system == null) system = result.putArray("system");
+                appendContent(system, content);
+                continue;
+            }
+            if ("tool".equals(role)) {
+                String callId = message.path("tool_call_id").textValue();
+                if (pending == null || !pending.remove(callId))
+                    throw Failure.invalid("messages", "Tool result must refer to a pending call.");
+                var block = messages.addObject()
+                        .put("role", "user")
+                        .putArray("content")
+                        .addObject()
+                        .put("type", "tool_result")
+                        .put("tool_use_id", callId);
+                appendContent(block.putArray("content"), content);
+                continue;
+            }
+            if (pending != null && !pending.isEmpty())
+                throw Failure.invalid("messages", "Anthropic requires all tool results before the next turn.");
+            var blocks = messages.addObject().put("role", role).putArray("content");
+            appendContent(blocks, content);
+            for (var call : message.path("tool_calls")) {
+                if (pending == null) pending = new HashSet<>();
+                String id = call.path("id").textValue();
+                var function = call.path("function");
+                var arguments = OpenAiChatJson.object(
+                        function.path("arguments").textValue().getBytes(StandardCharsets.UTF_8));
+                if (arguments == null || !pending.add(id))
+                    throw Failure.invalid(
+                            "messages", "Anthropic tool calls require object arguments and distinct IDs.");
+                blocks.addObject()
+                        .put("type", "tool_use")
+                        .put("id", id)
+                        .put("name", function.path("name").textValue())
+                        .set("input", arguments);
+            }
+            if (blocks.isEmpty()) throw Failure.invalid("messages", "Expected an Anthropic message with content.");
+        }
+        if (messages.isEmpty() || (pending != null && !pending.isEmpty()))
+            throw Failure.invalid("messages", "Expected dialogue with all requested tool results.");
+        tools(input, result);
+        return result;
+    }
+
+    private static void appendContent(ArrayNode output, JsonNode source) {
+        if (source.isTextual()) {
+            output.addObject().put("type", "text").set("text", source);
+            return;
+        }
+        if (!source.isArray()) return;
+        for (var part : source) {
+            if (textEquals(part.path("type"), "text")) {
+                output.addObject().put("type", "text").set("text", part.path("text"));
+                continue;
+            }
+            String url = part.path("image_url").path("url").textValue();
+            var image = output.addObject().put("type", "image").putObject("source");
+            if (url.startsWith("data:")) {
+                int separator = url.indexOf(';');
+                image.put("type", "base64")
+                        .put("media_type", url.substring(5, separator))
+                        .put("data", url.substring(url.indexOf(',') + 1));
+            } else image.put("type", "url").put("url", url);
+        }
+    }
+
+    private static void tools(ObjectNode input, ObjectNode output) {
+        var original = input.path("tools");
+        if (original.isMissingNode()) return;
+        var tools = output.putArray("tools");
+        for (var item : original) {
+            var function = item.path("function");
+            var tool = tools.addObject().put("name", function.path("name").textValue());
+            if (function.path("description").isTextual()) tool.set("description", function.get("description"));
+            if (function.path("strict").isBoolean()) tool.set("strict", function.get("strict"));
+            var schema = function.get("parameters");
+            if (schema != null) tool.set("input_schema", schema);
+            else tool.putObject("input_schema").put("type", "object");
+        }
+        var choice = input.path("tool_choice");
+        boolean parallel = input.path("parallel_tool_calls").asBoolean(true);
+        if (choice.isMissingNode() && parallel) return;
+        var target = output.putObject("tool_choice");
+        String type = choice.isObject() ? "tool" : choice.asText("auto");
+        if ("required".equals(type)) type = "any";
+        target.put("type", type);
+        if (choice.isObject()) target.set("name", choice.path("function").path("name"));
+        if (!parallel && !"none".equals(type)) target.put("disable_parallel_tool_use", true);
+    }
+
+    static ObjectNode response(byte[] bytes) {
+        var source = OpenAiChatJson.object(bytes);
+        if (source == null
+                || !textEquals(source.path("type"), "message")
+                || !textEquals(source.path("role"), "assistant")
+                || !source.path("content").isArray()) throw Failure.provider();
+        var result = responseHeader(source, "chat.completion", Instant.now().getEpochSecond());
+        var choice = result.putArray("choices")
+                .addObject()
+                .put("index", 0)
+                .put("finish_reason", stopReason(source.path("stop_reason")));
+        var message = choice.putObject("message").put("role", "assistant");
+        StringBuilder text = null;
+        ArrayNode calls = null;
+        for (var block : source.path("content")) {
+            if (textEquals(block.path("type"), "text") && block.path("text").isTextual()) {
+                if (text == null) text = new StringBuilder();
+                text.append(block.path("text").textValue());
+            } else if (textEquals(block.path("type"), "tool_use")
+                    && block.path("input").isObject()) {
+                if (calls == null) calls = message.putArray("tool_calls");
+                addCall(calls, block).put("arguments", JSON.writeValueAsString(block.get("input")));
+            } else throw Failure.provider();
+        }
+        if (text == null) {
+            if (calls == null && !textEquals(source.path("stop_reason"), "refusal")) message.put("content", "");
+            else message.putNull("content");
+        } else message.put("content", text.toString());
+        result.set("usage", usage(source.path("usage")));
+        return result;
+    }
+
+    static ObjectNode addCall(ArrayNode calls, JsonNode block) {
+        if (!OpenAiTools.id(block.path("id")) || !nonempty(block.path("name"))) throw Failure.provider();
+        return calls.addObject()
+                .put("id", block.path("id").textValue())
+                .put("type", "function")
+                .putObject("function")
+                .put("name", block.path("name").textValue());
+    }
+
+    static ObjectNode responseHeader(JsonNode source, String type, long created) {
+        if (!OpenAiTools.id(source.path("id")) || !nonempty(source.path("model"))) throw Failure.provider();
+        return JSON.createObjectNode()
+                .put("id", source.path("id").textValue())
+                .put("model", source.path("model").textValue())
+                .put("object", type)
+                .put("created", created);
+    }
+
+    static ObjectNode usage(JsonNode source) {
+        long input = count(source.path("input_tokens"), false);
+        long output = count(source.path("output_tokens"), false);
+        long read = count(source.path("cache_read_input_tokens"), true);
+        long written = count(source.path("cache_creation_input_tokens"), true);
+        try {
+            long prompt = Math.addExact(Math.addExact(input, read), written);
+            var result = JSON.createObjectNode()
+                    .put("prompt_tokens", prompt)
+                    .put("completion_tokens", output)
+                    .put("total_tokens", Math.addExact(prompt, output));
+            if (source.hasNonNull("cache_read_input_tokens"))
+                result.putObject("prompt_tokens_details").put("cached_tokens", read);
+            return result;
+        } catch (ArithmeticException e) {
+            throw Failure.provider();
+        }
+    }
+
+    private static long count(JsonNode value, boolean optional) {
+        if (optional && OpenAiTools.absent(value)) return 0;
+        if (!whole(value)) throw Failure.provider();
+        return value.longValue();
+    }
+
+    static String stopReason(JsonNode reason) {
+        if (!reason.isTextual()) throw Failure.provider();
+        return switch (reason.textValue()) {
+            case "end_turn", "stop_sequence" -> "stop";
+            case "max_tokens" -> "length";
+            case "tool_use" -> "tool_calls";
+            case "refusal" -> "content_filter";
+            default -> throw Failure.provider();
+        };
+    }
+}
