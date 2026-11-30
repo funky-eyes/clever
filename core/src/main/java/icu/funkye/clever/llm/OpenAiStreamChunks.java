@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 
-/** State for one text completion, including usage the caller chose to omit from its stream. */
+/** State for one completion, including usage the caller chose to omit from its stream. */
 final class OpenAiStreamChunks {
     private static final byte[] MARKER = "[DONE]".getBytes(StandardCharsets.US_ASCII);
     static final byte[] DONE = "data: [DONE]\n\n".getBytes(StandardCharsets.US_ASCII);
@@ -16,6 +16,8 @@ final class OpenAiStreamChunks {
     private String id;
     private boolean finished;
     private boolean sawContent;
+    private final OpenAiTools.Selection tools;
+    private OpenAiTools.Stream toolCalls;
     private final LlmUsageAttempt attempt;
     volatile LlmUsageStore.Counts counts;
 
@@ -25,10 +27,11 @@ final class OpenAiStreamChunks {
     }
 
     OpenAiStreamChunks(String alias, boolean includeUsage) {
-        this(alias, includeUsage, null);
+        this(alias, includeUsage, null, OpenAiTools.Selection.NONE);
     }
 
-    OpenAiStreamChunks(String alias, boolean includeUsage, LlmUsageAttempt attempt) {
+    OpenAiStreamChunks(String alias, boolean includeUsage, LlmUsageAttempt attempt, OpenAiTools.Selection tools) {
+        this.tools = tools;
         this.attempt = attempt;
         this.alias = alias;
         this.includeUsage = includeUsage;
@@ -41,7 +44,7 @@ final class OpenAiStreamChunks {
         }
         var src = OpenAiChatJson.object(data);
         if (src == null
-                || !"chat.completion.chunk".equals(src.path("object").textValue())
+                || !OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
                 || !OpenAiChatJson.nonempty(src.path("id"))
                 || !OpenAiChatJson.whole(src.path("created"))
                 || !OpenAiChatJson.nonempty(src.path("model"))
@@ -68,13 +71,12 @@ final class OpenAiStreamChunks {
             if (!OpenAiChatJson.whole(choice.path("index"))
                     || choice.get("index").longValue() != 0
                     || !delta.isObject()
-                    || delta.has("tool_calls")
                     || delta.has("function_call")) throw OpenAiApi.Failure.provider();
             var item = output.addObject().put("index", 0);
             var target = item.putObject("delta");
             var role = delta.get("role");
             if (role != null && !role.isNull()) {
-                if (!"assistant".equals(role.textValue())) throw OpenAiApi.Failure.provider();
+                if (!OpenAiChatJson.textEquals(role, "assistant")) throw OpenAiApi.Failure.provider();
                 target.set("role", role);
             }
             for (String key : DELTA_TEXT) {
@@ -83,12 +85,21 @@ final class OpenAiStreamChunks {
                 if (!value.isNull() && !value.isTextual()) throw OpenAiApi.Failure.provider();
                 target.set(key, value);
             }
+            var calls = delta.path("tool_calls");
+            if (!OpenAiTools.absent(calls)) {
+                if (toolCalls == null) toolCalls = new OpenAiTools.Stream(tools);
+                toolCalls.accept(calls);
+                target.set("tool_calls", calls);
+            }
             var finish = choice.get("finish_reason");
             if (finish == null || finish.isNull()) item.putNull("finish_reason");
             else {
                 if (!finish.isTextual() || !OpenAiChatJson.FINISH.contains(finish.textValue()))
                     throw OpenAiApi.Failure.provider();
+                if ("tool_calls".equals(finish.textValue()) && (toolCalls == null || !toolCalls.complete())
+                        || "stop".equals(finish.textValue()) && toolCalls != null) throw OpenAiApi.Failure.provider();
                 item.set("finish_reason", finish);
+                toolCalls = null;
                 finished = true;
             }
         }

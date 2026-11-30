@@ -81,7 +81,7 @@ This uses the AISIX explicit model-ID grant design. [AISIX caller key](https://g
 
 ## Use an OpenAI client
 
-Point the SDK at Clever's `/v1` base URL and supply the Clever-issued API token. `GET /v1/models` returns the public aliases currently accessible to that token. `POST /v1/chat/completions` returns one buffered text completion. The following example uses the OpenAI Python SDK.
+Point the SDK at Clever's `/v1` base URL and supply the Clever-issued API token. `GET /v1/models` returns the public aliases currently accessible to that token. `POST /v1/chat/completions` returns one buffered text or function-tool completion. The following example uses the OpenAI Python SDK.
 
 ```python
 import os
@@ -97,24 +97,34 @@ with OpenAI(base_url="http://localhost:6011/v1", api_key=os.environ["CLEVER_CALL
     print(reply.model, reply.choices[0].message.content)
 ```
 
-Set a provider's base URL to its API prefix, for example `https://api.openai.com/v1`. The adapter appends `/chat/completions`, sets the managed bearer and JSON headers, and sends the configured provider model ID. Caller authorization, cookies and other client headers are excluded. Redirects are disabled. Success returns the public alias, completion ID, creation time, one assistant message, finish reason, and the three standard token counts when supplied by the provider.
+Set a provider's base URL to its API prefix, for example `https://api.openai.com/v1`. The adapter appends `/chat/completions`, sets the managed bearer and JSON headers, and sends the configured provider model ID. Caller authorization, cookies and other client headers are excluded. Redirects are disabled. Success returns the public alias, completion ID, creation time, one assistant message with text or function calls, finish reason, and the three standard token counts when supplied by the provider.
 
 | Request field | Supported values |
 | --- | --- |
-| `model`, `messages` | Registered public alias and a nonempty array of messages. Each message has `role` (developer, system, user or assistant) and string `content`. |
+| `model`, `messages` | Registered public alias and a nonempty array of messages. Text messages use `developer`, `system`, `user` or `assistant` and string `content`. Assistant tool-call messages and tool results use the shapes below. |
 | `temperature`, `top_p` | Numbers in [0, 2] and [0, 1] respectively. |
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
 | `n` | One choice (default). |
+| `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
 | `stream`, `stream_options` | Boolean, defaults to false. Streaming accepts the optional boolean `include_usage`. |
 
-Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and tools return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
+Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and legacy `functions` / `function_call` return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
 
 A provider rate limit returns 429. A provider timeout or expiration of the full-body deadline returns 504. Other upstream failures, redirects, malformed completions and responses exceeding `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` return 502. Upstream error text and response headers stay private. Configure the connection and request deadlines with `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` and `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`.
 
 The SDK acceptance script launches the packaged JVM server with a temporary H2 database and a loopback provider. With GraalVM JDK 25 and the OpenAI Python SDK installed, run `python3 scripts/smoke_llm_openai_sdk.py core/target/clever-core-<version>.jar`.
 
+### Function tools
+
+Send one to 128 unique `tools` of type `function`. Function names use 1–64 ASCII letters, digits, underscores or hyphens. Each declaration accepts `name` and optional `description`, `parameters` (a JSON Schema object) and `strict`. Use `tool_choice` values `none`, `auto`, `required` or the OpenAI named function object. Set `parallel_tool_calls=false` to limit the completion to one call.
+
+For a tool completion, read `message.tool_calls`, which contains the call ID and function name with the argument string. The application validates that string and decides whether to execute the function. To continue the conversation, send the assistant message with its original `tool_calls` and a text `tool` message for each result using its `tool_call_id`. The gateway authorizes and meters this as a new completion.
+
+In SSE, consume `delta.tool_calls` by index. The first delta for an index identifies the function call and later deltas carry argument fragments. Assemble fragments in the client. Wait for `finish_reason=tool_calls` and `[DONE]` before executing. Clever validates the tool shape and selected function names without assembling or interpreting arguments. Text and tool responses use the same quotas, timeouts and usage reporting. [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
+
+Run `python3 scripts/smoke_llm_tools.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance).
 
 ### Streaming chat
 
@@ -132,7 +142,7 @@ The SDK smoke covers incremental delivery and cancellation over HTTP/1.1. Run `p
 
 Known input, output and total counts come from provider JSON or SSE usage. Cached input is a subset of input. A sum is null when no matching attempt reported that field. A successful attempt is `provider_reported` or `unavailable`; interrupted attempts are `incomplete` and retain any counts already received. Streaming clients receive usage only when requested. A row stays `pending` until its terminal update commits, including when a process dies before finalization. A failed terminal write increments `clever_llm_usage_write_failures_total`.
 
-The process-local `clever_llm_*` metrics count admitted requests, provider attempts, terminal outcomes and known tokens. Duration starts at dispatch preparation after accounting admission. First content is the first validated nonempty assistant text or refusal (the complete response for buffered JSON). Role-only events, heartbeats and usage frames do not count. Metrics use fixed dimensions. The usage table contains identifiers, timing, outcome and counts, with no message text or credential values.
+The process-local `clever_llm_*` metrics count admitted requests, provider attempts, terminal outcomes and known tokens. Duration starts at dispatch preparation after accounting admission. First content is the first validated function-call delta, nonempty assistant text or refusal (the complete response for buffered JSON). Role-only events, heartbeats and usage frames do not count. Metrics use fixed dimensions. The usage table contains identifiers, timing, outcome and counts, with no message text or credential values.
 
 ## Shared caller, model and provider quotas
 
