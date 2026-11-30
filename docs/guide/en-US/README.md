@@ -264,10 +264,13 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | --- | --- |
 | `GET /v1/models` | Enabled, routable aliases granted to this caller |
 | `POST /v1/chat/completions` | One buffered or SSE text completion; use the public alias |
+| `POST /v1/embeddings` | Batch or single embeddings from an alias with the Embeddings capability |
 | `messages` | Nonempty array, string content, developer/system/user/assistant roles |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 0–2, 0–1, −2–2, −2–2 |
 | `max_tokens` or `max_completion_tokens`, `n`, `stop` | One positive 32-bit limit, one choice, one string or 1–4 strings |
 | `stream`, `stream_options.include_usage` | Boolean. Final counts depend on the provider |
+
+Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
 Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tokens reset at UTC midnight. Each admission reserves one token. Reported usage settles once against the original window, so in-flight requests can overrun. Missing usage retains one unit. Cached tokens count within input. Unknown usage is displayed separately from zero. Concurrency is released on completion, disconnect or timeout. A crashed replica’s lease expires after the upstream request timeout plus one second.
 

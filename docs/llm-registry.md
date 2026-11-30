@@ -153,6 +153,35 @@ The first-event deadline is 10 seconds, the idle deadline between complete event
 
 The SDK smoke covers incremental delivery and cancellation over HTTP/1.1. Run `python3 scripts/smoke_llm_stream_transports.py <jar>` with OpenSSL, h2 and aioquic for the HTTP/2 and HTTP/3 socket checks.
 
+### Embeddings
+
+Set an alias to **Embeddings** under **LLM gateway → Model aliases**, or include `"capability":"embeddings"` in the model management request. The migration assigns `chat` to existing aliases. New aliases default to `chat`, and an update that omits `capability` keeps the saved value. Capability changes use the alias version. Each primary and fallback provider model for the alias must support the selected endpoint. A token with an explicit alias grant receives HTTP 403 when the alias capability does not match the endpoint.
+
+Use `POST /v1/embeddings` with the same Clever token and public alias. Set the provider URL to its API prefix. Clever appends `/embeddings` and sends the registered native model ID with the managed provider credential. The response uses the public alias. [AISIX Embeddings](https://docs.api7.ai/ai-gateway/endpoints/embeddings) · [OpenAI Embeddings API](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
+
+```python
+reply = client.embeddings.create(
+    model="search-embedding",
+    input=["first document", "second document"],
+    encoding_format="float",
+)
+vectors = [row.embedding for row in reply.data]
+```
+
+| Request field | Supported values |
+| --- | --- |
+| `model` | Granted alias with the `embeddings` capability |
+| `input` | Nonblank text, an array of up to 2,048 nonblank strings, up to 8,192 nonnegative 32-bit token IDs in one array, or up to 2,048 such token arrays |
+| `encoding_format` | `float` by default, or `base64` for little-endian float32 values |
+| `dimensions` | Optional integer from 1 through 8,192, subject to model support |
+| `user` | Optional nonblank string of up to 128 characters |
+
+Send one UTF-8 JSON object with `Content-Type: application/json`. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The provider enforces its model-specific text token limit. Success contains one indexed vector per input in input order, with consistent dimensions and finite numeric components. Clever bounds the full upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the same request deadline as Chat Completions.
+
+When supplied, provider usage contains nonnegative `prompt_tokens` and matching `total_tokens`; Clever records those counts with zero output tokens. Missing usage follows the existing provisional quota charge. Embeddings use the same caller, model and provider limits and fallback rules as buffered Chat Completions. For embeddings, first content is recorded once the vector response has been validated and serialized.
+
+Run `python3 scripts/smoke_llm_embeddings.py <first-installation> <second-installation>` with two separate unpacked JVM distributions, GraalVM 25 and the OpenAI Python SDK. Set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD` for a fresh disposable PostgreSQL database shared by both processes. The script starts and stops both installations through `bin/clever run` and creates test registrations in that database.
+
 ### Team usage
 
 `GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.

@@ -136,7 +136,7 @@ def api(base, method, path, data=None, bearer=None):
 
 
 @contextmanager
-def gateway(jar, root, settings):
+def gateway(jar, root, settings, *, installed=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -154,9 +154,13 @@ def gateway(jar, root, settings):
     env.update(settings)
     password = env["CLEVER_BOOTSTRAP_ADMIN_PASSWORD"]
     java = str(Path(env["JAVA_HOME"]) / "bin/java") if env.get("JAVA_HOME") else "java"
+    if installed:
+        env.update(CLEVER_LOG_HOME=str(root / "logs" / "application"), CLEVER_JVM_XMS="128m", CLEVER_JVM_XMX="256m")
+        command = [str(root / "bin" / "clever"), "run"]
+    else:
+        command = [java, "-Xmx256m", "-jar", str(jar)]
     with (root / "server.log").open("wb") as log:
-        proc = subprocess.Popen([java, "-Xmx256m", "-jar", str(jar)], cwd=root,
-                                env=env, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 40
             while time.monotonic() < deadline:

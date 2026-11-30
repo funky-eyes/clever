@@ -59,6 +59,104 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.maxResponseBytes = maxResponseBytes;
     }
 
+    GatewayResponse embed(
+            OpenAiEmbeddings.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
+        upstream.put("model", model.providerModel());
+        var target = endpoint(base, "embeddings");
+        var payload = payload(upstream);
+        var request = upstreamRequest(target, payload, secret, false, deadline);
+        var usage = usageStore == null
+                ? null
+                : LlmUsageAttempt.begin(usageStore, key, credential, model, false, timeout.toMillis() + 1000L, metrics);
+        try {
+            var upstreamResponse = boundedResponse(request, abort, remaining(deadline));
+            checkStatus(upstreamResponse.statusCode());
+            var types = upstreamResponse.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiEmbeddings.response(upstreamResponse.body(), model.name(), input);
+            var response = OpenAiApi.json(200, result);
+            if (usage != null) {
+                var counts = result.get("usage");
+                usage.content();
+                usage.finish(
+                        SUCCESS,
+                        counts == null
+                                ? null
+                                : new LlmUsageStore.Counts(
+                                        counts.path("prompt_tokens").longValue(),
+                                        0,
+                                        null,
+                                        counts.path("total_tokens").longValue()),
+                        null);
+            }
+            return response;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
+    private static URI endpoint(URI base, String path) {
+        if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
+            throw Failure.provider();
+        String prefix = base.toASCIIString();
+        return URI.create(prefix + (prefix.endsWith("/") ? "" : "/") + path);
+    }
+
+    private byte[] payload(ObjectNode body) {
+        byte[] payload = OpenAiChatJson.JSON.writeValueAsBytes(body);
+        if (payload.length > maxRequestBytes) throw Failure.tooLarge();
+        return payload;
+    }
+
+    private ApacheLlmTransport.Request upstreamRequest(
+            URI target, byte[] payload, String secret, boolean streaming, long deadline) throws HttpTimeoutException {
+        if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
+            throw Failure.provider();
+        remaining(deadline);
+        return new ApacheLlmTransport.Request(
+                target,
+                Map.of(
+                        "Accept",
+                        streaming ? "text/event-stream" : "application/json",
+                        "Authorization",
+                        "Bearer " + secret),
+                payload);
+    }
+
+    private ApacheLlmTransport.Response boundedResponse(
+            ApacheLlmTransport.Request request, RequestAbortSignal abort, Duration budget)
+            throws IOException, InterruptedException {
+        try {
+            return http.send(request, budget, maxResponseBytes, abort);
+        } catch (IOException e) {
+            if (ApacheLlmTransport.isResponseLimitFailure(e))
+                throw new Failure(
+                        502,
+                        "server_error",
+                        "upstream_response_too_large",
+                        null,
+                        "The model provider response exceeds the size limit.");
+            throw e;
+        }
+    }
+
+    private static void finishFailure(LlmUsageAttempt usage, RequestAbortSignal abort, Exception e) {
+        if (usage == null) return;
+        var outcome = abort.isAborted() ? CLIENT_CLOSED : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR;
+        if (OpenAiApi.safeToRetry(e)) usage.finishBeforeRetry(outcome);
+        else usage.finish(outcome, null, null);
+    }
+
     long deadline() {
         return System.nanoTime() + timeout.toNanos();
     }
@@ -97,29 +195,15 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline)
             throws IOException, InterruptedException {
-        if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
-            throw Failure.provider();
-        String prefix = base.toASCIIString();
-        URI target = URI.create(prefix + (prefix.endsWith("/") ? "" : "/") + "chat/completions");
+        URI target = endpoint(base, "chat/completions");
         // The public request remains unchanged across targets, including the client's usage preference.
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(body);
         upstream.put("model", model.providerModel());
         boolean streaming = body.path("stream").asBoolean(false);
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
         if (streaming) upstream.putObject("stream_options").put("include_usage", true);
-        byte[] payload = OpenAiChatJson.JSON.writeValueAsBytes(upstream);
-        if (payload.length > maxRequestBytes) throw Failure.tooLarge();
-        if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
-            throw Failure.provider();
-        remaining(deadline);
-        var request = new ApacheLlmTransport.Request(
-                target,
-                Map.of(
-                        "Accept",
-                        streaming ? "text/event-stream" : "application/json",
-                        "Authorization",
-                        "Bearer " + secret),
-                payload);
+        byte[] payload = payload(upstream);
+        var request = upstreamRequest(target, payload, secret, streaming, deadline);
         var tools = OpenAiTools.selection(body);
         var usage = usageStore == null
                 ? null
@@ -135,13 +219,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             }
             return OpenAiApi.json(200, result);
         } catch (IOException | InterruptedException | RuntimeException e) {
-            if (usage != null) {
-                var outcome = abort.isAborted()
-                        ? CLIENT_CLOSED
-                        : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR;
-                if (OpenAiApi.safeToRetry(e)) usage.finishBeforeRetry(outcome);
-                else usage.finish(outcome, null, null);
-            }
+            finishFailure(usage, abort, e);
             throw e;
         }
     }
@@ -153,19 +231,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             Duration budget,
             OpenAiTools.Selection tools)
             throws IOException, InterruptedException {
-        ApacheLlmTransport.Response response;
-        try {
-            response = http.send(request, budget, maxResponseBytes, abort);
-        } catch (IOException e) {
-            if (ApacheLlmTransport.isResponseLimitFailure(e))
-                throw new Failure(
-                        502,
-                        "server_error",
-                        "upstream_response_too_large",
-                        null,
-                        "The model provider response exceeds the size limit.");
-            throw e;
-        }
+        var response = boundedResponse(request, abort, budget);
         checkStatus(response.statusCode());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();

@@ -36,7 +36,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(3, "Attributed LLM usage attempts", LlmJdbcModule::createUsage),
                 new JdbcMigration(4, "Shared LLM quota windows and expiring leases", LlmJdbcModule::createQuotas),
                 new JdbcMigration(
-                        5, "Ordered LLM fallback targets and provider quota leases", LlmJdbcModule::createTargets));
+                        5, "Ordered LLM fallback targets and provider quota leases", LlmJdbcModule::createTargets),
+                new JdbcMigration(
+                        6,
+                        "LLM model capability",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "capability", "VARCHAR(16) NOT NULL DEFAULT 'chat'")));
     }
 
     private static void createTargets(Connection c) throws SQLException {
