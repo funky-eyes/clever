@@ -1,11 +1,13 @@
 package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.routing.RequestAbortSignal;
+import org.apache.hc.client5.http.async.AsyncExecChain;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
 import org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
+import org.apache.hc.core5.concurrent.ComplexCancellable;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.EntityDetails;
@@ -21,6 +23,7 @@ import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.Timeout;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.ProxySelector;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -67,7 +70,23 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 2048,
                 new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()),
                 (request, entity, scope, chain, callback) -> {
-                    ((RequestContext) scope.clientContext).dispatchStarted = true;
+                    var context = (RequestContext) scope.clientContext;
+                    var cancellation = context.transportCancellation;
+                    if (cancellation != null) {
+                        if (cancellation.isCancelled()) throw new InterruptedIOException("Provider request cancelled");
+                        // A synchronous pooled lease can install its cancellation after the transport starts.
+                        // Keep the active exchange cancellation local to this stream.
+                        scope = new AsyncExecChain.Scope(
+                                scope.exchangeId,
+                                scope.route,
+                                scope.originalRequest,
+                                cancellation,
+                                scope.clientContext,
+                                scope.execRuntime,
+                                scope.scheduler,
+                                scope.execCount);
+                    }
+                    context.dispatchStarted = true;
                     chain.proceed(request, entity, scope, callback);
                 });
     }
@@ -114,7 +133,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
     private <T> Future<T> execute(
             Request request, Duration budget, AsyncResponseConsumer<T> consumer, CompletableFuture<T> result) {
         var timeout = Timeout.of(budget);
-        var context = new RequestContext();
+        var context = new RequestContext(consumer instanceof Stream stream ? stream.transportCancellation : null);
         context.setRequestConfig(RequestConfig.custom()
                 .setAuthenticationEnabled(false)
                 .setHardCancellationEnabled(true)
@@ -168,10 +187,16 @@ public final class ApacheLlmTransport implements AutoCloseable {
     }
 
     private static final class RequestContext extends HttpClientContext {
+        private final ComplexCancellable transportCancellation;
         private volatile boolean dispatchStarted;
+
+        private RequestContext(ComplexCancellable transportCancellation) {
+            this.transportCancellation = transportCancellation;
+        }
     }
 
     public static final class Stream implements AsyncResponseConsumer<Void> {
+        private final ComplexCancellable transportCancellation = new ComplexCancellable();
         private final CompletableFuture<StreamHeaders> headers = new CompletableFuture<>();
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
         private FutureCallback<Void> callback;
@@ -291,6 +316,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 notifyAll();
             }
             headers.cancel(false);
+            transportCancellation.cancel();
             if (active != null) active.cancel(true);
         }
     }

@@ -7,10 +7,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import smoke_jvm_multi_replica as ha
+from verify_native_smoke_response import ResponseError
 
 
 class TwoReplicaContracts(unittest.TestCase):
@@ -75,6 +77,41 @@ class TwoReplicaContracts(unittest.TestCase):
     def test_tool_fixture_returns_expected_source(self):
         self.assertEqual(ha.VERSION, "2026-07-28")
         self.assertTrue(issubclass(ha.HaFailure, RuntimeError))
+
+    def test_fixture_waits_for_session_and_tool_using_only_tools_list(self):
+        def response(tools):
+            body = io.BytesIO(json.dumps({
+                "jsonrpc": "2.0", "id": 18,
+                "result": {"resultType": "complete", "tools": tools},
+            }).encode())
+            body.status = 200
+            return body
+
+        client = Mock(base_url=ha.base(18082))
+        url = client.base_url + "/mcp"
+        denied = HTTPError(url, 401, "not yet visible", {}, io.BytesIO())
+        client.opener.open.side_effect = [denied, response([]), response([{"name": "fixture"}])]
+        with patch.object(ha.time, "sleep"):
+            ha.wait_for_mcp_fixture(client, "session", "fixture")
+
+        self.assertEqual(client.opener.open.call_count, 3)
+        for call in client.opener.open.call_args_list:
+            probe, = call.args
+            self.assertEqual(probe.full_url, url)
+            self.assertEqual(json.loads(probe.data)["method"], "tools/list")
+            self.assertEqual(probe.get_header("Authorization"), "Bearer session")
+
+        client.opener.open.reset_mock()
+        client.opener.open.side_effect = [response([{"unexpected_field": "fixture"}])]
+        with self.assertRaises(ResponseError):
+            ha.wait_for_mcp_fixture(client, "session", "fixture")
+        client.opener.open.assert_called_once()
+
+        client.opener.open.reset_mock()
+        client.opener.open.side_effect = [HTTPError(url, 403, "forbidden", {}, io.BytesIO())]
+        with self.assertRaises(HTTPError):
+            ha.wait_for_mcp_fixture(client, "session", "fixture")
+        client.opener.open.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ from smoke_session_auth import SessionHttpsClient, SESSION_TOKEN
 from measure_jvm_mcp_load import measure as measure_mcp
 from smoke_jvm_restart import strict_json
 from jvm_driver_command import jvm_command
-from verify_native_smoke_response import check_response
+from verify_native_smoke_response import ToolNotVisible, check_response
 
 VERSION = "2026-07-28"
 PORTS = (18081, 18082)
@@ -78,6 +78,40 @@ def inspect(client: SessionHttpsClient, token: str, tool: str) -> None:
     if (status != 200 or not isinstance(data, list)
             or sum(isinstance(t, dict) and t.get("name") == tool for t in data) != 1):
         raise HaFailure("cross-node persisted Tool was not visible")
+
+
+def wait_for_mcp_fixture(client: SessionHttpsClient, token: str, tool: str) -> None:
+    """Observe the new session and Tool on the serving snapshot before fault injection."""
+    call = request.Request(client.base_url + "/mcp", data=json.dumps({
+        "jsonrpc": "2.0", "id": 18, "method": "tools/list",
+        "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }},
+    }).encode("utf-8"), headers={
+        "authorization": "Bearer " + token,
+        "content-type": "application/json; charset=utf-8",
+        "accept": "application/json, text/event-stream",
+        "mcp-protocol-version": VERSION,
+        "mcp-method": "tools/list",
+    })
+    # The default serving snapshot has a five-second freshness window. An initial
+    # 401 can precede publication of the just-created session to the replica.
+    deadline = time.monotonic() + 5
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with client.opener.open(call, timeout=min(remaining, 2)) as response:
+                check_response(response.read(1024 * 1024 + 1), "mcp-list", response.status,
+                               request_id=18, expected_name=tool)
+            return
+        except ToolNotVisible:
+            pass
+        except error.HTTPError as exc:
+            exc.close()
+            if exc.code != 401:
+                raise
+        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+    raise HaFailure("fixture session and Tool did not become visible before fault injection")
 
 
 def mcp_call(endpoint: str, token: str, ca: str, tool: str) -> None:
@@ -211,6 +245,7 @@ def run(jar: Path) -> None:
             })
             check_response(body, "tool-create", status, expected_name=name)
             inspect(b, token, name)
+            wait_for_mcp_fixture(b, token, name)
             mcp_call(base(PORTS[1]), token, ca, name)
             # Check the manual MCP measurement client against a real JVM before
             # treating its metrics as meaningful. Two low-rate calls per method
