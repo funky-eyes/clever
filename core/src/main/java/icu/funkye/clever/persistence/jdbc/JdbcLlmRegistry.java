@@ -45,7 +45,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                          WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
                            AND t.revoked_at IS NULL AND t.expires_at>?)
             """;
-    private static final String ROUTE_COLUMNS = "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name,";
+    private static final String ROUTE_COLUMNS =
+            "SELECT m.id,m.version,p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority" + PRIMARY + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority" + BACKUP + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
@@ -295,7 +296,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getString(3),
                                 rows.getLong(4),
                                 rows.getString(5),
-                                rows.getInt(8)));
+                                rows.getInt(9),
+                                rows.getString(8)));
                 }
                 return result;
             }

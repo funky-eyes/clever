@@ -34,10 +34,10 @@ class Provider(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        native = self.path == "/v1/messages"
+        native = self.path.endswith("/v1/messages")
         self.server.hits.append((self.path, body, dict(self.headers.items())))
         mode = self.server.mode
-        if native and mode == "fallback":
+        if self.path == "/v1/messages" and mode == "fallback":
             self.reply(429, {"error": "private diagnostic"})
         elif native and body.get("stream"):
             self.stream(body, mode)
@@ -51,7 +51,7 @@ class Provider(BaseHTTPRequestHandler):
                        if call else [{"type": "text", "text": "你好，Claude"}])
             self.reply(200, {"id": "msg_1", "type": "message", "role": "assistant", "model": "private-model",
                              "content": content, "stop_reason": "tool_use" if call else "end_turn",
-                             "usage": USAGE, "private": "private diagnostic"})
+                             "stop_sequence": None, "usage": USAGE})
         else:
             assert self.path == "/backup/v1/chat/completions"
             self.reply(200, {"id": "cmpl_1", "object": "chat.completion", "created": 1, "model": "backup-private",
@@ -91,7 +91,8 @@ class Provider(BaseHTTPRequestHandler):
 
         try:
             event("message_start", message={"type": "message", "role": "assistant", "id": "msg_1",
-                "model": "private-model", "content": [], "usage": dict(USAGE, output_tokens=0)})
+                "model": "private-model", "content": [], "stop_reason": None, "stop_sequence": None,
+                "usage": dict(USAGE, output_tokens=0)})
             event("ping")
             if request.get("tools"):
                 event("content_block_start", index=0, content_block={
@@ -117,7 +118,7 @@ class Provider(BaseHTTPRequestHandler):
                 event("content_block_delta", index=0, delta={"type": "text_delta", "text": "Claude"})
                 stop = "end_turn"
             event("content_block_stop", index=0)
-            event("message_delta", delta={"stop_reason": stop}, usage={"output_tokens": 3})
+            event("message_delta", delta={"stop_reason": stop, "stop_sequence": None}, usage={"output_tokens": 3})
             event("message_stop")
         except socket.timeout:
             return
@@ -126,7 +127,7 @@ class Provider(BaseHTTPRequestHandler):
                 self.server.cancelled.set()
 
 
-def exercise(installs):
+def exercise(installs, native_sdk=False):
     settings = {
         "CLEVER_DB_DIALECT": "postgresql",
         "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
@@ -283,11 +284,136 @@ def exercise(installs):
         assert server.cancelled.wait(max(0, 1.1 - (time.monotonic() - started)))
         print("PASS Anthropic Messages JSON/SSE, tool round-trip, cache usage, team credentials, "
               "incompatible targets, mixed-provider fallback, bounds and upstream cancellation")
+        if native_sdk:
+            native_clients(
+                stack, server, manage, first, second, team, root, public, b.api_key,
+                primary, backup, key, other_key, endpoint,
+            )
+
+
+def native_clients(stack, server, manage, first, second, team, root, public, other_token,
+                   primary, backup, upstream_key, other_key, endpoint):
+    from anthropic import Anthropic, APIError as AnthropicError, APIStatusError as AnthropicStatus
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    native_token = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
+        "permissions": ["llm.invoke"], "allowed_model_ids": [public]}, 201)
+    token = native_token["access_token"]
+    caller_id = native_token["token"]["id"]
+    native = stack.enter_context(Anthropic(base_url=first, api_key=token, max_retries=0))
+    replica = stack.enter_context(Anthropic(base_url=second, api_key=token, max_retries=0))
+    foreign = stack.enter_context(Anthropic(base_url=second, api_key=other_token, max_retries=0))
+    args = dict(model="public", max_tokens=128, messages=[{"role": "user", "content": "你好"}])
+    tool = {"name": "lookup", "input_schema": TOOL["function"]["parameters"]}
+
+    def denied(call, status, code):
+        try:
+            call()
+        except AnthropicStatus as exc:
+            assert exc.status_code == status
+            assert exc.body.get("error", exc.body)["type"] == code
+            assert "private diagnostic" not in str(exc)
+        else:
+            raise AssertionError("Expected Anthropic API error")
+
+    def raw(body, status, extra=None):
+        request = Request(first + "/v1/messages", method="POST", data=body, headers={
+            "Content-Type": "application/json", "X-API-Key": token, **(extra or {}),
+        })
+        try:
+            with urlopen(request, timeout=5) as result:
+                assert result.status == status
+                return json.load(result)
+        except HTTPError as exc:
+            assert exc.code == status
+            return json.load(exc)
+
+    server.mode = "ok"
+    usage_path = root + f"usage?model_id={public}&provider_id={primary}&caller_id={caller_id}"
+    openai_only = manage("POST", root + "models", {
+        "name": "openai-only", "provider_id": backup, "provider_model": "private-model",
+    }, 201)["id"]
+    issued = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
+        "permissions": ["llm.invoke"], "allowed_model_ids": [openai_only]}, 201)
+    incompatible = stack.enter_context(Anthropic(base_url=first, api_key=issued["access_token"], max_retries=0))
+    before = len(server.hits)
+    denied(lambda: incompatible.messages.create(**dict(args, model="openai-only")), 403, "permission_error")
+    denied(lambda: foreign.messages.create(**dict(args, model="openai-only")), 403, "permission_error")
+    denied(lambda: native.messages.create(**dict(args, max_tokens=0)), 400, "invalid_request_error")
+    denied(lambda: native.messages.create(**dict(args, messages=[{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "unknown", "content": "invalid"},
+    ]}])), 400, "invalid_request_error")
+    assert raw(b'{"model":"public","model":"public"}', 400)["type"] == "error"
+    assert raw(json.dumps(args).encode(), 401, {"Authorization": "Bearer " + token})["type"] == "error"
+    assert raw(json.dumps(args).encode(), 400, {"Anthropic-Version": "invalid"})["type"] == "error"
+    assert len(server.hits) == before
+
+    result = native.messages.create(**args)
+    assert result.model == "public" and result.content[0].text == "你好，Claude"
+    assert result.usage.cache_read_input_tokens == 2 and result.stop_reason == "end_turn"
+    path, body, headers = server.hits[-1]
+    assert path == "/v1/messages" and body["model"] == "private-model" and body["messages"] == args["messages"]
+    headers = {k.lower(): v for k, v in headers.items()}
+    assert headers["x-api-key"] == upstream_key and "authorization" not in headers
+    assert foreign.messages.create(**args).model == "public"
+    assert {k.lower(): v for k, v in server.hits[-1][2].items()}["x-api-key"] == other_key
+
+    with replica.messages.stream(**args, tools=[tool]) as stream:
+        streamed = stream.get_final_message()
+    call = streamed.content[0]
+    assert streamed.model == "public" and streamed.stop_reason == "tool_use"
+    assert call.id == "toolu_1" and call.input == ARGUMENT
+    history = args["messages"] + [
+        {"role": "assistant", "content": [call.model_dump(exclude_none=True)]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call.id, "content": "tool reply"}]},
+    ]
+    assert native.messages.create(**dict(args, messages=history)).model == "public"
+    assert server.hits[-1][1]["messages"][-1]["content"][0]["tool_use_id"] == call.id
+    for _ in range(40):
+        usage = manage("GET", usage_path, replica=second)
+        if usage["tokens"]["total"] == 42:
+            break
+        time.sleep(0.05)
+    assert usage["requests"] == 3 and usage["tokens"] == {"input": 33, "output": 9, "total": 42, "cached": 6}
+
+    standby_key = secrets.token_urlsafe(24)
+    standby = manage("POST", root + "providers", {
+        "name": "native-standby", "adapter": "anthropic", "base_url": endpoint + "/native-backup/v1",
+        "secret": standby_key,
+    }, 201)["id"]
+    manage("PUT", root + f"models/{public}/fallbacks", {"version": 1, "targets": [
+        {"provider_id": backup, "provider_model": "backup-private"},
+        {"provider_id": standby, "provider_model": "standby-private"},
+    ]})
+    server.mode = "fallback"
+    assert native.messages.create(**args).model == "public"
+    assert [hit[0] for hit in server.hits[-2:]] == ["/v1/messages", "/native-backup/v1/messages"]
+    assert {k.lower(): v for k, v in server.hits[-1][2].items()}["x-api-key"] == standby_key
+    server.mode = "bad-event"
+    before = len(server.hits)
+    try:
+        with native.messages.stream(**args) as stream:
+            stream.get_final_message()
+    except AnthropicError as exc:
+        assert "private diagnostic" not in str(exc)
+    else:
+        raise AssertionError("Expected sanitized Anthropic stream error")
+    assert len(server.hits) == before + 1
+    server.mode = "abort"
+    server.cancelled.clear()
+    started = time.monotonic()
+    with native.messages.stream(**args) as stream:
+        assert next(iter(stream.text_stream)) == "你好，"
+    assert server.cancelled.wait(max(0, 1.1 - (time.monotonic() - started)))
+    print("PASS caller-facing Anthropic SDK JSON/SSE, tools, team grants, usage, native-only failover, "
+          "sanitized stream failure and cancellation")
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("first", type=Path)
     cli.add_argument("second", type=Path)
+    cli.add_argument("--native-sdk", action="store_true", help="also exercise the Anthropic Python SDK")
     args = cli.parse_args()
-    exercise([args.first.resolve(), args.second.resolve()])
+    exercise([args.first.resolve(), args.second.resolve()], args.native_sdk)

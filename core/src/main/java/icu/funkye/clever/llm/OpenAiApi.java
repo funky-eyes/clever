@@ -13,6 +13,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** OpenAI-compatible LLM data plane. All public model names come from the caller's registry grants. */
@@ -34,6 +36,11 @@ public final class OpenAiApi {
         router.post("/v1/chat/completions", guarded(this::chat));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
         router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
+        var messages = guarded(this::messages);
+        router.post("/v1/messages", request -> {
+            var response = messages.handle(request);
+            return response.status() < 400 ? response : AnthropicMessages.error(response);
+        });
     }
 
     private GatewayResponse models(GatewayRequest request) throws Exception {
@@ -54,6 +61,26 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability) throws Exception {
+        return invoke(request, capability, false);
+    }
+
+    private GatewayResponse messages(GatewayRequest request) throws Exception {
+        var keys = request.headerValues("x-api-key");
+        if (keys.isEmpty()) return invoke(request, LlmRegistry.Capability.CHAT, true);
+        if (keys.size() != 1
+                || !request.headerValues("authorization").isEmpty()
+                || keys.getFirst().isEmpty()
+                || !keys.getFirst().chars().allMatch(c -> c >= 33 && c <= 126))
+            throw new AuthenticationException("Expected one caller credential");
+        if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+        var headers = new HashMap<>(request.headers());
+        headers.remove("x-api-key");
+        headers.put("authorization", List.of("Bearer " + keys.getFirst()));
+        return invoke(request.withHeaders(headers), LlmRegistry.Capability.CHAT, true);
+    }
+
+    private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability, boolean nativeMessages)
+            throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
         if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
@@ -61,17 +88,30 @@ public final class OpenAiApi {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst()))
             throw new Failure(
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
+        AnthropicMessages.Request messages = null;
+        if (nativeMessages) {
+            var versions = request.headerValues("anthropic-version");
+            if ((!versions.isEmpty() && !versions.equals(List.of(AnthropicMessages.VERSION)))
+                    || !request.headerValues("anthropic-beta").isEmpty())
+                throw Failure.invalid(null, "Expected the stable Anthropic Messages protocol.");
+            messages = AnthropicMessages.request(request.body());
+        }
+        var nativeInput = messages;
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
         var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
-                    case CHAT -> OpenAiChatJson.request(request.body());
+                    case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RESPONSES -> responses.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
+        if (nativeMessages)
+            routes = routes.stream()
+                    .filter(route -> "anthropic".equals(route.adapter()))
+                    .toList();
         String requestId = java.util.UUID.randomUUID().toString();
         int attempt = 1;
         for (int index = 0; index < routes.size(); index++) {
@@ -84,6 +124,18 @@ public final class OpenAiApi {
                 return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
                     if (model.capability() != capability) throw new LlmCallerAccess.Denied();
                     if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
+                    if (nativeInput != null) {
+                        if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
+                        return adapter.messages(
+                                nativeInput,
+                                model,
+                                base,
+                                secret,
+                                request.requestAborted(),
+                                key,
+                                credentialId,
+                                deadline);
+                    }
                     if (embeddings != null)
                         return adapter.embed(
                                 embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
