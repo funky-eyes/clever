@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -25,6 +26,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from verify_release_artifacts import EvidenceError, jar_main_class, verify_elf64
 
 PAYLOADS = {"jvm": "lib/clever-core.jar", "aot": "bin/clever-server"}
+LINUX_AMD64_TRANSPORTS = {
+    "META-INF/native/libnetty_quiche42_linux_x86_64.so",
+    "META-INF/native/libnetty_transport_native_epoll_x86_64.so",
+    "META-INF/native/libnetty_transport_native_io_uring42_x86_64.so",
+}
 LANGUAGES = ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW")
 GUIDE_FILES = (
     "docs/guide/README.md",
@@ -51,12 +57,17 @@ def digest(data: bytes) -> str:
 
 
 def validate_identity(runtime: str, platform: str, version: str, sha: str, tree: str,
-                      *, snapshot: bool = False, release_grade: bool = False) -> None:
+                      *, snapshot: bool = False, release_grade: bool = False,
+                      worktree: bool = False) -> None:
     if runtime not in PAYLOADS or platform != "linux-amd64":
         raise DistributionError("only JVM/AOT linux-amd64 candidates are supported in v1")
+    if worktree and (snapshot or release_grade):
+        raise DistributionError("worktree mode cannot be combined with snapshot or release-grade packaging")
     if snapshot and (runtime != "jvm" or release_grade):
         raise DistributionError("snapshot mode requires a JVM archive outside release-grade packaging")
     version_pattern = r"[0-9]+\.[0-9]+\.[0-9]+" + (r"-SNAPSHOT" if snapshot else "")
+    if worktree:
+        version_pattern += r"(?:-SNAPSHOT)?"
     if re.fullmatch(version_pattern, version) is None:
         raise DistributionError("invalid JVM snapshot version" if snapshot else "invalid frozen release version")
     for value in (sha, tree):
@@ -95,14 +106,22 @@ def validate_payload(runtime: str, payload: bytes) -> None:
         raise DistributionError(f"invalid {runtime} runtime payload") from exc
 
 
-def archive_name(version: str, runtime: str, platform: str) -> str:
-    return f"clever-{version}-{runtime}-{platform}.tar.gz"
+def archive_name(version: str, runtime: str, platform: str, *, worktree: bool = False) -> str:
+    suffix = "-worktree" if worktree else ""
+    return f"clever-{version}-{runtime}-{platform}{suffix}.tar.gz"
 
 
 def expected_files(runtime: str, version: str, platform: str, sha: str, tree: str,
-                   payload: bytes, *, snapshot: bool = False) -> dict[str, tuple[bytes, int]]:
-    validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot)
+                   payload: bytes, *, snapshot: bool = False,
+                   worktree: bool = False) -> dict[str, tuple[bytes, int]]:
+    validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot, worktree=worktree)
     validate_payload(runtime, payload)
+    if worktree and runtime == "jvm":
+        with zipfile.ZipFile(io.BytesIO(payload)) as jar:
+            missing = LINUX_AMD64_TRANSPORTS.difference(jar.namelist())
+        if missing:
+            raise DistributionError("JVM JAR is missing required Linux-amd64 transports: "
+                                    + ", ".join(sorted(missing)))
     files: dict[str, bytes] = {
         "bin/clever": (ROOT / "distribution/bin/clever").read_bytes(),
         "conf/clever.env.example": (ROOT / "distribution/conf/clever.env.example").read_bytes(),
@@ -161,8 +180,12 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
         files[source_name] = legal.read_bytes()
     identity = {
         "version": version, "runtime": runtime, "platform": platform,
-        "sha": sha, "tree": tree, "payload_sha256": digest(payload),
+        "payload_sha256": digest(payload),
     }
+    if worktree:
+        identity.update(source="worktree", base_sha=sha, base_tree=tree)
+    else:
+        identity.update(sha=sha, tree=tree)
     files["meta/manifest.properties"] = "".join(
         f"{key}={value}\n" for key, value in sorted(identity.items())
     ).encode("ascii")
@@ -172,18 +195,20 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
 
 def build(output: Path, payload_file: Path, *, runtime: str, platform: str,
           version: str, sha: str, tree: str, release_grade: bool = False,
-          snapshot: bool = False) -> Path:
-    validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot, release_grade=release_grade)
+          snapshot: bool = False, worktree: bool = False) -> Path:
+    validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot,
+                      release_grade=release_grade, worktree=worktree)
     if payload_file.is_symlink() or not payload_file.is_file():
         raise DistributionError("candidate payload must be a regular non-symlink file")
     if release_grade and not all((ROOT / name).is_file() and not (ROOT / name).is_symlink()
                                  for name in ("LICENSE", "NOTICE")):
         raise DistributionError("release-grade distribution requires committed LICENSE and NOTICE")
-    files = expected_files(runtime, version, platform, sha, tree, payload_file.read_bytes(), snapshot=snapshot)
+    files = expected_files(runtime, version, platform, sha, tree, payload_file.read_bytes(),
+                           snapshot=snapshot, worktree=worktree)
     if output.is_symlink():
         raise DistributionError("distribution output directory must not be a symlink")
     output.mkdir(parents=True, exist_ok=True)
-    name = archive_name(version, runtime, platform)
+    name = archive_name(version, runtime, platform, worktree=worktree)
     dest = output / name
     if dest.exists() or dest.is_symlink():
         raise DistributionError("refusing to replace an existing distribution archive")
@@ -219,16 +244,18 @@ def build(output: Path, payload_file: Path, *, runtime: str, platform: str,
 
 def verify(archive_file: Path, payload_file: Path, *, runtime: str, platform: str,
            version: str, sha: str, tree: str, release_grade: bool = False,
-           snapshot: bool = False) -> None:
-    validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot, release_grade=release_grade)
+           snapshot: bool = False, worktree: bool = False) -> None:
+    validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot,
+                      release_grade=release_grade, worktree=worktree)
     if archive_file.is_symlink() or not archive_file.is_file():
         raise DistributionError("distribution archive must be a regular non-symlink file")
-    if archive_file.name != archive_name(version, runtime, platform):
+    if archive_file.name != archive_name(version, runtime, platform, worktree=worktree):
         raise DistributionError("distribution filename does not match candidate identity")
     if payload_file.is_symlink() or not payload_file.is_file():
         raise DistributionError("candidate payload must be a regular non-symlink file")
     expected_payload = payload_file.read_bytes()
-    files = expected_files(runtime, version, platform, sha, tree, expected_payload, snapshot=snapshot)
+    files = expected_files(runtime, version, platform, sha, tree, expected_payload,
+                           snapshot=snapshot, worktree=worktree)
     if release_grade and not {"LICENSE", "NOTICE"}.issubset(files):
         raise DistributionError("release-grade distribution requires committed LICENSE and NOTICE")
     prefix = archive_file.name.removesuffix(".tar.gz")
@@ -268,31 +295,45 @@ def main() -> int:
     parser.add_argument("--runtime", required=True, choices=tuple(PAYLOADS))
     parser.add_argument("--platform", default="linux-amd64")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--sha", required=True)
-    parser.add_argument("--tree", required=True)
+    parser.add_argument("--sha")
+    parser.add_argument("--tree")
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, default=Path("dist-artifacts"))
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--release-grade", action="store_true")
-    parser.add_argument("--snapshot", action="store_true",
-                        help="build or verify a development JVM x.y.z-SNAPSHOT archive")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot", action="store_true",
+                      help="build or verify a development JVM x.y.z-SNAPSHOT archive")
+    mode.add_argument("--worktree", action="store_true",
+                      help="use the checkout's HEAD as the base for a local distribution")
     args = parser.parse_args()
+    if args.worktree:
+        if args.sha is not None or args.tree is not None or args.release_grade:
+            parser.error("--worktree is incompatible with --sha, --tree and --release-grade")
+    elif args.sha is None or args.tree is None:
+        parser.error("--sha and --tree are required outside worktree mode")
     try:
+        if args.worktree:
+            args.sha, args.tree = subprocess.check_output(
+                ["git", "rev-parse", "HEAD", "HEAD^{tree}"], cwd=ROOT, text=True
+            ).splitlines()
+        identity = dict(runtime=args.runtime, platform=args.platform, version=args.version,
+                        sha=args.sha, tree=args.tree, release_grade=args.release_grade,
+                        snapshot=args.snapshot, worktree=args.worktree)
         if args.action == "build":
             if args.archive:
                 raise DistributionError("--archive only applies to verification")
-            output = build(args.out_dir, args.payload, runtime=args.runtime,
-                           platform=args.platform, version=args.version,
-                           sha=args.sha, tree=args.tree, release_grade=args.release_grade, snapshot=args.snapshot)
+            output = build(args.out_dir, args.payload, **identity)
             print(f"Built distribution: {output}")
+            if args.worktree:
+                verify(output, args.payload, **identity)
+                print(f"Verified worktree distribution: {output}")
         else:
             if args.archive is None:
                 raise DistributionError("--archive must be provided when verifying")
-            verify(args.archive, args.payload, runtime=args.runtime,
-                   platform=args.platform, version=args.version,
-                   sha=args.sha, tree=args.tree, release_grade=args.release_grade, snapshot=args.snapshot)
+            verify(args.archive, args.payload, **identity)
             print(f"Verified distribution: {args.archive}")
-    except (DistributionError, OSError, UnicodeError) as exc:
+    except (DistributionError, OSError, UnicodeError, subprocess.CalledProcessError) as exc:
         print(f"Distribution FAILED: {exc}", file=sys.stderr)
         return 1
     return 0

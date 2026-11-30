@@ -196,6 +196,21 @@
 
   <profiles>
     <profile>
+      <id>release</id>
+      <build>
+        <defaultGoal>clean package</defaultGoal>
+      </build>
+    </profile>
+    <profile>
+      <id>release-aot</id>
+      <properties>
+        <clever.native>true</clever.native>
+      </properties>
+      <build>
+        <defaultGoal>clean package</defaultGoal>
+      </build>
+    </profile>
+    <profile>
       <id>native</id>
       <properties>
         <clever.native>true</clever.native>

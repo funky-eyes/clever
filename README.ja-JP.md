@@ -25,7 +25,7 @@ Clever は Java 25 / Netty ベースの AI ゲートウェイです。MCP のツ
 
 ## クイックスタート
 
-Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Python 3.9 以上、OpenSSL を用意します。ソースをチェックアウトし、変更のない作業ツリーのルートで実行してください。
+Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Git、Python 3.9 以上、OpenSSL を用意します。ソースをチェックアウトし、変更のない作業ツリーのルートで実行してください。
 
 最小構成の Linux では、Node.js の実行にシステムの `libatomic` ランタイムが必要な場合があります。Debian のパッケージ名は `libatomic1` です。
 
@@ -34,22 +34,21 @@ Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Python 3.9 以上、Open
 Maven はバージョンを固定した Node/npm で管理コンソールをビルドし、実行可能な JVM JAR に同梱します。
 
 ```bash
-mvn -B -pl core -am -DskipTests package
+mvn -B -P release -DskipTests
 ```
 
-Maven が `BUILD SUCCESS` を表示したら、JAR を JVM SNAPSHOT アーカイブにまとめて展開します。
+Maven がアーカイブを検証したら、展開します。
 
 ```bash
 version=0.3.42-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64"
+archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)
-python3 distribution/package.py build --snapshot --runtime jvm \
-  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
-  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
-tar -xzf "$out/$archive.tar.gz" -C "$out"
+tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
 cd "$out/$archive"
 ```
+
+AOT 版をビルドするには、Native Image ツールチェーンを備えた Linux x86-64 環境で、リポジトリのルートから `mvn -P release-aot` を実行します。[配布ガイド](distribution/README.md)を参照してください。
 
 ### 2. ローカルインスタンスの起動
 

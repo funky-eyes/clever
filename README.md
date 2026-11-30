@@ -20,27 +20,26 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 ## Quick start
 
-Use Linux amd64, GraalVM JDK 25 (25.4 release line), Maven, Python 3.9+ and OpenSSL. Start from a clean source checkout. Maven builds the console with the pinned Node/npm toolchain and includes it in the executable JVM JAR. Minimal Linux images may need the system libatomic runtime (`libatomic1` on Debian) for Node to run.
+Use Linux amd64, GraalVM JDK 25 (25.4 release line), Maven, Git, Python 3.9+ and OpenSSL. Start from a clean source checkout. Maven builds the console with the pinned Node/npm toolchain and includes it in the executable JVM JAR. Minimal Linux images may need the system libatomic runtime (`libatomic1` on Debian) for Node to run.
 
 ### Build and unpack the JVM snapshot
 
 ```bash
-mvn -B -pl core -am -DskipTests package
+mvn -B -P release -DskipTests
 ```
 
-After Maven reports `BUILD SUCCESS`, assemble and unpack the snapshot archive.
+After Maven verifies the archive, unpack it.
 
 ```bash
 version=0.3.42-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64"
+archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)
-python3 distribution/package.py build --snapshot --runtime jvm \
-  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
-  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
-tar -xzf "$out/$archive.tar.gz" -C "$out"
+tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
 cd "$out/$archive"
 ```
+
+For AOT, run `mvn -P release-aot` from the repository root on Linux x86-64 with the Native Image toolchain. See the [distribution guide](distribution/README.md).
 
 ### Configure and run locally
 

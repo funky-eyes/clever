@@ -90,19 +90,24 @@ def check(pom_path: Path = POM, root_pom_path: Path = ROOT_POM,
             raise SystemExit(f"missing or duplicate Maven profile ID: {profile_id}")
         profiles[profile_id] = profile
 
-    def expect(profile_id: str, os_key: str, os_value: str, required: dict[str, set[str]]) -> None:
+    def expect(profile_id: str, os_condition: tuple[str, str] | None,
+               required: dict[str, set[str]]) -> None:
         profile = profiles.get(profile_id)
         if profile is None:
             raise SystemExit(f"missing native transport profile: {profile_id}")
         activation = find(profile, "activation")
-        # Maven combines OS/JDK/property/file conditions with AND, so merely
-        # seeing <os> is not proof the JNI dependencies are present on Linux.
-        if activation is None or [child.tag for child in activation] != [NS + "os"]:
-            raise SystemExit(f"{profile_id}: expected OS-only profile activation")
-        os_node = find(activation, "os")
-        if (os_node is None or len(os_node) != 1
-                or os_node[0].tag != NS + os_key or os_node[0].text != os_value):
-            raise SystemExit(f"{profile_id}: expected only OS condition {os_key}={os_value}")
+        if os_condition is None:
+            if activation is not None:
+                raise SystemExit(f"{profile_id}: expected explicit profile activation")
+        else:
+            # A second Maven activation condition can silently omit JNI.
+            if activation is None or [child.tag for child in activation] != [NS + "os"]:
+                raise SystemExit(f"{profile_id}: expected OS-only profile activation")
+            os_key, os_value = os_condition
+            os_node = find(activation, "os")
+            if (os_node is None or len(os_node) != 1
+                    or os_node[0].tag != NS + os_key or os_node[0].text != os_value):
+                raise SystemExit(f"{profile_id}: expected only OS condition {os_key}={os_value}")
         deps = find(profile, "dependencies")
         if deps is None:
             raise SystemExit(f"{profile_id}: missing native runtime dependencies")
@@ -130,13 +135,13 @@ def check(pom_path: Path = POM, root_pom_path: Path = ROOT_POM,
                     f"expected={sorted(classifiers)}"
                 )
 
-    linux = {"linux-x86_64", "linux-aarch_64"}
-    expect("linux-native-transports", "name", "Linux", {
-        "netty-transport-native-io_uring": linux,
-        "netty-transport-native-epoll": linux,
-        "netty-codec-native-quic": linux,
+    linux_artifacts = ("netty-transport-native-io_uring", "netty-transport-native-epoll",
+                       "netty-codec-native-quic")
+    expect("linux-native-transports", ("name", "Linux"), {
+        artifact: {"linux-x86_64", "linux-aarch_64"} for artifact in linux_artifacts
     })
-    expect("macos-quic", "family", "mac", {
+    expect("release", None, {artifact: {"linux-x86_64"} for artifact in linux_artifacts})
+    expect("macos-quic", ("family", "mac"), {
         "netty-codec-native-quic": {"osx-x86_64", "osx-aarch_64"},
     })
     for profile in container.findall(NS + "profile"):
@@ -144,9 +149,10 @@ def check(pom_path: Path = POM, root_pom_path: Path = ROOT_POM,
         if deps is None:
             continue
         if any(value(dep, "artifactId") == "netty-codec-native-quic" for dep in deps.findall(NS + "dependency")):
-            if value(profile, "id") not in {"linux-native-transports", "macos-quic"}:
-                raise SystemExit("Netty QUIC codec native dependency must use a reviewed OS profile")
-    print(f"Netty QUIC runtime dependency activation: OK (Linux + macOS; Netty {version})")
+            if value(profile, "id") not in {"linux-native-transports", "macos-quic", "release"}:
+                raise SystemExit("Netty QUIC codec native dependency must use a reviewed OS profile "
+                                 "or the explicit release profile")
+    print(f"Netty QUIC runtime dependency activation: OK (Linux + macOS + release; Netty {version})")
 
 
 if __name__ == "__main__":
