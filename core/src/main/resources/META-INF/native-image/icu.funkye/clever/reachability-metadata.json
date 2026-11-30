@@ -160,12 +160,6 @@
   }, {
     "type" : "icu.funkye.clever.server.HttpTransportMetricsHandler"
   }, {
-    "type" : "icu.funkye.clever.localcatalog.ForwardProxyRequestHandler"
-  }, {
-    "type" : "icu.funkye.clever.localcatalog.SingleAttemptHttpClient$TlsInactiveGuard"
-  }, {
-    "type" : "icu.funkye.clever.localcatalog.SingleAttemptHttpClient$TlsCloseGuard"
-  }, {
     "type" : "icu.funkye.clever.server.HttpRequestDispatcher"
   }, {
     "type" : "icu.funkye.clever.server.Http1PipelineGate"

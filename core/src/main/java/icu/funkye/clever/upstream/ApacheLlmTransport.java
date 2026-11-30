@@ -2,9 +2,8 @@ package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.routing.RequestAbortSignal;
 import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.impl.ChainElement;
+import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
-import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
 import org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.concurrent.FutureCallback;
@@ -18,7 +17,6 @@ import org.apache.hc.core5.http.nio.CapacityChannel;
 import org.apache.hc.core5.http.nio.entity.AsyncEntityProducers;
 import org.apache.hc.core5.http.nio.support.BasicRequestProducer;
 import org.apache.hc.core5.http.protocol.HttpContext;
-import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.Timeout;
 
@@ -36,11 +34,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 
-/** One lifecycle-owned Apache NIO client for buffered inference and bounded SSE deliveries. */
+/** Buffered inference and bounded SSE deliveries over the Apache HTTP runtime. */
 public final class ApacheLlmTransport implements AutoCloseable {
     public static final int MAX_BATCH_BYTES = 64 * 1024;
     private static final int CREDIT = 8192;
-    private final CloseableHttpAsyncClient client;
+    private final ApacheHttpRuntime runtime;
+    private final ApacheHttpRuntime.Profile profile;
+    private final boolean ownsRuntime;
 
     public record Request(URI target, Map<String, String> headers, byte[] body) {}
 
@@ -49,18 +49,27 @@ public final class ApacheLlmTransport implements AutoCloseable {
     public record StreamHeaders(int statusCode, HttpHeaders headers) {}
 
     public ApacheLlmTransport(int threads, Duration connectTimeout) {
-        client = ApacheAsyncSupport.client(threads, connectTimeout, SSLContexts.createSystemDefault(), false)
-                .setRoutePlanner(
-                        new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()))
-                .addExecInterceptorBefore(
-                        ChainElement.MAIN_TRANSPORT.name(),
-                        "clever-llm-dispatch",
-                        (request, entity, scope, chain, callback) -> {
-                            ((RequestContext) scope.clientContext).dispatchStarted = true;
-                            chain.proceed(request, entity, scope, callback);
-                        })
-                .build();
-        client.start();
+        this(new ApacheHttpRuntime(threads), true, connectTimeout);
+    }
+
+    public ApacheLlmTransport(ApacheHttpRuntime runtime, Duration connectTimeout) {
+        this(runtime, false, connectTimeout);
+    }
+
+    private ApacheLlmTransport(ApacheHttpRuntime runtime, boolean ownsRuntime, Duration connectTimeout) {
+        this.runtime = runtime;
+        this.ownsRuntime = ownsRuntime;
+        profile = runtime.openProfile(
+                connectTimeout,
+                SSLContexts.createSystemDefault(),
+                host -> false,
+                TlsConfig.DEFAULT,
+                2048,
+                new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()),
+                (request, entity, scope, chain, callback) -> {
+                    ((RequestContext) scope.clientContext).dispatchStarted = true;
+                    chain.proceed(request, entity, scope, callback);
+                });
     }
 
     public CompletableFuture<Response> sendAsync(
@@ -117,7 +126,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
         request.headers().forEach(outgoing::setHeader);
         var producer = new BasicRequestProducer(
                 outgoing, AsyncEntityProducers.create(request.body(), ContentType.APPLICATION_JSON));
-        return client.execute(producer, consumer, context, new FutureCallback<>() {
+        return profile.execute(producer, consumer, context, new FutureCallback<>() {
             @Override
             public void completed(T value) {
                 result.complete(value);
@@ -288,6 +297,10 @@ public final class ApacheLlmTransport implements AutoCloseable {
 
     @Override
     public void close() {
-        client.close(CloseMode.IMMEDIATE);
+        try {
+            profile.close();
+        } finally {
+            if (ownsRuntime) runtime.close();
+        }
     }
 }

@@ -3,15 +3,14 @@ package icu.funkye.clever.upstream;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.IdentityPropagationSettings;
 import icu.funkye.clever.auth.IdentityPropagationSigner;
-import icu.funkye.clever.localcatalog.SingleAttemptHttpClient;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import icu.funkye.clever.server.Http2TransportFixture;
+import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -30,11 +29,8 @@ class McpSingleAttemptTransportTest {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
 
-    @ParameterizedTest
-    @EnumSource(
-            value = ApacheMcpToolTransport.Mode.class,
-            names = {"REACTOR", "APACHE"})
-    void successfulFederatedCallUsesTheSharedTransport(ApacheMcpToolTransport.Mode mode) throws Exception {
+    @Test
+    void successfulFederatedCallUsesTheSharedTransport() throws Exception {
         var calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
@@ -55,7 +51,7 @@ class McpSingleAttemptTransportTest {
             }
         });
         server.start();
-        try (var client = client(PlatformRuntimeMetrics.disabled(), mode)) {
+        try (var client = client(PlatformRuntimeMetrics.disabled(), false)) {
             var checks = new AtomicInteger();
             var result = client.invoke(
                     gateway(server.getAddress().getPort()),
@@ -73,11 +69,8 @@ class McpSingleAttemptTransportTest {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(
-            value = ApacheMcpToolTransport.Mode.class,
-            names = {"REACTOR", "APACHE"})
-    void upstreamTimingExcludesFinalAuthorizationWork(ApacheMcpToolTransport.Mode mode) throws Exception {
+    @Test
+    void upstreamTimingExcludesFinalAuthorizationWork() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
             try {
@@ -100,7 +93,7 @@ class McpSingleAttemptTransportTest {
         });
         server.start();
         var metrics = new PlatformRuntimeMetrics();
-        try (var client = client(metrics, mode);
+        try (var client = client(metrics, false);
                 var scope = metrics.beginBusiness(PlatformRuntimeMetrics.Protocol.HTTP1)) {
             var checks = new AtomicInteger();
             long started = System.nanoTime();
@@ -125,11 +118,8 @@ class McpSingleAttemptTransportTest {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(
-            value = ApacheMcpToolTransport.Mode.class,
-            names = {"REACTOR", "APACHE"})
-    void finalFenceRunsOnVirtualThreadAndDenialSendsNoRequest(ApacheMcpToolTransport.Mode mode) throws Exception {
+    @Test
+    void finalFenceRunsOnVirtualThreadAndDenialSendsNoRequest() throws Exception {
         var calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
@@ -138,7 +128,7 @@ class McpSingleAttemptTransportTest {
         });
         server.start();
         var metrics = new PlatformRuntimeMetrics();
-        try (var client = client(metrics, mode)) {
+        try (var client = client(metrics, false)) {
             var checks = new AtomicInteger();
             var denied = new McpServiceException(-32003, "registration changed");
             assertThatThrownBy(() -> client.invoke(
@@ -166,11 +156,8 @@ class McpSingleAttemptTransportTest {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(
-            value = ApacheMcpToolTransport.Mode.class,
-            names = {"REACTOR", "APACHE"})
-    void acceptedPostClosedWithoutResponseIsNotReplayed(ApacheMcpToolTransport.Mode mode) throws Exception {
+    @Test
+    void acceptedPostClosedWithoutResponseIsNotReplayed() throws Exception {
         var calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
@@ -179,7 +166,7 @@ class McpSingleAttemptTransportTest {
             exchange.close();
         });
         server.start();
-        try (var client = client(PlatformRuntimeMetrics.disabled(), mode)) {
+        try (var client = client(PlatformRuntimeMetrics.disabled(), false)) {
             var checks = new AtomicInteger();
             assertThatThrownBy(() -> client.invoke(
                             gateway(server.getAddress().getPort()),
@@ -203,29 +190,10 @@ class McpSingleAttemptTransportTest {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(
-            value = ApacheMcpToolTransport.Mode.class,
-            names = {"REACTOR", "APACHE_H2C"})
-    void refusedHttp2StreamIsNotReplayed(ApacheMcpToolTransport.Mode mode) throws Exception {
-        var calls = new AtomicInteger();
-        var protocol = new java.util.concurrent.atomic.AtomicReference<String>();
-        var server = reactor.netty.http.server.HttpServer.create()
-                .host("127.0.0.1")
-                .port(0)
-                .protocol(reactor.netty.http.HttpProtocol.HTTP11, reactor.netty.http.HttpProtocol.H2C)
-                .httpRequestDecoder(spec -> spec.h2cMaxContentLength(65536))
-                .handle((request, response) -> {
-                    calls.incrementAndGet();
-                    protocol.set(request.version().text());
-                    response.withConnection(connection -> connection
-                            .channel()
-                            .writeAndFlush(new io.netty.handler.codec.http2.DefaultHttp2ResetFrame(
-                                    io.netty.handler.codec.http2.Http2Error.REFUSED_STREAM)));
-                    return reactor.core.publisher.Mono.never();
-                })
-                .bindNow(Duration.ofSeconds(3));
-        try (var client = client(PlatformRuntimeMetrics.disabled(), mode)) {
+    @Test
+    void refusedHttp2StreamIsNotReplayed() throws Exception {
+        try (var server = new Http2TransportFixture(null, null);
+                var client = client(PlatformRuntimeMetrics.disabled(), true)) {
             var checks = new AtomicInteger();
             assertThatThrownBy(() -> client.invoke(
                             gateway(server.port()),
@@ -241,30 +209,16 @@ class McpSingleAttemptTransportTest {
                                     .path("outcome")
                                     .asText())
                             .isEqualTo("unknown"));
-            assertThat(calls).hasValue(1);
-            assertThat(protocol).hasValue("HTTP/2.0");
+            assertThat(server.calls()).isEqualTo(1);
             assertThat(checks).hasValue(2);
-        } finally {
-            server.disposeNow();
         }
     }
 
-    private static McpUpstreamClient client(PlatformRuntimeMetrics metrics, ApacheMcpToolTransport.Mode mode)
-            throws Exception {
+    private static McpUpstreamClient client(PlatformRuntimeMetrics metrics, boolean h2c) {
         var jdk = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
         var oauth = new GatewayOAuthTokenProvider(jdk, Duration.ofSeconds(3), 65536, 0, targets);
-        var transport = mode == ApacheMcpToolTransport.Mode.REACTOR
-                ? new SingleAttemptHttpClient(1, Duration.ofSeconds(2), jdk.sslContext(), null)
-                : null;
-        var apache = mode == ApacheMcpToolTransport.Mode.REACTOR
-                ? null
-                : new ApacheMcpToolTransport(
-                        1,
-                        Duration.ofSeconds(2),
-                        jdk.sslContext(),
-                        null,
-                        mode == ApacheMcpToolTransport.Mode.APACHE_H2C);
+        var transport = new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), jdk.sslContext(), null, h2c);
         return new McpUpstreamClient(
                 jdk,
                 Duration.ofSeconds(3),
@@ -277,8 +231,7 @@ class McpSingleAttemptTransportTest {
                 IdentityPropagationSettings.disabled(),
                 IdentityPropagationSigner.disabled(),
                 null,
-                transport,
-                apache);
+                transport);
     }
 
     private static GatewayRequest request() {

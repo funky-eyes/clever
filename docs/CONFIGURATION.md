@@ -64,6 +64,12 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
+The Netty listener shares one worker group across TCP and QUIC with twice the CPU count visible to the runtime.
+Apache HttpClient Async also uses twice the visible CPU count in a single outbound I/O reactor shared by MCP,
+Local Tool, LLM, and upstream warmup. Each transport retains its own connection pool and TLS policy.
+On the JVM, both counts follow `Runtime.availableProcessors()`. Existing `CLEVER_WORKER_THREADS` and
+`clever.worker.threads` settings have no effect.
+
 Typical local overrides, **not a production template**:
 
 ```text
@@ -95,23 +101,25 @@ lease, or every data-plane path free of synchronous database access.
 
 For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=mcp.internal.example,*.trusted.example`. The broader `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS=true` option **does not** automatically allow loopback, link-local or metadata endpoints. Do not disable SSRF checking to make tests or demo Gateways pass.
 
-The Local Tool outbound transport resolves hostnames with the JDK's system resolver outside Netty I/O threads. Each resolution expires after `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms); this is separate from the full request deadline. Cancellation interrupts the resolver task, but an operating-system resolver call that does not respond to interruption can continue after its result expires. There is no default concurrent lookup limit. Upstream target security validation performs a separate hostname lookup before transport and is not covered by this deadline.
+Remote MCP operations and Local Tool HTTP requests use Apache HttpClient Async.
+The client preserves TLS certificate and hostname verification, negotiates
+HTTPS protocols through ALPN, and uses HTTP/1.1 for cleartext by default.
+Set `CLEVER_UPSTREAM_H2C_HOSTS` (properties key `clever.upstream.h2c.hosts`) to
+a comma-separated list of exact hostnames for direct cleartext HTTP/2 prior
+knowledge. Leave proxied upstreams out of this list so their HTTP forward proxy
+uses HTTP/1.1. Existing MCP deployments with
+`CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c` retain prior-knowledge mode for
+direct cleartext MCP upstreams. Migrate that setting to the hostname list
+when mixing HTTP/1.1 and h2c upstreams. Cleartext HTTP/1.1 Upgrade is no longer
+sent by the outbound client.
 
-For a staged rollout of the Apache HttpClient Async transport, set
-`CLEVER_MCP_TOOL_CALL_TRANSPORT` (properties key `clever.mcp.tool.call.transport`).
-
-| Value | Federated MCP `tools/call` egress |
-| --- | --- |
-| `reactor` (default) | Existing HTTP/1.1, TLS ALPN and cleartext HTTP/2 upgrade behavior. |
-| `apache` | Apache NIO with HTTP/1.1 for cleartext and ALPN for TLS. |
-| `apache-h2c` | Apache NIO with HTTP/2 prior knowledge for direct cleartext upstreams and ALPN for TLS. Plain HTTP proxies require `apache`. |
-
-The Apache options apply to federated Tool calls, including the synthetic
-Tool warm-up. The transport bounds the connection pool at 2,048 connections
-and uses the configured full-response deadline and byte limit. It rechecks
-authorization after opening the connection and disables automatic request
-replay. Local Tools and other outbound paths use their existing transports.
-Keep `reactor` for upstreams that require cleartext HTTP/2 upgrade.
+The transport resolves hostnames outside its I/O threads. Each resolution
+expires after the smaller of the request deadline and
+`CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` (default 5,000 ms). Cancellation interrupts
+the resolver task, although an operating-system resolver can finish later.
+Upstream target security validation does a separate DNS lookup.
+The client rechecks authorization before writing each request, bounds
+responses by both deadline and size, and disables automatic request replay.
 
 ## Configuration import/export
 
