@@ -75,7 +75,7 @@ class OpenAiChatTest {
 
     @Test
     void validatesProviderShapeAndProjectsThePublicAlias() {
-        var projected = OpenAiChatJson.response(bytes(REPLY), "chat");
+        var projected = OpenAiChatJson.response(bytes(REPLY), "chat", OpenAiTools.Selection.NONE);
         assertThat(projected.path("model").textValue()).isEqualTo("chat");
         assertThat(projected.toString()).contains("答え").doesNotContain("private-model", "vendor");
         for (String bad : List.of(
@@ -88,7 +88,7 @@ class OpenAiChatTest {
                 REPLY.replace("\"答え\"", "null"),
                 REPLY.replace("\"答え\"", "\"x\",\"tool_calls\":[]"),
                 REPLY.replace("\"stop\"", "\"tool_calls\""))) {
-            assertThatThrownBy(() -> OpenAiChatJson.response(bytes(bad), "chat"))
+            assertThatThrownBy(() -> OpenAiChatJson.response(bytes(bad), "chat", OpenAiTools.Selection.NONE))
                     .isInstanceOf(OpenAiApi.Failure.class);
         }
     }
