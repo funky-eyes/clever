@@ -228,6 +228,37 @@ LLM upstream I/O uses the lifecycle-owned Apache HttpClient 5 async NIO transpor
 
 Run `python3 scripts/smoke_llm_anthropic.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured through `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`.
 
+### Anthropic Messages clients
+
+Use `POST /v1/messages` with a granted Chat alias that has at least one eligible Anthropic target. Set a Clever-issued caller Token as `x-api-key` or `Authorization: Bearer …`. Send one of those headers. The stable `anthropic-version: 2023-06-01` header is optional. Clever sends that version and the registered provider key upstream. Client credentials and other caller headers stay at the gateway.
+
+```python
+import os
+from anthropic import Anthropic
+
+with Anthropic(base_url="http://localhost:6011", api_key=os.environ["CLEVER_CALLER_TOKEN"]) as client:
+    reply = client.messages.create(
+        model="claude-chat",
+        max_tokens=128,
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+    print(reply.model, reply.content[0].text)
+```
+
+The stable request contract includes text and system instructions, user image blocks, custom tools with object input schemas, correlated tool results, standard sampling options and explicit ephemeral cache markers. Tool results must lead the user turn immediately following the tool call. Beta headers, thinking, server tools, and unsupported content blocks are rejected. Use the same JSON request size limit and authorization as Chat Completions.
+
+JSON responses use the native Message envelope. SSE relays the supported native message, content, and tool delta events in order and ends with `message_stop`. Both return the public alias as `model`. Usage reports include native input, output and cached tokens using the shared accounting rules below. Errors use the Anthropic envelope without upstream diagnostics. Eligible Anthropic targets retain their configured order and the shared failover rules. Once streaming begins, an interruption terminates the stream.
+
+| Registered target | `POST /v1/messages` |
+| --- | --- |
+| Anthropic with a Chat alias | Native JSON and SSE |
+| OpenAI-compatible (including in a mixed Chat alias) | Skipped on this endpoint |
+| Embeddings or Responses alias | Ineligible |
+
+An OpenAI-compatible translation would map Anthropic system instructions and text/image inputs to Chat messages, associate `tool_use` and `tool_result` IDs with OpenAI tool calls, and map Chat finish reasons, usage and deltas back to native Messages events. Its provider and field support must be verified before it becomes an eligible target. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
+
+Run the [Anthropic adapter smoke](#anthropic-messages-provider) with `--native-sdk` and both Anthropic and OpenAI Python SDKs installed to exercise this endpoint through two installed JVM gateways.
+
 ### Team usage
 
 `GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.

@@ -277,6 +277,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 將**供應商協定**選為 **Anthropic Messages**，填入 Anthropic API 前綴和金鑰。為 Claude 設定 Chat 別名後，可用 `client.chat.completions` 呼叫。閘道轉換 JSON、SSE、函式工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+Anthropic SDK 可直接呼叫 `/v1/messages`，將 Clever 呼叫權杖用作 API Key，並選擇已授權且含 Anthropic 目標的 Chat 別名。原生 SSE 以 `message_stop` 結束。 [Anthropic 用戶端用法](../../llm-registry.md#anthropic-messages-clients)
+
 呼叫方與模型都必須有配額。RPM/TPM 以 UTC 自然分鐘計算，每日配額於 UTC 午夜重設。每次放行先預扣一個 token，依原始時段結算一次，已放行的要求可能超額。未回報用量時保留一個單位。快取輸入已計入輸入總數，未知用量與零分開顯示。完成、用戶端斷線或逾時時釋放並行名額。副本當機後，租約於上游要求逾時再加一秒時到期。
 
 在模型別名的備用目標中，最多加入兩個同團隊的其他供應商，填寫各自的上游模型 ID，再依優先順序儲存。閘道會先呼叫主要供應商。可在配額中設定供應商共用上限，在用量中依供應商查看實際嘗試次數。串流輸出開始後若中斷，本次請求即結束。

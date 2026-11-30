@@ -1,0 +1,111 @@
+package icu.funkye.clever.llm;
+
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class AnthropicMessagesTest {
+    @Test
+    void validatesNativeToolHistoryBeforeDispatch() {
+        String call =
+                """
+                {"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"get","input":{}}]}
+                """;
+        String result =
+                """
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"result"}]}
+                """;
+        String request =
+                """
+                {"model":"alias","max_tokens":128,"messages":[%s,%s],
+                 "tools":[{"name":"get","input_schema":{"type":"object"}}]}
+                """
+                        .formatted(call, result);
+        assertThat(AnthropicMessages.request(bytes(request)).outputTools()).containsExactly("get");
+        assertThatThrownBy(() -> AnthropicMessages.request(
+                        bytes(request.replace("tool_use_id\":\"toolu_1", "tool_use_id\":\"other"))))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> AnthropicMessages.request(
+                        bytes(request.replace("\"model\":\"alias\"", "\"model\":\"alias\",\"model\":\"other\""))))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> AnthropicMessages.request(bytes(request + " {}")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void nativeStreamKeepsToolFragmentsAndCumulativeUsage() {
+        var events = new AnthropicMessageEvents("alias", Set.of("get"), null);
+        assertThat(events.project(bytes("{\"type\":\"ping\"}"))).isNull();
+        assertThat(frame(events, start()))
+                .contains("event: message_start", "\"model\":\"alias\"")
+                .doesNotContain("private-model");
+        assertThat(
+                        frame(
+                                events,
+                                """
+                {"type":"content_block_start","index":0,
+                 "content_block":{"type":"tool_use","id":"toolu_1","name":"get","input":{}}}
+                """))
+                .contains("event: content_block_start", "toolu_1");
+        assertThat(frame(events, toolDelta("{\"city\":"))).contains("input_json_delta");
+        assertThat(frame(events, toolDelta("\"東京\"}"))).contains("東京");
+        frame(events, "{\"type\":\"content_block_stop\",\"index\":0}");
+        frame(
+                events,
+                """
+                {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}
+                """);
+        assertThat(frame(events, "{\"type\":\"message_stop\"}")).contains("event: message_stop");
+        assertThat(events.terminal()).isEqualTo(SUCCESS);
+        assertThat(events.counts).isEqualTo(new LlmUsageStore.Counts(11, 3, 2L, 14));
+    }
+
+    @Test
+    void rejectsOutOfOrderEventsAndSanitizesProviderErrors() {
+        var events = new AnthropicMessageEvents("alias", Set.of(), null);
+        assertThatThrownBy(() -> frame(events, "{\"type\":\"message_stop\"}")).isInstanceOf(OpenAiApi.Failure.class);
+        frame(events, start());
+        assertThatThrownBy(() -> frame(events, "{\"type\":\"content_block_stop\",\"index\":0}"))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(
+                        frame(
+                                events,
+                                """
+                {"type":"error","error":{"type":"api_error","message":"private diagnostic"}}
+                """))
+                .contains("event: error", "\"type\":\"api_error\"")
+                .doesNotContain("private diagnostic");
+        assertThat(events.terminal()).isEqualTo(UPSTREAM_ERROR);
+    }
+
+    private static String start() {
+        return """
+                {"type":"message_start","message":{"type":"message","id":"msg_1","role":"assistant",
+                 "model":"private-model","content":[],"stop_reason":null,
+                 "usage":{"input_tokens":5,"output_tokens":0,"cache_read_input_tokens":2,"cache_creation_input_tokens":4}}}
+                """;
+    }
+
+    private static String toolDelta(String json) {
+        ObjectNode event =
+                JSON.createObjectNode().put("type", "content_block_delta").put("index", 0);
+        event.putObject("delta").put("type", "input_json_delta").put("partial_json", json);
+        return event.toString();
+    }
+
+    private static String frame(AnthropicMessageEvents events, String json) {
+        return new String(events.project(bytes(json)), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+}

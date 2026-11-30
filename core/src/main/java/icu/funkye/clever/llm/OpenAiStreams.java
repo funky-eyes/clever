@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
@@ -101,6 +102,17 @@ final class OpenAiStreams implements AutoCloseable {
         return dispatch(request, abort, deadline, attempt);
     }
 
+    GatewayResponse openMessages(
+            ApacheLlmTransport.Request request,
+            String alias,
+            Set<String> tools,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
+            throws IOException, InterruptedException {
+        return dispatch(request, abort, deadline, new Attempt(new AnthropicMessageEvents(alias, tools, usage), usage));
+    }
+
     private GatewayResponse dispatch(
             ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, Attempt attempt)
             throws IOException, InterruptedException {
@@ -159,6 +171,7 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiStreamChunks chunks;
         final OpenAiResponseEvents responses;
         final AnthropicEvents anthropic;
+        final AnthropicMessageEvents messages;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
         ScheduledFuture<?> timer;
@@ -178,11 +191,21 @@ final class OpenAiStreams implements AutoCloseable {
             chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
             responses = null;
             this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
+            messages = null;
         }
 
         Attempt(OpenAiResponseEvents responses, LlmUsageAttempt usage) {
             this.usage = usage;
             this.responses = responses;
+            chunks = null;
+            anthropic = null;
+            messages = null;
+        }
+
+        Attempt(AnthropicMessageEvents messages, LlmUsageAttempt usage) {
+            this.usage = usage;
+            this.messages = messages;
+            responses = null;
             chunks = null;
             anthropic = null;
         }
@@ -218,11 +241,13 @@ final class OpenAiStreams implements AutoCloseable {
                 }
                 byte[] data = decoder.next(batch);
                 if (data != null) {
-                    byte[] frame = responses != null
-                            ? responses.project(data)
-                            : anthropic == null ? chunks.project(data) : anthropic.project(data);
+                    byte[] frame;
+                    if (messages != null) frame = messages.project(data);
+                    else if (responses != null) frame = responses.project(data);
+                    else frame = anthropic == null ? chunks.project(data) : anthropic.project(data);
                     if (frame != null) {
-                        if (responses != null && frame.length > eventLimit) throw OpenAiApi.Failure.provider();
+                        if ((responses != null || messages != null) && frame.length > eventLimit)
+                            throw OpenAiApi.Failure.provider();
                         return frame;
                     }
                 }
@@ -233,9 +258,10 @@ final class OpenAiStreams implements AutoCloseable {
             try {
                 long idleDeadline = 0;
                 while (sink.isOpen()) {
-                    var terminal = responses == null
-                            ? (frame == OpenAiStreamChunks.DONE ? SUCCESS : null)
-                            : responses.terminal();
+                    LlmStreamOutcome terminal;
+                    if (messages != null) terminal = messages.terminal();
+                    else if (responses != null) terminal = responses.terminal();
+                    else terminal = frame == OpenAiStreamChunks.DONE ? SUCCESS : null;
                     if (terminal != null) {
                         write(sink, frame, terminal);
                         return;
@@ -254,8 +280,10 @@ final class OpenAiStreams implements AutoCloseable {
                         }
                         boolean timeout = outcome == TIMEOUT || e instanceof HttpTimeoutException;
                         if (outcome == null) {
-                            byte[] error =
-                                    responses == null ? (timeout ? TIMEOUT_FRAME : INVALID) : responses.error(timeout);
+                            byte[] error;
+                            if (messages != null) error = messages.error(timeout);
+                            else if (responses != null) error = responses.error(timeout);
+                            else error = timeout ? TIMEOUT_FRAME : INVALID;
                             write(sink, error, timeout ? TIMEOUT : UPSTREAM_ERROR);
                         } else if (outcome == TIMEOUT) throw new IOException("Stream exceeded its overall deadline");
                         return;
@@ -299,14 +327,15 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                counts = responses == null ? chunks.counts : responses.counts;
+                if (messages != null) counts = messages.counts;
+                else counts = responses == null ? chunks.counts : responses.counts;
                 if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
             }
             synchronized (OpenAiStreams.this) {
                 active.remove(this);
             }
             metrics.llmStreamFinished(
-                    reason, responses == null ? chunks.totalTokens() : counts == null ? -1 : counts.total());
+                    reason, chunks != null ? chunks.totalTokens() : counts == null ? -1 : counts.total());
             // Release the shared caller/alias lease on the request thread before the next admission.
             if (beforeRetry && usage != null) usage.finishBeforeRetry(reason);
         }

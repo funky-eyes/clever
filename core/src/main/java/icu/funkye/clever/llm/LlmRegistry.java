@@ -98,7 +98,20 @@ public interface LlmRegistry {
             String providerId,
             long providerVersion,
             String baseUrl,
-            int priority) {
+            int priority,
+            String adapter) {
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority) {
+            this(teamId, alias, modelId, modelVersion, providerId, providerVersion, baseUrl, priority, null);
+        }
+
         public Route(
                 String teamId,
                 String alias,

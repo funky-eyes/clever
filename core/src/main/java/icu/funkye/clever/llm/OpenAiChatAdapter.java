@@ -142,6 +142,56 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    GatewayResponse messages(
+            AnthropicMessages.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
+        upstream.put("model", model.providerModel());
+        var request =
+                upstreamRequest(endpoint(base, "messages"), payload(upstream), secret, input.stream(), deadline, true);
+        var usage = usageStore == null
+                ? null
+                : LlmUsageAttempt.begin(
+                        usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
+        if (input.stream())
+            return streams.openMessages(request, model.name(), input.outputTools(), abort, usage, deadline);
+        try {
+            var response = boundedResponse(request, abort, remaining(deadline));
+            checkStatus(response.statusCode());
+            var types = response.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var body = AnthropicMessages.message(OpenAiChatJson.object(response.body()), model.name());
+            if (!AnthropicMessages.stopReason(body.path("stop_reason"))) throw Failure.provider();
+            var toolIds = new java.util.HashSet<String>();
+            boolean hasContent = false;
+            for (var block : body.path("content")) {
+                if (!AnthropicMessages.responseBlock(block, input.outputTools())) throw Failure.provider();
+                if (OpenAiChatJson.textEquals(block.path("type"), "tool_use")) {
+                    if (!toolIds.add(block.path("id").textValue())) throw Failure.provider();
+                    hasContent = true;
+                } else if (!block.path("text").textValue().isEmpty()) hasContent = true;
+            }
+            var counts = AnthropicMessages.counts(body.path("usage"));
+            var result = OpenAiApi.json(200, body);
+            if (result.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                if (hasContent) usage.content();
+                usage.finish(SUCCESS, counts, null);
+            }
+            return result;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     private static URI endpoint(URI base, String path) {
         if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
             throw Failure.provider();

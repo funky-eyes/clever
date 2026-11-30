@@ -277,6 +277,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 공급자 프로토콜을 **Anthropic Messages**로 설정하고 Anthropic API 접두사와 키를 입력합니다. Claude의 Chat 별칭을 `client.chat.completions`로 호출합니다. 게이트웨이가 JSON, SSE, 함수 도구 및 사용량을 변환합니다. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 Anthropic 대상이 있는 허용된 Chat 별칭으로 `/v1/messages`를 호출할 수 있습니다. 네이티브 SSE는 `message_stop`으로 종료됩니다. [Anthropic 클라이언트 설정](../../llm-registry.md#anthropic-messages-clients)
+
 호출자와 모델 한도를 모두 통과해야 합니다. RPM/TPM은 UTC 분 단위로, 일일 한도는 UTC 자정에 초기화됩니다. 승인 시 토큰 하나를 예약하고 최초 시간대에 실제 사용량을 한 번 반영합니다. 처리 중인 요청은 한도를 넘길 수 있습니다. 사용량이 없으면 예약량 하나를 유지합니다. 캐시 입력은 입력 합계에 포함되며 알 수 없는 값은 0과 구분합니다. 완료, 연결 해제 또는 시간 초과 시 동시 실행 슬롯을 반환합니다. 복제본 장애 시 업스트림 요청 제한 시간에 1초를 더한 뒤 임대가 만료됩니다.
 
 모델 별칭의 Fallback targets에서 같은 팀의 다른 공급자를 최대 두 개 추가하고 각 공급자의 모델 ID를 입력한 뒤 우선순위대로 저장합니다. 기본 공급자를 먼저 호출합니다. Quotas에서 공급자별 공유 한도를 설정하고 Usage에서 공급자별 실제 시도 횟수를 확인할 수 있습니다. 스트리밍 시작 후 연결이 끊어지면 해당 요청이 종료됩니다.

@@ -56,7 +56,7 @@ final class OpenAiChatContent {
     }
 
     /** Parse syntax only. The provider owns any image retrieval and decoding. */
-    private static boolean https(String url) {
+    static boolean https(String url) {
         if (!url.regionMatches(true, 0, "https://", 0, 8)) return false;
         try {
             URI uri = new URI(url);
@@ -72,7 +72,7 @@ final class OpenAiChatContent {
     }
 
     /** Check the data URL in place, including padding, within the already bounded request. */
-    private static boolean validBase64(String url, int offset) {
+    static boolean validBase64(String url, int offset) {
         int end = url.length();
         int length = end - offset;
         if (length == 0 || (length & 3) != 0) return false;
