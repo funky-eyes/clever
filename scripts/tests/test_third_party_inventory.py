@@ -130,6 +130,27 @@ class ThirdPartyInventoryTest(unittest.TestCase):
                          hashlib.sha256(b"source netty-codec-native-quic").hexdigest())
         self.assertIn("not inherited", report["coverage"]["java_original_sources"])
 
+    def test_reactor_console_is_resolved_without_a_local_repository_jar(self):
+        repo = self.make_original_maven_files()
+        core_pom = self.root / "core/pom.xml"
+        core_pom.write_text(core_pom.read_text(encoding="utf-8").replace(
+            "<artifactId>clever-console</artifactId><scope>provided</scope>",
+            "<artifactId>clever-console</artifactId><version>${project.version}</version>"), encoding="utf-8")
+        self.tree_data["children"].append({
+            "groupId": "icu.funkye.clever", "artifactId": "clever-console", "version": "0.3.41",
+            "type": "jar", "scope": "compile",
+        })
+        self.write_tree()
+        report = generate(self.root, maven_tree=self.tree, require_runtime_tree=True, maven_repository=repo)
+        self.assertIn("clever-console", [entry["name"] for entry in report["maven"]["resolved_runtime"]])
+        self.assertEqual({"netty-common", "netty-codec-native-quic", "transitive-only"},
+                         {entry["name"] for entry in report["maven"]["original_license_sources"]})
+
+        self.tree_data["children"][-1]["version"] = "0.3.40"
+        self.write_tree()
+        with self.assertRaisesRegex(InventoryError, "Missing/mismatched.*clever-console"):
+            generate(self.root, maven_tree=self.tree, require_runtime_tree=True, maven_repository=repo)
+
     def test_original_maven_missing_pom_jar_or_mutated_source_fails_closed(self):
         repo = self.make_original_maven_files()
         folder = repo / "io/netty/netty-common/4.2.21.Final"
@@ -243,6 +264,10 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         self.assertGreater(report["counts"]["maven_direct"], 20)
         self.assertGreater(report["counts"]["npm_lock_packages"], 100)
         self.assertEqual(report["counts"]["maven_runtime_resolved"], None)
+        console = [entry for entry in report["maven"]["declared_direct"]
+                   if (entry["group"], entry["name"]) == ("icu.funkye.clever", "clever-console")]
+        self.assertEqual(1, len(console))
+        self.assertIn(console[0]["scope"], ("compile", "runtime"))
         self.assertIn("antd", [item["name"] for item in report["npm"]["packages"]])
 
     def test_command_writes_once_without_overwriting_prior_evidence(self):

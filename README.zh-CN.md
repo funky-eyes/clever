@@ -77,7 +77,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 发行包默认使用 PostgreSQL。部署时请配置数据库凭证、持久的签名与加密密钥，以及适用的 TLS 设置。[发行包指南](distribution/README.md) · [配置说明](docs/CONFIGURATION.md)
 
-只运行后端时，在 IDE 中使用 GraalVM JDK 25，以仓库根目录为工作目录启动 `icu.funkye.clever.CleverApplication`。未构建前端时，后端可以正常运行，访问 `/console/` 返回 HTTP 404。[IDE 配置](docs/CONFIGURATION.md#properties-and-environment)
+在 IntelliJ IDEA 或 VS Code 中导入根 Maven 项目，使用 GraalVM JDK 25 执行 `mvn install`。以仓库根目录为工作目录，从 `core` 模块启动 `icu.funkye.clever.CleverApplication`。Maven 会将构建好的 Console 加入运行 classpath。[IDE 配置](docs/CONFIGURATION.md#properties-and-environment)
 
 ## 运行参数
 
