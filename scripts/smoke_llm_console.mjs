@@ -51,17 +51,19 @@ try {
   } else if (input.phase === 'platform-grant') {
     await tab('Model aliases');
     await button('Manage team access').click();
-    const picker = dialog.getByRole('combobox', { name: 'Team', exact: true });
+    const grantsDialog = page.getByRole('dialog', { name: /^Manage team access/ });
+    const picker = grantsDialog.getByRole('combobox', { name: 'Team', exact: true });
     for (const name of input.teams) {
-      await select(picker, name);
-      await dialog.getByRole('button', { name: 'Grant access', exact: true }).click();
-      await dialog.getByRole('row').filter({ hasText: name }).waitFor();
+      await picker.click();
+      await grantsDialog.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: name }).click();
+      await grantsDialog.getByRole('button', { name: 'Grant access', exact: true }).click();
+      await grantsDialog.getByRole('row').filter({ hasText: name }).waitFor();
     }
-    const row = dialog.getByRole('row').filter({ hasText: input.teams[0] });
+    const row = grantsDialog.getByRole('row').filter({ hasText: input.teams[0] });
     await row.getByRole('button', { name: 'Revoke access', exact: true }).click();
     await button('OK').click();
     await row.waitFor({ state: 'hidden' });
-    await dialog.getByRole('row').filter({ hasText: input.teams[1] }).waitFor();
+    await grantsDialog.getByRole('row').filter({ hasText: input.teams[1] }).waitFor();
   } else if (input.phase === 'foreign') {
     await button('Open by team ID').click();
     await dialog.getByLabel('Team ID', { exact: true }).fill(input.team);

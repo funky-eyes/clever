@@ -364,7 +364,8 @@ function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
   const assigned = new Set(granted);
   const names = new Map(teams.map((team) => [team.id, team.name]));
   return (
-    <Modal title={t('llmGrantTeams') + ' · ' + model.name} open onCancel={close} footer={null}>
+    <Modal title={t('llmGrantTeams') + ' · ' + model.name} open onCancel={close} footer={null}
+      mask={{ closable: false }}>
       <Space orientation="vertical" style={{ width: '100%' }}>
         {error && <Alert type="error" title={error} showIcon action={
           <Button disabled={busy} onClick={() => {
@@ -377,6 +378,7 @@ function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
           <Select<string> aria-label={t('llmTeam')} placeholder={t('llmSelectTeam')} value={selected}
             style={{ flex: 1 }} onChange={setSelected} disabled={!granted || busy}
             showSearch={{ optionFilterProp: 'label' }}
+            getPopupContainer={(trigger) => trigger.parentElement ?? document.body}
             options={teams.filter((team) => !assigned.has(team.id)).map((team) => ({
               value: team.id, label: team.name + ' · ' + team.id,
             }))} />
