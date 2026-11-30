@@ -21,7 +21,8 @@ public interface LlmRegistry {
 
     enum Capability {
         CHAT("chat"),
-        EMBEDDINGS("embeddings");
+        EMBEDDINGS("embeddings"),
+        RESPONSES("responses");
 
         private final String wireName;
 
@@ -37,6 +38,7 @@ public interface LlmRegistry {
             return switch (value) {
                 case "chat" -> CHAT;
                 case "embeddings" -> EMBEDDINGS;
+                case "responses" -> RESPONSES;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
         }

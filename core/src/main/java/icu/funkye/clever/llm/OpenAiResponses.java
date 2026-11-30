@@ -1,0 +1,385 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.llm.OpenAiApi.Failure;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.HashSet;
+import java.util.Set;
+
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.OpenAiChatJson.whole;
+
+/** Stateless text and function items on the native OpenAI Responses wire protocol. */
+final class OpenAiResponses {
+    static final int MAX_ITEMS = 128;
+    static final int MAX_ARGUMENT_CHARS = 128 * 1024;
+    private static final Set<String> FIELDS = Set.of(
+            "model",
+            "input",
+            "instructions",
+            "stream",
+            "store",
+            "background",
+            "max_output_tokens",
+            "temperature",
+            "top_p",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls");
+    private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
+    private static final Set<String> MESSAGE = Set.of("id", "type", "role", "content", "status");
+    private static final Set<String> FUNCTION = Set.of("id", "type", "name", "call_id", "arguments", "status");
+    private static final Set<String> RESULT = Set.of("id", "type", "call_id", "output", "status");
+    private static final Set<String> DEFINITION = Set.of("type", "name", "description", "parameters", "strict");
+    private static final Set<String> CHOICE = Set.of("type", "name");
+    private static final Set<String> CHOICES = Set.of("auto", "none", "required");
+    private static final Set<String> ITEM_STATUSES = Set.of("in_progress", "completed", "incomplete");
+
+    private OpenAiResponses() {}
+
+    record Request(ObjectNode body, boolean stream, Selection tools) {}
+
+    record Selection(Set<String> names, int limit, boolean required) {
+        private static final Selection NONE = new Selection(Set.of(), 0, false);
+    }
+
+    record Response(ObjectNode body, LlmUsageStore.Counts counts) {}
+
+    static Request request(byte[] bytes) {
+        var body = OpenAiChatJson.object(bytes);
+        if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
+        if (!FIELDS.containsAll(body.propertyNames()))
+            throw Failure.invalid(null, "Unsupported Responses request field.");
+        if (!text(body.path("model"), 128)) throw Failure.invalid("model", "Expected a model alias.");
+        if (body.has("instructions") && !body.get("instructions").isTextual())
+            throw Failure.invalid("instructions", "Expected text instructions.");
+        for (String flag : new String[] {"stream", "store", "background", "parallel_tool_calls"})
+            if (body.has(flag) && !body.get(flag).isBoolean()) throw Failure.invalid(flag, "Expected a boolean.");
+        if (body.path("store").asBoolean(false)) throw Failure.invalid("store", "Responses must use store:false.");
+        if (body.path("background").asBoolean(false))
+            throw Failure.invalid("background", "Background Responses are unsupported.");
+        if (body.has("max_output_tokens")) {
+            var n = body.get("max_output_tokens");
+            if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 16)
+                throw Failure.invalid("max_output_tokens", "Expected an integer of at least 16.");
+        }
+        range(body, "temperature", 2);
+        range(body, "top_p", 1);
+        validateInput(body.path("input"));
+        var tools = selection(body);
+        body.put("store", false);
+        return new Request(body, body.path("stream").asBoolean(false), tools);
+    }
+
+    private static void range(ObjectNode body, String key, int max) {
+        if (!body.has(key)) return;
+        var value = body.get(key);
+        // Number also covers big integral literals without Jackson coercion exceptions.
+        double n = value.isNumber() ? value.numberValue().doubleValue() : Double.NaN;
+        if (!(n >= 0 && n <= max)) throw Failure.invalid(key, "Expected a number in range.");
+    }
+
+    private static void validateInput(JsonNode input) {
+        if (text(input, Integer.MAX_VALUE)) return;
+        if (!array(input) || input.isEmpty()) throw Failure.invalid("input", "Expected text or up to 128 input items.");
+        Set<String> calls = null;
+        Set<String> answered = null;
+        for (var item : input) {
+            var type = item.path("type");
+            boolean valid;
+            if (matches(type, "function_call")) {
+                if (calls == null) calls = new HashSet<>();
+                valid = fields(item, FUNCTION)
+                        && optionalId(item.path("id"))
+                        && completedOrAbsent(item.path("status"))
+                        && function(item)
+                        && calls.add(item.get("call_id").textValue());
+            } else if (matches(type, "function_call_output")) {
+                if (answered == null) answered = new HashSet<>();
+                var call = item.path("call_id");
+                valid = fields(item, RESULT)
+                        && optionalId(item.path("id"))
+                        && completedOrAbsent(item.path("status"))
+                        && id(call)
+                        && calls != null
+                        && calls.contains(call.textValue())
+                        && answered.add(call.textValue())
+                        && item.path("output").isTextual();
+            } else {
+                valid = inputMessage(item);
+            }
+            if (!valid) throw Failure.invalid("input", "Invalid message, function call or matching function result.");
+        }
+        if (calls != null && !calls.equals(answered))
+            throw Failure.invalid("input", "Each function call requires one result identified by call_id.");
+    }
+
+    private static boolean inputMessage(JsonNode item) {
+        var type = item.path("type");
+        var role = item.path("role");
+        if (!fields(item, MESSAGE)
+                || !(type.isMissingNode() || matches(type, "message"))
+                || !role.isTextual()
+                || !ROLES.contains(role.textValue())
+                || !optionalId(item.path("id"))
+                || !completedOrAbsent(item.path("status"))) return false;
+        var content = item.path("content");
+        if (content.isTextual()) return true;
+        if (!array(content) || content.isEmpty()) return false;
+        for (var part : content) {
+            if (matches(part.path("type"), "input_text")
+                    && part.path("text").isTextual()
+                    && fields(part, Set.of("type", "text"))) continue;
+            if (!matches(role, "assistant") || partType(part) == null || !partValue(part)) return false;
+        }
+        return true;
+    }
+
+    private static Selection selection(ObjectNode body) {
+        var tools = body.path("tools");
+        Set<String> names = Set.of();
+        if (!tools.isMissingNode()) {
+            if (!array(tools)) throw Failure.invalid("tools", "Expected up to 128 function tools.");
+            names = HashSet.newHashSet(tools.size());
+            for (var tool : tools) {
+                var name = tool.path("name");
+                var parameters = tool.path("parameters");
+                var strict = tool.path("strict");
+                if (!fields(tool, DEFINITION)
+                        || !matches(tool.path("type"), "function")
+                        || !name(name)
+                        || !optionalText(tool.path("description"))
+                        || !(absent(parameters) || parameters.isObject())
+                        || !(absent(strict) || strict.isBoolean())
+                        || !names.add(name.textValue()))
+                    throw Failure.invalid("tools", "Invalid or duplicate function tool.");
+            }
+        }
+        var choice = body.path("tool_choice");
+        boolean required = false;
+        if (choice.isObject()) {
+            var selected = choice.path("name");
+            if (!fields(choice, CHOICE)
+                    || !matches(choice.path("type"), "function")
+                    || !name(selected)
+                    || !names.contains(selected.textValue()))
+                throw Failure.invalid("tool_choice", "Select a declared function.");
+            names = Set.of(selected.textValue());
+            required = true;
+        } else if (!choice.isMissingNode()) {
+            if (!choice.isTextual() || !CHOICES.contains(choice.textValue()))
+                throw Failure.invalid("tool_choice", "Expected auto, none, required or a declared function.");
+            if (matches(choice, "none")) return Selection.NONE;
+            required = matches(choice, "required");
+        }
+        if (required && names.isEmpty()) throw Failure.invalid("tool_choice", "Declare a function first.");
+        if (names.isEmpty()) return Selection.NONE;
+        return new Selection(names, body.path("parallel_tool_calls").asBoolean(true) ? MAX_ITEMS : 1, required);
+    }
+
+    static Response response(byte[] bytes, String alias, Request request) {
+        var source = OpenAiChatJson.object(bytes);
+        if (source == null) throw Failure.provider();
+        String status = terminalStatus(source.path("status"));
+        if (status == null || "failed".equals(status)) throw Failure.provider();
+        return envelope(source, alias, request, status);
+    }
+
+    static String terminalStatus(JsonNode status) {
+        if (!status.isTextual()) return null;
+        return switch (status.textValue()) {
+            case "completed", "incomplete", "failed" -> status.textValue();
+            default -> null;
+        };
+    }
+
+    static Response envelope(JsonNode source, String alias, Request request, String status) {
+        var id = source.path("id");
+        var created = source.path("created_at");
+        var items = source.path("output");
+        if (!id(id)
+                || !whole(created)
+                || !text(source.path("model"), 255)
+                || !matches(source.path("object"), "response")
+                || !matches(source.path("status"), status)
+                || !array(items)) throw Failure.provider();
+        var body = JSON.createObjectNode()
+                .put("id", id.textValue())
+                .put("object", "response")
+                .put("created_at", created.longValue())
+                .put("model", alias)
+                .put("status", status)
+                .put("store", false)
+                .put("background", false)
+                .put(
+                        "parallel_tool_calls",
+                        request.body().path("parallel_tool_calls").asBoolean(true))
+                .putNull("error")
+                .putNull("incomplete_details");
+        var selected = request.body().get("tool_choice");
+        if (selected == null) body.put("tool_choice", "auto");
+        else body.set("tool_choice", selected);
+        var tools = request.body().get("tools");
+        if (tools == null) body.putArray("tools");
+        else body.set("tools", tools);
+        var output = body.putArray("output");
+        if ("in_progress".equals(status) && !items.isEmpty()) throw Failure.provider();
+        Set<String> ids = items.isEmpty() ? Set.of() : HashSet.newHashSet(items.size());
+        Set<String> calls = null;
+        int functionCount = 0;
+        for (var item : items) {
+            var clean = item(item, request.tools());
+            if (!ids.add(clean.get("id").textValue())) throw Failure.provider();
+            if ("completed".equals(status) && !matches(clean.path("status"), "completed")) throw Failure.provider();
+            if (matches(clean.path("type"), "function_call")) {
+                if (calls == null) calls = new HashSet<>();
+                if (++functionCount > request.tools().limit()
+                        || !calls.add(clean.get("call_id").textValue())) throw Failure.provider();
+            }
+            output.add(clean);
+        }
+        if ("completed".equals(status) && request.tools().required() && functionCount == 0) throw Failure.provider();
+        if ("incomplete".equals(status)) {
+            var reason = source.path("incomplete_details").path("reason");
+            if (!matches(reason, "max_output_tokens") && !matches(reason, "content_filter")) throw Failure.provider();
+            body.putObject("incomplete_details").set("reason", reason);
+        }
+        if ("failed".equals(status)) {
+            body.putObject("error").put("code", "server_error").put("message", "The model provider response failed.");
+        }
+        LlmUsageStore.Counts counts = usage(source.path("usage"), body);
+        return new Response(body, counts);
+    }
+
+    static ObjectNode item(JsonNode item, Selection selection) {
+        var id = item.path("id");
+        var type = item.path("type");
+        var status = item.path("status");
+        if (!id(id) || !status.isTextual() || !ITEM_STATUSES.contains(status.textValue())) throw Failure.provider();
+        var body = JSON.createObjectNode().put("id", id.textValue()).put("status", status.textValue());
+        if (matches(type, "function_call")) {
+            if (!function(item) || !selection.names().contains(item.get("name").textValue())) throw Failure.provider();
+            body.put("type", "function_call");
+            for (String field : new String[] {"call_id", "name", "arguments"}) body.set(field, item.get(field));
+            return body;
+        }
+        var content = item.path("content");
+        if (!matches(type, "message") || !matches(item.path("role"), "assistant") || !array(content))
+            throw Failure.provider();
+        body.put("type", "message").put("role", "assistant");
+        var parts = body.putArray("content");
+        for (var part : content) parts.add(part(part));
+        return body;
+    }
+
+    static ObjectNode part(JsonNode source) {
+        String type = partType(source);
+        if (type == null || !partValue(source)) throw Failure.provider();
+        String key = "output_text".equals(type) ? "text" : "refusal";
+        var result = JSON.createObjectNode()
+                .put("type", type)
+                .put(key, source.path(key).textValue());
+        if ("output_text".equals(type)) result.putArray("annotations");
+        return result;
+    }
+
+    private static String partType(JsonNode part) {
+        var type = part.path("type");
+        return matches(type, "output_text") || matches(type, "refusal") ? type.textValue() : null;
+    }
+
+    private static boolean partValue(JsonNode part) {
+        var annotations = part.path("annotations");
+        if (matches(part.path("type"), "output_text"))
+            return part.path("text").isTextual()
+                    && (annotations.isMissingNode() || (annotations.isArray() && annotations.isEmpty()));
+        return part.path("refusal").isTextual();
+    }
+
+    private static LlmUsageStore.Counts usage(JsonNode source, ObjectNode body) {
+        if (absent(source)) return null;
+        var input = source.path("input_tokens");
+        var output = source.path("output_tokens");
+        var total = source.path("total_tokens");
+        var cached = source.path("input_tokens_details").path("cached_tokens");
+        var reasoning = source.path("output_tokens_details").path("reasoning_tokens");
+        if (!whole(input)
+                || !whole(output)
+                || !whole(total)
+                || total.longValue() - input.longValue() != output.longValue()
+                || (!absent(cached) && (!whole(cached) || cached.longValue() > input.longValue()))
+                || (!absent(reasoning) && (!whole(reasoning) || reasoning.longValue() > output.longValue())))
+            throw Failure.provider();
+        var usage = body.putObject("usage")
+                .put("input_tokens", input.longValue())
+                .put("output_tokens", output.longValue())
+                .put("total_tokens", total.longValue());
+        if (!absent(cached)) usage.putObject("input_tokens_details").set("cached_tokens", cached);
+        if (!absent(reasoning)) usage.putObject("output_tokens_details").set("reasoning_tokens", reasoning);
+        return new LlmUsageStore.Counts(
+                input.longValue(), output.longValue(), absent(cached) ? null : cached.longValue(), total.longValue());
+    }
+
+    private static boolean function(JsonNode item) {
+        var args = item.path("arguments");
+        return name(item.path("name"))
+                && id(item.path("call_id"))
+                && args.isTextual()
+                && args.textValue().length() <= MAX_ARGUMENT_CHARS;
+    }
+
+    static boolean matches(JsonNode node, String value) {
+        return node.isTextual() && value.equals(node.textValue());
+    }
+
+    static boolean id(JsonNode value) {
+        return identifier(value, 256);
+    }
+
+    private static boolean name(JsonNode value) {
+        return identifier(value, 64);
+    }
+
+    private static boolean identifier(JsonNode value, int max) {
+        if (!value.isTextual()) return false;
+        String text = value.textValue();
+        if (text.isEmpty() || text.length() > max) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'))
+                return false;
+        }
+        return true;
+    }
+
+    private static boolean completedOrAbsent(JsonNode value) {
+        return value.isMissingNode() || matches(value, "completed");
+    }
+
+    private static boolean optionalId(JsonNode value) {
+        return value.isMissingNode() || id(value);
+    }
+
+    private static boolean optionalText(JsonNode value) {
+        return absent(value) || value.isTextual();
+    }
+
+    private static boolean absent(JsonNode value) {
+        return value.isMissingNode() || value.isNull();
+    }
+
+    private static boolean fields(JsonNode object, Set<String> fields) {
+        return object.isObject() && fields.containsAll(object.propertyNames());
+    }
+
+    private static boolean text(JsonNode value, int max) {
+        return value.isTextual()
+                && value.textValue().length() <= max
+                && !value.textValue().isBlank();
+    }
+
+    private static boolean array(JsonNode value) {
+        return value.isArray() && value.size() <= MAX_ITEMS;
+    }
+}

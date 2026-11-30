@@ -322,7 +322,7 @@ public final class LlmManagementApi {
             capability = LlmRegistry.Capability.fromWireName(field(
                     b, "capability", 16, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
-            throw new BadInput("Expected chat or embeddings model capability");
+            throw new BadInput("Expected chat, embeddings or responses model capability");
         }
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
