@@ -105,13 +105,12 @@ import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import java.net.http.HttpClient;
 
 /** Registers the public routes in their original order using explicitly assembled services. */
 final class ApplicationRoutes {
@@ -485,10 +484,9 @@ final class ApplicationRoutes {
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
-                    HttpClient.newBuilder()
-                            .connectTimeout(config.upstreamConnectTimeout())
-                            .followRedirects(HttpClient.Redirect.NEVER)
-                            .build());
+                    new ApacheLlmTransport(
+                            Math.clamp(Runtime.getRuntime().availableProcessors(), 1, 4),
+                            config.upstreamConnectTimeout()));
             int requestLimit = Math.min(config.maxRequestBytes(), 1024 * 1024);
             var adapter = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_STREAMS,
