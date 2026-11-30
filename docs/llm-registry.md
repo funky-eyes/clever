@@ -259,6 +259,14 @@ An OpenAI-compatible translation would map Anthropic system instructions and tex
 
 Run the [Anthropic adapter smoke](#anthropic-messages-provider) with `--native-sdk` and both Anthropic and OpenAI Python SDKs installed to exercise this endpoint through two installed JVM gateways.
 
+### Anthropic Messages token counting
+
+Use `POST /v1/messages/count_tokens` or `client.messages.count_tokens(model="claude-chat", messages=[{"role": "user", "content": "Hello"}])` to ask the provider for an input Token estimate. It accepts the same Chat alias, caller credential, stable Anthropic version and supported message content as Messages. Optional `system`, custom `tools` and `tool_choice` are accepted. Generation options such as `max_tokens` and `stream` are outside this endpoint's contract.
+
+The upstream must implement Anthropic's native count endpoint. Eligible Anthropic targets follow the same ordered failover as Messages. OpenAI-compatible, Bedrock and Vertex counting surfaces are separate capabilities. The JSON response contains only the provider's nonnegative `input_tokens` estimate.
+
+Count attempts share RPM and concurrency gates with inference at the caller, alias and provider levels. The estimate stays in the response. No inference Tokens are reserved or recorded for count attempts, so TPM and daily Token budgets apply only to inference. [Anthropic Token Count API](https://platform.claude.com/docs/en/api/messages/count_tokens)
+
 ### Team usage
 
 `GET /teams/{team}/llm/usage` requires `llm.read` on that team. Combine optional `caller_id` (Clever token ID), `model_id` (stable alias ID) and `provider_id` (actual provider) filters. Each admitted gateway request has a gateway-generated ID. Its provider attempts have separate ordinals and only the first terminal write per attempt is accepted. The aggregate counts distinct requests and all attempts across replicas sharing the database. Attribution uses the team, caller ID, alias ID/name and configured provider ID/model at dispatch.

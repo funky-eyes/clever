@@ -14,6 +14,34 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AnthropicMessagesTest {
     @Test
+    void tokenCountUsesItsOwnRequestAndResponseShapes() {
+        String input =
+                """
+                {"model":"alias","messages":[{"role":"user","content":"你好"}]}
+                """;
+        var request = AnthropicMessages.countRequest(bytes(input));
+        assertThat(request.stream()).isFalse();
+        assertThat(request.body().path("model").textValue()).isEqualTo("alias");
+        for (var field : Set.of("\"max_tokens\":2", "\"stream\":false", "\"temperature\":0.5")) {
+            assertThatThrownBy(() -> AnthropicMessages.countRequest(bytes("{" + field + "," + input.substring(1))))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        assertThat(AnthropicMessages.countResponse(bytes("{\"input_tokens\":0,\"other\":\"private\"}"))
+                        .toString())
+                .isEqualTo("{\"input_tokens\":0}");
+        for (var response : Set.of(
+                "{}",
+                "{\"input_tokens\":-1}",
+                "{\"input_tokens\":\"3\"}",
+                "{\"input_tokens\":1.5}",
+                "{\"input_tokens\":9223372036854775808}",
+                "{\"input_tokens\":0,\"input_tokens\":1}")) {
+            assertThatThrownBy(() -> AnthropicMessages.countResponse(bytes(response)))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
     void validatesNativeToolHistoryBeforeDispatch() {
         String call =
                 """

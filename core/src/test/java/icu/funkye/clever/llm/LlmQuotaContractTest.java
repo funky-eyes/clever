@@ -195,9 +195,9 @@ class LlmQuotaContractTest {
                 }
             }
             quotas.replace(team, MODEL, m.id(), 2, new LlmQuotaStore.Limits(null, null, 1L, null));
-            assertMinuteLimit(a, caller, m);
+            assertMinuteLimit(a, caller, m, false);
             quotas.replace(team, MODEL, m.id(), 3, new LlmQuotaStore.Limits(1L, null, null, null));
-            assertMinuteLimit(b, caller, m);
+            assertMinuteLimit(b, caller, m, false);
 
             // A model refusal must not spend the caller's last daily unit.
             quotas.replace(team, MODEL, m.id(), 4, new LlmQuotaStore.Limits(null, 1L, null, null));
@@ -214,16 +214,34 @@ class LlmQuotaContractTest {
             assertThatThrownBy(() -> a.begin(key(), caller, m, false, 0))
                     .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
                             .isPositive());
+
+            // Token counting may run at an exhausted inference budget while still sharing request and lease gates.
+            var beforeCount = a.aggregate(team, caller, m.id());
+            var count = key();
+            assertThat(a.beginCount(count, caller, m, 0, 10_000)).isTrue();
+            assertThatThrownBy(() -> b.beginCount(key(), caller, m, 0, 10_000))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.retryAfter())
+                            .isZero());
+            assertThat(b.finish(count, SUCCESS, null, 100, null)).isTrue();
+            var afterCount = b.aggregate(team, caller, m.id());
+            assertThat(afterCount.requests()).isEqualTo(beforeCount.requests() + 1);
+            assertThat(afterCount.total()).isEqualByComparingTo(beforeCount.total());
+            quotas.replace(team, MODEL, secondAlias.id(), 0, new LlmQuotaStore.Limits(1L, null, null, null));
+            assertMinuteLimit(b, caller, secondAlias, true);
         }
     }
 
-    private static void assertMinuteLimit(LlmUsageStore store, String caller, LlmRegistry.Model model)
-            throws Exception {
+    private static void assertMinuteLimit(
+            LlmUsageStore store, String caller, LlmRegistry.Model model, boolean countOnly) throws Exception {
         // Admission can cross a real UTC minute boundary on any of the three databases.
         for (int i = 0; i < 3; i++) {
             var k = key();
             try {
-                assertThat(store.begin(k, caller, model, false, 0)).isTrue();
+                assertThat(
+                                countOnly
+                                        ? store.beginCount(k, caller, model, 0, 10_000)
+                                        : store.begin(k, caller, model, false, 0))
+                        .isTrue();
                 assertThat(store.finish(k, SUCCESS, null, 100, null)).isTrue();
             } catch (LlmQuotaStore.Exceeded denied) {
                 assertThat(denied.retryAfter()).isBetween(1L, 60L);

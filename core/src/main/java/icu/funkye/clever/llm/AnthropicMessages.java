@@ -29,6 +29,7 @@ final class AnthropicMessages {
             "top_k",
             "stop_sequences",
             "metadata");
+    private static final Set<String> COUNT_FIELDS = Set.of("model", "messages", "system", "tools", "tool_choice");
     private static final Set<String> STOP_REASONS = Set.of(
             "end_turn",
             "max_tokens",
@@ -44,11 +45,28 @@ final class AnthropicMessages {
     private AnthropicMessages() {}
 
     static Request request(byte[] bytes) {
+        return parseRequest(bytes, false);
+    }
+
+    static Request countRequest(byte[] bytes) {
+        return parseRequest(bytes, true);
+    }
+
+    private static Request parseRequest(byte[] bytes, boolean countOnly) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
-        if (!FIELDS.containsAll(body.propertyNames())) throw Failure.invalid(null, "Unsupported Messages field.");
+        if (!(countOnly ? COUNT_FIELDS : FIELDS).containsAll(body.propertyNames()))
+            throw Failure.invalid(null, "Unsupported Messages field.");
         if (!nonempty(body.path("model")) || body.path("model").textValue().length() > 128)
             throw Failure.invalid("model", "Expected a model alias.");
+        if (!countOnly) validateGeneration(body);
+        if (body.has("system") && !textContent(body.path("system")))
+            throw Failure.invalid("system", "Expected system text or text blocks.");
+        if (!conversation(body.path("messages"))) throw Failure.invalid("messages", "Invalid message or tool history.");
+        return new Request(body, body.path("stream").asBoolean(false), tools(body));
+    }
+
+    private static void validateGeneration(ObjectNode body) {
         if (!integer(body.path("max_tokens"), 1)) throw Failure.invalid("max_tokens", "Expected a positive integer.");
         if (body.has("stream") && !body.path("stream").isBoolean())
             throw Failure.invalid("stream", "Expected a boolean.");
@@ -62,8 +80,6 @@ final class AnthropicMessages {
             for (var stop : stops)
                 if (!nonempty(stop)) throw Failure.invalid("stop_sequences", "Expected nonempty strings.");
         }
-        if (body.has("system") && !textContent(body.path("system")))
-            throw Failure.invalid("system", "Expected system text or text blocks.");
         if (body.has("metadata")) {
             var metadata = body.path("metadata");
             if (!metadata.isObject()
@@ -71,8 +87,15 @@ final class AnthropicMessages {
                     || (metadata.has("user_id") && !metadata.path("user_id").isTextual()))
                 throw Failure.invalid("metadata", "Invalid message metadata.");
         }
-        if (!conversation(body.path("messages"))) throw Failure.invalid("messages", "Invalid message or tool history.");
-        return new Request(body, body.path("stream").asBoolean(false), tools(body));
+    }
+
+    static ObjectNode countResponse(byte[] bytes) {
+        var body = OpenAiChatJson.object(bytes);
+        if (body == null) throw Failure.provider();
+        var tokens = body.path("input_tokens");
+        if (!tokens.isIntegralNumber() || !tokens.canConvertToLong() || tokens.longValue() < 0)
+            throw Failure.provider();
+        return JSON.createObjectNode().put("input_tokens", tokens.longValue());
     }
 
     private static Set<String> tools(JsonNode body) {

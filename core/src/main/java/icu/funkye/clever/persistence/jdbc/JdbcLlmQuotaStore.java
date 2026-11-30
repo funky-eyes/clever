@@ -164,12 +164,16 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     }
 
     // Negative means admit, zero means wait for a live lease, positive is a known window reset.
-    static long waitSeconds(Connection c, String team, Scope scope, String id, Window w, long now) throws SQLException {
+    static long waitSeconds(
+            Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
+            throws SQLException {
         if (w == null) return -1;
         var l = w.limits();
-        if (w.day() == now / DAY && exhausted(w.dayTokens(), l.dailyTokens())) return (DAY - now % DAY + 999) / 1000;
+        if (meteredTokens && w.day() == now / DAY && exhausted(w.dayTokens(), l.dailyTokens()))
+            return (DAY - now % DAY + 999) / 1000;
         if (w.minute() == now / MINUTE
-                && ((l.rpm() != null && w.requests() >= l.rpm()) || exhausted(w.minuteTokens(), l.tpm())))
+                && ((l.rpm() != null && w.requests() >= l.rpm())
+                        || (meteredTokens && exhausted(w.minuteTokens(), l.tpm()))))
             return (MINUTE - now % MINUTE + 999) / 1000;
         if (l.concurrency() == null) return -1;
         String column =
@@ -195,17 +199,19 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         return limit != null && used.compareTo(BigDecimal.valueOf(limit)) >= 0;
     }
 
-    static void reserve(Connection c, String team, Scope scope, String id, Window w, long now) throws SQLException {
+    static void reserve(Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
+            throws SQLException {
         if (w == null) return;
         boolean minute = w.minute() == now / MINUTE;
+        var tokens = meteredTokens ? BigDecimal.ONE : BigDecimal.ZERO;
         try (var s = c.prepareStatement(
                 "UPDATE clever_llm_quota SET minute_slot=?,day_slot=?,requests_used=?,minute_used=?,day_used=?"
                         + MATCH)) {
             s.setLong(1, now / MINUTE);
             s.setLong(2, now / DAY);
             s.setLong(3, minute ? w.requests() + 1 : 1);
-            s.setBigDecimal(4, minute ? w.minuteTokens().add(BigDecimal.ONE) : BigDecimal.ONE);
-            s.setBigDecimal(5, w.day() == now / DAY ? w.dayTokens().add(BigDecimal.ONE) : BigDecimal.ONE);
+            s.setBigDecimal(4, minute ? w.minuteTokens().add(tokens) : tokens);
+            s.setBigDecimal(5, w.day() == now / DAY ? w.dayTokens().add(tokens) : tokens);
             bindTarget(s, 6, team, scope, id);
             s.executeUpdate();
         }

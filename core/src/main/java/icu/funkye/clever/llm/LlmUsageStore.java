@@ -29,6 +29,13 @@ public interface LlmUsageStore {
         return begin(key, credentialId, model, streaming, startedMillis);
     }
 
+    /** Reserve request and concurrency capacity only. Finalize the attempt with null usage counts. */
+    default boolean beginCount(
+            Key key, String credentialId, LlmRegistry.Model model, long startedMillis, long leaseMillis)
+            throws SQLException {
+        throw new SQLException("Token-counting admission unavailable");
+    }
+
     boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
             throws SQLException;
 
