@@ -33,7 +33,7 @@
 3. Require full **GraalVM 25 JVM / Native Static** and **real PostgreSQL/MySQL Storage Matrix** on the **exact PR HEAD**, and zero unresolved Review Threads. Resolve any failure at the cause, then rerun both on the new HEAD.
 4. Merge one accepted PR into `main`, then check the new integrated SHA has both gates green. [PR #54](https://github.com/funky-eyes/clever/pull/54) is already merged; do not target its historical development branch. Mainline integration is not public GA promotion.
 5. Once P0 code and scope are stable, make a fresh single-parent canonical commit with exactly the validated tree, rerun both CI gates, then launch an independent JVM RC and independently verify installable JVM artifacts/provenance, SQL/HTTP3/MCP recovery and legal documentation. Existing RC assets are immutable evidence, not reusable GA approvals for another tree.
-6. Have authorized reviewers sign off performance, security/compatibility scope, legal attributions and release notes **before** public promotion.
+6. Have authorized reviewers sign off Clever’s applicable [load and HA evidence](https://github.com/funky-eyes/clever/issues/86), security and compatibility scope, legal attributions, and release notes **before** public promotion.
 
 ### Red lines
 

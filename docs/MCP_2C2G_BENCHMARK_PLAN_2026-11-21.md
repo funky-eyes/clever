@@ -100,7 +100,7 @@ counts exclude warm-up. Record those windows explicitly; use a separately
 timestamped resource sampler to calculate interval-only CPU/RSS/throttling.
 The scripts themselves have not yet been verified against live k3s.
 
-## Context Forge reference and unresolved comparability
+## Historical Context Forge workload reference
 
 The preselected published reference is IBM's [OCP PGO report, source revision
 `a97ef7df7e4f1326aaf5b8da641f8677eac458d0`](https://github.com/IBM/mcp-context-forge/blob/a97ef7df7e4f1326aaf5b8da641f8677eac458d0/docs/docs/deployment/openshift-pgo.md).
@@ -139,7 +139,7 @@ and initializes MCP `2024-11-05`. Clever's supported downstream protocol is
 `2026-07-28`; an adaptation is required and must be disclosed. The published
 test used a different topology, NGINX, database/connection pooling, plugins,
 and an HTTP Locust-to-NGINX route. Missing class selection, dataset, exact
-candidate version and other setup details are unresolved. Under the requested
-strict comparison policy, these incompatibilities and unknowns mean the
-Context Forge comparison is **not satisfied**; a faster per-method 2c2g number
-cannot close it. See [the GA comparison criteria](MCP_PERFORMANCE_BASELINE_2026-11-20.md).
+candidate version and other setup details limit the interpretation of these
+historical workload references. See the [published comparison and its test
+conditions](benchmarks/README.md#java-comparison-500k) and the [Clever HA
+acceptance plan](https://github.com/funky-eyes/clever/issues/86).

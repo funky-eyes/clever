@@ -28,6 +28,6 @@ Compatibility must be assessed by **externally observed behavior**: allowed/deni
 
 `FileTypeAllowlistPlugin` by default allows absent extension/MIME evidence while rejecting an explicitly disallowed value; malformed or conflicting aliases are rejected. Strict positive evidence can be required with `CLEVER_RESOURCE_FILETYPE_STRICT=true`. Compound extensions such as `.tar.gz` match whole suffixes. This is a compatibility choice, not permission to bypass URI and outbound-target checks.
 
-## Future comparison work
+## Functional alignment
 
-A future comparison against ContextForge v1.0.9 or later needs a fresh version-pinned upstream test matrix. An open parity PR is not implemented `main` behavior. Record observed gaps in an Issue/PR rather than append speculative version matrices here.
+Use Context Forge only as a functional reference. Verify each claimed workflow using a version-pinned test matrix and the supported release scope. The [published Java benchmark comparison](benchmarks/README.md#java-comparison-500k) records historical measurements. An open parity PR is not implemented `main` behavior. Record observed gaps in an Issue/PR rather than append speculative version matrices here.

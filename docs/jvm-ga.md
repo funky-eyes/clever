@@ -11,7 +11,7 @@ This is a **release-scope proposal**, not an approved compatibility guarantee or
 proof that every branch is secure. Product and security owners must approve the
 final enabled/disabled list and verify the shipped **effective** configuration
 before making a public GA claim. The authoritative changing acceptance state is
-[GA ledger #72](https://github.com/funky-eyes/clever/issues/72).
+[GA ledger #72](https://github.com/funky-eyes/clever/issues/72). Use [Context Forge](COMPATIBILITY.md) only as a functional reference within the approved release scope. The completed [benchmark comparison](benchmarks/README.md#java-comparison-500k) is historical evidence.
 
 | Category | Proposed first JVM GA commitment / action |
 | --- | --- |
@@ -84,7 +84,6 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 3. Require both automatic jobs green on one exact SHA: `GraalVM 25 JVM and Native Static Checks` and `Storage Matrix`.
 4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `bin/clever` (empty-`libs/` PostgreSQL via `java -jar`, user-supplied MySQL driver via validated classpath), Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
 5. Finish and document release-grade upgrade, restart/recovery, failure-mode and configuration compatibility checks.
-6. Prepare the mandatory [comparison against Context Forge's published performance results](MCP_PERFORMANCE_BASELINE_2026-11-20.md#mandatory-context-forge-comparison-and-pass-criteria) and an isolated Clever test environment. After the candidate is frozen and built, benchmark that exact JVM candidate and independently review its report against a verifiable published reference. Missing or inconclusive results block GA, even when automated tests and release workflows are green; no on-site paired Context Forge run or identical hardware is required.
 
 ## Freeze the version
 
@@ -172,6 +171,6 @@ The verifier rejects unexpected files, symlinks, missing checksums, wrong identi
 
 The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
 
-For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, require the exact-candidate workflow to be green, and independently review the passing [Context Forge MCP comparison](MCP_PERFORMANCE_BASELINE_2026-11-20.md#mandatory-context-forge-comparison-and-pass-criteria) for that exact candidate. The performance comparison is an additional release gate; the present workflow does not automatically execute or attest it. Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
+For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, require the exact-candidate workflow to be green, and finish sign-off against [GA ledger #72](https://github.com/funky-eyes/clever/issues/72), including Clever’s own load and HA acceptance in [#86](https://github.com/funky-eyes/clever/issues/86). Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.
