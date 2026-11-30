@@ -1,23 +1,33 @@
 package icu.funkye.clever.benchmark;
 
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
-import io.netty.channel.ChannelOption;
-import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.HttpVersion;
-import reactor.core.publisher.Mono;
-import reactor.netty.http.Http3SslContextSpec;
-import reactor.netty.http.HttpProtocol;
-import reactor.netty.http.client.HttpClient;
-import reactor.netty.resources.ConnectionProvider;
-import reactor.netty.resources.LoopResources;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.config.TlsConfig;
+import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
+import org.apache.hc.client5.http.impl.async.HttpAsyncClients;
+import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
+import org.apache.hc.core5.concurrent.FutureCallback;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.EntityDetails;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.message.BasicHttpRequest;
+import org.apache.hc.core5.http.nio.AsyncResponseConsumer;
+import org.apache.hc.core5.http.nio.CapacityChannel;
+import org.apache.hc.core5.http.nio.entity.AsyncEntityProducers;
+import org.apache.hc.core5.http.nio.support.BasicRequestProducer;
+import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.http2.HttpVersionPolicy;
+import org.apache.hc.core5.io.CloseMode;
+import org.apache.hc.core5.reactor.IOReactorConfig;
+import org.apache.hc.core5.util.Timeout;
+import org.apache.hc.core5.util.VersionInfo;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -26,21 +36,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 final class HttpTransport implements AutoCloseable {
-    private static final int RESPONSE_LIMIT = 1_048_576;
+    static final int RESPONSE_LIMIT = 1_048_576;
 
     enum Protocol {
-        H1("h1", "http", HttpProtocol.HTTP11),
-        H2("h2", "http", HttpProtocol.H2C),
-        H3("h3", "https", HttpProtocol.HTTP3);
+        H1("h1", "http"),
+        H2("h2", "http"),
+        H3("h3", "https");
 
         final String flag;
         final String scheme;
-        final HttpProtocol reactor;
 
-        Protocol(String flag, String scheme, HttpProtocol reactor) {
+        Protocol(String flag, String scheme) {
             this.flag = flag;
             this.scheme = scheme;
-            this.reactor = reactor;
         }
 
         static Protocol parse(String value) {
@@ -49,128 +57,147 @@ final class HttpTransport implements AutoCloseable {
             }
             throw new IllegalArgumentException("--protocol must be h1, h2, or h3");
         }
-
-        static Protocol received(HttpVersion version) {
-            return switch (version.majorVersion()) {
-                case 1 -> HttpVersion.HTTP_1_1.equals(version) ? H1 : null;
-                case 2 -> H2;
-                case 3 -> H3;
-                default -> null;
-            };
-        }
     }
 
     record Reply(Protocol protocol, int status, List<String> contentTypes, byte[] body) {}
 
-    private final String endpoint;
+    private final URI endpoint;
     private final int timeoutSeconds;
-    private final ConnectionProvider[] pools;
-    private final HttpClient[] clients;
-    private final LoopResources loops;
+    private final CloseableHttpAsyncClient apache;
+    private final Http3BenchmarkClient quic;
 
-    HttpTransport(Protocol protocol, URI endpoint, Path caFile, int timeoutSeconds, int workers) {
-        this.endpoint = endpoint.toASCIIString();
+    HttpTransport(Protocol protocol, URI endpoint, Path caFile, int timeoutSeconds, int workers) throws Exception {
+        this.endpoint = endpoint;
         this.timeoutSeconds = timeoutSeconds;
-        loops = LoopResources.create(
-                "clever-benchmark",
-                Math.min(workers, Math.min(4, Runtime.getRuntime().availableProcessors())),
-                true);
-        pools = new ConnectionProvider[workers];
-        clients = new HttpClient[workers];
-
-        try {
-            var tls = protocol == Protocol.H3
-                    ? Http3SslContextSpec.forClient().configure(builder -> builder.trustManager(caFile.toFile())
-                            .endpointIdentificationAlgorithm("HTTPS"))
-                    : null;
-            for (int worker = 0; worker < workers; worker++) {
-                // One pool per worker, including one distinct parent connection for H2 and H3.
-                var pool = ConnectionProvider.builder("benchmark-worker-" + worker)
-                        .maxConnections(1)
-                        .pendingAcquireMaxCount(1)
-                        .pendingAcquireTimeout(Duration.ofSeconds(timeoutSeconds))
-                        .build();
-                pools[worker] = pool;
-                var client = HttpClient.create(pool)
-                        .protocol(protocol.reactor)
-                        .disableRetry(true)
-                        .followRedirect(false)
-                        .runOn(loops, false)
-                        .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, timeoutSeconds * 1_000);
-                if (tls != null) {
-                    client = client.secure(spec -> spec.sslContext(tls))
-                            .http3Settings(settings -> settings.idleTimeout(Duration.ofSeconds(60))
-                                    .maxData(4L * RESPONSE_LIMIT)
-                                    .maxStreamDataBidirectionalLocal(RESPONSE_LIMIT));
-                }
-                clients[worker] = client;
-            }
-        } catch (RuntimeException | LinkageError failure) {
-            try {
-                close();
-            } catch (RuntimeException suppressed) {
-                failure.addSuppressed(suppressed);
-            }
-            throw failure;
+        int ioThreads = Math.min(workers, Math.min(4, Runtime.getRuntime().availableProcessors()));
+        if (protocol == Protocol.H3) {
+            quic = new Http3BenchmarkClient(endpoint, caFile, timeoutSeconds, workers, ioThreads);
+            apache = null;
+        } else {
+            quic = null;
+            var tls = TlsConfig.custom()
+                    .setVersionPolicy(
+                            protocol == Protocol.H2 ? HttpVersionPolicy.FORCE_HTTP_2 : HttpVersionPolicy.FORCE_HTTP_1)
+                    .build();
+            var pool = PoolingAsyncClientConnectionManagerBuilder.create()
+                    .setMaxConnTotal(workers)
+                    .setMaxConnPerRoute(workers)
+                    .setDefaultTlsConfig(tls)
+                    .build();
+            var timeout = Timeout.ofSeconds(timeoutSeconds);
+            apache = HttpAsyncClients.custom()
+                    .setConnectionManager(pool)
+                    .setIOReactorConfig(
+                            IOReactorConfig.custom().setIoThreadCount(ioThreads).build())
+                    .setDefaultRequestConfig(RequestConfig.custom()
+                            .setConnectionRequestTimeout(timeout)
+                            .setResponseTimeout(timeout)
+                            .setAuthenticationEnabled(false)
+                            .setHardCancellationEnabled(true)
+                            .build())
+                    .disableAutomaticRetries()
+                    .disableRedirectHandling()
+                    .disableCookieManagement()
+                    .disableContentCompression()
+                    .build();
+            apache.start();
         }
     }
 
-    static String clientVersion() {
-        return HttpClient.class.getPackage().getImplementationVersion();
+    static String clientName(Protocol protocol) {
+        return protocol == Protocol.H3 ? "netty-quic" : "apache-httpclient-async";
+    }
+
+    static String clientVersion(Protocol protocol) {
+        if (protocol == Protocol.H3) {
+            var version = io.netty.util.Version.identify().get("netty-codec-http3");
+            return version == null ? null : version.artifactVersion();
+        }
+        var version = VersionInfo.loadVersionInfo("org.apache.hc.client5", HttpTransport.class.getClassLoader());
+        return version == null ? null : version.getRelease();
     }
 
     Reply post(int worker, Map<String, String> headers, byte[] body)
             throws ExecutionException, InterruptedException, TimeoutException {
-        var future = clients[worker]
-                .headers(fields -> {
-                    headers.forEach(fields::set);
-                    fields.set(HttpHeaderNames.CONTENT_TYPE, "application/json");
-                    fields.setInt(HttpHeaderNames.CONTENT_LENGTH, body.length);
-                })
-                .post()
-                .uri(endpoint)
-                .send(Mono.fromSupplier(() -> Unpooled.wrappedBuffer(body)))
-                .response((response, content) -> {
-                    var bytes = new ByteArrayOutputStream();
-                    return content.doOnNext(chunk -> append(bytes, chunk))
-                            .then(Mono.fromSupplier(() -> new Reply(
-                                    Protocol.received(response.version()),
-                                    response.status().code(),
-                                    response.responseHeaders().getAll(HttpHeaderNames.CONTENT_TYPE),
-                                    bytes.toByteArray())));
-                })
-                .single()
-                .toFuture();
+        if (quic != null) return quic.post(worker, headers, body);
+        var request = new BasicHttpRequest("POST", endpoint);
+        headers.forEach(request::setHeader);
+        request.setHeader("content-type", "application/json");
+        var context = HttpClientContext.create();
+        // The pool binds each worker to its own connection, including cleartext HTTP/2.
+        context.setUserToken(worker);
+        var pending = apache.execute(
+                new BasicRequestProducer(request, AsyncEntityProducers.create(body, ContentType.APPLICATION_JSON)),
+                new BoundedResponse(),
+                context,
+                null);
         try {
-            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+            return pending.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (InterruptedException | TimeoutException failure) {
-            future.cancel(true);
+            pending.cancel(true);
             throw failure;
         }
     }
 
-    private static void append(ByteArrayOutputStream body, ByteBuf chunk) {
-        int bytes = chunk.readableBytes();
-        if (bytes > RESPONSE_LIMIT - body.size()) {
-            throw new IllegalStateException("Response exceeds the benchmark body limit");
+    private static final class BoundedResponse implements AsyncResponseConsumer<Reply> {
+        private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+        private HttpResponse response;
+        private FutureCallback<Reply> callback;
+
+        @Override
+        public void consumeResponse(
+                HttpResponse response, EntityDetails entity, HttpContext context, FutureCallback<Reply> callback)
+                throws IOException {
+            this.response = response;
+            this.callback = callback;
+            if (entity == null) streamEnd(List.of());
+            else if (entity.getContentLength() > RESPONSE_LIMIT) throw new IOException("Benchmark response too large");
         }
-        try {
-            chunk.getBytes(chunk.readerIndex(), body, bytes);
-        } catch (IOException impossible) {
-            throw new UncheckedIOException(impossible);
+
+        @Override
+        public void informationResponse(HttpResponse response, HttpContext context) {}
+
+        @Override
+        public void updateCapacity(CapacityChannel channel) throws IOException {
+            channel.update(Math.min(8192, RESPONSE_LIMIT - body.size() + 1));
         }
+
+        @Override
+        public void consume(ByteBuffer data) throws IOException {
+            if (data.remaining() > RESPONSE_LIMIT - body.size()) throw new IOException("Benchmark response too large");
+            byte[] bytes = new byte[data.remaining()];
+            data.get(bytes);
+            body.writeBytes(bytes);
+        }
+
+        @Override
+        public void streamEnd(List<? extends Header> trailers) {
+            var version = response.getVersion();
+            var protocol = version == null
+                    ? null
+                    : switch (version.getMajor()) {
+                        case 1 -> version.getMinor() == 1 ? Protocol.H1 : null;
+                        case 2 -> Protocol.H2;
+                        default -> null;
+                    };
+            var contentTypes = Arrays.stream(response.getHeaders("content-type"))
+                    .map(Header::getValue)
+                    .toList();
+            callback.completed(new Reply(protocol, response.getCode(), contentTypes, body.toByteArray()));
+        }
+
+        @Override
+        public void failed(Exception failure) {
+            if (callback != null) callback.failed(failure);
+        }
+
+        @Override
+        public void releaseResources() {}
     }
 
     @Override
     public void close() {
-        try {
-            Mono.when(Arrays.stream(pools)
-                            .filter(pool -> pool != null)
-                            .map(ConnectionProvider::disposeLater)
-                            .toList())
-                    .block(Duration.ofSeconds(5));
-        } finally {
-            loops.disposeLater(Duration.ZERO, Duration.ofSeconds(5)).block(Duration.ofSeconds(6));
-        }
+        if (quic != null) quic.close();
+        else apache.close(CloseMode.IMMEDIATE);
     }
 }

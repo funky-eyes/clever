@@ -13,12 +13,8 @@ import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import org.junit.jupiter.api.Test;
-import reactor.netty.http.HttpProtocol;
-import reactor.netty.http.client.HttpClient;
-import reactor.netty.resources.ConnectionProvider;
 
 import java.net.InetSocketAddress;
-import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,8 +40,8 @@ class Http2VirtualThreadTest {
         });
         var boss = new NioEventLoopGroup(1);
         var workers = new NioEventLoopGroup(1);
-        var pool = ConnectionProvider.create("h2-virtual-thread-test", 1);
-        try (var business = new BusinessExecutor()) {
+        try (var business = new BusinessExecutor();
+                var client = new ProtocolTestClient(ProtocolTestClient.Protocol.H2C)) {
             var config = CleverConfig.fromSystem();
             var guard = new HttpSecurityGuard(config);
             Channel listener = new ServerBootstrap()
@@ -78,28 +74,22 @@ class Http2VirtualThreadTest {
                 assertThat(http1.send(http1Request, java.net.http.HttpResponse.BodyHandlers.ofString())
                                 .body())
                         .isEqualTo("fast");
-                var client = HttpClient.create(pool).protocol(HttpProtocol.H2C);
-                var slow = client.get()
-                        .uri("http://127.0.0.1:" + port + "/slow")
-                        .responseSingle((response, bytes) -> bytes.asString())
-                        .toFuture();
+                var slow = client.get(port, "/slow");
                 try {
                     assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
-                    assertThat(client.get()
-                                    .uri("http://127.0.0.1:" + port + "/fast")
-                                    .responseSingle((response, bytes) -> bytes.asString())
-                                    .block(Duration.ofSeconds(2)))
+                    assertThat(client.get(port, "/fast")
+                                    .get(2, TimeUnit.SECONDS)
+                                    .getBodyText())
                             .isEqualTo("fast");
                 } finally {
                     release.countDown();
                 }
-                assertThat(slow.get(3, TimeUnit.SECONDS)).isEqualTo("slow");
+                assertThat(slow.get(3, TimeUnit.SECONDS).getBodyText()).isEqualTo("slow");
                 assertThat(virtual).isTrue();
             } finally {
                 listener.close().syncUninterruptibly();
             }
         } finally {
-            pool.disposeLater().block(Duration.ofSeconds(3));
             workers.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
             boss.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
         }

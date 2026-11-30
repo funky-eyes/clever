@@ -5,18 +5,15 @@ import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.async.AsyncExecCallback;
 import org.apache.hc.client5.http.async.AsyncExecChain;
 import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.impl.ChainElement;
-import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
+import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.concurrent.FutureCallback;
-import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.message.BasicHttpRequest;
 import org.apache.hc.core5.http.nio.AsyncEntityProducer;
 import org.apache.hc.core5.http.nio.entity.AsyncEntityProducers;
 import org.apache.hc.core5.http.nio.support.BasicRequestProducer;
 import org.apache.hc.core5.http.protocol.HttpContext;
-import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.Timeout;
 
 import javax.net.ssl.SSLContext;
@@ -31,7 +28,9 @@ import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -40,57 +39,127 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
-/** Apache NIO transport for a single federated Tool dispatch. */
-final class ApacheMcpToolTransport implements AutoCloseable {
-    static final String SETTING = "CLEVER_MCP_TOOL_CALL_TRANSPORT";
-    private static final String EXCHANGE = "clever.mcp.tool-exchange";
+/** Pooled HTTP/1.1 and HTTP/2 transport with one application dispatch per request. */
+public final class ApacheAsyncHttpTransport implements AutoCloseable {
+    private static final String EXCHANGE = "clever.upstream.http-exchange";
 
-    enum Mode {
-        REACTOR,
-        APACHE,
-        APACHE_H2C;
+    public static Predicate<String> configuredH2cHosts() {
+        String configured = RuntimeSettings.getenv("CLEVER_UPSTREAM_H2C_HOSTS");
+        if (configured == null || configured.isBlank()) return host -> false;
+        var hosts = Arrays.stream(configured.split(","))
+                .map(String::strip)
+                .filter(host -> !host.isEmpty())
+                .map(host -> host.toLowerCase(Locale.ROOT))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return host -> hosts.contains(host.toLowerCase(Locale.ROOT));
+    }
 
-        static Mode fromSettings() {
-            return parse(RuntimeSettings.getenv(SETTING));
-        }
-
-        static Mode parse(String value) {
-            if (value == null || value.isBlank()) return REACTOR;
-            return switch (value.strip()) {
-                case "reactor" -> REACTOR;
-                case "apache" -> APACHE;
-                case "apache-h2c" -> APACHE_H2C;
-                default -> throw new IllegalArgumentException(SETTING + " must be reactor, apache, or apache-h2c");
-            };
-        }
+    static Predicate<String> configuredMcpH2cHosts() {
+        // Preserve the prior opt-in configuration during rolling upgrades.
+        String legacy = RuntimeSettings.getenv("CLEVER_MCP_TOOL_CALL_TRANSPORT");
+        return legacy != null && "apache-h2c".equals(legacy.strip()) ? host -> true : configuredH2cHosts();
     }
 
     @FunctionalInterface
-    interface BeforeDispatch {
+    public interface BeforeDispatch {
         void check() throws Exception;
     }
 
-    record Response(int statusCode, HttpHeaders headers, byte[] body) {}
+    public record Response(int statusCode, HttpHeaders headers, byte[] body) {}
 
     private final ExecutorService workers = Executors.newThreadPerTaskExecutor(
-            Thread.ofVirtual().name("clever-apache-mcp-", 0).factory());
-    private final CloseableHttpAsyncClient client;
+            Thread.ofVirtual().name("clever-upstream-http-", 0).factory());
+    private final ApacheHttpRuntime runtime;
+    private final boolean ownsRuntime;
+    private final ApacheHttpRuntime.Profile profile;
+    private final Duration connectTimeout;
     private final ProxySelector proxySelector;
-    private final boolean h2c;
+    private final Predicate<String> h2cHosts;
+    private final Lookup lookup;
 
-    ApacheMcpToolTransport(
-            int threads, Duration connectTimeout, SSLContext sslContext, ProxySelector proxySelector, boolean h2c) {
-        this.proxySelector = proxySelector;
-        this.h2c = h2c;
-        client = ApacheAsyncSupport.client(threads, connectTimeout, sslContext, h2c)
-                .setRoutePlanner((host, context) -> exchange(context).route())
-                .addExecInterceptorBefore(ChainElement.MAIN_TRANSPORT.name(), "clever-tool-fence", this::beforeWrite)
-                .build();
-        client.start();
+    @FunctionalInterface
+    interface Lookup {
+        InetAddress resolve(String host) throws IOException;
     }
 
-    Response send(
+    public ApacheAsyncHttpTransport(
+            int threads, Duration connectTimeout, SSLContext sslContext, ProxySelector proxySelector, boolean h2c) {
+        this(threads, connectTimeout, sslContext, proxySelector, host -> h2c);
+    }
+
+    public ApacheAsyncHttpTransport(
+            int threads,
+            Duration connectTimeout,
+            SSLContext sslContext,
+            ProxySelector proxySelector,
+            Predicate<String> h2cHosts) {
+        this(threads, connectTimeout, sslContext, proxySelector, h2cHosts, InetAddress::getByName);
+    }
+
+    ApacheAsyncHttpTransport(
+            int threads,
+            Duration connectTimeout,
+            SSLContext sslContext,
+            ProxySelector proxySelector,
+            Predicate<String> h2cHosts,
+            Lookup lookup) {
+        this(new ApacheHttpRuntime(threads), true, connectTimeout, sslContext, proxySelector, h2cHosts, lookup);
+    }
+
+    public ApacheAsyncHttpTransport(
+            Duration connectTimeout, SSLContext sslContext, ProxySelector proxySelector, Predicate<String> h2cHosts) {
+        this(
+                new ApacheHttpRuntime(),
+                true,
+                connectTimeout,
+                sslContext,
+                proxySelector,
+                h2cHosts,
+                InetAddress::getByName);
+    }
+
+    public ApacheAsyncHttpTransport(
+            ApacheHttpRuntime runtime,
+            Duration connectTimeout,
+            SSLContext sslContext,
+            ProxySelector proxySelector,
+            Predicate<String> h2cHosts) {
+        this(runtime, false, connectTimeout, sslContext, proxySelector, h2cHosts, InetAddress::getByName);
+    }
+
+    private ApacheAsyncHttpTransport(
+            ApacheHttpRuntime runtime,
+            boolean ownsRuntime,
+            Duration connectTimeout,
+            SSLContext sslContext,
+            ProxySelector proxySelector,
+            Predicate<String> h2cHosts,
+            Lookup lookup) {
+        this.runtime = runtime;
+        this.ownsRuntime = ownsRuntime;
+        this.connectTimeout = connectTimeout;
+        this.proxySelector = proxySelector;
+        this.h2cHosts = h2cHosts;
+        this.lookup = lookup;
+        profile = runtime.openProfile(
+                connectTimeout,
+                sslContext,
+                h2cHosts,
+                TlsConfig.custom()
+                        .setHandshakeTimeout(Timeout.of(connectTimeout))
+                        .build(),
+                Integer.MAX_VALUE,
+                (host, context) -> exchange(context).route(),
+                this::beforeWrite);
+    }
+
+    ApacheHttpRuntime runtime() {
+        return runtime;
+    }
+
+    public Response send(
             HttpRequest request,
             byte[] body,
             Duration deadline,
@@ -115,7 +184,7 @@ final class ApacheMcpToolTransport implements AutoCloseable {
         }
     }
 
-    CompletableFuture<Response> sendAsync(
+    public CompletableFuture<Response> sendAsync(
             HttpRequest request,
             byte[] body,
             Duration deadline,
@@ -126,10 +195,27 @@ final class ApacheMcpToolTransport implements AutoCloseable {
         if (maxBytes <= 0) throw new IllegalArgumentException("maxBytes must be positive");
         long expires = System.nanoTime() + deadline.toNanos();
         var result = new CompletableFuture<Response>().orTimeout(deadline.toNanos(), TimeUnit.NANOSECONDS);
-        // Resolve the target or proxy before giving the request to Apache's I/O threads.
-        var opening = workers.submit(() -> open(request, body, maxBytes, check, dispatched, expires, result));
+        // Bound DNS separately and keep the system resolver off the I/O dispatcher.
+        var resolved = new CompletableFuture<HttpRoute>()
+                .orTimeout(Math.min(deadline.toNanos(), connectTimeout.toNanos()), TimeUnit.NANOSECONDS);
+        var opening = workers.submit(() -> {
+            try {
+                resolved.complete(route(request.uri()));
+            } catch (Exception | Error failure) {
+                resolved.completeExceptionally(failure);
+            }
+            if (!result.isDone() && !resolved.isCompletedExceptionally()) {
+                open(request, body, maxBytes, check, dispatched, expires, resolved.join(), result);
+            }
+        });
+        resolved.whenComplete((route, failure) -> {
+            if (failure != null) result.completeExceptionally(failure);
+        });
         result.whenComplete((ignored, failure) -> {
-            if (failure instanceof TimeoutException || result.isCancelled()) opening.cancel(true);
+            if (failure instanceof TimeoutException || result.isCancelled()) {
+                resolved.cancel(false);
+                opening.cancel(true);
+            }
         });
         return result;
     }
@@ -141,9 +227,9 @@ final class ApacheMcpToolTransport implements AutoCloseable {
             BeforeDispatch check,
             Runnable dispatched,
             long expires,
+            HttpRoute route,
             CompletableFuture<Response> result) {
         try {
-            var route = route(request.uri());
             long remaining = expires - System.nanoTime();
             if (result.isDone() || remaining <= 0) {
                 result.completeExceptionally(new TimeoutException());
@@ -161,8 +247,8 @@ final class ApacheMcpToolTransport implements AutoCloseable {
             var outgoing = new BasicHttpRequest(request.method(), request.uri());
             request.headers().map().forEach((name, values) -> values.forEach(value -> outgoing.addHeader(name, value)));
             var producer =
-                    new BasicRequestProducer(outgoing, AsyncEntityProducers.create(body, ContentType.APPLICATION_JSON));
-            var network = client.execute(
+                    new BasicRequestProducer(outgoing, body == null ? null : AsyncEntityProducers.create(body, null));
+            var network = profile.execute(
                     producer, new ApacheBufferedResponse<>(maxBytes, Response::new), context, new FutureCallback<>() {
                         @Override
                         public void completed(Response response) {
@@ -193,11 +279,11 @@ final class ApacheMcpToolTransport implements AutoCloseable {
         int port = target.getPort() == -1 ? (secure ? 443 : 80) : target.getPort();
         var proxies = proxySelector == null ? List.<Proxy>of() : proxySelector.select(uri);
         if (proxies != null && !proxies.isEmpty() && proxies.getFirst().type() == Proxy.Type.HTTP) {
-            if (h2c && !secure) throw new IOException("Apache h2c prior knowledge requires a direct upstream");
+            if (!secure && h2cHosts.test(target.getHostName()))
+                throw new IOException("Apache h2c prior knowledge requires a direct upstream");
             if (!(proxies.getFirst().address() instanceof InetSocketAddress proxy))
                 throw new IOException("Invalid HTTP proxy address");
-            InetAddress address =
-                    proxy.isUnresolved() ? InetAddress.getByName(proxy.getHostString()) : proxy.getAddress();
+            InetAddress address = proxy.isUnresolved() ? lookup.resolve(proxy.getHostString()) : proxy.getAddress();
             return new HttpRoute(
                     new HttpHost(target.getSchemeName(), target.getHostName(), port),
                     null,
@@ -205,8 +291,8 @@ final class ApacheMcpToolTransport implements AutoCloseable {
                     secure);
         }
         // Keep the logical host for Host/SNI and give the connection operator a resolved peer.
-        var direct = new HttpHost(
-                target.getSchemeName(), InetAddress.getByName(target.getHostName()), target.getHostName(), port);
+        var direct =
+                new HttpHost(target.getSchemeName(), lookup.resolve(target.getHostName()), target.getHostName(), port);
         return new HttpRoute(direct, null, secure);
     }
 
@@ -218,7 +304,7 @@ final class ApacheMcpToolTransport implements AutoCloseable {
             AsyncExecCallback callback) {
         Exchange exchange = exchange(scope.clientContext);
         try {
-            workers.execute(() -> {
+            var fenceTask = workers.submit(() -> {
                 try {
                     exchange.ensureActive();
                     if (!exchange.started().compareAndSet(false, true))
@@ -237,6 +323,9 @@ final class ApacheMcpToolTransport implements AutoCloseable {
                     exchange.result().completeExceptionally(failure);
                     callback.failed(new IOException("HTTP dispatch failed", failure));
                 }
+            });
+            exchange.result().whenComplete((ignored, failure) -> {
+                if (failure instanceof TimeoutException || exchange.result().isCancelled()) fenceTask.cancel(true);
             });
         } catch (RejectedExecutionException closed) {
             callback.failed(closed);
@@ -261,16 +350,17 @@ final class ApacheMcpToolTransport implements AutoCloseable {
         }
     }
 
-    static boolean isResponseLimitFailure(Throwable failure) {
+    public static boolean isResponseLimitFailure(Throwable failure) {
         return ApacheBufferedResponse.isLimitFailure(failure);
     }
 
     @Override
     public void close() {
+        workers.shutdownNow();
         try {
-            client.close(CloseMode.IMMEDIATE);
+            profile.close();
         } finally {
-            workers.shutdownNow();
+            if (ownsRuntime) runtime.close();
         }
     }
 }

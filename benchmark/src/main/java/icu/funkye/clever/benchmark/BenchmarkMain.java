@@ -97,8 +97,8 @@ public final class BenchmarkMain {
         summary.put("warmup_per_method", options.warmup);
         summary.put("settle_seconds", options.settleSeconds);
         summary.put("warmups", warmups);
-        summary.put("client", "reactor-netty");
-        summary.put("client_version", HttpTransport.clientVersion());
+        summary.put("client", HttpTransport.clientName(options.protocol));
+        summary.put("client_version", HttpTransport.clientVersion(options.protocol));
         summary.put("java_version", Runtime.version().toString());
 
         try (var transport = new HttpTransport(

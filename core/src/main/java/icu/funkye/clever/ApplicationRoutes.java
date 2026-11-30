@@ -484,9 +484,7 @@ final class ApplicationRoutes {
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
-                    new ApacheLlmTransport(
-                            Math.clamp(Runtime.getRuntime().availableProcessors(), 1, 4),
-                            config.upstreamConnectTimeout()));
+                    new ApacheLlmTransport(gateway.apacheHttp(), config.upstreamConnectTimeout()));
             int requestLimit = Math.min(config.maxRequestBytes(), 1024 * 1024);
             var adapter = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_STREAMS,

@@ -85,6 +85,7 @@ import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskCleanupService;
 import icu.funkye.clever.tasks.TaskCleanupSettings;
 import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.GatewayOAuthExchangeCleanupService;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -141,6 +142,7 @@ final class ApplicationComponents {
             GatewayOAuthTokenProvider gatewayOAuth,
             GatewayOAuthExchangeCleanupService gatewayOAuthExchangeCleanup,
             GatewayGovernanceStore gatewayGovernanceStore,
+            ApacheHttpRuntime apacheHttp,
             McpUpstreamClient upstream,
             GatewayRegistryService gatewayRegistry,
             SubscriptionService subscriptions,
@@ -307,9 +309,10 @@ final class ApplicationComponents {
                                 store,
                                 governanceTiming.refreshInterval(),
                                 governanceTiming.maxStaleness()));
+        var apacheHttp = lifecycle.own(ApplicationLifecycle.Resource.APACHE_HTTP, new ApacheHttpRuntime());
         McpUpstreamClient upstream = lifecycle.own(
                 ApplicationLifecycle.Resource.MCP_UPSTREAM,
-                new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance));
+                new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance, apacheHttp));
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
         SubscriptionService subscriptions = lifecycle.own(
                 SUBSCRIPTIONS,
@@ -326,7 +329,7 @@ final class ApplicationComponents {
         RootService roots = new RootService(config);
         LocalToolExecutor localToolExecutor = localCatalog == null
                 ? null
-                : lifecycle.own(LOCAL_TOOLS, new LocalToolExecutor(config, platformMetrics));
+                : lifecycle.own(LOCAL_TOOLS, new LocalToolExecutor(config, platformMetrics, apacheHttp));
         A2AExecutor a2aExecutor = a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry);
         UpstreamTargetPolicy grpcTargets = grpcServices == null
                 ? null
@@ -346,6 +349,7 @@ final class ApplicationComponents {
                 gatewayOAuth,
                 gatewayOAuthExchangeCleanup,
                 gatewayGovernanceStore,
+                apacheHttp,
                 upstream,
                 gatewayRegistry,
                 subscriptions,

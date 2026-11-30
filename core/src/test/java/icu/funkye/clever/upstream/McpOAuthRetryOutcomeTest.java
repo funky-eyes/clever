@@ -3,7 +3,6 @@ package icu.funkye.clever.upstream;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
-import icu.funkye.clever.localcatalog.SingleAttemptHttpClient;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.mcp.ToolRetryExecutor;
 import icu.funkye.clever.plugins.ToolRetryDirective;
@@ -11,8 +10,6 @@ import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -47,22 +44,18 @@ class McpOAuthRetryOutcomeTest {
         exercise("transport");
     }
 
-    @ParameterizedTest
-    @EnumSource(
-            value = ApacheMcpToolTransport.Mode.class,
-            names = {"REACTOR", "APACHE"})
-    void explicitOAuthRecoveryPreservesOutcomesWithSingleAttemptTransport(ApacheMcpToolTransport.Mode mode)
-            throws Exception {
+    @Test
+    void explicitOAuthRecoveryPreservesOutcomesWithSingleAttemptTransport() throws Exception {
         for (String scenario : List.of("credential", "fence", "transport")) {
-            exercise(scenario, mode);
+            exercise(scenario, true);
         }
     }
 
     private static void exercise(String scenario) throws Exception {
-        exercise(scenario, null);
+        exercise(scenario, false);
     }
 
-    private static void exercise(String scenario, ApacheMcpToolTransport.Mode mode) throws Exception {
+    private static void exercise(String scenario, boolean useApache) throws Exception {
         AtomicInteger tokenCalls = new AtomicInteger(), mcpCalls = new AtomicInteger(), retries = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
@@ -93,8 +86,7 @@ class McpOAuthRetryOutcomeTest {
             exchange.close();
         });
         server.start();
-        SingleAttemptHttpClient transport = null;
-        ApacheMcpToolTransport apache = null;
+        ApacheAsyncHttpTransport transport = null;
         try {
             int port = server.getAddress().getPort();
             var oauth = JSON.createObjectNode()
@@ -138,10 +130,8 @@ class McpOAuthRetryOutcomeTest {
                     null,
                     Duration.ofSeconds(300),
                     Duration.ofSeconds(60));
-            if (mode == ApacheMcpToolTransport.Mode.REACTOR)
-                transport = new SingleAttemptHttpClient(1, Duration.ofSeconds(2), http.sslContext(), null);
-            if (mode == ApacheMcpToolTransport.Mode.APACHE)
-                apache = new ApacheMcpToolTransport(1, Duration.ofSeconds(2), http.sslContext(), null, false);
+            if (useApache)
+                transport = new ApacheAsyncHttpTransport(1, Duration.ofSeconds(2), http.sslContext(), null, false);
             var client = new McpUpstreamClient(
                     http,
                     Duration.ofSeconds(2),
@@ -154,8 +144,7 @@ class McpOAuthRetryOutcomeTest {
                     icu.funkye.clever.auth.IdentityPropagationSettings.disabled(),
                     icu.funkye.clever.auth.IdentityPropagationSigner.disabled(),
                     null,
-                    transport,
-                    apache);
+                    transport);
             var params = JSON.createObjectNode().putObject("arguments");
             McpUpstreamClient.PreDispatchAuthorizationCheck fence = () -> {
                 if (scenario.equals("fence") && mcpCalls.get() == 1 && tokenCalls.get() >= 2)
@@ -198,7 +187,6 @@ class McpOAuthRetryOutcomeTest {
             assertThat(retries).hasValue(0);
         } finally {
             if (transport != null) transport.close();
-            if (apache != null) apache.close();
             server.stop(0);
         }
     }
