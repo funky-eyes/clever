@@ -31,6 +31,7 @@ test('registry pages check team scope and retain only display metadata', () => {
 test('quota replacement preserves full database integers and clears empty limits', () => {
   const path = '/teams/a/llm/quotas/models/m';
   assert.ok(wantsRawApiResponse(path, 'GET'));
+  assert.ok(wantsRawApiResponse('/llm/quotas/models/m', 'GET'));
   assert.ok(!wantsRawApiResponse(path, 'PUT'));
   const raw = '{"version":9007199254740993,"rpm":null,"concurrency":1,"tpm":9223372036854775807,"daily_tokens":null}';
   const policy = readPolicy(raw);
@@ -42,6 +43,8 @@ test('quota replacement preserves full database integers and clears empty limits
 
 test('usage preserves unknown, zero and precise totals', () => {
   assert.ok(wantsRawApiResponse('/teams/a/llm/usage?caller_id=c', 'GET'));
+  assert.ok(wantsRawApiResponse('/llm/usage', 'GET'));
+  assert.ok(wantsRawApiResponse('/llm/usage?caller_id=c', 'GET'));
   const raw =
     '{"requests":1,"attempts":1,"first_content_events":1,"usage_states":{"pending":0,"provider_reported":1,"unavailable":0,"incomplete":0},"outcomes":{"success":1,"client_closed":0,"timeout":0,"upstream_error":0,"shutdown":0},"tokens":{"input":0,"output":92233720368547758070,"cached":null,"total":92233720368547758070}}';
   const v = readUsage(raw);

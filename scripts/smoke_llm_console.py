@@ -111,6 +111,8 @@ def verify(jar):
         assert len(server.calls) == 1
         status, usage = api(first, "GET", "/llm/usage", bearer=admin)
         assert status == 200 and usage["requests"] == 1
+        browser(first, operator, "platform-usage")
+        browser(first, operator, "platform-pagination")
         assert api(first, "GET", "/teams", bearer=admin)[1]["total"] == 0
         server.calls.clear()
         actor, session = configure(first, admin, secrets.token_hex(6))
