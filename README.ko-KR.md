@@ -2,25 +2,123 @@
 
 **언어:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-Clever는 Java 25 / Netty 기반 AI 및 MCP 게이트웨이입니다. JDBC 기반 제어 플레인과 MCP `2026-07-28` 데이터 플레인을 사용하며, 런타임에 Redis를 요구하지 않는 ContextForge 유형의 게이트웨이 사용 사례를 위해 설계되었습니다.
+Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. MCP 도구, 에이전트, LLM을 한곳에서 제공하며 접근 권한과 사용량을 통합 관리할 수 있습니다. 설정과 운영 데이터는 JDBC로 저장하며 런타임에 Redis가 필요하지 않습니다.
 
-**릴리스 상태:** 개발 버전은 `0.3.42-SNAPSHOT`이며 이 소스 트리는 **GA 릴리스로 선언되지 않았습니다.** 릴리스 후보는 `-SNAPSHOT`이 없는 버전으로 고정하고 정확한 JVM 및 Native Image 산출물 검증을 각각 통과해야 합니다. [현재 상태](docs/CURRENT_STATE.md) 및 [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)을 참고하세요.
+[주요 기능](#capabilities) · [빠른 시작](#quick-start) · [런타임 설정](#runtime-settings) · [문서](#문서) · [벤치마크](#mcp-ha-soak-2026-11-29)
+
+개발 버전은 `0.3.42-SNAPSHOT`입니다. GA 릴리스 후보는 버전을 고정하고 JVM 및 Native Image 배포물을 각각 검증합니다. [현재 상태](docs/CURRENT_STATE.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
+
+<a id="capabilities"></a>
+
+## 주요 기능
+
+| 분야 | 지원 기능 |
+| --- | --- |
+| MCP | MCP `2026-07-28`의 도구, 리소스, 프롬프트를 카탈로그에 모으고 가상 서버별로 공개 범위를 지정할 수 있습니다. Tasks와 구독도 지원합니다. [아키텍처](docs/ARCHITECTURE.md) |
+| 에이전트와 API | A2A 에이전트를 호출하고 HTTP/OpenAPI에서 로컬 도구를 만들 수 있습니다. 지원 대상인 A2A 에이전트와 gRPC 단항 메서드는 MCP 도구로 공개할 수 있습니다. [운영 가이드](docs/guide/ko-KR/README.md) |
+| LLM API | OpenAI 호환 모델 목록, Chat Completions, Embeddings, 상태 비저장 Responses API를 지원합니다. Chat에서는 JSON/SSE, 함수 도구, 이미지 입력을 사용할 수 있습니다. Anthropic Messages는 Chat의 업스트림으로 설정할 수 있습니다. [LLM API](docs/llm-registry.md#use-an-openai-client) |
+| LLM 관리 | 팀별로 프로바이더 자격 증명, 모델 별칭, 호출자 권한을 관리합니다. 사용량 기록과 호출자·모델·프로바이더별 할당량, 우선순위에 따른 장애 조치를 지원합니다. [LLM 레지스트리](docs/llm-registry.md) |
+| 관리와 보안 | React 관리 콘솔에서 사용자, 팀, API 토큰, LLM 프로바이더, 모델 별칭을 관리할 수 있습니다. 로컬 인증, JWT, OIDC, 역할 기반 접근 제어를 지원합니다. [설정](docs/CONFIGURATION.md) |
+| 통신과 관측성 | 인바운드 HTTP/1.1, HTTP/2, QUIC 기반 HTTP/3에 공통 라우팅 및 인가 정책을 적용합니다. 아웃바운드 HTTP는 Apache HttpClient Async를 사용합니다. Prometheus 메트릭, JDBC 감사 로그, 선택형 OTLP/HTTP 추적을 지원합니다. [운영](docs/OPERATIONS.md) |
+
+<a id="quick-start"></a>
 
 ## 빠른 시작
 
-**GraalVM JDK 25**(CI에서는 GraalVM 25.4 계열 사용)와 Maven을 사용하세요. Maven 멀티 모듈 빌드는 `--release 25`로 컴파일합니다.
+Linux amd64, GraalVM JDK 25(25.4 계열), Maven, Python 3.9 이상, OpenSSL이 필요합니다. 소스를 체크아웃한 뒤 변경 사항이 없는 작업 트리의 루트에서 실행하세요.
 
-매번 환경 변수를 내보내지 않고 로그인하려면 `distribution/conf/clever.properties.example`을 작업 디렉터리의 `clever.properties`로 복사하고 `clever.jwt.secret`, `clever.bootstrap.admin.username`, `clever.bootstrap.admin.password`를 설정하세요. 환경 변수가 파일 설정보다 우선합니다.
+최소 구성의 Linux에서는 Node.js를 실행하려면 시스템 `libatomic` 런타임이 필요할 수 있습니다. Debian의 패키지 이름은 `libatomic1`입니다.
+
+### 1. 빌드 및 압축 풀기
+
+Maven이 지정된 버전의 Node/npm으로 관리 콘솔을 빌드하고 실행 가능한 JVM JAR에 포함합니다.
 
 ```bash
-mvn clean test
-mvn clean package
-java -jar core/target/clever-core-0.3.42-SNAPSHOT.jar
+mvn -B -pl core -am -DskipTests package
 ```
 
-IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리로 지정하고 `icu.funkye.clever.CleverApplication`을 실행하세요. 프런트엔드 빌드 결과물이 없어도 백엔드는 시작되며 `/console/`은 HTTP 404를 반환합니다. `mvn package`는 npm 빌드를 자동으로 실행하고 콘솔을 JAR에 포함합니다.
+Maven에 `BUILD SUCCESS`가 표시되면 JAR을 JVM SNAPSHOT 아카이브로 만든 뒤 압축을 풉니다.
 
-설정 없이 사용할 수 있는 H2 데이터베이스는 **개발 전용**입니다. 실제 배포에서는 데이터베이스, 암호화 키, 인증 자격 증명 및 TLS를 명시적으로 구성하세요. [설정](docs/CONFIGURATION.md)과 [스토리지](docs/STORAGE.md)를 먼저 읽고, 개발 인스턴스를 운영 서비스로 외부에 노출하지 마세요.
+```bash
+version=0.3.42-SNAPSHOT
+archive="clever-$version-jvm-linux-amd64"
+mkdir -p target
+out=$(mktemp -d target/quickstart.XXXXXX)
+python3 distribution/package.py build --snapshot --runtime jvm \
+  --version "$version" --sha "$(git rev-parse HEAD)" --tree "$(git rev-parse 'HEAD^{tree}')" \
+  --payload "core/target/clever-core-$version.jar" --out-dir "$out"
+tar -xzf "$out/$archive.tar.gz" -C "$out"
+cd "$out/$archive"
+```
+
+### 2. 로컬 인스턴스 실행
+
+루프백 주소에서 개발 인스턴스를 시작합니다. H2 데이터는 `data/`에 저장하고, 처음 로그인할 관리자의 자격 증명은 소유자만 읽고 쓸 수 있는 파일에 생성합니다.
+
+```bash
+(
+  umask 077
+  cat > conf/clever.env <<EOF
+CLEVER_HOST=127.0.0.1
+CLEVER_PORT=6011
+CLEVER_AUTH_REQUIRED=true
+CLEVER_TCP_TLS_ENABLED=false
+CLEVER_HTTP3_ENABLED=false
+CLEVER_DB_DIALECT=h2
+CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
+CLEVER_DB_USER=sa
+CLEVER_DB_PASSWORD=''
+CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
+CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
+CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
+CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+EOF
+)
+CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+```
+
+별도의 터미널에서 상태를 확인합니다.
+
+```bash
+curl -fsS http://127.0.0.1:6011/health
+```
+
+[관리 콘솔](http://127.0.0.1:6011/console/)을 열고 사용자 이름 `admin`과 `conf/clever.env`에 생성된 비밀번호로 로그인하세요. 배포 패키지의 기본 데이터베이스는 PostgreSQL입니다. 운영 환경에서는 데이터베이스, 암호화 키, 인증 자격 증명, TLS를 설정하세요. [설정](docs/CONFIGURATION.md) · [스토리지](docs/STORAGE.md)
+
+IDE에서 백엔드를 실행하려면 저장소 루트를 작업 디렉터리로 지정하고 `icu.funkye.clever.CleverApplication`을 실행하세요. 프런트엔드를 빌드하기 전에도 백엔드를 시작할 수 있으며 `/console/`은 HTTP 404를 반환합니다.
+
+<a id="runtime-settings"></a>
+
+## 런타임 설정
+
+배포 패키지의 JVM 런처는 `run`, `start`, `restart`에 다음 설정을 적용합니다.
+
+| 환경 변수 | 기본값 | 용도 |
+| --- | --- | --- |
+| `CLEVER_JVM_XMS` | `2048m` | 초기 힙 크기(`-Xms`) |
+| `CLEVER_JVM_XMX` | `2048m` | 최대 힙 크기(`-Xmx`) |
+| `CLEVER_JVM_XSS` | `512k` | 스레드 스택 크기(`-Xss`) |
+| `CLEVER_JVM_GC` | `G1` | GC 선택. `G1`, `Parallel`, `Serial`, `ZGC` 지원 |
+
+설정을 유지하려면 다음 예처럼 권한이 `600`인 `conf/clever.env` 또는 서비스 환경 변수에 값을 지정하세요. 파일에서 대입한 값은 상속된 환경 변수보다 우선합니다. 애플리케이션 설정에서는 환경 변수가 `conf/clever.properties`보다 우선합니다. 크기나 GC 값이 비어 있거나 설정되지 않으면 기본값을 사용합니다.
+
+```bash
+CLEVER_JVM_XMS=512m
+CLEVER_JVM_XMX=1536m
+CLEVER_JVM_GC=ZGC
+```
+
+| 자주 쓰는 환경 변수 | 기본값 또는 설정 방법 |
+| --- | --- |
+| `CLEVER_HOST`, `CLEVER_PORT` | `127.0.0.1`, `6011` |
+| `CLEVER_AUTH_REQUIRED` | `true`. 보호된 경로에 인증 요구 |
+| `CLEVER_DB_DIALECT`, `CLEVER_DB_URL`, `CLEVER_DB_USER` | `postgresql`, `jdbc:postgresql://127.0.0.1:5432/clever`, `clever`. 비밀번호는 `CLEVER_DB_PASSWORD`로 설정 |
+| `CLEVER_JWT_SECRET`, `CLEVER_ENCRYPTION_KEY` | 서명용 비밀 값과 저장 데이터 암호화 키 설정 |
+| `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, `CLEVER_BOOTSTRAP_ADMIN_PASSWORD` | 최초 시작 시 생성되는 관리자 자격 증명 설정 |
+| `CLEVER_LOG_HOME` | `$HOME/logs/clever` |
+| `CLEVER_JAVA` | Java 실행 파일 경로. 생략하면 `JAVA_HOME/bin/java`, 그다음 `PATH`의 `java` 사용 |
+
+[배포 가이드](distribution/README.md) · [설정 레퍼런스](docs/CONFIGURATION.md)
 
 ## 저장소 구성
 

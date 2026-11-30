@@ -156,6 +156,32 @@ class DualDistributionTest(unittest.TestCase):
                   platform="linux-amd64", version=VERSION + "-SNAPSHOT",
                   sha=SHA, tree=TREE)
 
+    def test_snapshot_jvm_distribution_preserves_version_and_requires_explicit_verification(self):
+        version = VERSION + "-SNAPSHOT"
+        identity = dict(runtime="jvm", platform="linux-amd64", version=version, sha=SHA, tree=TREE)
+        archive = build(self.root / "snapshot", self.jvm_file, **identity, snapshot=True)
+        self.assertEqual(f"clever-{version}-jvm-linux-amd64.tar.gz", archive.name)
+        verify(archive, self.jvm_file, **identity, snapshot=True)
+        with tarfile.open(archive, "r:gz") as tar:
+            with tar.extractfile(archive.name.removesuffix(".tar.gz") + "/meta/manifest.properties") as manifest:
+                self.assertIn(f"version={version}\n".encode(), manifest.read())
+        with self.assertRaisesRegex(DistributionError, "frozen"):
+            verify(archive, self.jvm_file, **identity)
+        with self.assertRaisesRegex(DistributionError, "release-grade"):
+            verify(archive, self.jvm_file, **identity, snapshot=True, release_grade=True)
+
+    def test_snapshot_mode_rejects_aot_frozen_and_release_grade_builds(self):
+        cases = (
+            ("aot", VERSION + "-SNAPSHOT", False, "requires a JVM"),
+            ("jvm", VERSION, False, "invalid JVM snapshot version"),
+            ("jvm", VERSION + "-SNAPSHOT", True, "release-grade"),
+        )
+        for runtime, version, release_grade, message in cases:
+            with self.subTest(runtime=runtime, version=version, release_grade=release_grade):
+                with self.assertRaisesRegex(DistributionError, message):
+                    build(self.root / "snapshot", self.jvm_file, runtime=runtime, platform="linux-amd64",
+                          version=version, sha=SHA, tree=TREE, snapshot=True, release_grade=release_grade)
+
     def test_rejects_case_variant_executable_jar_manifest(self):
         # Some ZIP consumers handle case-folded names differently. Only one
         # canonical main section is safe for an installable Java distribution.
