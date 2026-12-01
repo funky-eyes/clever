@@ -213,3 +213,83 @@ export function readUsage(raw: unknown): NumericReport {
   }
   return result;
 }
+
+export const quotaWindows = ['second', 'minute', 'hour', 'day'] as const;
+export const weekDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+export type QuotaWindow = (typeof quotaWindows)[number];
+export type WeekDay = (typeof weekDays)[number];
+type Match = { caller_id?: string; model_id?: string; provider_id?: string };
+type Schedule = {
+  timezone: string;
+  start_time: string;
+  end_time: string;
+  days_of_week?: WeekDay[];
+  dates?: string[];
+};
+export type ConditionalQuotaFields = {
+  name: string;
+  enabled: boolean;
+  match?: Match;
+  group_by: 'team' | 'caller';
+  window: QuotaWindow;
+  max_requests: string;
+  schedules?: Schedule[];
+};
+export type ConditionalQuota = ConditionalQuotaFields & {
+  id: string;
+  version: string;
+  match: Match;
+  schedules: Schedule[];
+};
+
+const long = (value: unknown): value is string =>
+  typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
+
+export function readConditionalQuotas(raw: unknown): ConditionalQuota[] {
+  const { items } = numbers(raw);
+  if (!Array.isArray(items) || !items.every((row) =>
+    typeof row?.id === 'string' && typeof row.name === 'string' && typeof row.enabled === 'boolean'
+    && long(row.version) && long(row.max_requests) && row.max_requests !== '0'
+    && quotaWindows.includes(row.window) && (row.group_by === 'team' || row.group_by === 'caller')
+    && record(row.match)
+    && Object.keys(row.match).every((key) => ['caller_id', 'model_id', 'provider_id'].includes(key)
+      && typeof row.match[key] === 'string')
+    && Array.isArray(row.schedules) && row.schedules.every((schedule: unknown) =>
+      record(schedule) && typeof schedule.timezone === 'string'
+      && typeof schedule.start_time === 'string' && typeof schedule.end_time === 'string'
+      && (Array.isArray(schedule.days_of_week)
+        ? schedule.days_of_week.every((value) => weekDays.includes(value)) && schedule.dates === undefined
+        : Array.isArray(schedule.dates) && schedule.dates.every((value) => typeof value === 'string')
+          && schedule.days_of_week === undefined)))) {
+    throw new Error('Invalid quota policies');
+  }
+  return items;
+}
+
+export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: string): string {
+  if (!long(fields.max_requests) || fields.max_requests === '0' || (version !== undefined && !long(version))) {
+    throw new Error('Invalid quota policy limit or version');
+  }
+  const schedules = (fields.schedules ?? []).map((schedule) => {
+    const { start_time, end_time } = schedule;
+    const timezone = schedule.timezone?.trim();
+    const weekdays = schedule.days_of_week ?? [];
+    const dates = (schedule.dates ?? []).map((date) => date.trim());
+    if (!timezone || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(start_time)
+        || !/^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]|24:00)$/.test(end_time)
+        || start_time === end_time || Boolean(weekdays.length) === Boolean(dates.length)
+        || !dates.every((date) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date))) {
+      throw new Error('Invalid quota schedule');
+    }
+    return { timezone, start_time, end_time, ...(weekdays.length ? { days_of_week: weekdays } : { dates }) };
+  });
+  const match = Object.fromEntries(Object.entries(fields.match ?? {})
+    .filter(([, value]) => typeof value === 'string' && value.trim())
+    .map(([key, value]) => [key, value.trim()]));
+  const values = { name: fields.name.trim(), enabled: fields.enabled, match, group_by: fields.group_by,
+    window: fields.window, schedules };
+  const exactNumbers = version === undefined
+    ? '"max_requests":' + fields.max_requests
+    : '"max_requests":' + fields.max_requests + ',"version":' + version;
+  return JSON.stringify(values).slice(0, -1) + ',' + exactNumbers + '}';
+}
