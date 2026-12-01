@@ -337,15 +337,20 @@ def verify(jar):
             if usage["usage_states"]["pending"] == 0:
                 break
             time.sleep(0.05)
-        assert (usage["requests"], usage["attempts"], usage["tokens"]["total"]) == (
-            8,
-            8,
-            15,
-        )
-        assert usage["usage_states"]["pending"] == 0
-        assert usage["first_content_events"] == 4
+        assert (usage["requests"], usage["attempts"], usage["first_content_events"]) == (8, 8, 4), usage
+        assert usage["usage_states"] == {
+            "pending": 0,
+            "provider_reported": 3,
+            "estimated": 0,
+            "incomplete": 5,
+            "unavailable": 0,
+        }, usage
+        # The malformed continuation leaves one validated tool-call prefix available for estimation.
+        assert usage["estimated_tokens"] == {"attempts": 1, "input": 71, "output": 7, "total": 78}, usage
+        assert usage["tokens"] == {"input": 77, "output": 16, "cached": None, "total": 93}, usage
         print(
-            "PASS function tools via OpenAI SDK on two replicas; JSON, tool result, incremental SSE, zero replay, usage 8 attempts/15 tokens"
+            "PASS function tools via OpenAI SDK on two replicas; JSON, tool result, incremental SSE, zero replay, "
+            "15 provider-reported tokens and 78 estimated tokens from one interrupted attempt"
         )
 
 
