@@ -114,9 +114,9 @@ def configure(base, session, endpoint):
         }, 201)["id"]
     models = {}
     for name, capability, wire in (
-        ("transcribe", "audio_transcription", "vendor-transcribe"),
-        ("translate", "audio_translation", "vendor-translate"),
-        ("restricted", "audio_transcription", "vendor-hidden"),
+        ("transcribe", "transcription", "vendor-transcribe"),
+        ("translate", "translation", "vendor-translate"),
+        ("restricted", "transcription", "vendor-hidden"),
     ):
         models[name] = manage("POST", root + "models", {
             "name": name, "provider_id": providers["primary"], "provider_model": wire, "capability": capability

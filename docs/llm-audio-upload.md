@@ -1,6 +1,6 @@
 # LLM audio transcription and translation
 
-Use an OpenAI-compatible provider with the required endpoint and register an explicit model alias with capability `audio_transcription` or `audio_translation`. Grant the alias to the caller token. `POST /v1/audio/transcriptions` transcribes in the input language. `POST /v1/audio/translations` produces English text from a Whisper-compatible provider. Configure each fallback to serve the same operation and response formats as its primary.
+Use an OpenAI-compatible provider with the required endpoint and register an explicit model alias with capability `transcription` or `translation`. Grant the alias to the caller token. `POST /v1/audio/transcriptions` transcribes in the input language. `POST /v1/audio/translations` produces English text from a Whisper-compatible provider. Configure each fallback to serve the same operation and response formats as its primary.
 
 ```python
 from openai import OpenAI

@@ -32,8 +32,8 @@ public interface LlmRegistry {
         SPEECH("speech"),
         IMAGE_GENERATION("image_generation"),
         IMAGE_EDITING("image_editing"),
-        AUDIO_TRANSCRIPTION("audio_transcription"),
-        AUDIO_TRANSLATION("audio_translation"),
+        AUDIO_TRANSCRIPTION("transcription"),
+        AUDIO_TRANSLATION("translation"),
         COMPLETIONS("completions");
 
         private final String wireName;
@@ -65,8 +65,8 @@ public interface LlmRegistry {
                 case "speech" -> SPEECH;
                 case "image_generation" -> IMAGE_GENERATION;
                 case "image_editing" -> IMAGE_EDITING;
-                case "audio_transcription" -> AUDIO_TRANSCRIPTION;
-                case "audio_translation" -> AUDIO_TRANSLATION;
+                case "transcription" -> AUDIO_TRANSCRIPTION;
+                case "translation" -> AUDIO_TRANSLATION;
                 case "completions" -> COMPLETIONS;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
