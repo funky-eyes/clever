@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
@@ -306,35 +307,71 @@ public final class AuthService {
 
     /** Verify the caller bearer once. Only cryptographic claims are reused within this request. */
     public ApiCaller verifyApiCaller(GatewayRequest request) throws AuthenticationException {
-        var values = request.headerValues("authorization");
-        if (values.size() != 1
-                || !request.headerValues(WORKLOAD_AUTHORIZATION_HEADER).isEmpty())
-            throw new AuthenticationException("A single API token bearer is required");
-        var claims = jwt.verify(requireBearer(values.getFirst()));
-        if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent())
-            throw new AuthenticationException("An API token is required");
-        return new ApiCaller(claims);
+        return verifyApiCallerBearer(requireSingleApiCallerBearer(request));
     }
 
-    public final class ApiCaller {
-        private final LocalJwtService.TokenClaims claims;
+    ApiCaller verifyApiCallerBearer(String raw) throws AuthenticationException {
+        var claims = jwt.verify(raw);
+        if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent())
+            throw new AuthenticationException("An API token is required");
+        return new ApiCaller(claims.jti(), claims.teams(), () -> requireActiveApiToken(claims));
+    }
 
-        private ApiCaller(LocalJwtService.TokenClaims claims) {
-            this.claims = claims;
+    static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
+        var values = request.headerValues("authorization");
+        if (values.size() != 1
+                || !request.headerValues(WORKLOAD_AUTHORIZATION_HEADER).isEmpty()) {
+            throw new AuthenticationException("A single API token bearer is required");
+        }
+        return requireBearer(values.getFirst());
+    }
+
+    ApiCaller oidcBoundLlmCaller(String callerId, String teamId, long oidcExpiresAt) {
+        var teams = Set.of(teamId);
+        return new ApiCaller(callerId, teams, () -> {
+            long now = Instant.now().getEpochSecond();
+            if (oidcExpiresAt <= now) throw new AuthenticationException("OIDC JWT expired");
+            ApiTokenRecord record = findApiToken(callerId);
+            ApiTokenValidation.requireActive(record, Instant.now().getEpochSecond());
+            if (!teams.equals(record.teams())) {
+                throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+            }
+            requireCurrentApiTokenDelegation(record);
+            if (oidcExpiresAt <= Instant.now().getEpochSecond()) {
+                throw new AuthenticationException("OIDC JWT expired");
+            }
+            return record;
+        });
+    }
+
+    @FunctionalInterface
+    private interface CurrentApiToken {
+        ApiTokenRecord read() throws AuthenticationException;
+    }
+
+    public static final class ApiCaller {
+        private final String credentialId;
+        private final Set<String> teams;
+        private final CurrentApiToken current;
+
+        private ApiCaller(String credentialId, Set<String> teams, CurrentApiToken current) {
+            this.credentialId = credentialId;
+            this.teams = teams;
+            this.current = current;
         }
 
-        /** Signed routing hints. Call current() before releasing any authorized data. */
+        /** Verified routing hints. Call current() before releasing any authorized data. */
         public String credentialId() {
-            return claims.jti();
+            return credentialId;
         }
 
-        public java.util.Set<String> teams() {
-            return claims.teams();
+        public Set<String> teams() {
+            return teams;
         }
 
         /** Read the current catalog and owner delegation from the shared authority. */
         public ApiTokenRecord current() throws AuthenticationException {
-            return requireActiveApiToken(claims);
+            return current.read();
         }
     }
 
@@ -342,9 +379,16 @@ public final class AuthService {
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");
         if (!claims.teamsClaimPresent()) throw new AuthenticationException("API token teams claim is required");
 
-        ApiTokenRecord record;
+        ApiTokenRecord record = findApiToken(claims.jti());
+        long now = Instant.now().getEpochSecond();
+        ApiTokenValidation.requireMatchingActive(record, claims, now);
+        requireCurrentApiTokenDelegation(record);
+        return record;
+    }
+
+    private ApiTokenRecord findApiToken(String callerId) throws AuthenticationException {
         try {
-            record = tokenStore.find(claims.jti()).orElseThrow(() -> new AuthenticationException("Unknown API token"));
+            return tokenStore.find(callerId).orElseThrow(() -> new AuthenticationException("Unknown API token"));
         } catch (AuthenticationException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/auth/AuthService.java:296", e);
@@ -354,13 +398,6 @@ public final class AuthService {
                     "core/src/main/java/icu/funkye/clever/auth/AuthService.java:300", e);
             throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
         }
-        long now = Instant.now().getEpochSecond();
-        ApiTokenValidation.requireMatchingActive(record, claims, now);
-        // Refresh human delegation against the authoritative JDBC identity, not a JWT/DB token snapshot.
-        // Transitional bootstrap-issued tokens have no database user: their continued validity is tied to
-        // the bootstrap credential still being explicitly configured by the operator.
-        requireCurrentApiTokenDelegation(record);
-        return record;
     }
 
     private void requireCurrentApiTokenDelegation(ApiTokenRecord record) throws AuthenticationException {
