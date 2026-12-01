@@ -26,6 +26,7 @@ TRANSCRIPTION = "/v1/audio/transcriptions"
 TRANSLATION = "/v1/audio/translations"
 WAV = "Voix échantillon.wav"
 MP3 = "dialogue.mp3"
+UPSTREAM_TIMEOUT_SECONDS = 5
 
 
 def wav_bytes():
@@ -52,10 +53,10 @@ class Provider(BaseHTTPRequestHandler):
             part.get_param("name", header="content-disposition"): part.get_payload(decode=True).decode("utf-8")
             for part in parts if part.get_filename() is None
         }
-        self.server.calls.put((self.path, self.headers, content, fields))
+        self.server.calls.put((self.path, self.headers, content, fields, self.connection))
         if fields.get("prompt") == "abort":
             self.server.started.set()
-            self.connection.settimeout(5)
+            self.connection.settimeout(UPSTREAM_TIMEOUT_SECONDS + 1)
             try:
                 if not self.connection.recv(1):
                     self.server.aborted.set()
@@ -132,13 +133,13 @@ def configure(base, session, endpoint):
 
 
 def check_call(server, path, wire, filename, media, encoded):
-    actual, headers, body, fields = server.calls.get(timeout=3)
+    actual, headers, body, fields, connection = server.calls.get(timeout=3)
     assert actual == path and fields["model"] == wire, (actual, wire)
     name = path.split("/")[1]
     assert headers.get_all("Authorization") == [f"Bearer {name}-test-private"]
     assert not headers.get_all("X-Caller-Private")
     assert b'filename="' + filename.encode() + b'"\r\nContent-Type: ' + media.encode() + b"\r\n\r\n" + encoded in body
-    return fields, body
+    return fields, body, connection
 
 
 def expect_status(status, action):
@@ -169,7 +170,10 @@ def raw_post(base, path, token, filename, mime, fields, data):
 def exercise(jar):
     wav = wav_bytes()
     mp3 = (b"\xff\xfb\x90\x64" + bytes(413)) * 3
-    settings = {"CLEVER_MAX_REQUEST_BYTES": "2097152", "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "5000"}
+    settings = {
+        "CLEVER_MAX_REQUEST_BYTES": "2097152",
+        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": str(UPSTREAM_TIMEOUT_SECONDS * 1000),
+    }
     with provider() as upstream, tempfile.TemporaryDirectory() as root:
         with gateway(jar, Path(root), settings) as (base, session, _):
             root_path, token, models = configure(base, session, f"http://127.0.0.1:{upstream.server_port}")
@@ -181,7 +185,7 @@ def exercise(jar):
                     extra_headers={"X-Caller-Private": "private"},
                 )
                 assert result.text == "bonjour" and result.duration == 0.02
-                fields, body = check_call(upstream, "/primary" + TRANSCRIPTION, "vendor-transcribe", WAV, "audio/wav", wav)
+                fields, body, _ = check_call(upstream, "/primary" + TRANSCRIPTION, "vendor-transcribe", WAV, "audio/wav", wav)
                 assert fields["language"] == "fr"
                 assert body.count(b'name="timestamp_granularities[]"') == 2
 
@@ -203,7 +207,8 @@ def exercise(jar):
                 raw = audio.with_raw_response.create(model="transcribe", file=forbidden_upload, prompt="retry")
                 assert raw.parse().text == "bonjour"
                 check_call(upstream, "/primary" + TRANSCRIPTION, "vendor-transcribe", WAV, "audio/wav", wav)
-                check_call(upstream, "/backup" + TRANSCRIPTION, "backup-transcribe", WAV, "audio/wav", wav)
+                _, _, warm_connection = check_call(
+                    upstream, "/backup" + TRANSCRIPTION, "backup-transcribe", WAV, "audio/wav", wav)
                 request_id = raw.headers["x-clever-request-id"]
                 status, report = api(base, "GET", root_path + "usage/attempts?request_id=" + request_id, bearer=session)
                 assert status == 200
@@ -216,11 +221,13 @@ def exercise(jar):
                                   {"model": "transcribe", "prompt": "abort"}, wav)
             try:
                 assert upstream.started.wait(2), "upstream never received cancellable attempt"
+                _, _, cancelled_connection = check_call(
+                    upstream, "/primary" + TRANSCRIPTION, "vendor-transcribe", WAV, "audio/wav", wav)
+                assert cancelled_connection is warm_connection, "cancellation must exercise a reused upstream connection"
                 connection.sock.shutdown(socket.SHUT_RDWR)
             finally:
                 connection.close()
-            assert upstream.aborted.wait(2), "provider did not see cancellation during response preparation"
-            check_call(upstream, "/primary" + TRANSCRIPTION, "vendor-transcribe", WAV, "audio/wav", wav)
+            assert upstream.aborted.wait(2), "provider connection stayed open after client cancellation"
             assert upstream.calls.empty()
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
@@ -231,7 +238,8 @@ def exercise(jar):
             else:
                 raise AssertionError("Cancelled upload attempt did not settle as client_closed")
 
-    print("PASS OpenAI SDK audio transcription/translation, exact multipart metadata, media and scope errors, fallback, usage and cancellation")
+    print("PASS OpenAI SDK audio transcription/translation, exact multipart metadata, media and scope errors, "
+          "fallback, usage and cancellation of a reused provider connection before its deadline")
 
 
 if __name__ == "__main__":
