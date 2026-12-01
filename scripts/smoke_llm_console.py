@@ -168,6 +168,11 @@ def verify(jar):
                 "max_fallbacks": 1, "same_target_retries": 2, "delay_ms": 125,
                 "retryable_statuses": [429, 503], "max_retry_after_ms": 1500,
             },
+            "health_policy": {"failure_threshold": 2, "cooldown_ms": 1200},
+            "target_health": [
+                {"provider_id": provider["id"], "status": "healthy"},
+                {"provider_id": standby["id"], "status": "healthy"},
+            ],
         }
         status, tokens = api(
             second, "GET", "/tokens?team_id=" + actor["team"], bearer=session
@@ -316,7 +321,7 @@ def verify(jar):
             for _, headers, body in server.calls
         )
         print(
-            "PASS Chromium console setup, fallback and retry policy editor, key rotation, caller grants and revocation, model quota and usage; "
+            "PASS Chromium console setup, fallback, retry, and target health editor, key rotation, caller grants and revocation, model quota and usage; "
             "two team admins, two PostgreSQL-backed JVMs, SDK discovery/JSON/SSE, two upstream calls, 10 tokens"
         )
 

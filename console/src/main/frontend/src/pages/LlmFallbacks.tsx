@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Typography } from 'antd';
+import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
@@ -14,7 +14,32 @@ type RetryPolicy = {
   retryable_statuses: number[];
   max_retry_after_ms: number;
 };
-type RoutingFields = { strategy: Strategy; primary_weight?: number; targets: Target[]; retry_policy: RetryPolicy };
+type HealthPolicy = { failure_threshold: number; cooldown_ms: number };
+const DEFAULT_HEALTH: HealthPolicy = { failure_threshold: 3, cooldown_ms: 30000 };
+const healthLabels = {
+  healthy: 'llmHealthHealthy',
+  cooldown: 'llmHealthCooldown',
+  recovery_due: 'llmHealthRecoveryDue',
+  recovering: 'llmHealthRecovering',
+} as const;
+type TargetHealth = { provider_id: string; status: keyof typeof healthLabels };
+type RoutingFields = {
+  strategy: Strategy;
+  primary_weight?: number;
+  targets: Target[];
+  retry_policy: RetryPolicy;
+  health_enabled: boolean;
+  health_policy: HealthPolicy;
+};
+
+function validHealth(policy: HealthPolicy | undefined, targets: TargetHealth[] | undefined) {
+  if (policy === undefined) return targets === undefined;
+  return !!policy && Number.isInteger(policy.failure_threshold)
+    && policy.failure_threshold >= 1 && policy.failure_threshold <= 10
+    && Number.isInteger(policy.cooldown_ms) && policy.cooldown_ms >= 250 && policy.cooldown_ms <= 300000
+    && Array.isArray(targets) && targets.length <= 3
+    && targets.every(target => typeof target?.provider_id === 'string' && Object.hasOwn(healthLabels, target.status));
+}
 const RETRY_STATUSES = [429, 503, 529];
 const DEFAULT_RETRY: RetryPolicy = {
   max_fallbacks: 2, same_target_retries: 0, delay_ms: 0, retryable_statuses: [429], max_retry_after_ms: 0,
@@ -46,6 +71,8 @@ type Props = {
 export function LlmFallbacks({ api, t, path, model, providers, manage, close, refresh }: Props) {
   const [form] = Form.useForm<RoutingFields>();
   const strategy = Form.useWatch('strategy', form);
+  const healthEnabled = Form.useWatch('health_enabled', form);
+  const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
   const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash';
   const [version, setVersion] = useState<number>();
   const [error, setError] = useState('');
@@ -55,11 +82,12 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     const c = new AbortController();
     active.current = c;
     setVersion(undefined);
+    setTargetHealth([]);
     setError('');
     void api(path, { signal: c.signal, cache: 'no-store' })
       .then((raw) => {
         if (c.signal.aborted) return;
-        const policy = raw as Partial<RoutingFields> & { version: number };
+        const policy = raw as Partial<RoutingFields> & { version: number; target_health?: TargetHealth[] };
         if (
           !Number.isSafeInteger(policy?.version) ||
           policy.version < 0 ||
@@ -68,17 +96,21 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           (policy.strategy !== undefined && !strategies.includes(policy.strategy)) ||
           (policy.primary_weight !== undefined && !validWeight(policy.primary_weight)) ||
           !validRetry(policy.retry_policy) ||
+          !validHealth(policy.health_policy, policy.target_health) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
             && (v.weight === undefined || validWeight(v.weight)))
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
         setVersion(policy.version);
+        setTargetHealth(policy.target_health ?? []);
         form.setFieldsValue({
           strategy: policy.strategy ?? 'failover',
           primary_weight: policy.primary_weight ?? 1,
           targets: policy.targets.map(target => ({ ...target, weight: target.weight ?? 1 })),
           retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
+          health_enabled: policy.health_policy !== undefined,
+          health_policy: policy.health_policy ?? DEFAULT_HEALTH,
         });
       })
       .catch((e) => {
@@ -92,7 +124,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     if (!c || c.signal.aborted || saving || !manage || version === undefined) return;
     setSaving(true);
     try {
-      await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({ ...values, version, targets: values.targets ?? [] }) });
+      const { health_enabled, health_policy, ...routing } = values;
+      await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({
+        ...routing, version, targets: values.targets ?? [], health_policy: health_enabled ? health_policy : null,
+      }) });
       if (!c.signal.aborted) {
         close();
         refresh();
@@ -152,6 +187,25 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           extra={t('llmRetryAfterHelp')} rules={[{ required: true }]}>
           <InputNumber min={0} max={5000} precision={0} />
         </Form.Item>
+        <Form.Item name="health_enabled" label={t('llmHealthEnable')} valuePropName="checked"
+          extra={t('llmHealthHelp')}>
+          <Switch />
+        </Form.Item>
+        {healthEnabled && <>
+          <Form.Item name={['health_policy', 'failure_threshold']} label={t('llmHealthThreshold')}
+            rules={[{ required: true }]}>
+            <InputNumber min={1} max={10} precision={0} />
+          </Form.Item>
+          <Form.Item name={['health_policy', 'cooldown_ms']} label={t('llmHealthCooldownMs')}
+            rules={[{ required: true }]}>
+            <InputNumber min={250} max={300000} precision={0} />
+          </Form.Item>
+          {targetHealth.length > 0 && <Space wrap aria-label={t('llmTargetHealth')}>
+            {targetHealth.map(({ provider_id, status }) => <Tag key={provider_id}>
+              {providers.find(provider => provider.id === provider_id)?.name ?? provider_id} · {t(healthLabels[status])}
+            </Tag>)}
+          </Space>}
+        </>}
         <Form.List name="targets">
           {(fields, { add, remove, move }) => (
             <>

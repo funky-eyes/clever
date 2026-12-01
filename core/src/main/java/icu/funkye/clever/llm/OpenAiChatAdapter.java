@@ -277,6 +277,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             ApacheLlmTransport.Request request, RequestAbortSignal abort, Duration budget)
             throws IOException, InterruptedException {
         try {
+            LlmHealthAttempt.dispatched();
             return http.send(request, budget, maxResponseBytes, abort);
         } catch (IOException e) {
             if (ApacheLlmTransport.isResponseLimitFailure(e))
@@ -514,6 +515,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     static void checkStatus(int status, java.net.http.HttpHeaders headers) throws HttpTimeoutException {
+        LlmHealthAttempt.status(status);
         if (LlmRetryPolicy.providerRejection(status))
             throw Failure.rejectedByProvider(status, LlmRetryPolicy.retryAfterMillis(headers, java.time.Instant.now()));
         if (status == 408 || status == 504) throw new HttpTimeoutException("Provider timed out");

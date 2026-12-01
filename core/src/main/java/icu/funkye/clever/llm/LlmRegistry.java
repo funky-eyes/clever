@@ -156,11 +156,41 @@ public interface LlmRegistry {
             String adapter,
             RoutingStrategy strategy,
             int weight,
-            LlmRetryPolicy retryPolicy) {
+            LlmRetryPolicy retryPolicy,
+            LlmHealthStore.Candidate health) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    null);
         }
 
         public Route(
@@ -235,12 +265,22 @@ public interface LlmRegistry {
             List<Target> targets,
             RoutingStrategy strategy,
             int primaryWeight,
-            LlmRetryPolicy retryPolicy) {
+            LlmRetryPolicy retryPolicy,
+            LlmHealthPolicy healthPolicy) {
         public Fallbacks {
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy) {
+            this(version, targets, strategy, primaryWeight, retryPolicy, null);
         }
 
         public Fallbacks(long version, List<Target> targets, RoutingStrategy strategy, int primaryWeight) {
@@ -256,12 +296,22 @@ public interface LlmRegistry {
 
     void replaceFallbacks(String team, String modelId, Fallbacks policy) throws SQLException;
 
+    default List<LlmHealthStore.Status> targetHealth(String team, String alias, long modelVersion) throws SQLException {
+        return List.of();
+    }
+
     default void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {
         var current = fallbacks(team, modelId);
         replaceFallbacks(
                 team,
                 modelId,
-                new Fallbacks(version, targets, current.strategy(), current.primaryWeight(), current.retryPolicy()));
+                new Fallbacks(
+                        version,
+                        targets,
+                        current.strategy(),
+                        current.primaryWeight(),
+                        current.retryPolicy(),
+                        current.healthPolicy()));
     }
 
     Route resolve(String team, String alias) throws SQLException;

@@ -195,6 +195,8 @@ final class OpenAiStreams implements AutoCloseable {
         volatile LlmStreamOutcome outcome;
 
         final LlmUsageAttempt usage;
+        final LlmHealthAttempt health = LlmHealthAttempt.current();
+        boolean handedOff;
 
         Attempt(
                 String alias,
@@ -231,6 +233,7 @@ final class OpenAiStreams implements AutoCloseable {
             checkActive();
             long budget = deadline - System.nanoTime();
             if (budget <= 0) throw new HttpTimeoutException("Provider stream timed out");
+            LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
             var response = input.headers(firstDeadline);
             OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
@@ -238,6 +241,12 @@ final class OpenAiStreams implements AutoCloseable {
             if (types.size() != 1 || !JsonContentType.matchesEventStream(types.getFirst()))
                 throw OpenAiApi.Failure.provider();
             byte[] first = next(firstDeadline);
+            if (health != null) {
+                synchronized (this) {
+                    checkActive();
+                    handedOff = true;
+                }
+            }
             return GatewayResponse.stream(200, HEADERS, sink -> produce(sink, first), () -> finish(CLIENT_CLOSED));
         }
 
@@ -353,6 +362,19 @@ final class OpenAiStreams implements AutoCloseable {
                 if (messages != null) counts = messages.counts();
                 else counts = responses == null ? chunks.counts : responses.counts;
                 if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
+                if (handedOff) {
+                    var healthOutcome =
+                            switch (reason) {
+                                case SUCCESS -> LlmHealthStore.Outcome.SUCCESS;
+                                case UPSTREAM_ERROR -> LlmHealthStore.Outcome.FAILURE;
+                                case TIMEOUT ->
+                                    writing != null && writing != Thread.currentThread()
+                                            ? LlmHealthStore.Outcome.NEUTRAL
+                                            : LlmHealthStore.Outcome.FAILURE;
+                                default -> LlmHealthStore.Outcome.NEUTRAL;
+                            };
+                    usageWrites.execute(() -> health.finish(healthOutcome));
+                }
             }
             synchronized (OpenAiStreams.this) {
                 active.remove(this);

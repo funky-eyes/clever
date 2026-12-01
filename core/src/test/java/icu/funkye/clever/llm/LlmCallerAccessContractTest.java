@@ -373,15 +373,45 @@ class LlmCallerAccessContractTest {
                 var weightedTarget = new LlmRegistry.Target(standby.id(), "backup-native", 3);
                 var strategy = LlmRegistry.RoutingStrategy.CONSISTENT_HASH;
                 var retry = new LlmRetryPolicy(1, 1, 25, Set.of(429, 503), 1500);
+                var health = new LlmHealthPolicy(1, 1000);
                 registry.replaceFallbacks(
-                        team, model.id(), new LlmRegistry.Fallbacks(3, List.of(weightedTarget), strategy, 2, retry));
+                        team,
+                        model.id(),
+                        new LlmRegistry.Fallbacks(3, List.of(weightedTarget), strategy, 2, retry, health));
                 var replicaRegistry = reader.require(LlmRegistry.class);
                 assertThat(replicaRegistry.fallbacks(team, model.id()))
-                        .isEqualTo(new LlmRegistry.Fallbacks(4, List.of(weightedTarget), strategy, 2, retry));
+                        .isEqualTo(new LlmRegistry.Fallbacks(4, List.of(weightedTarget), strategy, 2, retry, health));
                 var weighted = grantReader.candidates(replacement.id(), team, "chat");
                 assertThat(weighted).extracting(LlmRegistry.Route::weight).containsExactly(2, 3);
                 assertThat(weighted).extracting(LlmRegistry.Route::strategy).containsOnly(strategy);
                 assertThat(weighted).extracting(LlmRegistry.Route::retryPolicy).containsOnly(retry);
+                var target = weighted.getFirst().health().target();
+                var firstPermit = grants.healthStore().acquire(target, 5000);
+                var inFlight = grantReader.healthStore().acquire(target, 5000);
+                assertThat(firstPermit).isNotNull();
+                assertThat(inFlight).isNotNull();
+                grants.healthStore().observe(firstPermit, LlmHealthStore.Outcome.FAILURE);
+                grantReader.healthStore().observe(inFlight, LlmHealthStore.Outcome.SUCCESS);
+                assertThat(replicaRegistry.targetHealth(team, "chat", 4))
+                        .containsExactly(
+                                new LlmHealthStore.Status(enabled.id(), LlmHealthStore.Phase.COOLDOWN),
+                                new LlmHealthStore.Status(standby.id(), LlmHealthStore.Phase.HEALTHY));
+                assertThat(grantReader.healthStore().acquire(target, 5000)).isNull();
+                Thread.sleep(1050);
+                var recovery = grantReader.healthStore().acquire(target, 5000);
+                assertThat(recovery).isNotNull();
+                assertThat(recovery.recoveryId()).isNotNull();
+                assertThat(grants.healthStore().acquire(target, 5000)).isNull();
+                grantReader.healthStore().observe(recovery, LlmHealthStore.Outcome.NEUTRAL);
+                var replacementRecovery = grants.healthStore().acquire(target, 5000);
+                assertThat(replacementRecovery).isNotNull();
+                assertThat(replacementRecovery.recoveryId()).isNotEqualTo(recovery.recoveryId());
+                grantReader.healthStore().observe(recovery, LlmHealthStore.Outcome.FAILURE);
+                assertThat(grantReader.healthStore().acquire(target, 5000)).isNull();
+                grants.healthStore().observe(replacementRecovery, LlmHealthStore.Outcome.SUCCESS);
+                assertThat(registry.targetHealth(team, "chat", 4))
+                        .extracting(LlmHealthStore.Status::phase)
+                        .containsOnly(LlmHealthStore.Phase.HEALTHY);
                 registry.deleteModel(team, model.id(), 4);
                 registry.deleteProvider(team, standby.id(), 0);
                 registry.createModel(model(team, enabled.id(), "chat"));

@@ -131,6 +131,15 @@ public final class OpenAiApi {
                 throw Failure.invalid(openAiParameter, "The model alias has no target for " + option + ".");
             }
         }
+        if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
+        routes = routes.stream()
+                .filter(route ->
+                        route.health() == null || !route.health().phase().blocked())
+                .toList();
+        if (routes.isEmpty()) {
+            caller.current();
+            throw upstreamUnavailable();
+        }
         try {
             routes = targetSelection.order(
                     routes, caller.credentialId(), request.headerValues(LlmTargetSelection.SESSION_HEADER));
@@ -138,90 +147,46 @@ public final class OpenAiApi {
             caller.current();
             throw invalidSessionKey;
         }
-        if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
         var policy = routes.getFirst().retryPolicy();
         String requestId = java.util.UUID.randomUUID().toString();
         int attempt = 1;
         int repeats = 0;
         int index = 0;
         int fallbacksTried = 0;
+        int primaryIndex = 0;
+        Exception retryFailure = null;
         while (index < routes.size()) {
             var route = routes.get(index);
             boolean last = index + 1 == routes.size();
             var key = new LlmUsageStore.Key(requestId, attempt);
-            adapter.remaining(deadline);
+            var remaining = adapter.remaining(deadline);
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
-            try {
-                return callers.dispatch(caller, route, (credentialId, model, wire, base, secret) -> {
-                    if (model.capability() != capability) throw new LlmCallerAccess.Denied();
-                    if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
-                    if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire))
-                        throw new LlmCallerAccess.Denied();
-                    if (AzureOpenAi.ADAPTER.equals(wire)) {
-                        var azureBody = translated == null ? body : translated;
-                        return adapter.invokeAzure(
-                                azureBody,
-                                embeddings,
-                                model,
-                                base,
-                                secret,
-                                request.requestAborted(),
-                                key,
-                                credentialId,
-                                deadline,
-                                translated != null,
-                                () -> callers.dispatch(
-                                        caller,
-                                        route,
-                                        (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                                            // The Entra exchange can outlast the first authorization read.
-                                            if (!wire.equals(freshWire)
-                                                    || !secret.equals(freshSecret)
-                                                    || !base.equals(freshBase)
-                                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
-                                            return null;
-                                        }));
+            LlmHealthAttempt health = null;
+            if (route.health() != null) {
+                var store = callers.healthStore();
+                var permit = store.acquire(route.health().target(), remaining.toMillis() + 1000);
+                if (permit == null) {
+                    if (retryFailure != null && (last || fallbacksTried >= policy.maxFallbacks())) throw retryFailure;
+                    if (last) {
+                        caller.current();
+                        throw upstreamUnavailable();
                     }
-                    if (nativeInput != null) {
-                        if ("openai".equals(wire) && translated != null)
-                            return adapter.messagesFromChat(
-                                    translated,
-                                    model,
-                                    base,
-                                    secret,
-                                    request.requestAborted(),
-                                    key,
-                                    credentialId,
-                                    deadline);
-                        if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
-                        if (anthropic == AnthropicAction.COUNT)
-                            return adapter.countTokens(
-                                    nativeInput.body(),
-                                    model,
-                                    base,
-                                    secret,
-                                    request.requestAborted(),
-                                    key,
-                                    credentialId,
-                                    deadline);
-                        return adapter.messages(
-                                nativeInput,
-                                model,
-                                base,
-                                secret,
-                                request.requestAborted(),
-                                key,
-                                credentialId,
-                                deadline);
-                    }
-                    if (embeddings != null)
-                        return adapter.embed(
-                                embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
-                    if (responses != null)
-                        return adapter.respond(
-                                responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
-                    return adapter.complete(
-                            body,
+                    if (attempt == 1 && index == primaryIndex) primaryIndex++;
+                    index++;
+                    repeats = 0;
+                    continue;
+                }
+                health = new LlmHealthAttempt(store, permit, request.requestAborted());
+            }
+            LlmCallerAccess.Dispatch<GatewayResponse> send = (credentialId, model, wire, base, secret) -> {
+                if (model.capability() != capability) throw new LlmCallerAccess.Denied();
+                if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
+                if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
+                if (AzureOpenAi.ADAPTER.equals(wire)) {
+                    var azureBody = translated == null ? body : translated;
+                    return adapter.invokeAzure(
+                            azureBody,
+                            embeddings,
                             model,
                             base,
                             secret,
@@ -229,8 +194,56 @@ public final class OpenAiApi {
                             key,
                             credentialId,
                             deadline,
-                            "anthropic".equals(wire));
-                });
+                            translated != null,
+                            () -> callers.dispatch(
+                                    caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                                        // The Entra exchange can outlast the first authorization read.
+                                        if (!wire.equals(freshWire)
+                                                || !secret.equals(freshSecret)
+                                                || !base.equals(freshBase)
+                                                || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                                        return null;
+                                    }));
+                }
+                if (nativeInput != null) {
+                    if ("openai".equals(wire) && translated != null)
+                        return adapter.messagesFromChat(
+                                translated, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                    if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
+                    if (anthropic == AnthropicAction.COUNT)
+                        return adapter.countTokens(
+                                nativeInput.body(),
+                                model,
+                                base,
+                                secret,
+                                request.requestAborted(),
+                                key,
+                                credentialId,
+                                deadline);
+                    return adapter.messages(
+                            nativeInput, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                }
+                if (embeddings != null)
+                    return adapter.embed(
+                            embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                if (responses != null)
+                    return adapter.respond(
+                            responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                return adapter.complete(
+                        body,
+                        model,
+                        base,
+                        secret,
+                        request.requestAborted(),
+                        key,
+                        credentialId,
+                        deadline,
+                        "anthropic".equals(wire));
+            };
+            try {
+                return health == null
+                        ? callers.dispatch(caller, route, send)
+                        : health.execute(() -> callers.dispatch(caller, route, send));
             } catch (LlmQuotaStore.Exceeded e) {
                 if (!e.targetOnly() || last || fallbacksTried >= policy.maxFallbacks()) throw e;
                 // No admission row or provider attempt was committed.
@@ -238,10 +251,11 @@ public final class OpenAiApi {
                 repeats = 0;
             } catch (IOException | Failure e) {
                 if (!policy.permits(e)) throw e;
-                if (index > 0 && repeats == 0) fallbacksTried++;
+                if (index > primaryIndex && repeats == 0) fallbacksTried++;
                 boolean sameTarget = repeats < policy.sameTargetRetries();
                 if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) throw e;
                 if (!policy.pause(e, adapter.remaining(deadline), request.requestAborted())) throw e;
+                retryFailure = e;
                 attempt++;
                 if (sameTarget) repeats++;
                 else {
@@ -251,6 +265,15 @@ public final class OpenAiApi {
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private static Failure upstreamUnavailable() {
+        return new Failure(
+                503,
+                "server_error",
+                "upstream_unavailable",
+                null,
+                "All eligible model targets are cooling down or recovering.");
     }
 
     private static String openAiChatParameter(ObjectNode body) {

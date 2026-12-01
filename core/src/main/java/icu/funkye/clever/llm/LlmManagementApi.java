@@ -193,6 +193,17 @@ public final class LlmManagementApi {
                 result.put("strategy", current.strategy().wireName()).put("primary_weight", current.primaryWeight());
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
+            if (current.healthPolicy() != null) {
+                result.set("health_policy", current.healthPolicy().toJson());
+                var entry = registry.model(team(r), id(r)).orElseThrow();
+                var targetHealth = result.putArray("target_health");
+                for (var target : registry.targetHealth(team(r), entry.name(), current.version())) {
+                    targetHealth
+                            .addObject()
+                            .put("provider_id", target.providerId())
+                            .put("status", target.phase().name().toLowerCase(java.util.Locale.ROOT));
+                }
+            }
             var items = result.putArray("targets");
             for (var t : current.targets()) {
                 var item =
@@ -211,7 +222,7 @@ public final class LlmManagementApi {
     }
 
     private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {
-        var b = body(r, "version", "targets", "strategy", "primary_weight", "retry_policy");
+        var b = body(r, "version", "targets", "strategy", "primary_weight", "retry_policy", "health_policy");
         long version = version(b, false);
         var input = b.path("targets");
         if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
@@ -229,8 +240,10 @@ public final class LlmManagementApi {
         }
         int primaryWeight = routingWeight(b, "primary_weight", current.primaryWeight());
         LlmRetryPolicy retry;
+        LlmHealthPolicy health;
         try {
             retry = LlmRetryPolicy.parse(b.get("retry_policy"), current.retryPolicy());
+            health = LlmHealthPolicy.parse(b.get("health_policy"), current.healthPolicy());
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -254,7 +267,7 @@ public final class LlmManagementApi {
             targets.add(new LlmRegistry.Target(provider, deployment, routingWeight(o, "weight", previousWeight)));
         }
         registry.replaceFallbacks(
-                team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry));
+                team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry, health));
         return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 

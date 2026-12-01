@@ -3,6 +3,8 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmHealthPolicy;
+import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.security.SecretCipher;
@@ -68,12 +70,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ROUTING_STRATEGY = "COALESCE(s.routing_strategy,m.routing_strategy)";
     private static final String PRIMARY_WEIGHT = "COALESCE(s.primary_weight,m.primary_weight)";
     private static final String RETRY_POLICY = "CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END";
+    private static final String HEALTH_POLICY = "CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END";
+    private static final String HEALTH_COLUMNS =
+            "," + HEALTH_POLICY + ",COALESCE(s.id,m.id),h.cooldown_until,h.recovery_until,CURRENT_TIMESTAMP(3)";
+    private static final String ROUTE_HEALTH = " LEFT JOIN clever_llm_target_health h"
+            + " ON h.model_id=COALESCE(s.id,m.id) AND h.provider_id=p.id"
+            + " AND h.model_version=" + MODEL_VERSION + " AND h.provider_version=p.version";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + ","
-            + PRIMARY_WEIGHT + "," + RETRY_POLICY + PRIMARY + BY_ALIAS;
+            + PRIMARY_WEIGHT + "," + RETRY_POLICY + HEALTH_COLUMNS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
-            + ",f.target_weight," + RETRY_POLICY + BACKUP + BY_ALIAS;
+            + ",f.target_weight," + RETRY_POLICY + HEALTH_COLUMNS + BACKUP + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
@@ -88,10 +96,17 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     private final DataSource db;
     private final SecretCipher cipher;
+    private final LlmHealthStore health;
 
     public JdbcLlmRegistry(DataSource db, SecretCipher cipher) {
         this.db = db;
         this.cipher = cipher;
+        this.health = new JdbcLlmHealthStore(db);
+    }
+
+    @Override
+    public LlmHealthStore healthStore() {
+        return health;
     }
 
     @Override
@@ -397,6 +412,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         return loadRoutes(java.util.Objects.requireNonNull(tokenId), team, alias);
     }
 
+    @Override
+    public List<LlmHealthStore.Status> targetHealth(String team, String alias, long modelVersion) throws SQLException {
+        return loadRoutes(null, team, alias).stream()
+                .filter(route -> route.modelVersion() == modelVersion && route.health() != null)
+                .map(route -> new LlmHealthStore.Status(
+                        route.providerId(), route.health().phase()))
+                .toList();
+    }
+
     private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
         try (var c = db.getConnection();
                 var ps = c.prepareStatement(tokenId == null ? ROUTES : GRANTED_ROUTES)) {
@@ -427,11 +451,21 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getString(8),
                                 RoutingStrategy.fromWireName(rows.getString(10)),
                                 rows.getInt(11),
-                                retryPolicy(rows.getString(12))));
+                                retryPolicy(rows.getString(12)),
+                                readHealth(rows)));
                 }
                 return result;
             }
         }
+    }
+
+    private static LlmHealthStore.Candidate readHealth(ResultSet row) throws SQLException {
+        var policy = healthPolicy(row.getString(13));
+        if (policy == null) return null;
+        var target =
+                new LlmHealthStore.Target(row.getString(14), row.getLong(2), row.getString(3), row.getLong(4), policy);
+        var phase = LlmHealthStore.Phase.from(row.getTimestamp(17).getTime(), row.getLong(15), row.getLong(16));
+        return new LlmHealthStore.Candidate(target, phase);
     }
 
     @Override
@@ -613,7 +647,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         """
                 SELECT COALESCE(s.version,m.version),f.provider_id,f.provider_model,f.target_weight,
                        COALESCE(s.routing_strategy,m.routing_strategy),COALESCE(s.primary_weight,m.primary_weight),
-                       CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END
+                       CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END,
+                       CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -627,11 +662,12 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var strategy = RoutingStrategy.fromWireName(r.getString(5));
             int primaryWeight = r.getInt(6);
             var retry = retryPolicy(r.getString(7));
+            var health = healthPolicy(r.getString(8));
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null) targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4)));
             } while (r.next());
-            return new Fallbacks(version, targets, strategy, primaryWeight, retry);
+            return new Fallbacks(version, targets, strategy, primaryWeight, retry, health);
         }
     }
 
@@ -640,6 +676,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             return LlmRetryPolicy.fromStorage(value);
         } catch (RuntimeException e) {
             throw new SQLException("Invalid persisted LLM retry policy", e);
+        }
+    }
+
+    private static LlmHealthPolicy healthPolicy(String value) throws SQLException {
+        try {
+            return LlmHealthPolicy.fromStorage(value);
+        } catch (RuntimeException e) {
+            throw new SQLException("Invalid persisted LLM health policy", e);
         }
     }
 
@@ -683,7 +727,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 try (var s = prepare(
                         c,
                         """
-                        UPDATE clever_llm_model SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?
+                        UPDATE clever_llm_model
+                        SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
@@ -691,6 +736,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         LlmRetryPolicy.DEFAULT.equals(policy.retryPolicy())
                                 ? null
                                 : policy.retryPolicy().toJson().toString(),
+                        policy.healthPolicy() == null
+                                ? null
+                                : policy.healthPolicy().toJson().toString(),
                         team,
                         modelId)) {
                     s.executeUpdate();
