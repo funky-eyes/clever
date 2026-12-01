@@ -30,9 +30,9 @@ requires both `CLEVER_APPROVED_LICENSE_SHA256` and
 archive bytes. Both RC workflows pass the optional repository variables to
 the verifier. When either is configured, the workflow requires both and the
 verifier checks the exact archived LICENSE and NOTICE bytes against them. If
-neither is set, an unpublished Draft candidate remains permitted. Draft assets
-stay unpublished until the release maintainer authorizes publication after
-functional, dependency and artifact checks.
+neither is set, the workflows can still retain candidate artifacts. The release
+maintainer authorizes and performs publication after functional, dependency
+and artifact checks.
 
 Example for a JVM-only release candidate:
 
@@ -47,13 +47,13 @@ JVM and AOT archives. For an additional independent byte pin, operators
 may supply both `--approved-license-sha256` and
 `--approved-notice-sha256`. They provide independent byte pins, not proof of
 licensing authority or compliance. The CLI options are optional, but repository
-release policy requires both configured review pins to match. The RC workflows enforce this conditional pairing before preserving any Draft candidate.
+release policy requires both configured review pins to match. The RC workflows enforce this conditional pairing before uploading any candidate artifact.
 
 The verifier rejects missing/placeholder/non-regular legal files, incorrect
 archive counts, unsafe or duplicate archive entries, and mismatching bytes.
 Matching root files **does not establish** third-party licensing completeness,
 and does not automatically authorize public GA. A new license/notice commit
-changes the tree, so any old Draft RC remains immutable historical evidence.
+changes the tree and requires a fresh exact-SHA candidate.
 
 ## Third-party dependency inventory (auditor input, not a legal verdict)
 
@@ -99,32 +99,36 @@ The CLI fails closed for missing/duplicate npm metadata, lock/POM drift,
 incomplete or mismatched Maven direct dependencies, missing classifiers,
 invalid provenance and unsafe output replacement. Both RC workflows
 write a SHA-256 manifest for the complete Maven runtime tree and dependency
-inventory. **After** independently verifying the exact JVM or JVM+AOT
-candidate, they use `scripts/preserve_third_party_audit.sh` to create an
-additional, unpublished **audit-only GitHub Draft Release**, with the tag
-`candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
+inventory. After independently verifying the exact JVM or JVM+AOT candidate,
+they upload a separate GitHub Actions artifact named
+`clever-third-party-audit-jvm-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>` or
+`clever-third-party-audit-aot-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>`.
 It contains exactly five files: the resolved Maven runtime tree, the npm/Maven
 dependency inventory, **shipped JVM binary content evidence**, **Maven Shade
 resource-collision evidence**, and a SHA-256 manifest covering all four data
-files. The script requires the SHA-256 manifest to contain exactly the four expected
-data files, once each, using canonical checksums and filenames. It rejects
-missing, duplicated, unexpected, absolute or traversal entries before creating
-the audit tag, and repeats this validation after downloading the Draft.
-It also checks the lightweight tag's commit SHA, Draft state, expected asset
-names and re-downloaded bytes/checksums. Before creating the audit tag, the publisher additionally cross-checks the
-Maven/npm inventory version, the shipped-JAR evidence's inventory SHA-256, and
-the Shade overlap report's exact candidate SHA and JAR SHA-256. Mismatched
-reports fail the RC even when their newly generated checksum manifest passes.
-The GitHub Actions job summary links to this independent Draft Release and
-records the inventory hash. It never uses GitHub Actions artifact storage, which the
-project intentionally avoids, and never modifies the four/six independently
-verified deployable candidate assets.
+files.
 
-Draft Releases are **not immutable**, and the project does not apply an
-automatic retention policy to this audit-only Draft. Reviewers must download
-and verify the checksum manifest against the exact candidate, retain a
-source-controlled copy under the organization's records policy, and restrict
-any later mutation/deletion of the Draft. Metadata capture does not confer
+`scripts/verify_third_party_audit_artifact.sh` requires the SHA-256 manifest to
+list each expected data file exactly once, using canonical checksums and
+filenames. It also checks candidate SHA, version, dependency-input and JAR
+digests across the reports. Mismatched reports fail the RC even when the
+checksum manifest passes. The workflow checks the audit before upload and
+repeats verification after downloading the artifact by ID.
+
+Download the audit artifact under **Artifacts** on the successful run, or use
+its run ID. Set `KIND` to `jvm` for the JVM gate or `aot` for the dual-runtime
+gate, and set `VERSION` and `CANONICAL_SHA` from the verified run. Set
+`ATTEMPT` to its numeric GitHub Actions run attempt, such as `1`.
+
+```bash
+gh run download "$RUN_ID" \
+  --name "clever-third-party-audit-$KIND-$VERSION-$CANONICAL_SHA-$ATTEMPT" --dir candidate-audit
+bash scripts/verify_third_party_audit_artifact.sh "$CANONICAL_SHA" "$VERSION" candidate-audit
+```
+
+The audit artifact has a 14-day retention period. Download it before expiry,
+verify the checksum manifest against the exact candidate and retain a copy
+under the organization's records policy. Metadata capture does not confer
 license or GA approval.
 
 The binary content audit (`scripts/audit_jvm_binary_contents.py`) fingerprints
@@ -148,7 +152,7 @@ compares each **visible LICENSE/NOTICE collision separately for every input
 JAR** against the surviving shaded resource SHA-256. Its per-source results
 distinguish identical retained bytes, different surviving bytes, missing
 survivors and unmapped/ambiguous inputs. The comparison is bound to the input
-inventory SHA-256; the audit-only Draft publisher rejects mismatched provenance.
+inventory SHA-256; the audit artifact verifier rejects mismatched provenance.
 An exact match means equal bytes, **not** that all original notices are retained
 or that any redistribution obligation is satisfied. Truncated warning paths
 remain unknown, and collisions may involve multiple legally distinct texts.
@@ -230,16 +234,16 @@ A green inventory check therefore does **not** unblock public GA.
 
 ## Exact-SHA release safety
 
-**Never** take a Draft RC built without LICENSE/NOTICE, add those documents
-later, and publish the old Draft bytes as GA. License and NOTICE changes
+Build the RC only after committing the final LICENSE and NOTICE. Changes to those files
 alter the source tree and deployable archive bytes. Commit the final project
 files before canonical freeze, rerun the exact-SHA candidate and download
 its assets, then complete the archive integrity and third-party attribution
 checks before public promotion. Retain source SHA, license hashes, inventory
 and verification JSON as immutable release evidence.
 
-The workflows create Draft Releases only. A human publisher must not
-publish them without this gate and all other GA criteria satisfied.
+The workflows retain candidate and audit artifacts in GitHub Actions using
+`contents: read`. A release maintainer creates the final tag and GitHub Release
+only after this gate and all other GA criteria pass.
 
 ## Fast developer regression
 

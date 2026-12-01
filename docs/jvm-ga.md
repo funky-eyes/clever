@@ -75,7 +75,7 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
    LICENSE/NOTICE/third-party attributions separately.
 4. After any code, example or document changes, validate a new exact tree,
    both automatic workflows and the **new** independent JVM RC before GA;
-   the older Draft RC cannot be promoted on behalf of a different source tree.
+   the older candidate cannot be promoted on behalf of a different source tree.
 
 ## Prerequisites
 
@@ -109,7 +109,7 @@ The RC identity preflight reads checked-out POM XML and Git ref metadata using P
 - **Release-only recovery** of the same installed JVM archive against the same populated MySQL schema: first verify persisted Gateway, Local Tool and OpenAPI Tool records and HTTP 401 for anonymous management, then force-kill the verified JVM with `SIGKILL`, restart the exact same launcher, and repeat persistence/RBAC checks. This proves recovery after abrupt process loss, **not** full upgrade/downgrade or in-flight transaction recovery.
 - **Release-only MySQL backup/restore:** after JVM crash recovery, dump the already-smoked disposable MySQL schema into a private Runner temp file, restore into a **different** disposable schema, and start the **same tested JVM package** once. Require persisted Gateway/Local/OpenAPI Tool listings and anonymous HTTP 401. Never upload the secret-containing dump or rebuild the JAR; the command prints its SHA-256 and immediately removes the dump. This proves **same-version MySQL logical backup recovery only**. Older-version-to-newer-version upgrades and cross-version rollback remain separate release evidence gaps.
 - **PostgreSQL-first backup/restore gate (new; evidence required):** regular Storage Matrix and the JVM-only exact-candidate RC now exercise the PostgreSQL-backed installed JVM using the same authenticated HTTP/3/MCP smoke, then capture a bounded `pg_dump --format=custom` to an ephemeral private Runner file, restore into a distinct fixed PostgreSQL database with `pg_restore --single-transaction --exit-on-error`, and launch the **identical JAR/package once** against the restored data. Require durable Gateway/Local/OpenAPI Tools and anonymous HTTP 401; the source database is never dropped or overwritten. Neither workflow uploads the secret-containing dump. This proves **same-version, single-instance logical backup restoration only when the exact run succeeds**, not PITR, recovery under load, failover, cross-version upgrades, or independent-host availability. The combined Native RC deliberately stops PostgreSQL and cannot be substituted for this JVM-only gate.
-- **First-release upgrade scope:** No prior Clever version has been released, so a Draft-to-candidate upgrade is not required for first GA. Future cross-version upgrade claims require a released predecessor and representative supported source schema; same-candidate restore and migration safety checks remain required.
+- **First-release upgrade scope:** No prior Clever version has been released, so an upgrade from an unpublished candidate is not required for first GA. Future cross-version upgrade claims require a released predecessor and representative supported source schema; same-candidate restore and migration safety checks remain required.
 - **Legacy core history bridge:** H2 (PostgreSQL/MySQL/H2 modes) and real PostgreSQL/MySQL acceptance now simulate an old `clever_schema_version`-only core history by removing its duplicated modular rows, then verify that current startup rebuilds the module-history bridge *without reapplying DDL* and preserves the existing Gateway/Resource records. This validates history-format compatibility and idempotent bridge behavior. It **does not** execute a genuine older Clever binary or prove a real cross-version upgrade of historical schema bytes; a pinned previous-version runtime and representative source database backup remain mandatory for that GA claim.
 - **Database downgrade fence:** prior to any pending migration DDL, the JDBC migrator rejects applied migration versions it does not recognize in every loaded module or the legacy core history, **and rejects any persisted module ID not loaded by this binary**. H2 and real PostgreSQL/MySQL tests verify this fail-closed check; it **prevents an unsafe older binary from starting** but does not provide a rollback mechanism, backup, or evidence of prior-version forward compatibility.
 - Unchanged tracked sources and independent JAR/checksum/provenance verification
@@ -142,23 +142,34 @@ byte-for-byte in each candidate archive, not ownership, enforceability or
 third-party compliance. See [licensing policy](LICENSE_POLICY.md) and
 [release integrity](GA_RELEASE_LEGAL_GATE.md). No ASF vote is required.
 Any change to license terms requires a **new exact-SHA JVM RC**; never
-repackage or promote old Draft assets.
+repackage or promote old candidate artifacts.
 
 ## Artifacts and promotion
 
-Exact uploaded JVM RC assets are four files:
+The exact JVM RC artifact holds four files:
 
 - `clever-core-<VERSION>.jar`
 - `clever-<VERSION>-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
 - `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
-After downloading the exact run's files, independently verify:
+Open the successful exact-candidate workflow run and select
+`clever-jvm-rc-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>` under **Artifacts**, or download it
+into a clean local directory. Set `RUN_ID`, `VERSION` and `CANONICAL_SHA`
+to match the verified run. Set `ATTEMPT` to its numeric GitHub Actions run
+attempt, such as `1`.
 
 ```bash
-# Set VERSION and NETTY_VERSION from the frozen exact-candidate source/provenance.
+gh run download "$RUN_ID" \
+  --name "clever-jvm-rc-$VERSION-$CANONICAL_SHA-$ATTEMPT" --dir release-artifacts
+```
+
+Run the independent verifier from the exact candidate checkout. Set
+`NETTY_VERSION` from the frozen source and candidate metadata.
+
+```bash
 python3 scripts/verify_jvm_release_artifacts.py \
-  --artifacts release-artifacts \
+  --with-distribution --artifacts release-artifacts \
   --sha "$CANONICAL_SHA" \
   --tree "$CANONICAL_TREE" \
   --version "$VERSION" \
@@ -167,10 +178,15 @@ python3 scripts/verify_jvm_release_artifacts.py \
 
 The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.
 
-**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-<VERSION>-<CANONICAL_SHA>` tag and an **unpublished** draft prerelease with exactly the four JVM assets listed above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
+After the runtime and structural gates pass, the workflow uploads these four
+files as one GitHub Actions artifact, downloads it by ID and reruns the
+independent JAR, provenance, checksum and distribution checks. The artifact
+has a 14-day retention period. Download it before expiry and retain verified
+copies for promotion. The workflow uses `contents: read` to access the
+candidate source.
 
-The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
+For final JVM promotion, confirm the successful exact-candidate run and verify the downloaded files, SHA-256 digests and canonical commit. Complete sign-off under the GA ledger and the Clever load and HA acceptance criteria. [GA ledger #72](https://github.com/funky-eyes/clever/issues/72), [load and HA acceptance #86](https://github.com/funky-eyes/clever/issues/86)
 
-For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, require the exact-candidate workflow to be green, and finish sign-off against [GA ledger #72](https://github.com/funky-eyes/clever/issues/72), including Clever’s own load and HA acceptance in [#86](https://github.com/funky-eyes/clever/issues/86). Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing.
+After sign-off, fast-forward `main`, manually create the formal `v<VERSION>` tag at the verified commit and publish **the identical JAR bytes without rebuilding**. Repeat the integrity check immediately before publishing.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.

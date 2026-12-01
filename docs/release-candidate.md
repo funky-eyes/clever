@@ -72,7 +72,7 @@ The **Release Candidate** workflow is the **sole source of GA Native binaries**:
 
 Native/AOT supports PostgreSQL only; its build excludes the MySQL and H2 JDBC drivers. The JVM continues to support PostgreSQL, MySQL with an operator-supplied driver, and H2 for development.
 
-The release workflow runs full JVM and cross-database acceptance, packaged JVM smoke, including a real JVM QUIC/HTTP/3 protocol probe and an interactive JWT session round trip, then a single GraalVM 25 Native build and strict runtime smoke on the exact candidate. The manual Native diagnostic workflow and the exact-candidate workflow generate a fresh JWT signing secret and bootstrap admin password with `openssl rand` at runtime; credentials are never stored in artifacts. The JVM JAR smoke runs before the Native compilation to catch session-signing, persistence, and authentication regressions early. An additional **release-only** pre-Native acceptance launches the exact same JVM candidate against the populated MySQL, verifies Gateway/Tool persistence and anonymous HTTP 401, forces the verified JVM to exit via `SIGKILL`, then restarts it and repeats those checks. This is one lightweight restart/recovery gate, not a repeated full HTTP/3/QUIC/MCP suite or a second Maven/Native build. It proves abrupt JVM process-loss recovery on the same schema; a cross-version database downgrade/rollback remains separately unverified. A distinct release-only MySQL logical backup/restore gate then snapshots the populated source schema and imports it to a separate temporary database before starting the **same** JVM candidate once; it requires the persisted Gateway/Tool and anonymous 401 checks again and prints only the snapshot SHA-256. This does **not** prove an older binary can upgrade or a database can be downgraded; the transient dump may contain credentials and must never be uploaded as an artifact. The first GA has no previously released Clever version; an unpublished Draft is not a required upgrade baseline. Future release upgrade claims require an actual released predecessor and representative supported source schema. Both JVM and Native session smoke must demonstrate successful login, registered JTI retrieval, management permission via a session Bearer token, logout, and immediate HTTP 401 responses when reusing the revoked token. It resolves the checked-out tag to the exact commit and rejects:
+The release workflow runs full JVM and cross-database acceptance, packaged JVM smoke, including a real JVM QUIC/HTTP/3 protocol probe and an interactive JWT session round trip, then a single GraalVM 25 Native build and strict runtime smoke on the exact candidate. The manual Native diagnostic workflow and the exact-candidate workflow generate a fresh JWT signing secret and bootstrap admin password with `openssl rand` at runtime; credentials are never stored in artifacts. The JVM JAR smoke runs before the Native compilation to catch session-signing, persistence, and authentication regressions early. An additional **release-only** pre-Native acceptance launches the exact same JVM candidate against the populated MySQL, verifies Gateway/Tool persistence and anonymous HTTP 401, forces the verified JVM to exit via `SIGKILL`, then restarts it and repeats those checks. This is one lightweight restart/recovery gate, not a repeated full HTTP/3/QUIC/MCP suite or a second Maven/Native build. It proves abrupt JVM process-loss recovery on the same schema; a cross-version database downgrade/rollback remains separately unverified. A distinct release-only MySQL logical backup/restore gate then snapshots the populated source schema and imports it to a separate temporary database before starting the **same** JVM candidate once; it requires the persisted Gateway/Tool and anonymous 401 checks again and prints only the snapshot SHA-256. This does **not** prove an older binary can upgrade or a database can be downgraded; the transient dump may contain credentials and must never be uploaded as an artifact. The first GA has no previously released Clever version; an unpublished candidate is not a required upgrade baseline. Future release upgrade claims require an actual released predecessor and representative supported source schema. Both JVM and Native session smoke must demonstrate successful login, registered JTI retrieval, management permission via a session Bearer token, logout, and immediate HTTP 401 responses when reusing the revoked token. It resolves the checked-out tag to the exact commit and rejects:
 
 - tag/version/SHA identity mismatches
 - Maven reactor version mismatches
@@ -95,16 +95,19 @@ The workflow produces six exact-candidate assets: the four raw evidence files be
 - `release-checksums.sha256` — portable SHA-256 manifest covering the raw JAR,
   raw Native archive, provenance, **JVM deployment tarball and AOT deployment tarball**.
   Its five entries use basenames, so users can verify all payloads after downloading
-  the six Release assets together with `sha256sum -c release-checksums.sha256`.
+  the six candidate files together with `sha256sum -c release-checksums.sha256`.
 
-Before the SHA-bound draft release is staged, the exact-candidate workflow runs `scripts/verify_release_artifacts.py` and fails if any checksum, SHA/tree/version, pinned HTTP/3 probe identity, shaded JAR entry point, archive filename/path/mode or linux-amd64 ELF architecture disagrees. The workflow stores six assets in an unpublished Draft GitHub Release, verifies
-the SHA-bound candidate tag and all GitHub SHA-256 digests, re-downloads the
-exact assets, and rechecks both the raw evidence and JVM/AOT deployment tarballs. The release-artifacts directory must contain **exactly four regular files** (JAR, Native tar.gz, provenance manifest and checksum file). Extra files/directories, symbolic links and SNAPSHOT version identities fail closed, even if checksums otherwise match. This prevents unverified files from entering the single artifact upload. These offline structural checks supplement, rather than replace, the earlier executable JVM/Native smoke. The verifier reads the JAR's actual main manifest section (including folded attributes) instead of searching for a `Main-Class` byte substring. Duplicate or case-ambiguous manifest entries, duplicate attributes, or a `Main-Class` found only in a named sub-section fail closed. Native archives must contain one executable regular-file member with a valid ELF64 little-endian x86-64 header, a bounded program-header table, and a completely readable member. This is **structural evidence only**: passing it is not a substitute for exact-candidate Native startup, Logback reflection, QUIC JNI and HTTP/3 protocol smoke.
+Before uploading the candidate, the workflow runs `scripts/verify_release_artifacts.py` and fails if any checksum, SHA/tree/version, pinned HTTP/3 probe identity, shaded JAR entry point, archive filename/path/mode or Linux-amd64 ELF architecture disagrees. The workflow uploads all six files as the GitHub Actions artifact `clever-jvm-aot-rc-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>`, downloads it by ID and reruns the checks for both the raw evidence and JVM/AOT deployment tarballs. The release-artifacts directory must contain **exactly four regular files** (JAR, Native tar.gz, provenance manifest and checksum file). Extra files/directories, symbolic links and SNAPSHOT version identities fail closed, even if checksums otherwise match. This prevents unverified files from entering the single artifact upload. These offline structural checks supplement, rather than replace, the earlier executable JVM/Native smoke. The verifier reads the JAR's actual main manifest section (including folded attributes) instead of searching for a `Main-Class` byte substring. Duplicate or case-ambiguous manifest entries, duplicate attributes, or a `Main-Class` found only in a named sub-section fail closed. Native archives must contain one executable regular-file member with a valid ELF64 little-endian x86-64 header, a bounded program-header table, and a completely readable member. This is **structural evidence only**: passing it is not a substitute for exact-candidate Native startup, Logback reflection, QUIC JNI and HTTP/3 protocol smoke.
 
-Download **all six** candidate assets into a single local `candidate-files/`
-directory. From that directory, verify the checksum manifest directly:
+The candidate artifact has a 14-day retention period. Download **all six**
+files from **Artifacts** on the successful workflow run, or use the run ID
+to download them into a clean local directory. Set `VERSION` and
+`CANONICAL_SHA` to match the verified run. Set `ATTEMPT` to its numeric GitHub Actions run
+attempt, such as `1`.
 
 ```bash
+gh run download "$RUN_ID" \
+  --name "clever-jvm-aot-rc-$VERSION-$CANONICAL_SHA-$ATTEMPT" --dir candidate-files
 (cd candidate-files && sha256sum -c release-checksums.sha256)
 ```
 
@@ -129,7 +132,7 @@ This verifier requires **exactly** those four files under `release-artifacts/`
 but additionally requires the two matching distribution tarballs and their
 checksums when `--distributions-dir` is supplied.
 
-Compare `CANONICAL_TREE` with `git rev-parse "$CANONICAL_SHA^{tree}"` and verify each of the six Draft Release asset SHA-256 digests from the successful run. Manual diagnostic artifacts are deliberately prefixed `diagnostic-only-` and must never be promoted as GA artifacts.
+Compare `CANONICAL_TREE` with `git rev-parse "$CANONICAL_SHA^{tree}"` and verify the SHA-256 digests for the six files from the successful run. Manual diagnostic artifacts are deliberately prefixed `diagnostic-only-` and must never be promoted as GA artifacts.
 
 Verify the uploaded manifest SHA/tree/version against the canonical commit before promotion.
 
@@ -154,7 +157,7 @@ candidate evidence alongside deployable tarballs to preserve reproducibility
 and traceability. The 0.3.41 historical JVM-only candidate does not
 automatically acquire Native GA evidence through this change.
 
-The separate exact-SHA audit Draft contains five files: the resolved Maven tree, dependency inventory, shaded-JAR resource evidence, Shade-overlap evidence and a manifest covering the four data files exactly once. The publisher verifies canonical filenames, checksums and cross-report candidate SHA, version, dependency-input and JAR digests before creation and after download. Audit evidence remains separate from the six deployable assets. The Shade report covers one completed `clever-core` execution, checks visible collision survivors against the actual JAR and flags truncated paths as unknown; it does not establish license compliance or identify the original owner of a surviving resource. Drafts are mutable and require independent verification and retention. For the full procedure and reviewer obligations, use the [GA legal release gate](GA_RELEASE_LEGAL_GATE.md).
+The workflow uploads the five-file third-party audit separately as `clever-third-party-audit-aot-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>`. It verifies canonical filenames, checksums and cross-report candidate SHA, version, dependency-input and JAR digests before upload and after downloading the artifact by ID. The Shade report covers one completed `clever-core` execution, checks visible collision survivors against the actual JAR and flags truncated paths as unknown. Download the audit artifact before its 14-day retention period ends and verify and retain it independently. [GA legal release gate](GA_RELEASE_LEGAL_GATE.md)
 
 ## 5. Promote
 
@@ -164,7 +167,7 @@ Do not rebuild or rewrite the release tree between the successful RC run and pro
 
 ## 6. Publish the two GA deployment formats without rebuilding
 
-Create the final version tag on the same canonical SHA that passed the RC workflow:
+Manually create the final version tag on the same canonical SHA that passed the RC workflow.
 
 ```bash
 VERSION=0.3.42
@@ -173,18 +176,19 @@ git tag -a "v$VERSION" "$CANONICAL_SHA" -m "Clever $VERSION"
 git push origin "refs/tags/v$VERSION"
 ```
 
-Publish both deployment tarballs (JVM and AOT), plus exact raw JAR, Native binary tarball,
-candidate manifest and checksum evidence, from the successful RC workflow.
+Manually create the GitHub Release with both deployment tarballs (JVM and
+AOT), the exact raw JAR and Native binary tarball, and the candidate manifest
+and checksum evidence from the successful RC workflow.
 Only publish with the project's **reviewed** LICENSE and NOTICE included
 in the exact canonical source tree and **both** deployment archives. Before
-publication, independently re-download the six Draft assets, verify
+publication, independently verify the six downloaded candidate files against
 `release-checksums.sha256`, run `scripts/verify_release_legal.py` with
 `--release-grade --expected-archive-count 2` to compare the archives with the
-canonical source bytes, and retain the JSON evidence. When independent review digests are configured, both LICENSE and NOTICE pins
-must match; the documented workflow implementation gap must be closed before
-relying on that gate. Third-party redistribution requirements remain separate. See
-[GA legal release gate](GA_RELEASE_LEGAL_GATE.md).
-A green unpublished Draft does not establish public GA readiness or satisfy
+canonical source bytes, and retain the JSON evidence. When independent review
+digests are configured, both LICENSE and NOTICE pins must match. Third-party
+redistribution requirements remain separate. [GA legal release gate](GA_RELEASE_LEGAL_GATE.md)
+
+A successful candidate run alone does not establish public GA readiness or satisfy
 third-party redistribution requirements. Adding LICENSE/NOTICE
 after building an RC changes the exact source tree/archive identity and
 requires a **fresh exact-SHA candidate run**, not a post-hoc GA promotion.

@@ -38,7 +38,7 @@
 ### Red lines
 
 - GA status is **NOT_READY** while P0 [#85](https://github.com/funky-eyes/clever/issues/85) or [#86](https://github.com/funky-eyes/clever/issues/86) remains open without accepted evidence.
-- A routine `Native Static` check, Draft release, local `/health` latency probe, two-process same-runner smoke or binary-to-binary same-version MySQL upgrade must never be relabeled Native GA, production soak or cross-version rollback.
+- A routine `Native Static` check, candidate artifact, local `/health` latency probe, two-process same-runner smoke or binary-to-binary same-version MySQL upgrade must never be relabeled Native GA, production soak or cross-version rollback.
 - Documentation-only commits **change Git tree identity**; if included in the public release they need fresh exact-candidate verification.
 - Preserve the Maven/Netty/JDBC/security architecture unless a concrete, repeatable user-impacting failure justifies a change.
 

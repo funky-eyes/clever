@@ -14,10 +14,12 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CHECKOUT = "d23441a48e516b6c34aea4fa41551a30e30af803"
 UPLOAD = "b7c566a772e6b6bfb58ed0dc250532a479d7789f"
+DOWNLOAD = "37930b1c2abaa49bbe596cd826c3c89aef350131"
 GRAALVM = "27b360dbb857524eaf0b4c4cef364d38e5b4f173"
 EXPECTED_ACTIONS = {
     "actions/checkout": CHECKOUT,
     "actions/upload-artifact": UPLOAD,
+    "actions/download-artifact": DOWNLOAD,
     "graalvm/setup-graalvm": GRAALVM,
 }
 USE = re.compile(r"^\s*uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([^\s#]+)", re.M)
@@ -138,21 +140,39 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         for path in self.workflows():
             with self.subTest(workflow=path.name):
                 content = path.read_text()
-                self.assertEqual(1, content.count(f"uses: actions/checkout@{CHECKOUT}"))
-                # Every workflow has exactly one Checkout step.
-                checkout = content.split(f"uses: actions/checkout@{CHECKOUT}", 1)[1]
-                next_step = checkout.split("\n      - name:", 1)[0]
-                self.assertIn("persist-credentials: false", next_step)
+                checkouts = content.split(f"uses: actions/checkout@{CHECKOUT}")[1:]
+                expected = 2 if path.name in ("jvm-release-candidate.yml", "release-candidate.yml") else 1
+                self.assertEqual(expected, len(checkouts))
+                for checkout in checkouts:
+                    options = checkout.split("\n      - name:", 1)[0]
+                    self.assertIn("persist-credentials: false", options)
 
     def test_only_reviewed_workflows_upload_artifacts(self):
         for name in ("native-image.yml", "graalvm-jvm.yml"):
             with self.subTest(workflow=name):
                 text = (WORKFLOWS / name).read_text()
                 self.assertEqual(1, text.count(f"uses: actions/upload-artifact@{UPLOAD}"))
-        for name in ("storage-matrix.yml",
-                     "validate-resource-policy-041.yml", "jvm-release-candidate.yml",
-                     "release-candidate.yml"):
+        for name in ("storage-matrix.yml", "validate-resource-policy-041.yml"):
             self.assertNotIn("actions/upload-artifact", (WORKFLOWS / name).read_text())
+
+    def test_release_workflows_use_read_only_artifact_storage(self):
+        for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
+            with self.subTest(workflow=name):
+                source = (WORKFLOWS / name).read_text()
+                self.assertIn("permissions:\n  contents: read\n\n", source)
+                self.assertNotIn("contents: write", source)
+                self.assertNotIn("GH_TOKEN:", source)
+                self.assertNotIn("gh release", source)
+                self.assertNotIn("git/refs", source)
+                self.assertNotIn("git tag", source)
+                self.assertNotIn("scripts/preserve_third_party_audit.sh", source)
+                self.assertEqual(2, source.count(f"uses: actions/upload-artifact@{UPLOAD}"))
+                self.assertEqual(2, source.count(f"uses: actions/download-artifact@{DOWNLOAD}"))
+                self.assertEqual(2, source.count("if-no-files-found: error"))
+                self.assertEqual(2, source.count("retention-days: 14"))
+                for artifact in ("candidate_artifact", "audit_artifact"):
+                    self.assertIn(
+                        "artifact-ids: ${{ steps." + artifact + ".outputs.artifact-id }}", source)
 
     def test_native_build_cannot_be_triggered_by_development_push_or_pr(self):
         native = (WORKFLOWS / "native-image.yml").read_text()
@@ -215,7 +235,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
     def test_release_verifier_runs_before_exact_candidate_upload(self):
         workflow = (WORKFLOWS / "release-candidate.yml").read_text()
         verifier = "      - name: Verify exact RC artifacts and provenance"
-        upload = "      - name: Preserve exact Native RC as unpublished draft Release"
+        upload = "      - name: Upload verified JVM and AOT candidate artifact"
         self.assertIn(verifier, workflow)
         self.assertLess(workflow.index(verifier), workflow.index(upload))
         self.assertIn("scripts/verify_release_artifacts.py", workflow)
@@ -228,10 +248,10 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             workflow.index("      - name: Run full JVM and real-database acceptance suite"),
         )
         self.assertIn("release-candidate.txt \\", workflow)
-        self.assertIn("scripts/verify_native_draft_release.py", workflow)
-        self.assertIn("gh release download", workflow)
+        self.assertIn("actions/download-artifact@", workflow)
+        self.assertIn('diff -qr candidate-upload "$RUNNER_TEMP/native-downloaded"', workflow)
         # Native RC checksum file covers the two deployable tarballs as well
-        # as raw evidence. Validate it both locally and after Release download.
+        # as raw evidence. Validate it both locally and after artifact download.
         self.assertIn(") >> release-artifacts/release-checksums.sha256", workflow)
         self.assertIn('"clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"', workflow)
         self.assertIn('"clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"', workflow)
@@ -252,7 +272,9 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             "Smoke Native Image against fresh PostgreSQL",
             "Verify exact RC artifacts and provenance",
             "Assemble and verify JVM and AOT deployment distributions",
-            "Preserve exact Native RC as unpublished draft Release",
+            "Upload verified JVM and AOT candidate artifact",
+            "Download verified JVM and AOT candidate artifact",
+            "Verify downloaded six-file JVM and AOT candidate artifact",
         )
         positions = [release.index("      - name: " + name) for name in ordered_steps]
         self.assertEqual(sorted(positions), positions)
@@ -306,7 +328,13 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
 
         evidence = step("Verify exact RC artifacts and provenance")
         self.assertIn("scripts/verify_release_artifacts.py", evidence)
-        self.assertIn("gh release create", step("Preserve exact Native RC as unpublished draft Release"))
+        upload = step("Upload verified JVM and AOT candidate artifact")
+        self.assertIn(f"uses: actions/upload-artifact@{UPLOAD}", upload)
+        self.assertIn("path: candidate-upload/", upload)
+        self.assertIn("compression-level: 0", upload)
+        downloaded = step("Verify downloaded six-file JVM and AOT candidate artifact")
+        self.assertIn("scripts/verify_release_artifacts.py", downloaded)
+        self.assertIn("distribution/package.py verify", downloaded)
         distro = step("Assemble and verify JVM and AOT deployment distributions")
         self.assertIn('for runtime in jvm aot', distro)
         self.assertIn("distribution/package.py verify", distro)
