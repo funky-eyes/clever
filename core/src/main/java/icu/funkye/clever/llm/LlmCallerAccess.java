@@ -47,6 +47,10 @@ public final class LlmCallerAccess {
         return routes;
     }
 
+    LlmHealthStore healthStore() {
+        return store.healthStore();
+    }
+
     <T> T dispatch(AuthService.ApiCaller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {
         String id = caller.credentialId();
         return store.dispatchGranted(

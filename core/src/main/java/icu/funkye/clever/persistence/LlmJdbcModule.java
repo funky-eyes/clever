@@ -74,7 +74,26 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         10,
                         "LLM retry policy",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "retry_policy", "VARCHAR(256)")));
+                                connection, "clever_llm_model", "retry_policy", "VARCHAR(256)")),
+                new JdbcMigration(11, "LLM target health and cooldown", LlmJdbcModule::createHealth));
+    }
+
+    private static void createHealth(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_model", "health_policy", "VARCHAR(128)");
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_target_health (
+                      model_id VARCHAR(36) NOT NULL, provider_id VARCHAR(36) NOT NULL,
+                      model_version BIGINT NOT NULL, provider_version BIGINT NOT NULL,
+                      generation BIGINT NOT NULL, failures INTEGER NOT NULL,
+                      cooldown_until BIGINT NOT NULL, recovery_id VARCHAR(36), recovery_until BIGINT NOT NULL,
+                      PRIMARY KEY(model_id,provider_id),
+                      FOREIGN KEY(model_id) REFERENCES clever_llm_model(id) ON DELETE CASCADE,
+                      FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
     }
 
     private static void createPlatformCatalog(Connection c, boolean mysql) throws SQLException {

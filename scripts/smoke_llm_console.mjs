@@ -186,6 +186,13 @@ try {
     await maxRetryAfter.fill('1500');
     await select(dialog.getByLabel('Retryable upstream statuses'), '503');
     await dialog.getByText('Retry policy', { exact: true }).click();
+    const healthSwitch = dialog.getByRole('switch', { name: 'Enable target health checks' });
+    const threshold = dialog.getByRole('spinbutton', { name: /Consecutive failures/ });
+    const cooldown = dialog.getByRole('spinbutton', { name: /Cooldown duration/ });
+    assert.equal(await healthSwitch.getAttribute('aria-checked'), 'false');
+    await healthSwitch.click();
+    await threshold.fill('2');
+    await cooldown.fill('1200');
     const savedTargets = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/fallbacks'));
     await ok();
     assert.equal((await savedTargets).status(), 200);
@@ -200,6 +207,11 @@ try {
     assert.equal(await delay.inputValue(), '125');
     assert.equal(await maxRetryAfter.inputValue(), '1500');
     await dialog.getByText('503', { exact: true }).waitFor();
+    assert.equal(await healthSwitch.getAttribute('aria-checked'), 'true');
+    assert.equal(await threshold.inputValue(), '2');
+    assert.equal(await cooldown.inputValue(), '1200');
+    await dialog.getByText('Primary · Healthy', { exact: true }).waitFor();
+    await dialog.getByText('Standby · Healthy', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
     await tab('Caller tokens');

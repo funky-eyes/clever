@@ -27,6 +27,10 @@ public interface LlmCallerStore {
 
     List<LlmRegistry.Route> candidates(String tokenId, String team, String alias) throws SQLException;
 
+    default LlmHealthStore healthStore() {
+        throw new UnsupportedOperationException("LLM target health store is unavailable");
+    }
+
     @FunctionalInterface
     interface Recheck {
         void run() throws Exception;

@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -41,6 +42,8 @@ class Target(BaseHTTPRequestHandler):
                 return
             if mode.startswith("slow"):
                 time.sleep(1.8)
+            if mode == "timeout":
+                time.sleep(3.4)
             failures = {"rate": 429, "slow-rate": 429, "bad": 500, "unavailable": 503, "overloaded": 529}
             if mode in failures:
                 self.send_response(failures[mode])
@@ -66,6 +69,7 @@ class Target(BaseHTTPRequestHandler):
                     ],
                 )
                 raw = b"data: " + json.dumps(event).encode() + b"\n\n"
+                first_frame_length = len(raw)
                 if mode != "partial":
                     event["choices"] = [
                         {"index": 0, "delta": {}, "finish_reason": "stop"}
@@ -94,8 +98,14 @@ class Target(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
             try:
+                self.end_headers()
+                if mode == "held-stream" and payload.get("stream"):
+                    self.wfile.write(raw[:first_frame_length])
+                    self.wfile.flush()
+                    if not target.stream_release.wait(3):
+                        return
+                    raw = raw[first_frame_length:]
                 self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError):
                 pass
@@ -126,6 +136,7 @@ def verify(jar):
             stack.callback(server.shutdown)
             server.arrivals = []
             server.retry_after = ()
+            server.stream_release = threading.Event()
             targets.append(server)
         primary, backup, last = targets
 
@@ -530,6 +541,133 @@ def verify(jar):
         assert retry_chat(1).model == "chat" and delta(before) == [1, 1, 0]
         print("PASS configurable retries on two replicas, 100 ms delay/1 s Retry-After, caps and deadline, "
               "503/529 selection, attempt attribution, credential fence, ambiguity and SSE commitment")
+
+        def save_health(policy, expected=200, **changes):
+            current = manage("GET", path)
+            payload = {"version": current["version"], "targets": current["targets"], "health_policy": policy}
+            return manage("PUT", path, dict(payload, **changes), expected)
+
+        def phases(replica=1):
+            status, policy = api((first, second)[replica], "GET", path, bearer=admin)
+            assert status == 200
+            return {t["provider_id"]: t["status"] for t in policy["target_health"]}
+
+        def wait_phase(target, desired):
+            until = time.monotonic() + 12
+            while time.monotonic() < until:
+                if phases()[providers[target]] == desired:
+                    return
+                time.sleep(0.04)
+            raise AssertionError((target, desired, phases()))
+
+        current_version = manage("GET", path)["version"]
+        for bad in ({"failure_threshold": 0}, {"failure_threshold": False}, {"cooldown_ms": 249},
+                    {"cooldown_ms": 300001}, {"probe_url": "https://example.invalid"}):
+            save_health(bad, 400)
+        assert manage("GET", path)["version"] == current_version
+        health = {"failure_threshold": 2, "cooldown_ms": 3000}
+        save_health(health)
+        save_health(health, 409, version=current_version)
+        assert phases(0) == phases(1) == {providers[0]: "healthy", providers[1]: "healthy"}
+        quota_path = root + "quotas/models/" + model
+        quota_version = manage("GET", quota_path)["version"]
+        manage("PUT", quota_path, {"version": quota_version, "daily_tokens": 1})
+        before = hits()
+        expect(lambda: retry_chat(0), 429, "quota_exceeded")
+        assert delta(before) == [0, 0, 0] and set(phases().values()) == {"healthy"}
+        manage("PUT", quota_path, {"version": quota_version + 1})
+
+        primary.mode = "unavailable"
+        before = hits()
+        expect(lambda: retry_chat(0), 502, "upstream_error")
+        assert phases()[providers[0]] == "healthy"
+        expect(lambda: retry_chat(1), 502, "upstream_error")
+        assert delta(before) == [2, 0, 0]
+        assert phases(0) == phases(1) == {providers[0]: "cooldown", providers[1]: "healthy"}
+        before = hits()
+        assert retry_chat(0).model == "chat" and retry_chat(1).model == "chat"
+        assert delta(before) == [0, 2, 0]
+
+        # Expiry allows a trial. A failed trial starts a fresh cooldown.
+        wait_phase(0, "recovery_due")
+        before = hits()
+        expect(lambda: retry_chat(1), 502, "upstream_error")
+        assert delta(before) == [1, 0, 0]
+        assert phases(0)[providers[0]] == "cooldown"
+
+        # Hold one recovery request on replica one while replica two routes around it.
+        wait_phase(0, "recovery_due")
+        entered, release = threading.Event(), threading.Event()
+
+        def hold_recovery():
+            entered.set()
+            if not release.wait(2.5):
+                raise AssertionError("Recovery fixture timed out")
+
+        before = hits()
+        primary.mode, primary.before_reply = "ok", hold_recovery
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(retry_chat, 0)
+            try:
+                assert entered.wait(2)
+                assert phases(1)[providers[0]] == "recovering"
+                assert retry_chat(1).model == "chat"
+                assert delta(before) == [1, 1, 0]
+            finally:
+                primary.before_reply = None
+                release.set()
+            assert pending.result(5).model == "chat"
+        assert phases(0)[providers[0]] == phases(1)[providers[0]] == "healthy"
+        before = hits()
+        assert retry_chat(1).model == "chat" and delta(before) == [1, 0, 0]
+
+        # A stream admitted before cooldown stays open and cannot clear newer failure state.
+        health["failure_threshold"] = 1
+        save_health(health)
+        primary.mode = "held-stream"
+        before = hits()
+        with retry_chat(0, stream=True) as held:
+            assert next(held).choices[0].delta.content == "hello"
+            primary.mode = "unavailable"
+            try:
+                expect(lambda: retry_chat(1), 502, "upstream_error")
+                assert phases()[providers[0]] == "cooldown"
+            finally:
+                primary.stream_release.set()
+            assert any(c.choices and c.choices[0].finish_reason == "stop" for c in held)
+        assert delta(before) == [2, 0, 0]
+        assert phases()[providers[0]] == "cooldown"
+
+        # Once all targets are cooling, fail closed without consuming attempts.
+        save_health(health, retry_policy={"retryable_statuses": [503]})
+        primary.mode = backup.mode = "unavailable"
+        before = hits()
+        expect(lambda: retry_chat(0), 502, "upstream_error")
+        assert delta(before) == [1, 1, 0]
+        assert set(phases(1).values()) == {"cooldown"}
+        expect(lambda: retry_chat(1), 503, "upstream_unavailable")
+        assert delta(before) == [1, 1, 0]
+
+        # A configuration change fences old health state. An upstream timeout opens a new cooldown.
+        save_health(health, retry_policy=None)
+        assert set(phases(1).values()) == {"healthy"}
+        primary.mode, backup.mode = "timeout", "ok"
+        before = hits()
+        expect(lambda: retry_chat(0), 504, "upstream_timeout")
+        assert delta(before) == [1, 0, 0]
+        assert phases(1)[providers[0]] == "cooldown"
+
+        # Rotating the upstream credential starts with fresh health.
+        rotate_before_repeat()
+        assert phases()[providers[0]] == "healthy"
+        primary.mode = "ok"
+        before = hits()
+        assert retry_chat(1).model == "chat" and delta(before) == [1, 0, 0]
+        assert primary.hits[-1][1]
+        save_health(None)
+        assert "health_policy" not in manage("GET", path)
+        print("PASS two-replica target health, failure threshold and timeout, all-target 503, "
+              "failed and single-flight successful recovery, live SSE and version fencing")
 
 
 if __name__ == "__main__":

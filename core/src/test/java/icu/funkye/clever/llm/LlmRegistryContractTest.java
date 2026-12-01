@@ -359,6 +359,7 @@ public class LlmRegistryContractTest {
         var retry = new LlmRetryPolicy(1, 1, 50, java.util.Set.of(429, 503), 2000);
         var policy = JSON.createObjectNode().put("version", 0);
         policy.set("retry_policy", retry.toJson());
+        policy.set("health_policy", LlmHealthPolicy.DEFAULT.toJson());
         policy.putArray("targets").addObject().put("provider_id", backupId).put("provider_model", "backup-native");
         call(router, "PUT", models + "/" + catalogId + "/fallbacks", admin, policy.toString(), 200);
 
@@ -385,6 +386,7 @@ public class LlmRegistryContractTest {
                 .isNotEqualTo(replica.models(other, "", 100).getFirst().id());
         assertThat(grant.catalogModelId()).isEqualTo(catalogId);
         assertThat(replica.fallbacks(team, grant.id()).retryPolicy()).isEqualTo(retry);
+        assertThat(replica.fallbacks(team, grant.id()).healthPolicy()).isEqualTo(LlmHealthPolicy.DEFAULT);
         var shared = call(router, "GET", "/teams/" + team + "/llm/providers/" + providerId, teamSession, "", 200);
         assertThat(shared.get("shared").asBoolean()).isTrue();
         assertThat(shared.toString()).doesNotContain(base, first);
@@ -445,6 +447,9 @@ public class LlmRegistryContractTest {
         var routes = caller.candidates(verifiedCaller, name);
         assertThat(routes).extracting(LlmRegistry.Route::providerId).containsExactly(providerId, backupId);
         assertThat(routes).extracting(LlmRegistry.Route::retryPolicy).containsOnly(retry);
+        assertThat(routes)
+                .allSatisfy(
+                        route -> assertThat(route.health().target().modelId()).isEqualTo(catalogId));
         int backupStatus = caller.dispatch(verifiedCaller, routes.get(1), (id, model, adapter, uri, secret) -> {
             assertThat(model.id()).isEqualTo(grant.id());
             assertThat(model.providerModel()).isEqualTo("backup-native");
