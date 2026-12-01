@@ -319,7 +319,7 @@ Run `python3 scripts/smoke_llm_embeddings.py <first-installation> <second-instal
 
 ### Responses API
 
-Set **Capability → Responses API** on an alias whose provider and fallback models support the native OpenAI-compatible `/responses` endpoint. In the management API use `"capability":"responses"`. Use that alias with a Clever caller token that has its model grant. The adapter appends `/responses` to the provider URL and uses the managed key and native model ID. Responses delivered to the caller use the public alias. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility) · [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+For stateless native calls, set **Capability → Responses API** on an alias whose provider and fallback models support the OpenAI-compatible `/responses` endpoint. In the management API use `"capability":"responses"`. Use that alias with a Clever caller token that has its model grant. The adapter appends `/responses` to the provider URL and uses the managed key and native model ID. Responses delivered to the caller use the public alias. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility) · [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
 ```python
 response = client.responses.create(model="respond", input="Summarize this request.")
@@ -334,23 +334,42 @@ with client.responses.stream(model="respond", input="Summarize this request.") a
 
 Requests accept one UTF-8 JSON object with `model` and `input`. Input is a string or up to 128 items. Message items accept system, developer, user and assistant roles, with strings or `input_text` parts. Replayed assistant messages can include `output_text` or `refusal` parts. Replay a `function_call` and a later `function_call_output` with the same `call_id` to continue a turn. Each function result is a string. Preserve the tool's argument string and validate it in the application before executing the function.
 
-The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, and reasoning items are outside the supported request shape.
+The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Stateless native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, and reasoning items are outside the supported request shape.
 
-In native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
+In stateless native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
 
 The endpoint uses the same alias authorization, deadline, target selection, and caller/model/provider quotas as the other inference routes. Failover is restricted to eligible pre-commit attempts, including an explicit upstream 429. Once the SSE response is committed, an interruption ends that stream. Provider token counts, including cached input when supplied, feed the existing durable usage reports. Closing the downstream response cancels the upstream body.
 
 Run `python3 scripts/smoke_llm_responses.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured with `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. The script starts both JVM installations with `bin/clever run` and stops them at exit.
 
+#### Stateful native Responses
+
+Select **Stateful Responses API** in the model alias editor, or set `"capability":"responses_state"` through the versioned management API. Use an OpenAI-compatible upstream that supports storing Responses and accepting `previous_response_id`. Upgrade all serving replicas before selecting the new capability.
+
+```python
+first = client.responses.create(model="conversation", input="My preferred language is Chinese.")
+next_turn = client.responses.create(
+    model="conversation",
+    previous_response_id=first.id,
+    input="Please greet me in my preferred language.",
+)
+```
+
+The alias sends `store:true` by default so the upstream can hold the response. Pass `store:false` to make an individual turn without issuing a continuation ID. The same caller and alias can use a prior ID with either storage setting. For a pending function call, send a `function_call_output` with the provider's existing `call_id`. The upstream retains the prior turn, and the client can supply new input or instructions. The gateway supports these operations through `POST /v1/responses`.
+
+For stored responses, Clever returns a gateway-generated response ID in JSON and throughout the SSE lifecycle. It authenticates that ID against the calling token, team and alias, and routes the continuation to the provider registration and deployment that produced it. Changing target priority or weights preserves that binding. A disabled, replaced or changed provider registration invalidates previous IDs. Unknown, expired and mismatched IDs return `404 previous_response_not_found` after caller and alias authorization. An HTTP 404 or 410 from the original provider on a continuation returns the same error. An unavailable original target can reject the continuation without dispatch to an alternate target, and Clever makes one upstream attempt per continuation.
+
+Replicas use the same `CLEVER_ENCRYPTION_KEY` and matching rotation keyrings. `CLEVER_LLM_RESPONSE_AFFINITY_TTL_SECONDS` controls the lifetime of newly issued IDs. It defaults to 86,400 seconds and accepts 1–2,592,000. The provider independently controls its own retention. JSON and SSE requests keep the existing per-attempt authorization, quota and accounting checks. An initial stored request can retry after a confirmed connection-stage failure or explicit upstream 429 when permitted by policy.
+
 #### Responses through a Chat adapter
 
 Set the model alias capability to **Responses API via Chat adapter** (`responses_bridge`) when the upstream serves Chat Completions or Anthropic Messages. Select **Responses API** (`responses`) for an OpenAI-compatible upstream that serves native Responses. Both modes use `POST /v1/responses` and the same caller grant. An owned alias can switch modes with its current version. Its primary and fallback targets must support the selected mode. Upgrade every serving replica before enabling the new capability.
 
-| Provider adapter | `responses` | `responses_bridge` |
-| --- | --- | --- |
-| OpenAI-compatible | `POST /responses` | `POST /chat/completions` |
-| Anthropic | Unavailable | `POST /messages` via the existing Chat adapter |
-| Azure OpenAI | Unavailable | Unavailable |
+| Provider adapter | `responses` | `responses_state` | `responses_bridge` |
+| --- | --- | --- | --- |
+| OpenAI-compatible | `POST /responses` | `POST /responses` with provider storage | `POST /chat/completions` |
+| Anthropic | Unavailable | Unavailable | `POST /messages` via the existing Chat adapter |
+| Azure OpenAI | Unavailable | Unavailable | Unavailable |
 
 | Responses field or result | Bridge behavior |
 | --- | --- |
