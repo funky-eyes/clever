@@ -4,6 +4,8 @@
 
 生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；正常最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。数据库无法提供新鲜快照时，生产 MCP 可继续使用上一次成功的快照，默认最多一小时，可通过 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 调整。窗口内可能尚未看到撤权。数据库代理或复制延迟需要单独验证。
 
+走生产 MCP 快照的 gRPC Tool 列表和调用从内存读取服务注册与 Reflection 结果。gRPC 管理接口、工具预览和旧版 MCP 的 gRPC 路径仍在请求时查库。直连 A2A 在发送前重新读取 Agent 注册，读取失败时停止发送。[各路径的断库行为](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
 存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
 
 目录 Tool 的团队绑定在后台一致性事务中按数据库规则预解析；最多预计算 256 个团队与 Tool 组合和 20,000 条匹配绑定，且没有不受支持的 Agent 绑定时，调用可使用快照。有 Tool 绑定的 Direct Proxy 动态调用、超限及其他不支持的情形仍使用数据库路径；快照未涵盖的目标会被拒绝。

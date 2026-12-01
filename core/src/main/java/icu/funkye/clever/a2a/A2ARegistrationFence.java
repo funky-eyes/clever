@@ -6,9 +6,10 @@ import icu.funkye.clever.auth.Principal;
 import java.util.Objects;
 
 /**
- * Shared, uncached A2A registration fence for direct API and MCP Tool dispatch.
- * A durable read verifies identity, version, effective transport configuration,
- * enablement, scope and current permission.
+ * Shared A2A registration fence for direct API and legacy MCP Tool dispatch.
+ * The authoritative store read verifies identity, version, effective transport
+ * configuration, enablement, scope and current permission. A store failure
+ * stops dispatch, independently of the production MCP snapshot's outage window.
  *
  * <p>This prevents calls whose credentials changed before dispatch. It does not
  * revoke requests that already left the process or make the read/send atomic.</p>

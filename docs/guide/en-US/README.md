@@ -4,6 +4,8 @@ The experimental Gateway/Tool snapshot shadow mode is disabled by default and do
 
 Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The normal maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. While the database cannot provide a fresh snapshot, production MCP can serve the last successful one for up to one hour by default, configurable with `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS`. Revocations can remain unseen during that window. Verify database-proxy and replication lag separately.
 
+Snapshot-backed gRPC Tool listings and calls read registrations and Reflection results from memory. The gRPC management API, Tool Preview, and legacy MCP gRPC path still read the database on request. Direct A2A calls reread the current Agent registration before sending and stop if that read fails. [Database outage behavior by route](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
 When Tool or A2A plugin bindings exist, supported MCP list requests, server discovery, and cancellation notifications can still use snapshots and execute global MCP hooks; `tools/call` may still fall back to the database-backed path.
 
 For catalog Tools, the background snapshot resolves team bindings using the database's own rules in the same consistent transaction, up to 256 team/Tool pairs and 20,000 matched bindings. Calls can use it when those bounds hold and no unsupported Agent bindings exist. Direct Proxy calls with Tool bindings, exceeded bounds, and other unsupported cases retain the database-backed path; targets absent from a selected snapshot are rejected.
