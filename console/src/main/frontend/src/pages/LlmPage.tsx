@@ -285,7 +285,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
             {
               key: 'spend',
               label: t('llmSpendTab'),
-              children: <LlmSpendPanel api={api} t={t} root={root} team={team} providers={providers} manage={manage} />,
+              children: <LlmSpendPanel api={api} t={t} root={root} team={team} providers={providers} manage={manage} refreshAccess={refresh} />,
             },
             {
               key: 'usage',
@@ -426,6 +426,7 @@ const adapterLabels = {
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
   chat_audio_input: 'llmCapabilityChatAudioInput',
+  chat_audio_output: 'llmCapabilityChatAudioOutput',
   embeddings: 'llmCapabilityEmbeddings',
   rerank: 'llmCapabilityRerank',
   speech: 'llmCapabilitySpeech',
@@ -580,7 +581,7 @@ function RegistryPanel({
                 ) : 'provider_id' in row && (
                   <Button onClick={() => setRouting(row)}>{t('llmFallbacks')}</Button>
                 )}
-                {manage && 'capability' in row && ['chat', 'chat_audio_input'].includes(row.capability) && (
+                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output'].includes(row.capability) && (
                   <Button onClick={() => setChatPolicy(row)}>{t('llmChatPolicy')}</Button>
                 )}
                 {platform && manage && 'provider_id' in row && (
@@ -713,6 +714,7 @@ function RegistryPanel({
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
                     { value: 'chat_audio_input', label: t('llmCapabilityChatAudioInput') },
+                    { value: 'chat_audio_output', label: t('llmCapabilityChatAudioOutput') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
                     { value: 'rerank', label: t('llmCapabilityRerank') },
                     { value: 'speech', label: t('llmCapabilitySpeech') },

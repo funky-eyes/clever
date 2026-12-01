@@ -195,7 +195,8 @@ public final class LlmChatEnsemble {
                     || !scope.alias().equals(route.alias())
                     || scope.modelVersion() != route.modelVersion()
                     || (route.capability() != LlmRegistry.Capability.CHAT
-                            && route.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT)
+                            && route.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
+                            && route.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT)
                     || !LlmRegistry.supports(route.adapter(), route.capability())
                     || (route.health() != null && route.health().phase().blocked())) continue;
             if (selected != null) return null;

@@ -353,6 +353,10 @@ JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 �
 
 Chat에서 오디오를 입력하려면 별칭 기능을 **Chat Completions with audio input**으로 설정하고 오디오를 지원하는 OpenAI 호환 또는 Azure OpenAI 대상을 선택합니다. 사용자 메시지의 `input_audio` 항목에 Base64로 인코딩한 WAV 또는 MP3를 넣습니다. JSON과 SSE는 일반 텍스트 또는 도구 호출을 반환합니다. [오디오 입력 형식](../../llm-registry.md#chat-audio-input)
 
+Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 요청합니다. 버퍼링된 오디오는 `message.audio`에서, PCM16 스트림의 조각은 `delta.audio`에서 읽습니다. [오디오 출력 계약](../../llm-registry.md#chat-audio-output)
+
+**Spend & budgets**에서 팀의 호출자 또는 공급자별 UTC 일일 예산과 경고 또는 차단 모드를 지정할 수 있습니다. 임계값 알림은 콘솔과 운영 웹훅에서 확인할 수 있습니다. [범위별 지출 예산](../../llm-registry.md#caller-and-provider-spend-budgets)
+
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)

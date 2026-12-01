@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Descriptions, Form, Input, Select, Space, Spin, Switch, Typography } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Descriptions, Form, Input, Select, Space, Spin, Switch, Table, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import type { LlmApi, Provider } from '../llm-data';
 
+import {
+  configuredAmount, currencies, parseBudgetThresholds, readBudget, readBudgetAlerts, readScopedBudget,
+  validTotals, version, type Budget, type BudgetAlert, type BudgetScope, type Currency, type Enforcement,
+  type ScopedBudget, type Totals,
+} from '../llm-spend-data';
+
 type Props = { api: LlmApi; t: (key: MessageKey) => string; root: string; manage: boolean };
-const currencies = ['USD', 'CNY', 'EUR'] as const;
-type Currency = typeof currencies[number];
-type Totals = { currency: Currency; estimated: string; held: string; uncertain: string };
-type Budget = Totals & {
-  version: number; daily_limit: string | null; remaining: string | null; overrun: string | null;
-  resets_at_ms: number;
-};
+type AccessRefresh = (reason?: string) => void;
+type BudgetSubject = { scope: BudgetScope; id: string };
+const scopeLabel = { caller: 'llmBudgetCaller', provider: 'llmProvider' } as const;
+const alertStatus = { pending: 'llmBudgetPending', delivered: 'llmBudgetDelivered', failed: 'llmBudgetFailed' } as const;
 const rates = {
   input_per_million: 'llmPriceInput',
   cached_input_per_million: 'llmPriceCached',
@@ -23,30 +26,11 @@ type Price = { currency: Currency } & Record<Rate, string>;
 type Pricing = { version: number; price: Price | null };
 const priceKeys = Object.keys(rates) as Rate[];
 const currencyOptions = currencies.map(value => ({ value, label: value }));
-const configuredAmount = /^[0-9]{1,9}(\.[0-9]{1,6})?$/;
-const reportAmount = /^[0-9]+(\.[0-9]{1,12})?$/;
-const version = (value: number) => Number.isSafeInteger(value) && value >= 0;
-const monetary = (value: unknown) => typeof value === 'string' && reportAmount.test(value);
-
-function validTotals(value: Totals) {
-  return !!value && currencies.includes(value.currency)
-    && [value.estimated, value.held, value.uncertain].every(monetary);
-}
-
 function readPricing(raw: unknown): Pricing {
   const value = raw as Pricing;
   if (!value || !version(value.version) || (value.price !== null
     && (!value.price || !currencies.includes(value.price.currency)
       || !priceKeys.every(key => typeof value.price?.[key] === 'string' && configuredAmount.test(value.price[key])))))
-    throw Error();
-  return value;
-}
-
-function readBudget(raw: unknown): Budget {
-  const value = raw as Budget;
-  if (!validTotals(value) || !version(value.version) || !Number.isSafeInteger(value.resets_at_ms)
-    || value.resets_at_ms < 0 || value.resets_at_ms > 8.64e15
-    || ![value.daily_limit, value.remaining, value.overrun].every(item => item === null || monetary(item)))
     throw Error();
   return value;
 }
@@ -57,7 +41,7 @@ function readTotals(raw: unknown): Totals[] {
   return rows;
 }
 
-function useSpendRecord<T>({ api, t }: Props, path: string, read: (value: unknown) => T) {
+function useSpendRecord<T>({ api, t }: Props, path: string, read: (value: unknown) => T, refreshAccess?: AccessRefresh) {
   const [record, setRecord] = useState<T>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -73,10 +57,12 @@ function useSpendRecord<T>({ api, t }: Props, path: string, read: (value: unknow
         if (!controller.signal.aborted) setRecord(read(raw));
       })
       .catch(e => {
-        if (!controller.signal.aborted) setError(e instanceof ApiHttpError ? e.message : t('llmInvalidResponse'));
+        if (controller.signal.aborted) return;
+        if (e instanceof ApiHttpError && [401, 403].includes(e.status)) refreshAccess?.(e.message);
+        setError(e instanceof ApiHttpError ? e.message : t('llmInvalidResponse'));
       });
     return () => controller.abort();
-  }, [api, path, read, reloads, t]);
+  }, [api, path, read, reloads, t, refreshAccess]);
 
   function refresh() {
     setError('');
@@ -97,7 +83,10 @@ function useSpendRecord<T>({ api, t }: Props, path: string, read: (value: unknow
         setError(t('llmSpendConflict'));
         setReloads(count => count + 1);
       } else {
-        if (e instanceof ApiHttpError && [401, 403, 404].includes(e.status)) setRecord(undefined);
+        if (e instanceof ApiHttpError && [401, 403, 404].includes(e.status)) {
+          setRecord(undefined);
+          if (e.status !== 404) refreshAccess?.(e.message);
+        }
         setError(e instanceof ApiHttpError ? e.message : t('llmWriteFailed'));
       }
     } finally {
@@ -116,18 +105,30 @@ function Amounts({ value, t }: { value: Totals; t: Props['t'] }) {
   ]}/>;
 }
 
-function BudgetEditor(props: Props) {
-  const { t, root, manage } = props;
-  const { record, error, saving, refresh, save } = useSpendRecord(props, root + 'budget', readBudget);
-  const [form] = Form.useForm<{ currency: Currency; enabled: boolean; limit: string }>();
+function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: AccessRefresh }) {
+  const { t, root, manage, subject, refreshAccess } = props;
+  const scope = subject?.scope;
+  const id = subject?.id;
+  const path = scope && id ? root + 'budgets/' + scope + '/' + encodeURIComponent(id) : root + 'budget';
+  const read = useCallback((raw: unknown): Budget | ScopedBudget =>
+    scope && id ? readScopedBudget(raw, scope, id) : readBudget(raw), [scope, id]);
+  const { record, error, saving, refresh, save } = useSpendRecord(props, path, read, refreshAccess);
+  const [form] = Form.useForm<{
+    currency: Currency; enabled: boolean; limit: string; enforcement: Enforcement; thresholds: string;
+  }>();
   const enabled = Form.useWatch('enabled', form);
   useEffect(() => {
-    if (record) form.setFieldsValue({ currency: record.currency, enabled: record.daily_limit !== null,
-      limit: record.daily_limit ?? '' });
-  }, [form, record]);
+    if (record) {
+      const scoped = scope ? record as ScopedBudget : undefined;
+      form.setFieldsValue({
+        currency: record.currency, enabled: record.daily_limit !== null, limit: record.daily_limit ?? '',
+        enforcement: scoped?.enforcement ?? 'block', thresholds: scoped?.thresholds_pct.join(', ') ?? '',
+      });
+    }
+  }, [form, record, scope]);
 
   return <Space orientation="vertical" style={{ width: '100%' }}>
-    <Typography.Title level={5}>{t('llmTeamBudget')}</Typography.Title>
+    {!subject && <Typography.Title level={5}>{t('llmTeamBudget')}</Typography.Title>}
     {error && <Alert type="error" title={error} showIcon />}
     {record && <>
       <Amounts value={record} t={t} />
@@ -137,10 +138,17 @@ function BudgetEditor(props: Props) {
         { key: 'reset', label: t('llmBudgetReset'), children: new Date(record.resets_at_ms).toISOString() },
       ]}/>
     </>}
-    <Form name="llmTeamBudget" form={form} layout="vertical" disabled={!record || !manage || saving} onFinish={value => {
-      if (record && manage) void save({ version: record.version, currency: value.currency,
-        daily_limit: value.enabled ? value.limit : null });
-    }}>
+    <Form name={scope ? 'llmScopedBudget' : 'llmTeamBudget'} form={form} layout="vertical"
+      disabled={!record || !manage || saving} onFinish={value => {
+        if (!record || !manage) return;
+        void save({
+          version: record.version, currency: value.currency, daily_limit: value.enabled ? value.limit : null,
+          ...(scope ? {
+            enforcement: value.enforcement ?? (record as ScopedBudget).enforcement,
+            thresholds_pct: value.enabled ? parseBudgetThresholds(value.thresholds ?? '') : [],
+          } : {}),
+        });
+      }}>
       <Space wrap align="start">
         <Form.Item name="enabled" valuePropName="checked" label={t('llmBudgetEnable')}><Switch /></Form.Item>
         <Form.Item name="currency" label={t('llmCurrency')} rules={[{ required: true }]}>
@@ -150,10 +158,74 @@ function BudgetEditor(props: Props) {
           rules={[{ required: true, pattern: configuredAmount, message: t('llmMoneyFormat') }]}>
           <Input inputMode="decimal" maxLength={16} />
         </Form.Item>}
+        {scope && enabled && <>
+          <Form.Item name="enforcement" label={t('llmBudgetEnforcement')} rules={[{ required: true }]}>
+            <Select style={{ minWidth: 150 }} options={[
+              { value: 'block', label: t('llmBudgetBlock') }, { value: 'warn', label: t('llmBudgetWarn') },
+            ]}/>
+          </Form.Item>
+          <Form.Item name="thresholds" label={t('llmBudgetThresholds')} extra={t('llmBudgetThresholdsHelp')}
+            rules={[{ validator: async (_, raw) => {
+              try { parseBudgetThresholds(raw ?? ''); }
+              catch { throw new Error(t('llmBudgetThresholdsInvalid')); }
+            }}]}>
+            <Input maxLength={99} placeholder="80, 100" />
+          </Form.Item>
+        </>}
       </Space>
       {manage && <Button type="primary" htmlType="submit" loading={saving}>{t('llmSaveBudget')}</Button>}
     </Form>
     <Button onClick={refresh} disabled={saving}>{t('refreshView')}</Button>
+  </Space>;
+}
+
+function ScopedBudgets(props: Props & { providers: Provider[]; refreshAccess: AccessRefresh }) {
+  const { t, providers } = props;
+  const [scope, setScope] = useState<BudgetScope>('provider');
+  const [id, setId] = useState('');
+  const [caller, setCaller] = useState('');
+  return <Space orientation="vertical" style={{ width: '100%' }}>
+    <Typography.Title level={5}>{t('llmScopedBudgets')}</Typography.Title>
+    <Space wrap>
+      <Select<BudgetScope> value={scope} aria-label={t('llmBudgetScope')} style={{ minWidth: 150 }}
+        options={[
+          { value: 'provider', label: t('llmProvider') }, { value: 'caller', label: t('llmBudgetCaller') },
+        ]} onChange={value => { setScope(value); setId(''); setCaller(''); }} />
+      {scope === 'provider' ? (
+        <Select aria-label={t('llmBudgetProvider')} placeholder={t('llmProvider')} style={{ minWidth: 200 }}
+          showSearch={{ optionFilterProp: 'label' }} value={id || undefined}
+          options={providers.map(item => ({ value: item.id, label: item.name }))} onChange={setId} />
+      ) : (
+        <Input.Search aria-label={t('llmCallerId')} placeholder={t('llmCallerId')} value={caller}
+          maxLength={64} enterButton={t('llmLoad')} onSearch={value => setId(value.trim())}
+          onChange={event => { setCaller(event.target.value); setId(''); }} />
+      )}
+    </Space>
+    {id && <BudgetEditor {...props} key={scope + '/' + id} subject={{ scope, id }} />}
+  </Space>;
+}
+
+function BudgetAlerts(props: Props & { refreshAccess: AccessRefresh }) {
+  const { root, t, refreshAccess } = props;
+  const { record, error, refresh } = useSpendRecord(props, root + 'budget-alerts', readBudgetAlerts, refreshAccess);
+  return <Space orientation="vertical" style={{ width: '100%' }}>
+    <Typography.Title level={5}>{t('llmBudgetAlerts')}</Typography.Title>
+    <Button onClick={refresh}>{t('refreshView')}</Button>
+    {error && <Alert type="error" title={error} showIcon />}
+    <Table<BudgetAlert> rowKey="id" size="small" dataSource={record ?? []} loading={!record && !error}
+      pagination={{ pageSize: 10 }} locale={{ emptyText: t('llmBudgetNoAlerts') }} columns={[
+        { title: t('llmBudgetScope'), render: (_, row) => <Space orientation="vertical" size={0}>
+          <Typography.Text>{t(scopeLabel[row.scope])}</Typography.Text>
+          <Typography.Text copyable>{row.subject_id}</Typography.Text>
+        </Space> },
+        { title: t('llmBudgetThreshold'), render: (_, row) => row.threshold_pct + '%' },
+        { title: t('llmBudgetCharged'), render: (_, row) => row.charged + ' ' + row.currency },
+        { title: t('llmBudgetCreated'), render: (_, row) => new Date(row.created_at_ms).toISOString() },
+        { title: t('llmBudgetDelivery'), render: (_, row) => t(alertStatus[row.status]) },
+        { title: t('llmAttempts'), dataIndex: 'attempts' },
+        { title: t('llmBudgetNextAttempt'), render: (_, row) => row.status === 'pending' && row.next_attempt_at_ms > 0
+          ? new Date(row.next_attempt_at_ms).toISOString() : '—' },
+      ]} scroll={{ x: 'max-content' }} />
   </Space>;
 }
 
@@ -192,14 +264,18 @@ function PriceEditor(props: Props & { path: string }) {
   </>;
 }
 
-export function LlmSpendPanel(props: Props & { team: string | null; providers: Provider[] }) {
+export function LlmSpendPanel(props: Props & { team: string | null; providers: Provider[]; refreshAccess: AccessRefresh }) {
   const { t, root, team, providers } = props;
   const [provider, setProvider] = useState<string>();
   const [model, setModel] = useState('');
   const [selection, setSelection] = useState('');
   const { record, error, refresh } = useSpendRecord(props, root + 'spend', readTotals);
   return <Space orientation="vertical" size="large" style={{ width: '100%' }}>
-    {team !== null && <BudgetEditor {...props} />}
+    {team !== null && <>
+      <BudgetEditor api={props.api} t={t} root={root} manage={props.manage} />
+      <ScopedBudgets {...props} />
+      <BudgetAlerts {...props} />
+    </>}
     <Space orientation="vertical" style={{ width: '100%' }}>
       <Typography.Title level={5}>{t('llmPriceHeading')}</Typography.Title>
       <Space wrap>

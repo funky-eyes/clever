@@ -29,6 +29,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -179,6 +180,97 @@ public final class LlmManagementApi {
             }
             return json(200, budgetView(spend.replaceBudget(team(r), budget)));
         }));
+        for (var scope : LlmSpendStore.Scope.values()) {
+            String path = BASE + "budgets/" + scope.name().toLowerCase(Locale.ROOT) + "/{id}";
+            router.get(path, secure("llm_budget", AuditAction.READ, r -> {
+                String subject = budgetSubject(r, scope);
+                return json(200, scopedBudgetView(scope, subject, spend.scopedBudget(team(r), scope, subject)));
+            }));
+            router.put(path, secure("llm_budget", AuditAction.UPDATE, r -> {
+                String subject = budgetSubject(r, scope);
+                var input = body(r, "version", "currency", "daily_limit", "enforcement", "thresholds_pct");
+                var budget = scopedBudget(input);
+                return json(
+                        200,
+                        scopedBudgetView(scope, subject, spend.replaceScopedBudget(team(r), scope, subject, budget)));
+            }));
+        }
+        router.get(BASE + "budget-alerts", secure("llm_budget_alert", AuditAction.READ, r -> {
+            var result = JSON.createObjectNode();
+            var items = result.putArray("items");
+            for (var alert : spend.alerts(team(r), budgetAlertLimit(r))) items.add(budgetAlertView(alert));
+            return json(200, result);
+        }));
+    }
+
+    private String budgetSubject(GatewayRequest request, LlmSpendStore.Scope scope) throws SQLException {
+        String subject = id(request);
+        int max = scope == LlmSpendStore.Scope.PROVIDER ? 36 : 64;
+        if (subject == null || subject.length() > max || !subject.matches("[A-Za-z0-9_-]+"))
+            throw new BadInput("Invalid budget subject ID");
+        if (scope == LlmSpendStore.Scope.PROVIDER)
+            registry.provider(team(request), subject)
+                    .filter(provider -> subject.equals(provider.id())
+                            && (team(request).equals(provider.teamId())
+                                    || LlmRegistry.PLATFORM.equals(provider.teamId())))
+                    .orElseThrow();
+        return subject;
+    }
+
+    private static LlmSpendStore.ScopedBudget scopedBudget(ObjectNode input) {
+        if (!input.has("daily_limit")) throw new BadInput("Expected daily_limit or explicit null");
+        var enforcement =
+                switch (field(input, "enforcement", 5, null)) {
+                    case "block" -> LlmSpendStore.Enforcement.BLOCK;
+                    case "warn" -> LlmSpendStore.Enforcement.WARN;
+                    default -> throw new BadInput("Expected block or warn enforcement");
+                };
+        var thresholdsNode = input.path("thresholds_pct");
+        if (!thresholdsNode.isArray() || thresholdsNode.size() > 20)
+            throw new BadInput("Expected up to 20 budget thresholds");
+        var thresholds = new ArrayList<Integer>(thresholdsNode.size());
+        for (var value : thresholdsNode) {
+            if (!value.isIntegralNumber() || !value.canConvertToInt())
+                throw new BadInput("Expected integer budget thresholds");
+            thresholds.add(value.intValue());
+        }
+        try {
+            return new LlmSpendStore.ScopedBudget(
+                    version(input, false), currency(input), money(input, "daily_limit", true), enforcement, thresholds);
+        } catch (IllegalArgumentException e) {
+            throw new BadInput("Invalid scoped budget");
+        }
+    }
+
+    private static int budgetAlertLimit(GatewayRequest request) {
+        var params = request.queryParams();
+        if (params.isEmpty()) return 50;
+        var values = params.get("limit");
+        if (params.size() != 1
+                || values == null
+                || values.size() != 1
+                || !values.getFirst().matches("[1-9][0-9]{0,2}"))
+            throw new BadInput("Expected one limit between 1 and 100");
+        int limit = Integer.parseInt(values.getFirst());
+        if (limit > 100) throw new BadInput("Expected one limit between 1 and 100");
+        return limit;
+    }
+
+    private static ObjectNode budgetAlertView(LlmSpendStore.Alert alert) {
+        return JSON.createObjectNode()
+                .put("id", alert.id())
+                .put("scope", alert.scope().name().toLowerCase(Locale.ROOT))
+                .put("subject_id", alert.subject())
+                .put("threshold_pct", alert.thresholdPercent())
+                .put("period_start_ms", alert.startsAtMs())
+                .put("resets_at_ms", alert.resetsAtMs())
+                .put("currency", alert.currency().name())
+                .put("daily_limit", moneyText(alert.limit()))
+                .put("charged", moneyText(alert.charged()))
+                .put("created_at_ms", alert.createdAtMs())
+                .put("status", alert.status().name().toLowerCase(Locale.ROOT))
+                .put("attempts", alert.attempts())
+                .put("next_attempt_at_ms", alert.nextAttemptAtMs());
     }
 
     private String pricedModel(GatewayRequest r) throws SQLException {
@@ -252,15 +344,37 @@ public final class LlmManagementApi {
     }
 
     private static ObjectNode budgetView(LlmSpendStore.BudgetState state) {
+        return budgetView(
+                state.budget().version(),
+                state.budget().dailyLimit(),
+                state.startsAtMs(),
+                state.resetsAtMs(),
+                state.totals());
+    }
+
+    private static ObjectNode scopedBudgetView(
+            LlmSpendStore.Scope scope, String subject, LlmSpendStore.ScopedBudgetState state) {
         var budget = state.budget();
-        var result = spendView(state.totals())
-                .put("version", budget.version())
-                .put("period_start_ms", state.startsAtMs())
-                .put("resets_at_ms", state.resetsAtMs());
-        if (budget.dailyLimit() == null)
+        var result = budgetView(
+                        budget.version(), budget.dailyLimit(), state.startsAtMs(), state.resetsAtMs(), state.totals())
+                .put("scope", scope.name().toLowerCase(Locale.ROOT))
+                .put("subject_id", subject)
+                .put("enforcement", budget.enforcement().name().toLowerCase(Locale.ROOT));
+        var thresholds = result.putArray("thresholds_pct");
+        budget.thresholds().forEach(thresholds::add);
+        return result;
+    }
+
+    private static ObjectNode budgetView(
+            long version, BigDecimal limit, long startsAt, long resetsAt, LlmSpendStore.Totals totals) {
+        var result = spendView(totals)
+                .put("version", version)
+                .put("period_start_ms", startsAt)
+                .put("resets_at_ms", resetsAt);
+        if (limit == null)
             return result.putNull("daily_limit").putNull("remaining").putNull("overrun");
-        BigDecimal balance = budget.dailyLimit().subtract(state.totals().charged());
-        return result.put("daily_limit", moneyText(budget.dailyLimit()))
+        BigDecimal balance = limit.subtract(totals.charged());
+        return result.put("daily_limit", moneyText(limit))
                 .put("remaining", moneyText(balance.max(BigDecimal.ZERO)))
                 .put("overrun", moneyText(balance.negate().max(BigDecimal.ZERO)));
     }
@@ -541,7 +655,8 @@ public final class LlmManagementApi {
                 .filter(found -> team.equals(found.teamId()) && id.equals(found.id()))
                 .orElseThrow();
         if (model.capability() != LlmRegistry.Capability.CHAT
-                && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT)
+                && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
+                && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT)
             throw new BadInput("This policy requires a Chat model alias");
         return model;
     }
@@ -780,10 +895,10 @@ public final class LlmManagementApi {
         LlmRegistry.Capability capability;
         try {
             capability = LlmRegistry.Capability.fromWireName(field(
-                    b, "capability", 16, create ? "chat" : old.capability().wireName()));
+                    b, "capability", 17, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
             throw new BadInput(
-                    "Expected chat, chat_audio_input, embeddings, responses, responses_bridge, responses_state, rerank, speech, image_generation, image_editing, transcription, translation or completions model capability");
+                    "Expected chat, chat_audio_input, chat_audio_output, embeddings, responses, responses_bridge, responses_state, rerank, speech, image_generation, image_editing, transcription, translation or completions model capability");
         }
         var selected = requireCompatible(team(r), provider, capability, upstream);
         var cache = b.has("anthropic_prompt_cache")

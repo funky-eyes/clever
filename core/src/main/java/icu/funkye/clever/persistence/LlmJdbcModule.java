@@ -105,6 +105,16 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(19, "LLM semantic Chat routing and ensemble policy", connection -> {
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_semantic_routing", "TEXT");
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_ensemble", "TEXT");
+                }),
+                new JdbcMigration(
+                        20, "Scoped LLM spend budgets and threshold alerts", LlmJdbcModule::createScopedBudgets),
+                new JdbcMigration(21, "Chat audio output model capability", connection -> {
+                    try (var sql = connection.createStatement()) {
+                        sql.execute(
+                                dialect.id().equalsIgnoreCase("mysql")
+                                        ? "ALTER TABLE clever_llm_model MODIFY COLUMN capability VARCHAR(24) NOT NULL DEFAULT 'chat'"
+                                        : "ALTER TABLE clever_llm_model ALTER COLUMN capability SET DATA TYPE VARCHAR(24)");
+                    }
                 }));
     }
 
@@ -199,6 +209,36 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         }
         JdbcSchemaMigrator.ensureIndex(
                 c, "idx_llm_spend_team_day", "clever_llm_spend", false, "team_id", "currency", "admitted_ms");
+    }
+
+    private static void createScopedBudgets(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_scoped_budget (
+                      team_id VARCHAR(36) NOT NULL, scope_kind VARCHAR(8) NOT NULL, target_key VARCHAR(64) NOT NULL,
+                      version BIGINT NOT NULL, currency VARCHAR(3) NOT NULL, daily_limit DECIMAL(38,12),
+                      enforcement VARCHAR(5) NOT NULL, thresholds VARCHAR(80) NOT NULL,
+                      PRIMARY KEY(team_id,scope_kind,target_key),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_budget_alert (
+                      id VARCHAR(64) PRIMARY KEY, team_id VARCHAR(36) NOT NULL, scope_kind VARCHAR(8) NOT NULL,
+                      target_id VARCHAR(64) NOT NULL, threshold_percent INTEGER NOT NULL, period_start_ms BIGINT NOT NULL,
+                      currency VARCHAR(3) NOT NULL, budget_limit DECIMAL(38,12) NOT NULL,
+                      charged_amount DECIMAL(38,12) NOT NULL, created_at_ms BIGINT NOT NULL, status VARCHAR(9) NOT NULL,
+                      attempts INTEGER NOT NULL, next_attempt_ms BIGINT NOT NULL, lease_active BOOLEAN NOT NULL,
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                c, "idx_llm_alert_team", "clever_llm_budget_alert", false, "team_id", "created_at_ms", "id");
+        JdbcSchemaMigrator.ensureIndex(
+                c, "idx_llm_alert_ready", "clever_llm_budget_alert", false, "status", "next_attempt_ms", "id");
     }
 
     private static void createHealth(Connection c) throws SQLException {

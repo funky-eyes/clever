@@ -49,6 +49,7 @@ public final class CleverApplication {
             gateway.auditRetention().start();
             plugins.appBridgeCleanup().start();
             if (routes.directMrtrCleanup() != null) routes.directMrtrCleanup().start();
+            if (routes.budgetNotifier() != null) routes.budgetNotifier().start();
             LOG.info(
                     "Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
                     core.config().tcpPort(),

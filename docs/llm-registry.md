@@ -118,6 +118,17 @@ Provider-reported usage settles a quote using the rates captured at admission. A
 
 Automation can read or replace a pricing version with `GET /teams/{team}/llm/pricing/{provider}?model={upstream_model}` and `PUT` to the same URL. Use `/llm/pricing/{provider}` for a platform-owned provider. A replacement body contains `version` and a `price` object with `currency`, `input_per_million`, `cached_input_per_million`, `output_per_million` and `hold`. Send `price: null` to clear the price. Read or replace the team's daily budget at `/teams/{team}/llm/budget`. A budget replacement contains `version`, `currency` and `daily_limit`. Use `daily_limit: null` to disable enforcement. Monetary values are decimal strings with up to nine whole digits and six decimal places on write. Read estimates grouped by currency from `GET .../llm/spend` with optional `caller_id`, `model_id` or `provider_id` filters. [AISIX Cloud budgets](https://docs.api7.ai/ai-gateway/traffic-controls/budgets)
 
+
+### Caller and provider spend budgets
+
+In **Spend & budgets**, select a managed LLM caller token or an eligible provider for the current team. A provider budget counts only that team's calls, including calls made through its platform catalog grants. Caller and provider policies are independent daily UTC budgets. Every matching blocking policy, including the existing team budget, must admit an attempt. A warning policy records matching spend and can raise alerts while allowing traffic. A blocking policy requires a price in the policy currency.
+
+Use `GET /teams/{team}/llm/budgets/{scope}/{id}` where `scope` is `caller` or `provider`. Send a `PUT` with the returned `version`, `currency`, `daily_limit`, `enforcement` (`block` or `warn`) and `thresholds_pct`. For example, a policy may set `"daily_limit":"10", "enforcement":"warn", "thresholds_pct":[80,100]`. The report breaks out estimates, active holds, uncertain charges, remaining balance and the next reset. Use `daily_limit: null` and an empty threshold list to disable a scoped policy.
+
+Thresholds are optional. Configure up to 20 different whole percentages from 1 to 200. A threshold event is recorded once per scope, subject, UTC day and percentage when settled estimates plus finalized uncertain charges reach it. Saving a policy also checks the current day’s finalized amounts. A request settles against the UTC day when it was admitted. The Console and `GET /teams/{team}/llm/budget-alerts` show recent events and their delivery state. The existing team budget keeps its original API.
+
+Configure the same `CLEVER_LLM_BUDGET_WEBHOOK_URL` on every replica to deliver events to an operator-controlled HTTPS endpoint. For a loopback fixture, an explicitly allowlisted loopback host may use HTTP. Set `CLEVER_LLM_BUDGET_WEBHOOK_BEARER` if the receiver requires a bearer credential. The callback is a JSON POST with the event ID, team and scope IDs, threshold, period and monetary amounts. Treat the event ID in `Idempotency-Key` as the deduplication key at the receiver. HTTP 2xx completes delivery. Other outcomes retry five times after the initial attempt, with delays of 1, 2, 4, 8 and 16 seconds and additional poll time. An expired delivery lease allows another replica to resume. If a receiver accepts an event before the gateway can acknowledge it in the database, the receiver may see the same event again. [AISIX budget alerts](https://docs.api7.ai/ai-gateway/traffic-controls/budget-alerts)
+
 ## Replica consistency
 
 Configure all replicas with the same authoritative primary database. Alias resolution returns a secret-free selection containing stable IDs and both row versions. The caller can authorize the selected model ID. Immediately before each outbound attempt, the registry validates the destination and reads the joined rows again, including eligibility, versions and the current encrypted key. It releases the connection before handing the credential to the transport. Committed configuration changes invalidate prior selections on both replicas. A request that has already passed the final read may finish.
@@ -257,6 +268,27 @@ completion = client.chat.completions.create(
 ```
 
 Use the configured client from the Chat example and set `stream=True` to receive the usual text SSE response. When supplying `modalities` with audio input, use `["text"]`. Clever validates the audio part and forwards its data and order unchanged. The entire JSON body, including the Base64 audio, must fit the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The upstream validates the audio file and applies its own model limits. This capability covers audio input with text or function-tool output. [OpenAI audio input](https://developers.openai.com/api/docs/guides/audio-chat-completions)
+
+
+### Chat audio output
+
+Set the alias capability to **Chat Completions with audio output** (`chat_audio_output`). Select an OpenAI-compatible or Azure OpenAI model that supports audio output for every registered target. The alias accepts ordinary text Chat, and an audio request requires the caller's usual model grant. Upgrade all serving replicas before enabling the capability.
+
+```python
+completion = client.chat.completions.create(
+    model="voice-chat",
+    modalities=["text", "audio"],
+    audio={"voice": "alloy", "format": "wav"},
+    messages=[{"role": "user", "content": "Read this sentence aloud."}],
+)
+audio = completion.choices[0].message.audio
+```
+
+Buffered audio accepts `wav`, `aac`, `mp3`, `flac`, `opus` and `pcm16`. Read `id`, Base64 `data`, `transcript` and `expires_at` from `message.audio`. For `stream=True`, request `pcm16` and read `delta.audio` for the audio ID, byte segments, transcript and expiry. Select `["audio"]` for audio only or request both text and audio. Use the provider’s voice name or a voice object with an `id`.
+
+Audio streams share the normal request deadline and stop when the client disconnects. Each SSE event fits the smaller of 256 KiB and the configured upstream response limit. The total projected SSE bytes fit that response limit as well. Once the gateway sends response bytes, the stream stays bound to that provider attempt. Output guardrails inspect the transcript. Enforcement buffers at most 1 MiB and 4,096 frames before releasing audio. A transcript match that calls for redaction blocks audio because the same words may be present in the encoded bytes.
+
+Audio output calls use normal per-attempt routing, quotas and provider-reported usage. Use one choice and plain Chat messages. Audio output bypasses response caches and is unavailable in ensemble mode. Tool calls, structured outputs and continuing an earlier turn via its audio ID are outside this request shape. [OpenAI SDK audio delta](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_chunk.py) · [AISIX Chat audio](https://docs.api7.ai/ai-gateway/endpoints/chat-audio)
 
 ### Function tools
 

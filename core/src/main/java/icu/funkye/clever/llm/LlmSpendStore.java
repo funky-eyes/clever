@@ -2,7 +2,9 @@ package icu.funkye.clever.llm;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 
 /** Operator-defined estimates. Provider-reported token counts live in the usage store. */
 public interface LlmSpendStore {
@@ -62,6 +64,60 @@ public interface LlmSpendStore {
 
     record BudgetState(Budget budget, long startsAtMs, long resetsAtMs, Totals totals) {}
 
+    enum Scope {
+        CALLER,
+        PROVIDER
+    }
+
+    enum Enforcement {
+        BLOCK,
+        WARN
+    }
+
+    record ScopedBudget(
+            long version, Currency currency, BigDecimal dailyLimit, Enforcement enforcement, List<Integer> thresholds) {
+        public ScopedBudget {
+            Objects.requireNonNull(currency);
+            Objects.requireNonNull(enforcement);
+            if (version < 0 || thresholds == null || thresholds.size() > 20)
+                throw new IllegalArgumentException("Invalid scoped budget");
+            if (thresholds.stream().anyMatch(value -> value == null || value < 1 || value > 200)
+                    || new HashSet<>(thresholds).size() != thresholds.size())
+                throw new IllegalArgumentException("Thresholds must be distinct percentages from 1 through 200");
+            if (dailyLimit != null) {
+                dailyLimit = amount(dailyLimit);
+                if (dailyLimit.signum() == 0) throw new IllegalArgumentException("Daily limit must be positive");
+            } else if (!thresholds.isEmpty()) {
+                throw new IllegalArgumentException("Budget alerts require a daily limit");
+            }
+            thresholds = thresholds.stream().sorted().toList();
+        }
+    }
+
+    record ScopedBudgetState(ScopedBudget budget, long startsAtMs, long resetsAtMs, Totals totals) {}
+
+    enum AlertStatus {
+        PENDING,
+        DELIVERED,
+        FAILED
+    }
+
+    record Alert(
+            String id,
+            String team,
+            Scope scope,
+            String subject,
+            int thresholdPercent,
+            long startsAtMs,
+            long resetsAtMs,
+            Currency currency,
+            BigDecimal limit,
+            BigDecimal charged,
+            long createdAtMs,
+            AlertStatus status,
+            int attempts,
+            long nextAttemptAtMs) {}
+
     Pricing pricing(String provider, String model) throws SQLException;
 
     Pricing replacePricing(String provider, String model, long version, Price price) throws SQLException;
@@ -70,13 +126,29 @@ public interface LlmSpendStore {
 
     BudgetState replaceBudget(String team, Budget budget) throws SQLException;
 
+    ScopedBudgetState scopedBudget(String team, Scope scope, String subject) throws SQLException;
+
+    ScopedBudgetState replaceScopedBudget(String team, Scope scope, String subject, ScopedBudget budget)
+            throws SQLException;
+
+    List<Alert> alerts(String team, int limit) throws SQLException;
+
+    /** Claims a bounded batch. The incremented attempt is the completion fence for its lease. */
+    List<Alert> claimPendingAlerts(int limit, long leaseMillis) throws SQLException;
+
+    boolean completeAlert(String id, int attempt, boolean delivered) throws SQLException;
+
     List<Totals> totals(String team, String caller, String model, String provider) throws SQLException;
 
     final class Exceeded extends RuntimeException {
         private final long retryAfter;
 
         public Exceeded(long retryAfter) {
-            super("The team LLM spend budget is exhausted.");
+            this(retryAfter, null);
+        }
+
+        public Exceeded(long retryAfter, Scope scope) {
+            super("The " + budgetScope(scope) + " LLM spend budget is exhausted.");
             this.retryAfter = retryAfter;
         }
 
@@ -93,7 +165,19 @@ public interface LlmSpendStore {
 
     final class PriceRequired extends RuntimeException {
         public PriceRequired() {
-            super("The selected model target needs a price in the team budget currency.");
+            this(null);
         }
+
+        public PriceRequired(Scope scope) {
+            super("The selected model target needs a price in the " + budgetScope(scope) + " budget currency.");
+        }
+    }
+
+    private static String budgetScope(Scope scope) {
+        return switch (scope) {
+            case CALLER -> "caller";
+            case PROVIDER -> "provider";
+            case null -> "team";
+        };
     }
 }

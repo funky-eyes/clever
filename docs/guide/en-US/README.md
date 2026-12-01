@@ -353,6 +353,10 @@ Use typed `text` and `image_url` parts in a user message when calling a vision-c
 
 For Chat audio input, choose **Chat Completions with audio input** on an alias with an audio-capable OpenAI-compatible or Azure OpenAI target. Send Base64 WAV or MP3 as an `input_audio` part of the user message. Buffered and SSE calls return the usual text or tool output. [Audio input formats](../../llm-registry.md#chat-audio-input)
 
+For Chat audio output, select the audio-output capability and request `modalities=["text","audio"]`. Read buffered audio from `message.audio` or PCM16 chunks from `delta.audio`. [Audio output contract](../../llm-registry.md#chat-audio-output)
+
+Under **Spend & budgets**, set warn-only or blocking UTC daily limits for a team caller or provider. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
+
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)

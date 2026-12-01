@@ -98,7 +98,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             return streams.openResponsesFromChat(
                     request, model.name(), input, tools, abort, usage, deadline, anthropic);
         try {
-            var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage);
+            var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage, null);
             var output = OpenAiResponsesChatBridge.response(result, model.name(), input);
             var response = OpenAiApi.json(200, output.body());
             if (response.body().length > maxResponseBytes) throw Failure.provider();
@@ -728,22 +728,36 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean streaming = body.path("stream").asBoolean(false);
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
         var tools = OpenAiTools.selection(body);
-        if (usage != null && streaming && !anthropic) usage.expectChat(body, model.providerModel(), azure);
+        var format = body.path("audio").path("format");
+        String audioFormat = format.isTextual() ? format.textValue() : null;
+        if (usage != null && streaming && !anthropic && audioFormat == null)
+            usage.expectChat(body, model.providerModel(), azure);
         if (streaming) {
             return messagesOutput
                     ? streams.openMessagesFromChat(request, model.name(), tools, abort, usage, deadline, azure)
                     : streams.open(
-                            request, model.name(), includeUsage, abort, usage, deadline, tools, anthropic, azure);
+                            request,
+                            model.name(),
+                            includeUsage,
+                            abort,
+                            usage,
+                            deadline,
+                            tools,
+                            anthropic,
+                            azure,
+                            audioFormat != null);
         }
         try {
-            var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage);
+            var result =
+                    buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage, audioFormat);
             var response = OpenAiApi.json(200, messagesOutput ? OpenAiAnthropicBridge.response(result) : result);
-            if (messagesOutput && response.body().length > maxResponseBytes) throw Failure.provider();
+            if ((messagesOutput || audioFormat != null) && response.body().length > maxResponseBytes)
+                throw Failure.provider();
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
                 var counts = OpenAiChatJson.reported(result.get("usage"));
-                if (counts == null && !anthropic) {
+                if (counts == null && !anthropic && audioFormat == null) {
                     usage.expectChat(body, model.providerModel(), azure);
                     usage.observedChat(msg);
                 }
@@ -763,7 +777,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             Duration budget,
             OpenAiTools.Selection tools,
             boolean anthropic,
-            LlmUsageAttempt usage)
+            LlmUsageAttempt usage,
+            String audioFormat)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget, usage);
         checkStatus(response.statusCode(), response.headers());
@@ -771,7 +786,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
         return anthropic
                 ? OpenAiChatJson.response(AnthropicChat.response(response.body()), alias, tools)
-                : OpenAiChatJson.response(response.body(), alias, tools);
+                : OpenAiChatJson.response(OpenAiChatJson.object(response.body()), alias, tools, audioFormat);
     }
 
     @Override

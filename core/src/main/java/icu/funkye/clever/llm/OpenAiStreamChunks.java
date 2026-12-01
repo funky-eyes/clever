@@ -15,6 +15,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private final String alias;
     private final boolean includeUsage;
     private final boolean azure;
+    private final OpenAiChatAudio.Stream audio;
     private String id;
     private long created;
     private boolean finished;
@@ -34,6 +35,17 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     OpenAiStreamChunks(
             String alias, boolean includeUsage, LlmUsageAttempt attempt, OpenAiTools.Selection tools, boolean azure) {
+        this(alias, includeUsage, attempt, tools, azure, null);
+    }
+
+    OpenAiStreamChunks(
+            String alias,
+            boolean includeUsage,
+            LlmUsageAttempt attempt,
+            OpenAiTools.Selection tools,
+            boolean azure,
+            OpenAiChatAudio.Stream audio) {
+        this.audio = audio;
         this.tools = tools;
         this.attempt = attempt;
         this.alias = alias;
@@ -48,8 +60,9 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     @Override
     public byte[] project(byte[] data) {
-        if (done(data)) return DONE;
-        return project(OpenAiChatJson.object(data));
+        byte[] frame = done(data) ? DONE : project(OpenAiChatJson.object(data));
+        if (audio != null && frame != null) audio.frame(frame.length);
+        return frame;
     }
 
     boolean done(byte[] data) {
@@ -143,6 +156,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
                 if (!value.isNull() && !value.isTextual()) throw OpenAiApi.Failure.provider();
                 target.set(key, value);
             }
+            if (audio != null) audio.accept(delta, target);
             var reasoning = OpenAiChatJson.reasoningText(delta);
             if (reasoning != null) target.set("reasoning_content", reasoning);
             var calls = delta.path("tool_calls");
@@ -158,13 +172,14 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
                     throw OpenAiApi.Failure.provider();
                 if ("tool_calls".equals(finish.textValue()) && (toolCalls == null || !toolCalls.complete())
                         || "stop".equals(finish.textValue()) && toolCalls != null) throw OpenAiApi.Failure.provider();
+                if (audio != null) audio.finish(finish);
                 item.set("finish_reason", finish);
                 toolCalls = null;
                 finished = true;
             }
         }
         if (hasUsage) {
-            OpenAiChatJson.copyUsage(usage, result);
+            OpenAiChatJson.copyUsage(usage, result, audio != null);
             if (finished) counts = OpenAiChatJson.reported(result.get("usage"));
             if (!includeUsage) {
                 if (choices.isEmpty()) return null;

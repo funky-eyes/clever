@@ -19,6 +19,8 @@ class ApplicationLifecycleTest {
         lifecycle.own(STORAGE, () -> closed.add("storage"));
         lifecycle.own(APACHE_HTTP, () -> closed.add("apache-http"));
         lifecycle.own(TELEMETRY, () -> closed.add("telemetry"));
+        lifecycle.own(LLM_HTTP, () -> closed.add("llm-http"));
+        lifecycle.own(LLM_BUDGET_NOTIFIER, () -> closed.add("budget-notifier"));
         lifecycle.own(PRODUCTION_SNAPSHOT, () -> closed.add("snapshot"));
         lifecycle.own(SUBSCRIPTIONS, () -> closed.add("subscriptions"));
         lifecycle.own(LLM_STREAMS, () -> closed.add("llm-streams"));
@@ -40,12 +42,14 @@ class ApplicationLifecycleTest {
                         "server",
                         "snapshot",
                         "outbox",
+                        "budget-notifier",
+                        "llm-http",
                         "telemetry",
                         "apache-http",
                         "storage"),
                 closed);
         lifecycle.close();
-        assertEquals(8, closed.size());
+        assertEquals(10, closed.size());
     }
 
     @Test

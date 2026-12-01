@@ -27,6 +27,7 @@ final class OpenAiChatJson {
             "model",
             "messages",
             "modalities",
+            "audio",
             "temperature",
             "top_p",
             "max_tokens",
@@ -88,13 +89,7 @@ final class OpenAiChatJson {
             if (!message.isObject() || !validMessage(message))
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
-        JsonNode modalities = body.get("modalities");
-        if (modalities != null
-                && !(modalities.isArray()
-                        && modalities.size() == 1
-                        && textEquals(modalities.get(0), "text")
-                        && OpenAiChatContent.hasAudio(messages)))
-            throw Failure.invalid("modalities", "Only text output is supported for chat audio input.");
+        OpenAiChatAudio.validateRequest(body);
         OpenAiTools.validateOptions(body);
         validateResponseFormat(body.get("response_format"));
         var effort = body.path("reasoning_effort");
@@ -222,6 +217,10 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode response(ObjectNode src, String alias, OpenAiTools.Selection tools) {
+        return response(src, alias, tools, null);
+    }
+
+    static ObjectNode response(ObjectNode src, String alias, OpenAiTools.Selection tools, String audioFormat) {
         if (src == null
                 || !textEquals(src.path("object"), "chat.completion")
                 || !nonempty(src.path("id"))
@@ -246,7 +245,12 @@ final class OpenAiChatJson {
         JsonNode content = msg.path("content");
         JsonNode refusal = msg.path("refusal");
         JsonNode reasoning = reasoningText(msg);
+        var audio = audioFormat == null
+                ? null
+                : OpenAiChatAudio.buffered(
+                        msg.path("audio"), audioFormat, nonemptyText(refusal) || textEquals(finish, "content_filter"));
         if (!content.isTextual()
+                && !(audio != null && OpenAiTools.absent(content))
                 && !(hasCalls && OpenAiTools.absent(content))
                 && !(reasoning != null && OpenAiTools.absent(content) && textEquals(finish, "length"))
                 && !(content.isNull() && (refusal.isTextual() || "content_filter".equals(finish.textValue()))))
@@ -261,16 +265,21 @@ final class OpenAiChatJson {
         if (content.isMissingNode()) message.putNull("content");
         else message.set("content", content);
         if (hasCalls) message.set("tool_calls", calls);
+        if (audio != null) message.set("audio", audio);
         if (refusal.isTextual()) message.set("refusal", refusal);
         if (reasoning != null) message.set("reasoning_content", reasoning);
         var usage = src.get("usage");
         if (usage != null && !usage.isNull()) {
-            copyUsage(usage, result);
+            copyUsage(usage, result, audioFormat != null);
         }
         return result;
     }
 
     static void copyUsage(JsonNode usage, ObjectNode result) {
+        copyUsage(usage, result, false);
+    }
+
+    static void copyUsage(JsonNode usage, ObjectNode result, boolean audio) {
         var counts = result.putObject("usage");
         for (String name : USAGE_FIELDS) {
             var count = usage.path(name);
@@ -291,6 +300,18 @@ final class OpenAiChatJson {
         if (whole(reasoning)
                 && reasoning.longValue() <= counts.get("completion_tokens").longValue())
             counts.putObject("completion_tokens_details").put("reasoning_tokens", reasoning.longValue());
+        if (audio) {
+            copyAudioTokens(usage, counts, "prompt_tokens");
+            copyAudioTokens(usage, counts, "completion_tokens");
+        }
+    }
+
+    private static void copyAudioTokens(JsonNode usage, ObjectNode counts, String parent) {
+        String details = parent + "_details";
+        var tokens = usage.path(details).path("audio_tokens");
+        if (OpenAiTools.absent(tokens)) return;
+        if (!whole(tokens) || tokens.longValue() > counts.path(parent).longValue()) throw Failure.provider();
+        counts.withObjectProperty(details).set("audio_tokens", tokens);
     }
 
     static LlmUsageStore.Counts reported(JsonNode usage) {
@@ -306,7 +327,10 @@ final class OpenAiChatJson {
     }
 
     static boolean hasContent(JsonNode msg) {
-        return nonemptyText(msg.path("content")) || nonemptyText(msg.path("refusal")) || msg.has("tool_calls");
+        return nonemptyText(msg.path("content"))
+                || nonemptyText(msg.path("refusal"))
+                || nonemptyText(msg.path("audio").path("data"))
+                || msg.has("tool_calls");
     }
 
     static JsonNode reasoningText(JsonNode source) {

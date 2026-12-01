@@ -26,6 +26,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         PLUGINS,
         TOOL_CIRCUIT_CACHE,
         RATE_LIMIT_CACHE,
+        LLM_BUDGET_NOTIFIER,
         LLM_HTTP,
         DATA_PLANE_AUDIT,
         TELEMETRY,

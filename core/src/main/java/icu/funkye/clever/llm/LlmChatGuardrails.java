@@ -30,7 +30,9 @@ public final class LlmChatGuardrails {
     private static final String MASK = "[REDACTED]";
     private static final byte[] DATA = "data: ".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] HEARTBEAT = ": keep-alive\n\n".getBytes(StandardCharsets.US_ASCII);
-    private static final List<String> OUTPUT_FIELDS = List.of("content", "refusal", "reasoning_content");
+    private static final String AUDIO_TRANSCRIPT = "audio.transcript";
+    private static final List<String> OUTPUT_FIELDS =
+            List.of("content", "refusal", "reasoning_content", AUDIO_TRANSCRIPT);
     private static final System.Logger LOGGER = System.getLogger(LlmChatGuardrails.class.getName());
     private static final Consumer<Event> LOG_EVENTS = event -> LOGGER.log(
             System.Logger.Level.INFO,
@@ -362,9 +364,28 @@ public final class LlmChatGuardrails {
     private static List<InspectedField> outputFields(ObjectNode owner, boolean structuredOutput) {
         var fields = new ArrayList<InspectedField>(OUTPUT_FIELDS.size());
         for (var field : OUTPUT_FIELDS) {
-            addField(fields, Fragments.single(owner, field), structuredOutput && "content".equals(field));
+            var source = outputOwner(owner, field);
+            if (source != null)
+                addField(fields, Fragments.single(source, outputName(field)), nonRedactable(field, structuredOutput));
         }
         return fields;
+    }
+
+    private static ObjectNode outputOwner(ObjectNode owner, String field) {
+        if (!AUDIO_TRANSCRIPT.equals(field)) return owner;
+        var audio = owner.path("audio");
+        if (OpenAiTools.absent(audio)) return null;
+        if (!(audio instanceof ObjectNode object)) throw new InspectionException();
+        return object;
+    }
+
+    private static String outputName(String field) {
+        return AUDIO_TRANSCRIPT.equals(field) ? "transcript" : field;
+    }
+
+    private static boolean nonRedactable(String field, boolean structuredOutput) {
+        // Redacting an audio transcript cannot remove the corresponding words from the audio bytes.
+        return AUDIO_TRANSCRIPT.equals(field) || structuredOutput && "content".equals(field);
     }
 
     private static void addField(List<InspectedField> fields, Fragments fragments, boolean structured) {
@@ -438,7 +459,8 @@ public final class LlmChatGuardrails {
                     done[0] = frame.done();
                     if (frame.delta() != null) {
                         for (var field : OUTPUT_FIELDS) {
-                            var piece = text(frame.delta(), field);
+                            var source = outputOwner(frame.delta(), field);
+                            var piece = source == null ? null : text(source, outputName(field));
                             if (piece == null || piece.isEmpty()) continue;
                             if (!rules.isEmpty()) monitorLiterals(rules, seen, tails, keep, field, piece);
                             if (capture != null && !capture.append(field, piece) && seen.add(Outcome.ERROR))
@@ -745,10 +767,7 @@ public final class LlmChatGuardrails {
             var frame = Frame.parse(chunk);
             if (frame.error() || frame.done() && !terminal || frame.delta() != null && terminal)
                 throw new InspectionException();
-            if (frame.delta() != null) {
-                for (var field : OUTPUT_FIELDS)
-                    fields.computeIfAbsent(field, key -> new Fragments()).add(frame.delta(), field);
-            }
+            if (frame.delta() != null) appendFields(frame.delta());
             frames.add(frame);
             bytes += chunk.length;
             terminal |= frame.terminal();
@@ -764,7 +783,7 @@ public final class LlmChatGuardrails {
             var result = new ArrayList<InspectedField>(OUTPUT_FIELDS.size());
             for (var field : OUTPUT_FIELDS) {
                 var fragments = fields.get(field);
-                if (fragments != null) addField(result, fragments, structuredOutput && "content".equals(field));
+                if (fragments != null) addField(result, fragments, nonRedactable(field, structuredOutput));
             }
             return result;
         }
@@ -772,10 +791,15 @@ public final class LlmChatGuardrails {
         void rebuildFields() {
             fields.clear();
             for (var frame : frames) {
-                if (frame.delta() == null) continue;
-                for (var field : OUTPUT_FIELDS) {
-                    fields.computeIfAbsent(field, key -> new Fragments()).add(frame.delta(), field);
-                }
+                if (frame.delta() != null) appendFields(frame.delta());
+            }
+        }
+
+        private void appendFields(ObjectNode delta) {
+            for (var field : OUTPUT_FIELDS) {
+                var source = outputOwner(delta, field);
+                if (source != null)
+                    fields.computeIfAbsent(field, key -> new Fragments()).add(source, outputName(field));
             }
         }
 
