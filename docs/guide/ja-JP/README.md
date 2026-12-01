@@ -297,4 +297,6 @@ JSON 出力には、`response_format` に対応する OpenAI 互換モデルを 
 
 画像対応モデルでは、ユーザーメッセージに `text` と `image_url` のパートを混在させられます。HTTPS の画像はプロバイダーが取得し、インラインの Base64 画像はリクエストサイズの上限に含まれます。[画像の入力形式](../../llm-registry.md#typed-content-and-image-input)
 
+Chat で音声を入力するには、エイリアスの機能を **Chat Completions with audio input** に設定し、音声対応の OpenAI 互換または Azure OpenAI のターゲットを選択します。ユーザーメッセージの `input_audio` パートに Base64 でエンコードした WAV または MP3 を指定します。JSON と SSE は通常のテキストまたはツール呼び出しを返します。[音声入力の形式](../../llm-registry.md#chat-audio-input)
+
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)

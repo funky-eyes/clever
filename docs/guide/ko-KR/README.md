@@ -297,4 +297,6 @@ JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 �
 
 이미지를 지원하는 모델을 호출할 때 사용자 메시지에 `text`와 `image_url` 항목을 함께 넣을 수 있습니다. 공급자가 HTTPS 이미지를 가져오며, 인라인 Base64 이미지는 요청 크기 제한에 포함됩니다. [이미지 입력 형식](../../llm-registry.md#typed-content-and-image-input)
 
+Chat에서 오디오를 입력하려면 별칭 기능을 **Chat Completions with audio input**으로 설정하고 오디오를 지원하는 OpenAI 호환 또는 Azure OpenAI 대상을 선택합니다. 사용자 메시지의 `input_audio` 항목에 Base64로 인코딩한 WAV 또는 MP3를 넣습니다. JSON과 SSE는 일반 텍스트 또는 도구 호출을 반환합니다. [오디오 입력 형식](../../llm-registry.md#chat-audio-input)
+
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

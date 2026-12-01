@@ -213,6 +213,29 @@ Use an absolute HTTPS URL with a hostname, without user info or a fragment. Sign
 
 Run `python3 scripts/smoke_llm_multimodal.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance).
 
+### Chat audio input
+
+Set the model alias capability to **Chat Completions with audio input** (`chat_audio_input`). Use an audio-capable OpenAI-compatible or Azure OpenAI model for the primary and each fallback. Grant the alias to the caller token as usual. The alias also accepts ordinary text Chat Completions. Upgrade every serving replica before enabling the capability.
+
+Include an `input_audio` part in a user message, optionally alongside text. The `data` value is the standard Base64 encoding of a WAV or MP3 file, with padding where required.
+
+```python
+import base64
+
+with open("sample.wav", "rb") as audio:
+    data = base64.b64encode(audio.read()).decode("ascii")
+
+completion = client.chat.completions.create(
+    model="audio-chat",
+    messages=[{"role": "user", "content": [
+        {"type": "text", "text": "Transcribe this clip."},
+        {"type": "input_audio", "input_audio": {"format": "wav", "data": data}},
+    ]}],
+)
+```
+
+Use the configured client from the Chat example and set `stream=True` to receive the usual text SSE response. When supplying `modalities` with audio input, use `["text"]`. Clever validates the audio part and forwards its data and order unchanged. The entire JSON body, including the Base64 audio, must fit the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The upstream validates the audio file and applies its own model limits. This capability covers audio input with text or function-tool output. [OpenAI audio input](https://developers.openai.com/api/docs/guides/audio-chat-completions)
+
 ### Function tools
 
 Send one to 128 unique `tools` of type `function`. Function names use 1–64 ASCII letters, digits, underscores or hyphens. Each declaration accepts `name` and optional `description`, `parameters` (a JSON Schema object) and `strict`. Use `tool_choice` values `none`, `auto`, `required` or the OpenAI named function object. Set `parallel_tool_calls=false` to limit the completion to one call.

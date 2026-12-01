@@ -297,4 +297,6 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 呼叫支援視覺的模型時，可在使用者訊息中混用 `text` 和 `image_url` 內容片段。HTTPS 圖片由供應商讀取，內嵌 Base64 圖片計入請求大小上限。[圖片輸入格式](../../llm-registry.md#typed-content-and-image-input)
 
+使用 Chat 音訊輸入時，將別名設為**對話補全（音訊輸入）**，並選擇支援音訊的 OpenAI 相容或 Azure OpenAI 目標。在使用者訊息的 `input_audio` 片段中傳入 Base64 編碼的 WAV 或 MP3。JSON 和 SSE 皆回傳原有的文字或工具呼叫結果。[音訊輸入格式](../../llm-registry.md#chat-audio-input)
+
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)

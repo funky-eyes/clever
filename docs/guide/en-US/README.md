@@ -297,4 +297,6 @@ For reasoning models on `/v1/chat/completions`, use an OpenAI-compatible target 
 
 Use typed `text` and `image_url` parts in a user message when calling a vision-capable model. The provider retrieves HTTPS images. Inline Base64 images share the request size limit. [Image input formats](../../llm-registry.md#typed-content-and-image-input)
 
+For Chat audio input, choose **Chat Completions with audio input** on an alias with an audio-capable OpenAI-compatible or Azure OpenAI target. Send Base64 WAV or MP3 as an `input_audio` part of the user message. Buffered and SSE calls return the usual text or tool output. [Audio input formats](../../llm-registry.md#chat-audio-input)
+
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)
