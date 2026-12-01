@@ -9,9 +9,9 @@ Use [Context Forge](COMPATIBILITY.md) only as a functional reference. The publis
 
 ## 1. Freeze the release version
 
-For the current release target, set the root `pom.xml` `<revision>` property and `CleverVersion.VERSION` to `0.3.42`. The root project and all reactor modules use `${revision}`; leave the child POM references unchanged. Keep the MCP version contract test synchronized with the frozen value.
+Set the root `pom.xml` `<revision>` property and `CleverVersion.VERSION` to the frozen release version. The commands below use `0.3.42` as an example. The root project and all reactor modules resolve the version through `${revision}`. Keep the MCP version contract test synchronized with the frozen value.
 
-Update the README release-status/version examples in the same commit. Do not change the independent frontend package version merely to match the Maven reactor.
+Update the README version examples, configuration and distribution guides, and benchmark server JAR references in the same commit. Do not change the independent frontend package version merely to match the Maven reactor.
 
 The final release tree must contain no `-SNAPSHOT` Maven version.
 

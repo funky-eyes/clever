@@ -6,7 +6,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 [能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
 
-**发布状态**　当前源码版本为 `0.3.42-SNAPSHOT`。正式 GA 需要冻结版本，并分别对精确的 JVM 和 Native Image 产物完成验收。[当前状态](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+**发布状态**　当前源码版本为 `0.4-SNAPSHOT`。正式 GA 需要冻结版本，并分别对精确的 JVM 和 Native Image 产物完成验收。[历史发布验证记录](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
 
 ## 能力总览
 
@@ -31,7 +31,7 @@ mvn -B -P release -DskipTests
 Maven 校验归档后，解压安装包。
 
 ```bash
-version=0.3.42-SNAPSHOT
+version=0.4-SNAPSHOT
 archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)
