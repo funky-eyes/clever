@@ -75,7 +75,7 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
    LICENSE/NOTICE/third-party attributions separately.
 4. After any code, example or document changes, validate a new exact tree,
    both automatic workflows and the **new** independent JVM RC before GA;
-   the older Draft RC cannot be promoted on behalf of a different source tree.
+   the older candidate cannot be promoted on behalf of a different source tree.
 
 ## Prerequisites
 
@@ -139,23 +139,37 @@ byte-for-byte in each candidate archive, not ownership, enforceability or
 third-party compliance. See [licensing policy](LICENSE_POLICY.md) and
 [release integrity](GA_RELEASE_LEGAL_GATE.md). No ASF vote is required.
 Any change to license terms requires a **new exact-SHA JVM RC**; never
-repackage or promote old Draft assets.
+repackage or promote old candidate artifacts.
 
 ## Artifacts and promotion
 
-The SHA-bound internal RC Draft holds four verification files:
+The exact JVM RC artifact holds four verification files:
 
 - `clever-core-<VERSION>.jar`
 - `clever-0.3.42-RC2-jvm.tar.gz` — the exact RC2 JVM installer
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
 - `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
-After downloading the exact run's files, independently verify:
+Open the successful exact-candidate workflow run and select
+`clever-jvm-rc-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>` under **Artifacts**, or download it
+into a clean local directory. Set `RUN_ID`, `VERSION` and `CANONICAL_SHA`
+to match the verified run. Set `ATTEMPT` to its numeric GitHub Actions run
+attempt, such as `1`.
 
 ```bash
-# Set VERSION and NETTY_VERSION from the frozen exact-candidate source/provenance.
+gh run download "$RUN_ID" \
+  --name "clever-jvm-rc-$VERSION-$CANONICAL_SHA-$ATTEMPT" --dir release-artifacts
+```
+
+Run the independent verifier from the exact candidate checkout. Set
+`NETTY_VERSION` from the frozen source and candidate metadata.
+Use `--distribution-platform portable` for the installer from the
+`0.3.42-RC2` tag run. Other JVM RC runs produce the Linux-amd64 installer.
+
+```bash
 python3 scripts/verify_jvm_release_artifacts.py \
-  --artifacts release-artifacts \
+  --with-distribution --artifacts release-artifacts \
+  --distribution-platform portable \
   --sha "$CANONICAL_SHA" \
   --tree "$CANONICAL_TREE" \
   --version "$VERSION" \
@@ -164,12 +178,15 @@ python3 scripts/verify_jvm_release_artifacts.py \
 
 The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.
 
-**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-<VERSION>-<CANONICAL_SHA>` tag and an **unpublished** draft prerelease with exactly the four JVM assets listed above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
+After the runtime and structural gates pass, the workflow uploads these four
+files as one GitHub Actions artifact, downloads it by ID and reruns the
+independent JAR, provenance, checksum and distribution checks. The artifact
+has a 14-day retention period. Download it before expiry and retain verified
+copies for promotion. The workflow uses `contents: read` to access the
+candidate source.
 
-The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
+Before publication, verify the downloaded artifact against the `0.3.42-RC2` tag commit, including all checksums and the successful exact-candidate workflow. Record the scope and approvals in [GA ledger #72](https://github.com/funky-eyes/clever/issues/72) and the bounded HA evidence in [#86](https://github.com/funky-eyes/clever/issues/86).
 
-Independently read back and verify the SHA-bound Draft before publication, including the tag commit, all checksums and the green exact-candidate workflow. Record the scope and approvals in [GA ledger #72](https://github.com/funky-eyes/clever/issues/72) and the bounded HA evidence in [#86](https://github.com/funky-eyes/clever/issues/86).
-
-Publish a GitHub prerelease under the existing `0.3.42-RC2` tag with the verified installer bytes, `jvm-build-provenance.json` and `jvm-checksums.sha256`. The public checksum manifest covers the installer and provenance. The JAR is delivered inside the installer at `lib/clever-core.jar` and its digest is recorded in the provenance. Read back the GitHub assets, verify the tag and the three-file inventory, and run `sha256sum -c jvm-checksums.sha256` in the download directory. Stable promotion is a separate release-owner decision and requires another integrity check of its exact assets.
+Manually publish a GitHub prerelease under the existing `0.3.42-RC2` tag with the verified installer bytes, `jvm-build-provenance.json` and `jvm-checksums.sha256`. The public checksum manifest covers the installer and provenance. The JAR is delivered inside the installer at `lib/clever-core.jar` and its digest is recorded in the provenance. Read back the GitHub assets, verify the tag and the three-file inventory, and run `sha256sum -c jvm-checksums.sha256` in the download directory. Stable promotion is a separate release-owner decision and requires another integrity check of its exact assets.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.

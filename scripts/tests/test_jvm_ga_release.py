@@ -372,18 +372,24 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertNotIn("help:evaluate", workflow)
         self.assertNotIn("scripts/build-native.sh", workflow)
 
-    def test_jvm_rc_stores_only_verified_draft_release_assets(self):
+    def test_jvm_rc_stores_and_redownloads_verified_candidate_artifact(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
-        self.assertIn("contents: write", workflow)
-        self.assertNotIn("actions/upload-artifact@", workflow)
-        self.assertIn("--verify-tag --draft --prerelease", workflow)
-        self.assertIn("candidate-jvm-$EXPECTED_VERSION-$EXPECTED_SHA", workflow)
-        self.assertIn("gh release download", workflow)
-        self.assertIn("scripts/verify_jvm_draft_release.py", workflow)
+        upload = "      - name: Upload verified JVM candidate artifact"
+        download = "      - name: Download verified JVM candidate artifact"
+        verify = "      - name: Verify downloaded JVM candidate artifact and SHA-256"
         self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
-                        workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"))
-        self.assertLess(workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"),
-                        workflow.index("      - name: Verify downloaded draft Release assets and SHA-256"))
+                        workflow.index(upload))
+        self.assertLess(workflow.index(upload), workflow.index(download))
+        self.assertLess(workflow.index(download), workflow.index(verify))
+        upload_step = workflow.split(upload, 1)[1].split(download, 1)[0]
+        self.assertIn("name: clever-jvm-rc-${{ steps.candidate.outputs.version }}-"
+                      "${{ steps.candidate.outputs.sha }}-${{ github.run_attempt }}", upload_step)
+        self.assertIn("path: release-artifacts/", upload_step)
+        self.assertIn("compression-level: 0", upload_step)
+        verify_step = workflow.split(verify, 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('diff -qr release-artifacts "$RUNNER_TEMP/jvm-candidate-downloaded"', verify_step)
+        self.assertIn("scripts/verify_jvm_release_artifacts.py", verify_step)
+        self.assertIn('--with-distribution --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded"', verify_step)
 
     def test_jvm_rc_builds_and_revalidates_installable_distribution(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
@@ -391,17 +397,18 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertIn(package_step, workflow)
         self.assertIn("python3 distribution/package.py build --runtime jvm", workflow)
         self.assertIn("--with-distribution --artifacts release-artifacts", workflow)
-        self.assertIn("--expect-distribution", workflow)
         self.assertIn("      - '0.3.42-RC2'", workflow)
         self.assertIn('"$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == \'0.3.42-RC2\'', workflow)
         self.assertIn("platform=portable", workflow)
         self.assertIn("platform=linux-amd64", workflow)
-        self.assertEqual(4, workflow.count('--distribution-platform "$JVM_DISTRIBUTION_PLATFORM"'))
+        download_check = workflow.split(
+            "      - name: Verify downloaded JVM candidate artifact and SHA-256", 1
+        )[1].split("\n      - name:", 1)[0]
+        self.assertIn('--distribution-platform "$JVM_DISTRIBUTION_PLATFORM"', download_check)
         self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
                         workflow.index(package_step))
         self.assertLess(workflow.index(package_step),
-                        workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"))
-        self.assertIn("gh release download", workflow)
+                        workflow.index("      - name: Upload verified JVM candidate artifact"))
         self.assertNotIn("distribution/package.py build --runtime aot", workflow)
 
     def test_jvm_rc_has_no_native_build_or_native_artifact(self):

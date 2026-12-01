@@ -444,11 +444,11 @@ class CandidateBinaryLicenseRetentionTest(unittest.TestCase):
 
 
 class LegalWorkflowContractTest(unittest.TestCase):
-    def test_both_rc_workflows_verify_source_license_bytes_before_draft(self):
+    def test_both_rc_workflows_verify_source_license_bytes_before_upload(self):
         repo = Path(__file__).resolve().parents[2]
-        for name, count, draft_step in (
-                ('release-candidate.yml', 2, 'Preserve exact Native RC as unpublished draft Release'),
-                ('jvm-release-candidate.yml', 1, 'Preserve exact JVM candidate as draft Release assets')):
+        for name, count, upload_step in (
+                ('release-candidate.yml', 2, 'Upload verified JVM and AOT candidate artifact'),
+                ('jvm-release-candidate.yml', 1, 'Upload verified JVM candidate artifact')):
             with self.subTest(name=name):
                 content = (repo / '.github/workflows' / name).read_text()
                 self.assertIn('scripts/verify_release_legal.py --root . --release-grade', content)
@@ -461,8 +461,9 @@ class LegalWorkflowContractTest(unittest.TestCase):
                 self.assertIn('Both approved LICENSE and NOTICE SHA-256 variables must be configured together',
                               content)
                 self.assertLess(content.index('scripts/verify_release_legal.py --root . --release-grade'),
-                                content.index('      - name: ' + draft_step))
-                self.assertNotIn('actions/upload-artifact@', content)
+                                content.index('      - name: ' + upload_step))
+                self.assertLess(content.index('      - name: ' + upload_step),
+                                content.index('actions/upload-artifact@'))
         jvm = (repo / '.github/workflows/jvm-release-candidate.yml').read_text()
         self.assertNotIn('scripts/build-native.sh', jvm)
         self.assertNotIn('native-image', jvm.lower())
