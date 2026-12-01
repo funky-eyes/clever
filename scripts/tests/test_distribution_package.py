@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "distribution"))
-from package import LINUX_AMD64_TRANSPORTS, DistributionError, archive_name, build, verify
+from package import LINUX_AMD64_TRANSPORTS, PORTABLE_JVM_TRANSPORTS, DistributionError, archive_name, build, verify
 
 SHA = "a" * 40
 TREE = "b" * 40
@@ -169,6 +169,30 @@ class DualDistributionTest(unittest.TestCase):
             verify(archive, self.jvm_file, **identity)
         with self.assertRaisesRegex(DistributionError, "release-grade"):
             verify(archive, self.jvm_file, **identity, snapshot=True, release_grade=True)
+
+    def test_tagged_jvm_release_candidate_archive_preserves_rc_version(self):
+        version = VERSION + "-RC2"
+        identity = dict(runtime="jvm", platform="portable", version=version, sha=SHA, tree=TREE)
+        with self.assertRaisesRegex(DistributionError, "required portable JVM transports"):
+            build(self.root / "candidate", self.jvm_file, **identity, release_grade=True)
+        with zipfile.ZipFile(self.jvm_file, "a") as jar:
+            for transport in sorted(PORTABLE_JVM_TRANSPORTS):
+                jar.writestr(transport, b"fixture library")
+        archive = build(self.root / "candidate", self.jvm_file, **identity, release_grade=True)
+        self.assertEqual(f"clever-{version}-jvm.tar.gz", archive.name)
+        verify(archive, self.jvm_file, **identity, release_grade=True)
+        with tarfile.open(archive, "r:gz") as tar:
+            name = archive.name.removesuffix(".tar.gz") + "/meta/manifest.properties"
+            with tar.extractfile(name) as manifest:
+                manifest_content = manifest.read()
+                self.assertIn(f"version={version}\n".encode(), manifest_content)
+                self.assertIn(b"platform=portable\n", manifest_content)
+        with self.assertRaisesRegex(DistributionError, "invalid JVM snapshot version"):
+            verify(archive, self.jvm_file, **identity, snapshot=True)
+        with self.assertRaisesRegex(DistributionError, "supported distributions"):
+            build(self.root / "aot-candidate", self.aot_file, **dict(identity, runtime="aot"))
+        with self.assertRaisesRegex(DistributionError, "frozen"):
+            build(self.root / "aot-candidate", self.aot_file, **dict(identity, runtime="aot", platform="linux-amd64"))
 
     def test_snapshot_mode_rejects_aot_frozen_and_release_grade_builds(self):
         cases = (

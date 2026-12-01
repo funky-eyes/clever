@@ -15,7 +15,7 @@ class MultilingualGuideTest(unittest.TestCase):
         required = (
             "./bin/clever run", "./bin/clever start", "./bin/clever status",
             "./bin/clever stop", "./bin/clever restart",
-            "jvm-linux-amd64.tar.gz", "aot-linux-amd64.tar.gz",
+            "jvm.tar.gz", "aot-linux-amd64.tar.gz",
             "/console/", "CLEVER_DB_URL", "CLEVER_AUTH_REQUIRED",
             "/gateways", "2026-07-28", "LICENSE", "NOTICE",
         )

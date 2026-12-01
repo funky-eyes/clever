@@ -146,6 +146,15 @@ class ShadedJvmContentsTest(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "resolved Maven/npm"):
             audit(self.jar, self.inventory)
 
+    def test_qualified_shaded_jar_matches_full_inventory_version(self):
+        tagged_jar = self.jar.with_name("clever-core-0.3.42-RC2.jar")
+        self.jar.rename(tagged_jar)
+        with self.assertRaises(EvidenceError):
+            audit(tagged_jar, self.inventory)
+        self.report["project"] = "icu.funkye.clever:clever-core:0.3.42-RC2"
+        self.write_inventory()
+        self.assertEqual(tagged_jar.name, audit(tagged_jar, self.inventory)["shaded_jar"]["filename"])
+
     def test_duplicate_unsafe_and_symlinked_zip_entries_fail_closed(self):
         for label, name, mode in (
             ("traversal", "../META-INF/LICENSE.txt", None),

@@ -38,35 +38,52 @@ Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guid
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
-| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
+| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
+| AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
 
 The JVM package includes PostgreSQL and development H2; MySQL requires an independently obtained Connector/J in `libs/`. Native supports PostgreSQL only: Connector/J is excluded because its separate redistribution terms are not established for the native executable, and H2 is excluded by the PostgreSQL-only distribution scope. This is a distribution choice, not a GraalVM limitation. Both installed launchers share PostgreSQL and core-only security defaults, properties and environment precedence; configure PostgreSQL explicitly when running the bare Native executable.
 
-> These are candidate distribution formats. An accepted JVM release candidate does not establish Native GA or authorization to publish. Public binaries require approved project LICENSE and NOTICE files.
+> The RC2 GitHub Release contains the JVM installer, which bundles `lib/clever-core.jar`. The installer includes the project `LICENSE` and `NOTICE`. Native Image follows its own release gate. [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
 ## Extract and start
 
-Download a **verified** archive for your operating system and runtime. Replace `jvm` with `aot` in both lines to use the Native distribution.
+Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` from the release page into one directory. Verify the download before extracting.
 
 ```bash
-VERSION=0.3.42
-tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
-cd "clever-$VERSION-jvm-linux-amd64"
-./bin/clever run
+sha256sum -c jvm-checksums.sha256
 ```
+
+On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
+
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
+```
+
+Configure the database connection and private keys as described in the next section. Then start Clever with `./bin/clever run`. On macOS, use foreground mode under a supervisor when needed.
 
 ## Configure securely
 
-Copy the template and configure your real secrets locally. The env file is sourced as trusted POSIX shell syntax: it must be private to the operator and must not come from an untrusted source. Prefer external secret injection and MySQL/PostgreSQL in production; the default file-backed H2 configuration is not a recommended clustered deployment.
+For a fresh installation, copy the properties template and keep the new file private.
 
-```bash
-cp conf/clever.env.example conf/clever.env
-chmod 600 conf/clever.env
-# Edit conf/clever.env: protect real passwords, signing/encryption keys,
-# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
-# Typical production: CLEVER_AUTH_REQUIRED=true
+```sh
+(
+  umask 077
+  cp conf/clever.properties.example conf/clever.properties
+  chmod 600 conf/clever.properties
+)
 ```
+
+Set the following keys in `conf/clever.properties` and replace the placeholder values with independently generated secrets. For example, use `openssl rand -hex 32` for the signing secret and `openssl rand -hex 16` for the initial password.
+
+```properties
+clever.auth.required=true
+clever.jwt.secret=<generated-signing-secret>
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=<generated-admin-password>
+```
+
+PostgreSQL is the installer default. For actual deployment configure `clever.db.url`, `clever.db.user`, `clever.db.password`, a stable `clever.encryption.key` and TLS. Application environment variables such as `CLEVER_DB_URL` and `CLEVER_AUTH_REQUIRED` override corresponding properties. [Runnable loopback H2 example](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.md#configure-and-run-locally)
 
 ### JVM / AOT memory settings
 
@@ -193,7 +210,7 @@ After signing in at `/console/`, open the **Audit Trail** tab. The page is read-
 
 **MySQL logical backup recovery in release candidates:** After JVM crash recovery, the RC snapshots the populated, disposable MySQL smoke database and imports the logical backup into a **separate** disposable schema. It launches the identical JVM candidate once against the restored schema and rechecks persisted Gateway/Tool data and anonymous management HTTP 401. The SQL dump is held only in a private temporary Runner directory and is never uploaded as a release artifact. This establishes same-version MySQL backup-restoration evidence, **not** real cross-version upgrade/rollback or PostgreSQL restore compatibility.
 
-**First GA upgrade scope:** There is no previously released Clever version. The first GA does not require an upgrade test from an unpublished Draft. Future cross-version upgrade claims require a released predecessor and representative supported source schema.
+**First GA upgrade scope:** The previous prerelease is a change-history reference. A supported cross-version upgrade requires a released baseline and a representative source schema.
 
 ## Operations
 

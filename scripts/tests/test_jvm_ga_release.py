@@ -10,6 +10,7 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_release_artifacts import EvidenceError
 from verify_jvm_release_artifacts import (
@@ -70,10 +71,10 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
         (self.root / "jvm-candidate.txt").write_text(
             "".join(f"{key}={value}\n" for key, value in self.provenance.items()))
 
-    def write_checksums(self):
+    def write_checksums(self, jar=JAR, *assets):
         (self.root / "jvm-checksums.sha256").write_text(
             "".join(hashlib.sha256((self.root / name).read_bytes()).hexdigest() + "  " + name + "\n"
-                    for name in [JAR, "jvm-candidate.txt"]))
+                    for name in (jar, "jvm-candidate.txt", *assets)))
 
     def verify(self):
         verify_jvm_artifacts(self.root, sha=SHA, tree=TREE,
@@ -81,6 +82,27 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
 
     def test_valid_frozen_jvm_candidate(self):
         self.verify()
+
+    def test_valid_portable_version_tagged_jvm_candidate(self):
+        from distribution.package import PORTABLE_JVM_TRANSPORTS, build
+
+        version = "0.3.42-RC2"
+        jar = self.root / f"clever-core-{version}.jar"
+        (self.root / JAR).rename(jar)
+        with zipfile.ZipFile(jar, "a") as archive:
+            for name in sorted(PORTABLE_JVM_TRANSPORTS):
+                archive.writestr(name, b"synthetic transport member")
+        archive = build(self.root, jar, runtime="jvm", platform="portable",
+                        version=version, sha=SHA, tree=TREE, release_grade=True)
+        self.assertEqual(archive.name, f"clever-{version}-jvm.tar.gz")
+        self.provenance["version"] = version
+        self.write_manifest()
+        self.write_checksums(jar.name, archive.name)
+        identity = dict(sha=SHA, tree=TREE, version=version, netty_version=NETTY,
+                        with_distribution=True)
+        verify_jvm_artifacts(self.root, **identity, distribution_platform="portable")
+        with self.assertRaisesRegex(EvidenceError, "artifact directory mismatch"):
+            verify_jvm_artifacts(self.root, **identity)
 
     def write_frontend_license_report(self, data, *, duplicate=False):
         path = self.root / JAR
@@ -370,7 +392,11 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertIn("python3 distribution/package.py build --runtime jvm", workflow)
         self.assertIn("--with-distribution --artifacts release-artifacts", workflow)
         self.assertIn("--expect-distribution", workflow)
-        self.assertIn('clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz', workflow)
+        self.assertIn("      - '0.3.42-RC2'", workflow)
+        self.assertIn('"$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == \'0.3.42-RC2\'', workflow)
+        self.assertIn("platform=portable", workflow)
+        self.assertIn("platform=linux-amd64", workflow)
+        self.assertEqual(4, workflow.count('--distribution-platform "$JVM_DISTRIBUTION_PLATFORM"'))
         self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
                         workflow.index(package_step))
         self.assertLess(workflow.index(package_step),

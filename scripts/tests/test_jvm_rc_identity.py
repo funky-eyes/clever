@@ -1,12 +1,13 @@
 """Offline release POM and exact commit/ref identity regressions."""
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from verify_jvm_rc_identity import IdentityError, verify_identity
+from verify_jvm_rc_identity import IdentityError, resolve_pushed_tag_commit, verify_identity
 
 SHA = "a" * 40
 VERSION = "0.3.41"
@@ -56,6 +57,50 @@ class JvmRcIdentityTest(unittest.TestCase):
     def test_accepts_exact_manual_candidate(self):
         self.check(event="workflow_dispatch", requested_sha=SHA, requested_version=VERSION,
                    ref_type="", ref_name="")
+
+    def test_qualified_jvm_candidate_requires_its_exact_pushed_version_tag(self):
+        version = "0.3.42-RC2"
+        self.write_parent(version=version)
+        tag_push = dict(ref_name=version, ref_type="tag", push_commit=SHA)
+        self.assertEqual({"sha": SHA, "version": version, "netty_version": NETTY},
+                         self.check(**tag_push))
+        for invalid in (
+            dict(push_commit=""), dict(push_commit="b" * 40), dict(ref_type="branch"),
+            dict(ref_name="0.3.42-RC1"), dict(ref_name=f"jvm-rc-{version}-{SHA}"),
+            dict(candidate_kind="native"),
+            dict(event="workflow_dispatch", requested_sha=SHA, requested_version=version),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(IdentityError):
+                self.check(**(tag_push | invalid))
+
+    def test_rejects_noncanonical_version_tags(self):
+        for version in ("0.3.42-rc2", "0.3.42-RC0", "0.3.42-RC02", "0.3.42-SNAPSHOT"):
+            self.write_parent(version=version)
+            with self.subTest(version=version), self.assertRaises(IdentityError):
+                self.check(ref_name=version, ref_type="tag", push_commit=SHA)
+
+    def test_peels_annotated_push_tag_and_refuses_a_moved_tag(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Release Tests", "-c", "user.email=rc@example.test",
+                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args],
+                cwd=self.root, text=True, stderr=subprocess.PIPE,
+            ).strip()
+
+        version = "0.3.42-RC2"
+        git("init", "--quiet")
+        git("commit", "--allow-empty", "--message", "candidate")
+        commit = git("rev-parse", "HEAD")
+        git("tag", "--annotate", version, "--message", "release")
+        tag_object = git("rev-parse", f"refs/tags/{version}")
+        self.assertNotEqual(commit, tag_object)
+        self.assertEqual(commit, resolve_pushed_tag_commit(self.root, version, tag_object))
+        self.assertEqual(commit, resolve_pushed_tag_commit(self.root, version, commit))
+        git("commit", "--allow-empty", "--message", "changed candidate")
+        git("tag", "--force", "--annotate", version, "--message", "moved release")
+        for old_sha in (commit, tag_object):
+            with self.subTest(old_sha=old_sha), self.assertRaisesRegex(IdentityError, "event SHA"):
+                resolve_pushed_tag_commit(self.root, version, old_sha)
 
     def test_native_candidate_requires_exact_tag_and_frozen_version(self):
         self.assertEqual(VERSION, self.check(candidate_kind="native", ref_type="tag",

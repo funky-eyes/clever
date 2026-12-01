@@ -38,35 +38,52 @@ Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
-| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
+| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
+| AOT | `clever-<version>-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
 
 JVM 套件包含 PostgreSQL 與供開發使用的 H2；使用 MySQL 時，需自行取得 Connector/J 並放入 `libs/`。Native 僅支援 PostgreSQL：未將 Connector/J 隨原生程式散布，因其獨立的再散布授權尚未確認；H2 也不在此 PostgreSQL-only 發行範圍內。這是發行選擇，並非 GraalVM 不支援。兩種安裝套件的 PostgreSQL、安全預設值及設定檔與環境變數優先順序一致；直接執行 Native 時需明確設定 PostgreSQL。
 
-> 目前仍屬候選發行格式。JVM RC 通過不代表 Native GA，也不表示可以立即公開發行；正式發布之前必須補齊經專案核准的 LICENSE 與 NOTICE。
+> RC2 的 GitHub Release 提供 JVM 安裝套件，內含 `lib/clever-core.jar`。安裝套件隨附專案的 `LICENSE` 與 `NOTICE`。Native Image 採獨立發行驗證。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
 ## 解壓縮與啟動
 
-下載適合目標平台且已通過驗證的壓縮檔。若使用 Native 套件，請將指令中的 `jvm` 改成 `aot`。
+從發行頁將 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 與 `jvm-build-provenance.json` 下載至同一目錄，先驗證再解壓縮。
 
 ```bash
-VERSION=0.3.42
-tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
-cd "clever-$VERSION-jvm-linux-amd64"
-./bin/clever run
+sha256sum -c jvm-checksums.sha256
 ```
+
+在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。兩個檔案均驗證通過後再解壓縮。
+
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
+```
+
+依下一節設定資料庫連線及私密金鑰後，執行 `./bin/clever run` 啟動 Clever。在 macOS 上使用前景模式，並按需要由程序監督工具管理。
 
 ## 安全設定
 
-複製範例設定檔，在部署環境中提供真正的密鑰。此檔案會以可信任的 POSIX Shell 程式碼載入，務必由管理員維護並限制權限；不得直接使用不可信來源的檔案。正式環境建議使用外部密鑰管理及 MySQL/PostgreSQL，預設 H2 檔案資料庫不適合作為叢集正式部署。
+全新安裝時複製 properties 範本並限制新檔案的權限。
 
-```bash
-cp conf/clever.env.example conf/clever.env
-chmod 600 conf/clever.env
-# Edit conf/clever.env: protect real passwords, signing/encryption keys,
-# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
-# Typical production: CLEVER_AUTH_REQUIRED=true
+```sh
+(
+  umask 077
+  cp conf/clever.properties.example conf/clever.properties
+  chmod 600 conf/clever.properties
+)
 ```
+
+在 `conf/clever.properties` 設定下列項目，分別產生金鑰與密碼並取代預留值。例如，以 `openssl rand -hex 32` 產生簽章金鑰，以 `openssl rand -hex 16` 產生初始密碼。
+
+```properties
+clever.auth.required=true
+clever.jwt.secret=<generated-signing-secret>
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=<generated-admin-password>
+```
+
+安裝套件預設使用 PostgreSQL。正式部署時設定 `clever.db.url`、`clever.db.user`、`clever.db.password`、固定的 `clever.encryption.key` 及 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等環境變數優先於對應的檔案設定。[可執行的本機 H2 範例](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.md#configure-and-run-locally)
 
 ### JVM / AOT 記憶體設定
 
@@ -193,7 +210,7 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 
 **RC 階段的 MySQL 邏輯備份還原驗收：**JVM 異常終止復原後，對已有測試資料的 MySQL 資料庫進行邏輯備份，並還原至**另一個獨立的暫存 Schema**。再以完全相同的 JVM 候選啟動一次，重新檢查 Gateway/Tool 的持久化狀態與匿名管理 API 的 HTTP 401。可能包含敏感資訊的 SQL 備份只保留在 CI Runner 暫存目錄，不會上傳為發行資產。此驗收僅證明**同版本 MySQL 邏輯備份還原**，並非跨版本升級、資料庫回滾或 PostgreSQL 還原已通過。
 
-**首次 GA 的升級範圍：**Clever 尚無已發布的歷史版本，首次 GA 不要求從未發布的 Draft 建置升級。未來宣稱跨版本升級支援時，須使用已發布的前一版本與具代表性的受支援來源資料庫 Schema。
+**首次 GA 的升級範圍：** 先前的預發行版本可用於查閱變更歷史。跨版本升級支援須以已發行的基線版本及有代表性的來源資料庫 Schema 驗證。
 
 ## 維運指令
 

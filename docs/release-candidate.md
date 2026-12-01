@@ -9,7 +9,7 @@ Use [Context Forge](COMPATIBILITY.md) only as a functional reference. The publis
 
 ## 1. Freeze the release version
 
-For the current release target, set the root `pom.xml` `<revision>` property and `CleverVersion.VERSION` to `0.3.42`. The root project and all reactor modules use `${revision}`; leave the child POM references unchanged. Keep the MCP version contract test synchronized with the frozen value.
+For a separately approved Native release, set root Maven `<revision>` and `CleverVersion.VERSION` to its frozen version. The root project and all reactor modules use `${revision}`; leave the child POM references unchanged. Keep the MCP version contract test synchronized with the frozen value.
 
 Update the README release-status/version examples in the same commit. Do not change the independent frontend package version merely to match the Maven reactor.
 
@@ -60,7 +60,7 @@ Pre-promotion validation is triggered by an RC tag because `workflow_dispatch` r
 Use an annotated tag whose name binds the frozen Maven version:
 
 ```bash
-VERSION=0.3.42
+: "${VERSION:?Set VERSION to the approved Native release version}"
 CANONICAL_SHA=<canonical-sha>
 TAG="rc-$VERSION-$CANONICAL_SHA"
 
@@ -72,7 +72,7 @@ The **Release Candidate** workflow is the **sole source of GA Native binaries**:
 
 Native/AOT supports PostgreSQL only; its build excludes the MySQL and H2 JDBC drivers. The JVM continues to support PostgreSQL, MySQL with an operator-supplied driver, and H2 for development.
 
-The release workflow runs full JVM and cross-database acceptance, packaged JVM smoke, including a real JVM QUIC/HTTP/3 protocol probe and an interactive JWT session round trip, then a single GraalVM 25 Native build and strict runtime smoke on the exact candidate. The manual Native diagnostic workflow and the exact-candidate workflow generate a fresh JWT signing secret and bootstrap admin password with `openssl rand` at runtime; credentials are never stored in artifacts. The JVM JAR smoke runs before the Native compilation to catch session-signing, persistence, and authentication regressions early. An additional **release-only** pre-Native acceptance launches the exact same JVM candidate against the populated MySQL, verifies Gateway/Tool persistence and anonymous HTTP 401, forces the verified JVM to exit via `SIGKILL`, then restarts it and repeats those checks. This is one lightweight restart/recovery gate, not a repeated full HTTP/3/QUIC/MCP suite or a second Maven/Native build. It proves abrupt JVM process-loss recovery on the same schema; a cross-version database downgrade/rollback remains separately unverified. A distinct release-only MySQL logical backup/restore gate then snapshots the populated source schema and imports it to a separate temporary database before starting the **same** JVM candidate once; it requires the persisted Gateway/Tool and anonymous 401 checks again and prints only the snapshot SHA-256. This does **not** prove an older binary can upgrade or a database can be downgraded; the transient dump may contain credentials and must never be uploaded as an artifact. The first GA has no previously released Clever version; an unpublished Draft is not a required upgrade baseline. Future release upgrade claims require an actual released predecessor and representative supported source schema. Both JVM and Native session smoke must demonstrate successful login, registered JTI retrieval, management permission via a session Bearer token, logout, and immediate HTTP 401 responses when reusing the revoked token. It resolves the checked-out tag to the exact commit and rejects:
+The release workflow runs full JVM and cross-database acceptance, packaged JVM smoke, including a real JVM QUIC/HTTP/3 protocol probe and an interactive JWT session round trip, then a single GraalVM 25 Native build and strict runtime smoke on the exact candidate. The manual Native diagnostic workflow and the exact-candidate workflow generate a fresh JWT signing secret and bootstrap admin password with `openssl rand` at runtime; credentials are never stored in artifacts. The JVM JAR smoke runs before the Native compilation to catch session-signing, persistence, and authentication regressions early. An additional **release-only** pre-Native acceptance launches the exact same JVM candidate against the populated MySQL, verifies Gateway/Tool persistence and anonymous HTTP 401, forces the verified JVM to exit via `SIGKILL`, then restarts it and repeats those checks. This is one lightweight restart/recovery gate, not a repeated full HTTP/3/QUIC/MCP suite or a second Maven/Native build. It proves abrupt JVM process-loss recovery on the same schema; a cross-version database downgrade/rollback remains separately unverified. A distinct release-only MySQL logical backup/restore gate then snapshots the populated source schema and imports it to a separate temporary database before starting the **same** JVM candidate once; it requires the persisted Gateway/Tool and anonymous 401 checks again and prints only the snapshot SHA-256. This does **not** prove an older binary can upgrade or a database can be downgraded; the transient dump may contain credentials and must never be uploaded as an artifact. Older prereleases provide change history. A supported cross-version upgrade requires a released baseline and a representative source schema. Both JVM and Native session smoke must demonstrate successful login, registered JTI retrieval, management permission via a session Bearer token, logout, and immediate HTTP 401 responses when reusing the revoked token. It resolves the checked-out tag to the exact commit and rejects:
 
 - tag/version/SHA identity mismatches
 - Maven reactor version mismatches
@@ -167,7 +167,7 @@ Do not rebuild or rewrite the release tree between the successful RC run and pro
 Create the final version tag on the same canonical SHA that passed the RC workflow:
 
 ```bash
-VERSION=0.3.42
+: "${VERSION:?Set VERSION to the approved Native release version}"
 CANONICAL_SHA=<canonical-sha>
 git tag -a "v$VERSION" "$CANONICAL_SHA" -m "Clever $VERSION"
 git push origin "refs/tags/v$VERSION"

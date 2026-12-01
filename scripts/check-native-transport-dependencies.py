@@ -137,12 +137,16 @@ def check(pom_path: Path = POM, root_pom_path: Path = ROOT_POM,
 
     linux_artifacts = ("netty-transport-native-io_uring", "netty-transport-native-epoll",
                        "netty-codec-native-quic")
-    expect("linux-native-transports", ("name", "Linux"), {
-        artifact: {"linux-x86_64", "linux-aarch_64"} for artifact in linux_artifacts
+    linux_classifiers = {"linux-x86_64", "linux-aarch_64"}
+    macos_classifiers = {"osx-x86_64", "osx-aarch_64"}
+    linux_transports = {artifact: linux_classifiers for artifact in linux_artifacts}
+    expect("linux-native-transports", ("name", "Linux"), linux_transports)
+    expect("release", None, {
+        **linux_transports,
+        "netty-codec-native-quic": linux_classifiers | macos_classifiers,
     })
-    expect("release", None, {artifact: {"linux-x86_64"} for artifact in linux_artifacts})
     expect("macos-quic", ("family", "mac"), {
-        "netty-codec-native-quic": {"osx-x86_64", "osx-aarch_64"},
+        "netty-codec-native-quic": macos_classifiers,
     })
     for profile in container.findall(NS + "profile"):
         deps = find(profile, "dependencies")

@@ -9,6 +9,9 @@ from pathlib import Path
 import re
 import sys
 
+from verify_jvm_rc_identity import JVM_RELEASE_VERSION_PATTERN
+from verify_jvm_release_artifacts import JVM_DISTRIBUTION_PLATFORMS
+
 
 class DraftReleaseError(ValueError):
     """Published, incorrectly tagged, missing, or corrupt RC draft evidence."""
@@ -16,10 +19,11 @@ class DraftReleaseError(ValueError):
 
 def verify_draft_release(release: dict, tag_ref: dict, directory: Path,
                          *, sha: str, version: str,
-                         expect_distribution: bool = False) -> None:
+                         expect_distribution: bool = False,
+                         distribution_platform: str = "linux-amd64") -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise DraftReleaseError("invalid canonical SHA")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    if not re.fullmatch(JVM_RELEASE_VERSION_PATTERN, version):
         raise DraftReleaseError("invalid frozen Maven version")
     expected_tag = f"candidate-jvm-{version}-{sha}"
     if release.get("tag_name") != expected_tag:
@@ -34,7 +38,11 @@ def verify_draft_release(release: dict, tag_ref: dict, directory: Path,
 
     expected = {f"clever-core-{version}.jar", "jvm-candidate.txt", "jvm-checksums.sha256"}
     if expect_distribution:
-        expected.add(f"clever-{version}-jvm-linux-amd64.tar.gz")
+        if distribution_platform not in JVM_DISTRIBUTION_PLATFORMS:
+            raise DraftReleaseError("unsupported JVM distribution platform")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from distribution.package import archive_name
+        expected.add(archive_name(version, "jvm", distribution_platform))
     if not directory.is_dir():
         raise DraftReleaseError("draft asset directory is missing")
     disk_files = {entry.name for entry in directory.iterdir()}
@@ -81,6 +89,8 @@ def main() -> int:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--expect-distribution", action="store_true")
+    parser.add_argument("--distribution-platform", choices=JVM_DISTRIBUTION_PLATFORMS,
+                        default="linux-amd64")
     args = parser.parse_args()
     try:
         release = json.loads(args.release_json.read_text(), object_pairs_hook=no_duplicate_fields)
@@ -89,7 +99,8 @@ def main() -> int:
             raise DraftReleaseError("invalid draft release API response")
         verify_draft_release(release, tag_ref, args.artifacts,
                              sha=args.sha, version=args.version,
-                             expect_distribution=args.expect_distribution)
+                             expect_distribution=args.expect_distribution,
+                             distribution_platform=args.distribution_platform)
     except (DraftReleaseError, OSError, ValueError) as exc:
         print(f"JVM draft Release verification FAILED: {exc}", file=sys.stderr)
         return 1

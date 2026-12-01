@@ -13,8 +13,10 @@ import zipfile
 
 from verify_release_artifacts import EvidenceError, jar_main_class, read_manifest, sha256
 from verify_console_assets import AssetError, extract_assets
+from verify_jvm_rc_identity import JVM_RELEASE_VERSION_PATTERN
 
 EXPECTED_ANTD = "6.6.5"
+JVM_DISTRIBUTION_PLATFORMS = ("linux-amd64", "portable")
 PROJECT_LEGAL_ENTRIES = ("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/Anti-996-1.0.txt")
 THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/postgresql-42.7.13.txt",
@@ -110,11 +112,12 @@ def verify_embedded_frontend_licenses(jar: zipfile.ZipFile, root: Path) -> int:
 
 def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
                          netty_version: str, antd_version: str = EXPECTED_ANTD,
-                         with_distribution: bool = False) -> None:
+                         with_distribution: bool = False,
+                         distribution_platform: str = "linux-amd64") -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[0-9a-f]{40}", tree):
         raise EvidenceError("JVM RC SHA/tree must be exact lowercase 40-character hexadecimal")
-    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}", version) or "SNAPSHOT" in version:
-        raise EvidenceError("JVM RC version must be frozen and path-safe")
+    if not re.fullmatch(JVM_RELEASE_VERSION_PATTERN, version):
+        raise EvidenceError("invalid frozen JVM RC version")
     if not re.fullmatch(r"4\.2\.\d+\.Final", netty_version):
         raise EvidenceError("invalid Netty 4.2 release version")
     if antd_version != EXPECTED_ANTD:
@@ -122,9 +125,13 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
     jar_name = f"clever-core-{version}.jar"
     manifest_name = "jvm-candidate.txt"
     checksum_name = "jvm-checksums.sha256"
-    distro_name = f"clever-{version}-jvm-linux-amd64.tar.gz"
     expected_files = {jar_name, manifest_name}
     if with_distribution:
+        if distribution_platform not in JVM_DISTRIBUTION_PLATFORMS:
+            raise EvidenceError("unsupported JVM distribution platform")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from distribution.package import DistributionError, archive_name, verify as verify_distribution
+        distro_name = archive_name(version, "jvm", distribution_platform)
         expected_files.add(distro_name)
     required = expected_files | {checksum_name}
     actual = {entry.name for entry in directory.iterdir()}
@@ -208,11 +215,9 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
         raise EvidenceError("JVM JAR is not a readable executable ZIP") from exc
 
     if with_distribution:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from distribution.package import DistributionError, verify as verify_distribution
         try:
             verify_distribution(directory / distro_name, directory / jar_name,
-                                runtime="jvm", platform="linux-amd64",
+                                runtime="jvm", platform=distribution_platform,
                                 version=version, sha=sha, tree=tree)
         except DistributionError as exc:
             raise EvidenceError(f"invalid JVM deployable distribution: {exc}") from exc
@@ -226,11 +231,14 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--netty-version", required=True)
     parser.add_argument("--with-distribution", action="store_true")
+    parser.add_argument("--distribution-platform", choices=JVM_DISTRIBUTION_PLATFORMS,
+                        default="linux-amd64")
     args = parser.parse_args()
     try:
         verify_jvm_artifacts(args.artifacts, sha=args.sha, tree=args.tree,
                              version=args.version, netty_version=args.netty_version,
-                             with_distribution=args.with_distribution)
+                             with_distribution=args.with_distribution,
+                             distribution_platform=args.distribution_platform)
     except (OSError, UnicodeError, EvidenceError) as exc:
         print(f"JVM RC artifact verification FAILED: {exc}", file=sys.stderr)
         return 1

@@ -51,6 +51,26 @@ class NativeTransportActivationTest(unittest.TestCase):
             policy.check()
         self.assertIn("QUIC runtime dependency activation: OK", output.getvalue())
 
+    def test_release_requires_portable_jvm_transport_classifiers(self):
+        for artifact, classifier in (
+            ("netty-transport-native-io_uring", "linux-aarch_64"),
+            ("netty-transport-native-epoll", "linux-aarch_64"),
+            ("netty-codec-native-quic", "linux-aarch_64"),
+            ("netty-codec-native-quic", "osx-x86_64"),
+            ("netty-codec-native-quic", "osx-aarch_64"),
+        ):
+            def mutate(root):
+                dependencies = element(profile(root, "release"), "dependencies")
+                for dep in dependencies.findall(NS + "dependency"):
+                    if (policy.value(dep, "artifactId") == artifact
+                            and policy.value(dep, "classifier") == classifier):
+                        dependencies.remove(dep)
+                        return
+                raise AssertionError(f"missing release fixture for {artifact}:{classifier}")
+
+            with self.subTest(artifact=artifact, classifier=classifier):
+                self.assert_mutation_fails(mutate, f"release: {artifact} classifiers=")
+
     def assert_mutation_fails(self, mutate, expected_message):
         root = ET.parse(policy.POM).getroot()
         mutate(root)

@@ -16,6 +16,8 @@ import re
 import sys
 import zipfile
 
+from verify_jvm_rc_identity import JVM_RELEASE_VERSION_PATTERN, STABLE_RELEASE_VERSION_PATTERN
+
 MAX_LOG_BYTES = 24 * 1024 * 1024
 MAX_INVENTORY_BYTES = 8 * 1024 * 1024
 MAX_GROUPS = 400
@@ -26,7 +28,9 @@ MAX_JAR_ENTRIES = 120_000
 MAX_LEGAL_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_LEGAL_REVIEW_BYTES = 32 * 1024 * 1024
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
-JAR_PATTERN = re.compile(r"^clever-core-[0-9]+\.[0-9]+\.[0-9]+(?:-SNAPSHOT)?\.jar$")
+JAR_PATTERN = re.compile(
+    rf"^clever-core-(?:{JVM_RELEASE_VERSION_PATTERN}|{STABLE_RELEASE_VERSION_PATTERN}-SNAPSHOT)\.jar$"
+)
 SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b[^\n]* @ clever-core ---\s*$")
 ANY_SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b")
 SHADE_FINISHED = "Replacing original artifact with shaded artifact"

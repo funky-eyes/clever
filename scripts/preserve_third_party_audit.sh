@@ -13,8 +13,12 @@ mode=$3
 audit_dir=$4
 
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "expected exact lowercase Git SHA" >&2; exit 1; }
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "expected frozen release version" >&2; exit 1; }
 [[ "$mode" == jvm || "$mode" == aot ]] || { echo "invalid RC mode" >&2; exit 1; }
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+      ! ( "$mode" == jvm && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-RC[1-9][0-9]*$ ) ]]; then
+  echo "expected frozen release version" >&2
+  exit 1
+fi
 : "${GH_TOKEN:?GH_TOKEN is required for Draft Release access}"
 : "${GITHUB_REPOSITORY:?GitHub repository is required}"
 : "${GITHUB_STEP_SUMMARY:?Actions summary path is required}"

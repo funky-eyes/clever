@@ -52,6 +52,29 @@ class DraftReleaseAcceptanceTest(unittest.TestCase):
         verify_draft_release(self.release, self.ref, self.root,
                              sha=SHA, version=VERSION, expect_distribution=True)
 
+    def test_qualified_draft_reuses_exact_portable_archive(self):
+        version = "0.3.42-RC2"
+        tag = f"candidate-jvm-{version}-{SHA}"
+        old_jar_name = f"clever-core-{VERSION}.jar"
+        new_jar_name = f"clever-core-{version}.jar"
+        (self.root / old_jar_name).rename(self.root / new_jar_name)
+        for asset in self.release["assets"]:
+            if asset["name"] == old_jar_name:
+                asset["name"] = new_jar_name
+        target = self.root / f"clever-{version}-jvm.tar.gz"
+        target.write_bytes(b"candidate-portable-distribution")
+        self.release["assets"].append({
+            "name": target.name, "state": "uploaded", "size": target.stat().st_size,
+            "digest": "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+        })
+        self.release["tag_name"] = tag
+        self.ref["ref"] = f"refs/tags/{tag}"
+        identity = dict(sha=SHA, version=version, expect_distribution=True)
+        verify_draft_release(self.release, self.ref, self.root, **identity,
+                             distribution_platform="portable")
+        with self.assertRaisesRegex(DraftReleaseError, "asset set"):
+            verify_draft_release(self.release, self.ref, self.root, **identity)
+
     def test_publication_or_wrong_ref_is_rejected(self):
         for name, value in (("draft", False), ("prerelease", False),
                             ("tag_name", "v0.3.41")):

@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'jvm-rc-*'
+      - '0.3.42-RC2'
     # Branch alternative for GitHub App installations without tag-write access.
     # The ref name MUST contain the exact checked-out SHA and frozen version.
     branches:
@@ -72,6 +73,7 @@ jobs:
       - name: Checkout exact candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
         with:
+          # Let preflight peel the version tag and bind it to the event SHA.
           ref: ${{ inputs.expected_sha || github.ref }}
           persist-credentials: false
 
@@ -207,14 +209,25 @@ jobs:
         run: |
           set -euo pipefail
           tree=$(git rev-parse HEAD^{tree})
-          python3 distribution/package.py build --runtime jvm --platform linux-amd64 \
+          platform=linux-amd64
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == '0.3.42-RC2' ]]; then
+            platform=portable
+          fi
+          archive=$(python3 -c \
+            'import sys; from distribution.package import archive_name; print(archive_name(sys.argv[1], "jvm", sys.argv[2]))' \
+            "$EXPECTED_VERSION" "$platform")
+          {
+            echo "JVM_DISTRIBUTION_PLATFORM=$platform"
+            echo "JVM_DISTRIBUTION_STEM=${archive%.tar.gz}"
+          } >> "$GITHUB_ENV"
+          python3 distribution/package.py build --runtime jvm --platform "$platform" \
             --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
             --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
             --out-dir dist-artifacts
-          python3 distribution/package.py verify --runtime jvm --platform linux-amd64 \
+          python3 distribution/package.py verify --runtime jvm --platform "$platform" \
             --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
             --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
-            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+            --archive "dist-artifacts/$archive"
 
       # Generate one-time release credentials; mask secrets before exposing them
       # to subsequent JVM and Native smoke steps through GITHUB_ENV.
@@ -270,8 +283,8 @@ jobs:
             -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
             -subj '/CN=localhost' \
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >/dev/null 2>&1
-          tar -C "$RUNNER_TEMP" -xzf             "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
-          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever"
+          tar -C "$RUNNER_TEMP" -xzf "dist-artifacts/$JVM_DISTRIBUTION_STEM.tar.gz"
+          launcher="$RUNNER_TEMP/$JVM_DISTRIBUTION_STEM/bin/clever"
           test -x "$launcher"
           ./scripts/smoke-native.sh "$launcher"
 
@@ -298,7 +311,7 @@ jobs:
           test -s "$jar"
           python3 scripts/smoke_jvm_restart.py \
             --jar "$jar" \
-            --launcher "$RUNNER_TEMP/clever-${{ steps.candidate.outputs.version }}-jvm-linux-amd64/bin/clever" \
+            --launcher "$RUNNER_TEMP/$JVM_DISTRIBUTION_STEM/bin/clever" \
             --log "${{ runner.temp }}/clever-jvm-restart.log"
 
       # Release-only: snapshot the populated MySQL from the completed smoke,
@@ -327,7 +340,7 @@ jobs:
           python3 scripts/smoke_mysql_backup_restore.py \
             --mysql-container "${{ job.services.mysql.id }}" \
             --jar "$jar" \
-            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
+            --launcher "$RUNNER_TEMP/$JVM_DISTRIBUTION_STEM/bin/clever" \
             --log "${{ runner.temp }}/clever-mysql-backup-restore.log"
       # PostgreSQL-first GA: exercise the same frozen JVM candidate using
       # authenticated MCP, then a logical restore into a *different* database.
@@ -362,10 +375,10 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres \
             --no-psqlrc -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_release_pg OWNER clever'
           jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
-          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever"
+          launcher="$RUNNER_TEMP/$JVM_DISTRIBUTION_STEM/bin/clever"
           test -s "$jar"
           test -x "$launcher"
-          test -z "$(find "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/libs" -type f -print -quit)"
+          test -z "$(find "$RUNNER_TEMP/$JVM_DISTRIBUTION_STEM/libs" -type f -print -quit)"
           ./scripts/smoke-native.sh "$launcher"
 
       - name: Verify isolated PostgreSQL backup restoration on JVM archive
@@ -387,7 +400,7 @@ jobs:
           python3 scripts/smoke_postgres_backup_restore.py \
             --postgres-container "${{ job.services.postgres.id }}" \
             --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
-            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
+            --launcher "$RUNNER_TEMP/$JVM_DISTRIBUTION_STEM/bin/clever" \
             --log "$RUNNER_TEMP/clever-release-postgres-restore.log"
           echo "Exact JVM candidate PostgreSQL restore PASS: persisted Gateway/Tools and auth fence; not PITR/HA/soak" >> "$GITHUB_STEP_SUMMARY"
 
@@ -445,9 +458,9 @@ jobs:
           NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
         run: |
           set -euo pipefail
-          archive="clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+          archive="$JVM_DISTRIBUTION_STEM.tar.gz"
           test -s "dist-artifacts/$archive"
-          python3 distribution/package.py verify --runtime jvm --platform linux-amd64 \
+          python3 distribution/package.py verify --runtime jvm --platform "$JVM_DISTRIBUTION_PLATFORM" \
             --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" \
             --tree "$(git rev-parse HEAD^{tree})" \
             --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
@@ -460,6 +473,7 @@ jobs:
           )
           python3 scripts/verify_jvm_release_artifacts.py \
             --with-distribution --artifacts release-artifacts \
+            --distribution-platform "$JVM_DISTRIBUTION_PLATFORM" \
             --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
 
@@ -472,7 +486,6 @@ jobs:
       # Verify exact archive copies; publication remains a distinct action.
       - name: Verify project LICENSE and NOTICE archive integrity
         env:
-          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
           CLEVER_APPROVED_LICENSE_SHA256: ${{ vars.CLEVER_APPROVED_LICENSE_SHA256 }}
           CLEVER_APPROVED_NOTICE_SHA256: ${{ vars.CLEVER_APPROVED_NOTICE_SHA256 }}
         run: |
@@ -489,7 +502,7 @@ jobs:
           python3 scripts/verify_release_legal.py --root . --release-grade \
             "${legal_args[@]}" \
             --expected-archive-count 1 \
-            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+            --archive "dist-artifacts/$JVM_DISTRIBUTION_STEM.tar.gz"
           echo "LICENSE/NOTICE: source/archive byte integrity PASS; independent third-party notices remain a separate distribution check." >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve exact JVM candidate as draft Release assets
         id: draft_release
@@ -514,7 +527,7 @@ jobs:
             "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
             release-artifacts/jvm-candidate.txt \
             release-artifacts/jvm-checksums.sha256 \
-            "release-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+            "release-artifacts/$JVM_DISTRIBUTION_STEM.tar.gz"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify downloaded draft Release assets and SHA-256
@@ -537,12 +550,14 @@ jobs:
             --release-json "$RUNNER_TEMP/jvm-draft-release.json" \
             --tag-ref-json "$RUNNER_TEMP/jvm-draft-tag.json" \
             --artifacts release-artifacts \
-            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution
+            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution \
+            --distribution-platform "$JVM_DISTRIBUTION_PLATFORM"
           mkdir -p "$RUNNER_TEMP/jvm-candidate-downloaded"
           gh release download "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
             --dir "$RUNNER_TEMP/jvm-candidate-downloaded"
           python3 scripts/verify_jvm_release_artifacts.py \
             --with-distribution --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
+            --distribution-platform "$JVM_DISTRIBUTION_PLATFORM" \
             --sha "$EXPECTED_SHA" \
             --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" \
@@ -551,7 +566,8 @@ jobs:
             --release-json "$RUNNER_TEMP/jvm-draft-release.json" \
             --tag-ref-json "$RUNNER_TEMP/jvm-draft-tag.json" \
             --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
-            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution
+            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution \
+            --distribution-platform "$JVM_DISTRIBUTION_PLATFORM"
           {
             echo "JVM RC draft release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$CANDIDATE_TAG"
             echo "JVM RC canonical SHA: $EXPECTED_SHA"

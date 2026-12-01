@@ -14,7 +14,7 @@ class McpServerVersionContractTest(unittest.TestCase):
         version_expression = root_pom.findtext("m:version", namespaces=NS)
         version = root_pom.findtext("m:properties/m:revision", namespaces=NS)
         self.assertEqual(version_expression, "${revision}")
-        self.assertRegex(version or "", r"^\d+\.\d+\.\d+(?:-SNAPSHOT)?$")
+        self.assertRegex(version or "", r"^\d+\.\d+\.\d+(?:-SNAPSHOT|-RC[1-9][0-9]*)?$")
         modules = tuple(node.text for node in root_pom.findall("m:modules/m:module", NS))
         self.assertEqual(modules, ("dependencies", "console", "core", "benchmark", "examples/mcp-benchmark-server"))
         for module in modules:

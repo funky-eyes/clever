@@ -291,15 +291,17 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                     audit(self.log, self.jar, SHA)
 
     def test_snapshot_audit_binds_the_full_version_to_the_inventory(self):
-        snapshot = self.jar.with_name("clever-core-0.3.41-SNAPSHOT.jar")
-        self.jar.rename(snapshot)
-        inventory, _ = self.write_original_inventory("0.3.41-SNAPSHOT")
-        report = audit(self.log, snapshot, SHA, inventory)
-        self.assertEqual(report["shaded_jar"]["filename"], snapshot.name)
-        self.assertEqual(report["summary"]["overlap_groups"], 2)
-        release_inventory, _ = self.write_original_inventory("0.3.41")
-        with self.assertRaises(ShadeEvidenceError):
-            audit(self.log, snapshot, SHA, release_inventory)
+        for version in ("0.3.41-SNAPSHOT", "0.3.42-RC2"):
+            with self.subTest(version=version):
+                candidate = self.jar.with_name(f"clever-core-{version}.jar")
+                candidate.write_bytes(self.jar.read_bytes())
+                inventory, _ = self.write_original_inventory(version)
+                report = audit(self.log, candidate, SHA, inventory)
+                self.assertEqual(report["shaded_jar"]["filename"], candidate.name)
+                self.assertEqual(report["summary"]["overlap_groups"], 2)
+                release_inventory, _ = self.write_original_inventory("0.3.41")
+                with self.assertRaises(ShadeEvidenceError):
+                    audit(self.log, candidate, SHA, release_inventory)
 
     def test_rejects_noncanonical_snapshot_filenames(self):
         for name in ("original-clever-core-0.3.41-SNAPSHOT.jar", "clever-core-0.3.41-snapshot.jar",

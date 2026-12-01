@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 MODULES = ("dependencies", "console", "core", "benchmark", "examples/mcp-benchmark-server")
+STABLE_RELEASE_VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+"
+JVM_RELEASE_VERSION_PATTERN = rf"{STABLE_RELEASE_VERSION_PATTERN}(?:-RC[1-9][0-9]*)?"
 
 
 class IdentityError(ValueError):
@@ -51,6 +53,7 @@ def resolve_version(
 def verify_identity(root: Path, *, sha: str, event: str,
                     ref_type: str = "", ref_name: str = "",
                     requested_sha: str = "", requested_version: str = "",
+                    push_commit: str = "",
                     candidate_kind: str = "jvm") -> dict[str, str]:
     if candidate_kind not in ("jvm", "native"):
         raise IdentityError("unsupported release-candidate kind")
@@ -64,8 +67,11 @@ def verify_identity(root: Path, *, sha: str, event: str,
     version = resolve_version(
         parent, required(parent, "m:version", "parent version"), "revision property"
     )
-    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
-        raise IdentityError(f"JVM RC requires frozen three-part release version: {version}")
+    stable_version = re.fullmatch(STABLE_RELEASE_VERSION_PATTERN, version) is not None
+    if not stable_version and (
+        candidate_kind != "jvm" or re.fullmatch(JVM_RELEASE_VERSION_PATTERN, version) is None
+    ):
+        raise IdentityError(f"invalid frozen {candidate_kind} release version: {version}")
     netty = required(parent, "m:properties/m:netty.version", "Netty version")
     if re.fullmatch(r"4\.2\.[0-9]+\.Final", netty) is None:
         raise IdentityError(f"JVM RC requires pinned Netty 4.2 version: {netty}")
@@ -101,9 +107,15 @@ def verify_identity(root: Path, *, sha: str, event: str,
             if ref_type not in ("branch", "tag"):
                 raise IdentityError(f"unsupported JVM RC ref type: {ref_type}")
             expected_ref = f"jvm-rc-{version}-{sha}"
+            if not stable_version:
+                if ref_type != "tag" or push_commit != sha:
+                    raise IdentityError("version-tagged JVM RC requires the exact tag push commit")
+                expected_ref = version
         if ref_name != expected_ref:
             raise IdentityError(f"RC ref identity mismatch: expected={expected_ref} actual={ref_name}")
     elif event == "workflow_dispatch":
+        if not stable_version:
+            raise IdentityError("qualified JVM RC must be built by pushing its version tag")
         if requested_sha != sha or requested_version != version:
             raise IdentityError("manually requested SHA/version does not match checkout and reactor")
     else:
@@ -111,17 +123,40 @@ def verify_identity(root: Path, *, sha: str, event: str,
     return {"sha": sha, "version": version, "netty_version": netty}
 
 
+def resolve_pushed_tag_commit(root: Path, ref_name: str, event_sha: str) -> str:
+    if not re.fullmatch(JVM_RELEASE_VERSION_PATTERN, ref_name):
+        raise IdentityError("invalid JVM release tag name")
+    if not re.fullmatch(r"[0-9a-f]{40}", event_sha):
+        raise IdentityError("invalid JVM release tag push SHA")
+    tag_object = subprocess.check_output(
+        ["git", "rev-parse", "--verify", f"refs/tags/{ref_name}"], cwd=root, text=True,
+    ).strip()
+    tag_commit = subprocess.check_output(
+        ["git", "rev-parse", "--verify", f"{tag_object}^{{commit}}"], cwd=root, text=True,
+    ).strip()
+    if event_sha not in (tag_object, tag_commit):
+        raise IdentityError("pushed release tag does not match the event SHA")
+    return tag_commit
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     try:
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        event = os.environ.get("GITHUB_EVENT_NAME", "")
+        ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+        ref_name = os.environ.get("GITHUB_REF_NAME", "")
+        candidate_kind = os.environ.get("CLEVER_RC_CANDIDATE_KIND", "jvm")
+        push_commit = ""
+        if (candidate_kind == "jvm" and event == "push" and ref_type == "tag"
+                and re.fullmatch(JVM_RELEASE_VERSION_PATTERN, ref_name)
+                and not re.fullmatch(STABLE_RELEASE_VERSION_PATTERN, ref_name)):
+            push_commit = resolve_pushed_tag_commit(root, ref_name, os.environ.get("GITHUB_SHA", ""))
         result = verify_identity(
-            root, sha=sha, event=os.environ.get("GITHUB_EVENT_NAME", ""),
-            ref_type=os.environ.get("GITHUB_REF_TYPE", ""),
-            ref_name=os.environ.get("GITHUB_REF_NAME", ""),
+            root, sha=sha, event=event, ref_type=ref_type, ref_name=ref_name,
             requested_sha=os.environ.get("REQUESTED_SHA", ""),
             requested_version=os.environ.get("REQUESTED_VERSION", ""),
-            candidate_kind=os.environ.get("CLEVER_RC_CANDIDATE_KIND", "jvm"),
+            push_commit=push_commit, candidate_kind=candidate_kind,
         )
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             for key, value in result.items():

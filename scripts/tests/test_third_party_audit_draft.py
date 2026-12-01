@@ -131,10 +131,21 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
             path.write_text(source)
             path.chmod(0o755)
 
+        self.write_sources(VERSION)
+        self.summary = self.root / "summary.md"
+        self.env = {**os.environ,
+                    "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
+                    "GH_TOKEN": "test-only-token",
+                    "GITHUB_REPOSITORY": "funky-eyes/clever",
+                    "GITHUB_STEP_SUMMARY": str(self.summary),
+                    "GH_MOCK_DIR": str(self.mock),
+                    "GH_MOCK_SHA": SHA}
+
+    def write_sources(self, version):
         jar_digest = "a" * 64
         inventory = {
             "format_version": 1,
-            "project": "icu.funkye.clever:clever-core:" + VERSION,
+            "project": "icu.funkye.clever:clever-core:" + version,
             "verdict": "INVENTORY_ONLY_NOT_LEGAL_APPROVAL",
         }
         inventory_bytes = (json.dumps(inventory, sort_keys=True) + "\n").encode()
@@ -145,9 +156,9 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                 json.dumps({
                     "format_version": 1,
                     "verdict": "BINARY_CONTENT_EVIDENCE_ONLY_NOT_LEGAL_APPROVAL",
-                    "candidate_version": VERSION,
+                    "candidate_version": version,
                     "shaded_jar": {
-                        "filename": "clever-core-" + VERSION + ".jar",
+                        "filename": "clever-core-" + version + ".jar",
                         "sha256": jar_digest,
                     },
                     "frozen_maven_npm_inventory": {
@@ -161,7 +172,7 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                     "candidate_sha": SHA,
                     "original_maven_inventory_sha256": hashlib.sha256(inventory_bytes).hexdigest(),
                     "shaded_jar": {
-                        "filename": "clever-core-" + VERSION + ".jar",
+                        "filename": "clever-core-" + version + ".jar",
                         "sha256": jar_digest,
                     },
                 }, sort_keys=True) + "\n").encode(),
@@ -169,15 +180,6 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
         for name, payload in self.sources.items():
             (self.audit / name).write_bytes(payload)
         self.refresh_checksums()
-
-        self.summary = self.root / "summary.md"
-        self.env = {**os.environ,
-                    "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
-                    "GH_TOKEN": "test-only-token",
-                    "GITHUB_REPOSITORY": "funky-eyes/clever",
-                    "GITHUB_STEP_SUMMARY": str(self.summary),
-                    "GH_MOCK_DIR": str(self.mock),
-                    "GH_MOCK_SHA": SHA}
 
     def refresh_checksums(self):
         checksums = "".join(
@@ -187,9 +189,9 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
         )
         (self.audit / "clever-third-party-inventory.sha256").write_text(checksums)
 
-    def invoke(self, *, extra: dict | None = None) -> subprocess.CompletedProcess:
+    def invoke(self, *, version=VERSION, mode="jvm", extra: dict | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", str(PUBLISHER), SHA, VERSION, "jvm", str(self.audit)],
+            ["bash", str(PUBLISHER), SHA, version, mode, str(self.audit)],
             env={**self.env, **(extra or {})}, capture_output=True,
             text=True, timeout=10, check=False)
 
@@ -210,6 +212,19 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
         for name in (*self.sources, "clever-third-party-inventory.sha256"):
             self.assertEqual((self.audit / name).read_bytes(),
                              (downloaded / name).read_bytes())
+
+    def test_qualified_version_is_preserved_only_for_jvm_audit_draft(self):
+        if not shutil.which("jq"):
+            self.skipTest("jq is necessary for release metadata validation")
+        version = "0.3.42-RC2"
+        self.write_sources(version)
+        native = self.invoke(version=version, mode="aot")
+        self.assertNotEqual(native.returncode, 0)
+        self.assertIn("expected frozen release version", native.stderr)
+        self.assertFalse((self.mock / "tag").exists())
+        jvm = self.invoke(version=version)
+        self.assertEqual(jvm.returncode, 0, jvm.stderr)
+        self.assertEqual((self.mock / "draft").read_text(), f"candidate-audit-jvm-{version}-{SHA}")
 
     def test_existing_tag_cannot_be_overwritten(self):
         (self.mock / "tag").write_text(SHA)

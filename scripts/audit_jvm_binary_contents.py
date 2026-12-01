@@ -16,6 +16,8 @@ import stat
 import sys
 import zipfile
 
+from verify_jvm_rc_identity import JVM_RELEASE_VERSION_PATTERN
+
 MAX_ENTRIES = 120_000
 MAX_AUDIT_RESOURCES = 4_000
 MAX_LEGAL_RESOURCE_BYTES = 2 * 1024 * 1024
@@ -27,7 +29,7 @@ MAX_INPUT_BYTES = 8 * 1024 * 1024
 LEGAL_NAME = re.compile(r"^(?:license|notice|copying|copyright)(?:[._-].*)?$", re.I)
 MAVEN_POM_PROPS = re.compile(r"^META-INF/maven/[^/]+/[^/]+/pom[.]properties$")
 NATIVE_NAME = re.compile(r"[.](?:so(?:[.][0-9]+)*|dll|dylib|jnilib|node)$", re.I)
-VERSION_FROM_NAME = re.compile(r"^clever-core-([0-9]+[.][0-9]+[.][0-9]+)[.]jar$")
+VERSION_FROM_NAME = re.compile(rf"^clever-core-({JVM_RELEASE_VERSION_PATTERN})\.jar$")
 
 
 class EvidenceError(ValueError):

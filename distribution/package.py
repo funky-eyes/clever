@@ -31,6 +31,11 @@ LINUX_AMD64_TRANSPORTS = {
     "META-INF/native/libnetty_transport_native_epoll_x86_64.so",
     "META-INF/native/libnetty_transport_native_io_uring42_x86_64.so",
 }
+PORTABLE_JVM_TRANSPORTS = LINUX_AMD64_TRANSPORTS | {
+    *{name.replace("x86_64", "aarch_64") for name in LINUX_AMD64_TRANSPORTS},
+    "META-INF/native/libnetty_quiche42_osx_x86_64.jnilib",
+    "META-INF/native/libnetty_quiche42_osx_aarch_64.jnilib",
+}
 LANGUAGES = ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW")
 GUIDE_FILES = (
     "docs/guide/README.md",
@@ -59,14 +64,20 @@ def digest(data: bytes) -> str:
 def validate_identity(runtime: str, platform: str, version: str, sha: str, tree: str,
                       *, snapshot: bool = False, release_grade: bool = False,
                       worktree: bool = False) -> None:
-    if runtime not in PAYLOADS or platform != "linux-amd64":
-        raise DistributionError("only JVM/AOT linux-amd64 candidates are supported in v1")
+    if runtime not in PAYLOADS or not (platform == "linux-amd64" or (runtime == "jvm" and platform == "portable")):
+        raise DistributionError("supported distributions are portable JVM and linux-amd64 JVM/AOT")
     if worktree and (snapshot or release_grade):
         raise DistributionError("worktree mode cannot be combined with snapshot or release-grade packaging")
     if snapshot and (runtime != "jvm" or release_grade):
         raise DistributionError("snapshot mode requires a JVM archive outside release-grade packaging")
-    version_pattern = r"[0-9]+\.[0-9]+\.[0-9]+" + (r"-SNAPSHOT" if snapshot else "")
-    if worktree:
+    version_pattern = r"[0-9]+\.[0-9]+\.[0-9]+"
+    if snapshot:
+        version_pattern += r"-SNAPSHOT"
+    elif runtime == "jvm" and worktree:
+        version_pattern += r"(?:-SNAPSHOT|-RC[1-9][0-9]*)?"
+    elif runtime == "jvm":
+        version_pattern += r"(?:-RC[1-9][0-9]*)?"
+    elif worktree:
         version_pattern += r"(?:-SNAPSHOT)?"
     if re.fullmatch(version_pattern, version) is None:
         raise DistributionError("invalid JVM snapshot version" if snapshot else "invalid frozen release version")
@@ -107,8 +118,9 @@ def validate_payload(runtime: str, payload: bytes) -> None:
 
 
 def archive_name(version: str, runtime: str, platform: str, *, worktree: bool = False) -> str:
+    platform_suffix = "" if platform == "portable" else f"-{platform}"
     suffix = "-worktree" if worktree else ""
-    return f"clever-{version}-{runtime}-{platform}{suffix}.tar.gz"
+    return f"clever-{version}-{runtime}{platform_suffix}{suffix}.tar.gz"
 
 
 def expected_files(runtime: str, version: str, platform: str, sha: str, tree: str,
@@ -116,11 +128,13 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
                    worktree: bool = False) -> dict[str, tuple[bytes, int]]:
     validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot, worktree=worktree)
     validate_payload(runtime, payload)
-    if worktree and runtime == "jvm":
+    if runtime == "jvm" and (platform == "portable" or worktree):
+        required_transports = PORTABLE_JVM_TRANSPORTS if platform == "portable" else LINUX_AMD64_TRANSPORTS
+        transport_profile = "portable JVM" if platform == "portable" else "Linux-amd64"
         with zipfile.ZipFile(io.BytesIO(payload)) as jar:
-            missing = LINUX_AMD64_TRANSPORTS.difference(jar.namelist())
+            missing = required_transports.difference(jar.namelist())
         if missing:
-            raise DistributionError("JVM JAR is missing required Linux-amd64 transports: "
+            raise DistributionError(f"JVM JAR is missing required {transport_profile} transports: "
                                     + ", ".join(sorted(missing)))
     files: dict[str, bytes] = {
         "bin/clever": (ROOT / "distribution/bin/clever").read_bytes(),
