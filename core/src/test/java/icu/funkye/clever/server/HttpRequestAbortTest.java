@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
@@ -58,10 +59,20 @@ class HttpRequestAbortTest {
         });
 
         try (var server = new TcpListener(router, protocol)) {
-            var response = server.get("/hold");
             try {
-                assertThat(exchange.entered.await(3, TimeUnit.SECONDS)).isTrue();
-                assertThat(response.cancel(true)).isTrue();
+                if (protocol == ProtocolTestClient.Protocol.HTTP11) {
+                    try (var socket = new Socket()) {
+                        socket.connect(new InetSocketAddress("127.0.0.1", server.port()), 3_000);
+                        socket.setSoLinger(true, 0);
+                        String request = "GET /hold HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n\r\n";
+                        socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+                        assertThat(exchange.entered.await(3, TimeUnit.SECONDS)).isTrue();
+                    }
+                } else {
+                    var response = server.get("/hold");
+                    assertThat(exchange.entered.await(3, TimeUnit.SECONDS)).isTrue();
+                    assertThat(response.cancel(true)).isTrue();
+                }
                 exchange.assertAbortWhileRunning();
                 exchange.release.countDown();
                 assertThat(exchange.finished.await(3, TimeUnit.SECONDS)).isTrue();
