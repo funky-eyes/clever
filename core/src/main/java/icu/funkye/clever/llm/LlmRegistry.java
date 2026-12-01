@@ -134,6 +134,24 @@ public interface LlmRegistry {
         return "openai".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter);
     }
 
+    record ChatPolicy(long version, LlmChatGuardrails.Policy guardrails, int cacheTtlSeconds) {
+        public static final int MAX_CACHE_TTL_SECONDS = 3600;
+        public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
+
+        public ChatPolicy {
+            if (version < 0 || cacheTtlSeconds < 0 || cacheTtlSeconds > MAX_CACHE_TTL_SECONDS)
+                throw new IllegalArgumentException("Invalid Chat policy version or cache TTL");
+        }
+    }
+
+    default ChatPolicy chatPolicy(String team, String modelId) throws SQLException {
+        return ChatPolicy.DISABLED;
+    }
+
+    default ChatPolicy replaceChatPolicy(String team, String modelId, ChatPolicy policy) throws SQLException {
+        throw new UnsupportedOperationException("Chat policy changes require an LLM registry");
+    }
+
     List<Provider> providers(String team, String after, int limit) throws SQLException;
 
     boolean hasOwnedProvider(String team) throws SQLException;

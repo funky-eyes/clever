@@ -678,6 +678,40 @@ Each schedule suspends its own policy during a half-open interval in the named I
 
 Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. The increments and usage admission commit together. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token, and concurrency gates also apply. A refusal confined to one provider can fall back; a team, caller or model refusal ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
 
+## Chat guardrails and exact response caching
+
+In **LLM gateway → Model aliases**, open **Chat policy** for a Chat alias. Settings belong to that alias in its exact team or platform scope. A team grant has its own settings. Upgrade every serving replica before enabling a policy. The editor and the management API require `llm.manage` in the exact scope. Use `GET` and `PUT /teams/{team}/llm/models/{id}/chat-policy`, or `/llm/models/{id}/chat-policy` for the platform alias. `PUT` replaces both settings and requires the current integer `version`. A stale version returns HTTP 409. An unset alias has version `0`, `guardrails: null`, and `cache_ttl_seconds: 0`.
+
+```json
+{
+  "version": 0,
+  "guardrails": {
+    "mode": "enforce",
+    "rules": [
+      {"direction": "input", "action": "block", "literal": "blocked phrase"},
+      {"direction": "output", "action": "redact", "literal": "private example"}
+    ]
+  },
+  "cache_ttl_seconds": 60
+}
+```
+
+### Local Chat guardrails
+
+The policy covers `POST /v1/chat/completions` regardless of the supported upstream Chat adapter. Input checks inspect message text, typed text parts joined in message order, and assistant reasoning text. Output checks inspect the normalized assistant content, refusal, and reasoning text in Chat JSON or SSE. Literals are exact and case-sensitive. A policy accepts 1–32 rules, each with a nonblank literal of at most 256 UTF-16 code units, an `input`, `output`, or `both` direction, and a `block` or `redact` action. The policy does not inspect tool definitions or argument strings, image/audio payloads or URLs, or schema metadata. Native Anthropic Messages, Responses, and other inference endpoints have separate protocol boundaries outside this policy.
+
+- `monitor` preserves the original content and SSE timing. Gateway logs record the direction, mode, and decision without including the prompt, output, or literal. An inspection error is recorded and the original traffic continues.
+- `enforce` checks input before cache lookup or provider dispatch. A block takes precedence over redaction and returns HTTP 422 with `guardrail_blocked` for JSON. Redaction replaces the matching text with `[REDACTED]` before forwarding input or delivering output. A redaction match in structured assistant content blocks delivery to preserve the requested JSON format. A buffered inspection error returns `guardrail_unavailable` with HTTP 503 on input or 502 on output.
+- SSE enforcement holds up to 1 MiB and 4,096 normalized frames before releasing content. It matches text split across deltas in the same field. A blocked, incomplete, malformed, or oversized stream terminates with an SSE error and without `[DONE]`. Full-stream checking delays delivery of the first content frame. In-flight streams use the policy selected at dispatch.
+
+### Exact Chat response cache
+
+A positive `cache_ttl_seconds` from 1 to 3,600 opts the alias into exact response reuse. The subset is non-streaming, single-choice Chat with plain string message content and ordered failover. Requests carrying a session routing header, tools, media, reasoning controls, or structured output use the provider path. An eligible completion must have a normal `stop` finish and a nonempty plain assistant message. Errors, filtered or interrupted completions, and requests or results that match a guardrail or encounter inspection errors are excluded.
+
+The cache fingerprints the full validated request, ignoring object-member order and preserving array order and option values. The fingerprint includes the team, alias, authorized target registrations and revisions, and policy version. The caller partition uses the local caller token ID, or the verified OIDC issuer and subject together with their bound caller ID. Each JVM holds at most 512 entries and 16 MiB of response data, with a 256 KiB limit per response. Entries expire from insertion. Restarting a replica clears its cache. Policy and model or target revisions make the old key unreachable, and the gateway checks current grants and policy again before serving a hit.
+
+A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and its own `x-clever-request-id`. Its Chat `usage` field still describes the original completion. Provider-attempt usage, spend and quota counters are unchanged on a hit because no provider attempt occurred. The reply itself remains HTTP `no-store`. Output guardrails still run before delivery on a hit.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

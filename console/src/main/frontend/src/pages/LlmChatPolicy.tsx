@@ -1,0 +1,187 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Skeleton, Space, Switch } from 'antd';
+import { ApiHttpError } from '../api-error';
+import type { MessageKey } from '../i18n';
+import type { LlmApi } from '../llm-data';
+
+const MAX_RULES = 32;
+const MAX_LITERAL_LENGTH = 256;
+const MAX_TTL_SECONDS = 3600;
+const modes = { monitor: 'llmGuardrailMonitor', enforce: 'llmGuardrailEnforce' } as const;
+const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', both: 'llmGuardrailBoth' } as const;
+const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;
+const defaultRule = { direction: 'input', action: 'block', literal: '' } as const;
+
+type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string };
+type Policy = {
+  version: number;
+  guardrails: { mode: keyof typeof modes; rules: GuardrailRule[] } | null;
+  cache_ttl_seconds: number;
+};
+type Fields = {
+  guardrails_enabled: boolean;
+  mode: keyof typeof modes;
+  rules?: GuardrailRule[];
+  cache_ttl_seconds: number;
+};
+type Props = {
+  api: LlmApi;
+  t: (key: MessageKey) => string;
+  path: string;
+  modelName: string;
+  close: () => void;
+  refresh: (message?: string) => void;
+};
+
+function policyView(raw: unknown, invalid: string): Policy {
+  const value = raw as Policy;
+  if (!Number.isSafeInteger(value?.version) || value.version < 0
+    || !Number.isInteger(value.cache_ttl_seconds) || value.cache_ttl_seconds < 0
+    || value.cache_ttl_seconds > MAX_TTL_SECONDS
+    || !(value.guardrails === null || (value.guardrails && Object.hasOwn(modes, value.guardrails.mode)
+      && Array.isArray(value.guardrails.rules) && value.guardrails.rules.length >= 1
+      && value.guardrails.rules.length <= MAX_RULES
+      && value.guardrails.rules.every((rule) => rule && Object.hasOwn(directions, rule.direction)
+        && Object.hasOwn(actions, rule.action) && typeof rule.literal === 'string'
+        && rule.literal.length > 0 && rule.literal.length <= MAX_LITERAL_LENGTH))))
+    throw new Error(invalid);
+  return value;
+}
+
+function requiresRefresh(error: unknown): error is ApiHttpError {
+  return error instanceof ApiHttpError && [403, 404, 409].includes(error.status);
+}
+
+export function LlmChatPolicy({ api, t, path, modelName, close, refresh }: Props) {
+  const [form] = Form.useForm<Fields>();
+  const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
+  const active = useRef<AbortController | null>(null);
+  const saving = useRef(false);
+  const [version, setVersion] = useState<number>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const options = (labels: Record<string, MessageKey>) =>
+    Object.entries(labels).map(([value, label]) => ({ value, label: t(label) }));
+
+  useEffect(() => {
+    const controller = new AbortController();
+    active.current = controller;
+    saving.current = false;
+    setVersion(undefined);
+    setBusy(false);
+    setError('');
+    void api(path, { signal: controller.signal, cache: 'no-store' }).then((raw) => {
+      if (controller.signal.aborted) return;
+      const value = policyView(raw, t('llmInvalidResponse'));
+      form.setFieldsValue({
+        guardrails_enabled: value.guardrails !== null,
+        mode: value.guardrails?.mode ?? 'monitor',
+        rules: value.guardrails?.rules ?? [],
+        cache_ttl_seconds: value.cache_ttl_seconds,
+      });
+      setVersion(value.version);
+    }).catch((cause) => {
+      if (controller.signal.aborted) return;
+      if (requiresRefresh(cause)) {
+        close();
+        refresh(cause.status === 409 ? t('llmConflict') : cause.message);
+      } else {
+        setError(cause instanceof ApiHttpError ? cause.message : t('llmInvalidResponse'));
+      }
+    });
+    return () => controller.abort();
+  }, [api, close, form, path, refresh, t]);
+
+  async function save(values: Fields) {
+    const controller = active.current;
+    if (version === undefined || !controller || controller.signal.aborted || saving.current) return;
+    const rules = values.rules ?? [];
+    if (values.guardrails_enabled && rules.length === 0) {
+      setError(t('llmGuardrailRequireRule'));
+      return;
+    }
+    saving.current = true;
+    setBusy(true);
+    setError('');
+    const payload: Policy = {
+      version,
+      guardrails: values.guardrails_enabled ? { mode: values.mode, rules } : null,
+      cache_ttl_seconds: values.cache_ttl_seconds,
+    };
+    try {
+      await api(path, { method: 'PUT', signal: controller.signal, body: JSON.stringify(payload) });
+      if (!controller.signal.aborted) close();
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if (requiresRefresh(cause)) {
+        close();
+        refresh(cause.status === 409 ? t('llmConflict') : cause.message);
+      } else {
+        setError(cause instanceof ApiHttpError ? cause.message : t('llmWriteFailed'));
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        saving.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  return <Modal
+    title={t('llmChatPolicy') + ' · ' + modelName}
+    open
+    cancelText={t('cancel')}
+    okText={t('llmSaveChatPolicy')}
+    okButtonProps={{ disabled: version === undefined }}
+    confirmLoading={busy}
+    onCancel={close}
+    onOk={() => form.submit()}
+  >
+    {error && <Alert type="error" showIcon title={error} />}
+    {version === undefined && !error && <Skeleton active />}
+    <Form
+      form={form}
+      layout="vertical"
+      hidden={version === undefined}
+      disabled={busy || version === undefined}
+      onFinish={(values) => void save(values)}
+    >
+      <Form.Item
+        name="cache_ttl_seconds"
+        label={t('llmExactCacheTtl')}
+        extra={t('llmExactCacheTtlHelp')}
+        rules={[{ required: true, type: 'integer', min: 0, max: MAX_TTL_SECONDS }]}
+      >
+        <InputNumber min={0} max={MAX_TTL_SECONDS} precision={0} />
+      </Form.Item>
+      <Form.Item name="guardrails_enabled" label={t('llmGuardrailEnable')} valuePropName="checked">
+        <Switch />
+      </Form.Item>
+      {guardrailsEnabled && <>
+        <Form.Item name="mode" label={t('llmGuardrailMode')} rules={[{ required: true }]}>
+          <Select options={options(modes)} />
+        </Form.Item>
+        <Form.List name="rules">
+          {(fields, { add, remove }) => <Space orientation="vertical" style={{ width: '100%' }}>
+            {fields.map(({ key, name }) => <Card key={key} size="small">
+              <Form.Item name={[name, 'literal']} label={t('llmGuardrailLiteral')}
+                rules={[{ required: true, whitespace: true }]}>
+                <Input.TextArea rows={2} maxLength={MAX_LITERAL_LENGTH} />
+              </Form.Item>
+              <Form.Item name={[name, 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
+                <Select options={options(directions)} />
+              </Form.Item>
+              <Form.Item name={[name, 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
+                <Select options={options(actions)} />
+              </Form.Item>
+              <Button danger onClick={() => remove(name)}>{t('llmDelete')}</Button>
+            </Card>)}
+            <Button disabled={fields.length >= MAX_RULES} onClick={() => add({ ...defaultRule })}>
+              {t('llmGuardrailAddRule')}
+            </Button>
+          </Space>}
+        </Form.List>
+      </>}
+    </Form>
+  </Modal>;
+}

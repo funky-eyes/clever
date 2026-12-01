@@ -1,0 +1,216 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.JsonContentType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.OpenAiChatJson.nonempty;
+import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
+import static icu.funkye.clever.llm.OpenAiChatJson.whole;
+
+/** Process-local reuse of complete, normalized text completions. Authorization and inspection belong to the caller. */
+final class LlmExactChatCache {
+    static final int MAX_TTL_SECONDS = 3_600;
+    private static final int MAX_ENTRIES = 512;
+    private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_ENTRY_BYTES = 256 * 1024;
+    private static final Set<String> REQUEST_FIELDS = Set.of(
+            "model",
+            "messages",
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "max_completion_tokens",
+            "stop",
+            "presence_penalty",
+            "frequency_penalty",
+            "stream",
+            "response_format",
+            "n");
+    private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
+    private static final Set<String> ROLES = Set.of("system", "developer", "user", "assistant");
+    private static final Set<String> RESPONSE_FIELDS = Set.of("id", "object", "created", "model", "choices", "usage");
+    private static final Set<String> CHOICE_FIELDS = Set.of("index", "finish_reason", "message");
+
+    record Key(String digest) {}
+
+    private record Entry(byte[] replay, long expiresAt) {
+        boolean expired(long now) {
+            return now - expiresAt >= 0;
+        }
+    }
+
+    private final LinkedHashMap<Key, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
+    private final int maxEntries;
+    private final int maxBytes;
+    private final LongSupplier ticker;
+    private long bytes;
+
+    LlmExactChatCache() {
+        this(MAX_ENTRIES, MAX_BYTES, System::nanoTime);
+    }
+
+    LlmExactChatCache(int maxEntries, int maxBytes, LongSupplier ticker) {
+        this.maxEntries = maxEntries;
+        this.maxBytes = maxBytes;
+        this.ticker = ticker;
+    }
+
+    static Key key(ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, long policyRevision) {
+        if (credentialId == null || !eligible(request) || routes.isEmpty()) return null;
+        var first = routes.getFirst();
+        var fingerprint = JSON.createArrayNode()
+                .add(first.teamId())
+                .add(first.modelId())
+                .add(credentialId)
+                .add(policyRevision)
+                .add(canonical(request));
+        var configuredTargets = fingerprint.addArray();
+        for (var route : routes) {
+            if (route.strategy() != LlmRegistry.RoutingStrategy.FAILOVER) return null;
+            var target = configuredTargets
+                    .addArray()
+                    .add(route.modelVersion())
+                    .add(route.providerId())
+                    .add(route.providerVersion())
+                    .add(route.baseUrl())
+                    .add(route.priority())
+                    .add(route.adapter())
+                    .add(route.weight())
+                    .add(route.providerModel())
+                    .add(route.capability() == null ? null : route.capability().wireName())
+                    .add(route.retryPolicy().toJson());
+            if (route.health() != null) {
+                target.add(route.health().target().modelId())
+                        .add(route.health().target().policy().toJson());
+            }
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(fingerprint));
+            return new Key(HexFormat.of().formatHex(digest));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+    }
+
+    private static boolean eligible(ObjectNode request) {
+        if (!REQUEST_FIELDS.containsAll(request.propertyNames())
+                || request.path("stream").asBoolean(false)) return false;
+        var format = request.get("response_format");
+        if (format != null && !textEquals(format.path("type"), "text")) return false;
+        for (var message : request.path("messages")) {
+            var role = message.path("role");
+            if (!role.isTextual()
+                    || !ROLES.contains(role.textValue())
+                    || !MESSAGE_FIELDS.containsAll(message.propertyNames())
+                    || !message.path("content").isTextual()) return false;
+        }
+        return true;
+    }
+
+    private static JsonNode canonical(JsonNode node) {
+        if (node.isObject()) {
+            var sorted = JSON.createObjectNode();
+            node.propertyNames().stream().sorted().forEach(field -> sorted.set(field, canonical(node.get(field))));
+            return sorted;
+        }
+        if (node.isArray()) {
+            var array = JSON.createArrayNode();
+            for (var item : node) array.add(canonical(item));
+            return array;
+        }
+        return node;
+    }
+
+    GatewayResponse get(Key key) {
+        if (key == null) return null;
+        var entry = lookup(key);
+        if (entry == null) return null;
+        // The original provider ID and headers must not be replayed to a new request.
+        ObjectNode body = OpenAiChatJson.object(entry.replay());
+        if (body == null) return null;
+        body.put("id", "chatcmpl-" + UUID.randomUUID())
+                .put("created", Instant.now().getEpochSecond());
+        return OpenAiApi.json(200, body);
+    }
+
+    private synchronized Entry lookup(Key key) {
+        var entry = entries.get(key);
+        if (entry == null || !entry.expired(ticker.getAsLong())) return entry;
+        bytes -= entries.remove(key).replay().length;
+        return null;
+    }
+
+    void put(Key key, GatewayResponse response, int ttlSeconds) {
+        if (key == null
+                || ttlSeconds < 1
+                || ttlSeconds > MAX_TTL_SECONDS
+                || response.streaming()
+                || response.status() != 200
+                || !JsonContentType.matches(response.headers().get("content-type"))) return;
+        byte[] body = response.body();
+        if (body.length > MAX_ENTRY_BYTES || body.length > maxBytes) return;
+        var replay = reusable(body);
+        if (replay == null) return;
+        replay.remove(List.of("id", "created"));
+        save(key, JSON.writeValueAsBytes(replay), ttlSeconds);
+    }
+
+    private synchronized void save(Key key, byte[] replay, int ttlSeconds) {
+        var stored = new Entry(replay, ticker.getAsLong() + TimeUnit.SECONDS.toNanos(ttlSeconds));
+        var previous = entries.put(key, stored);
+        bytes += replay.length;
+        if (previous != null) bytes -= previous.replay().length;
+        while (entries.size() > maxEntries || bytes > maxBytes) {
+            bytes -= entries.pollFirstEntry().getValue().replay().length;
+        }
+    }
+
+    private static ObjectNode reusable(byte[] body) {
+        var parsed = OpenAiChatJson.object(body);
+        if (parsed == null
+                || !RESPONSE_FIELDS.containsAll(parsed.propertyNames())
+                || !textEquals(parsed.path("object"), "chat.completion")
+                || !nonempty(parsed.path("id"))
+                || !nonempty(parsed.path("model"))
+                || !whole(parsed.path("created"))) return null;
+        var choices = parsed.path("choices");
+        if (!choices.isArray() || choices.size() != 1) return null;
+        var choice = choices.get(0);
+        var index = choice.path("index");
+        var message = choice.path("message");
+        if (!CHOICE_FIELDS.containsAll(choice.propertyNames())
+                || !whole(index)
+                || index.longValue() != 0
+                || !textEquals(choice.path("finish_reason"), "stop")
+                || !MESSAGE_FIELDS.containsAll(message.propertyNames())
+                || !textEquals(message.path("role"), "assistant")
+                || !nonempty(message.path("content"))) return null;
+        if (parsed.has("usage")) {
+            // The adapter already normalized reported usage. Decline payloads outside that contract.
+            var copy = JSON.createObjectNode();
+            try {
+                OpenAiChatJson.copyUsage(parsed.get("usage"), copy);
+            } catch (OpenAiApi.Failure invalid) {
+                return null;
+            }
+            if (!copy.get("usage")
+                    .equals((left, right) -> left.toString().compareTo(right.toString()), parsed.get("usage")))
+                return null;
+        }
+        return parsed;
+    }
+}

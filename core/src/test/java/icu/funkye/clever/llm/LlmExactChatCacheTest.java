@@ -1,0 +1,218 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.routing.GatewayResponse;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static icu.funkye.clever.llm.LlmRegistry.RoutingStrategy.FAILOVER;
+import static icu.funkye.clever.llm.LlmRegistry.RoutingStrategy.LEAST_BUSY;
+import static org.assertj.core.api.Assertions.assertThat;
+
+class LlmExactChatCacheTest {
+    private static final String REQUEST =
+            """
+            {"model":"gpt","messages":[{"role":"system","content":"brief"},{"role":"user","content":"hello"}],
+              "temperature":0.5,"stop":["STOP","END"],"max_tokens":100}
+            """;
+    private static final String RESPONSE =
+            """
+            {"object":"chat.completion","model":"gpt","id":"provider-id","created":10,
+              "choices":[{"index":0,"message":{"role":"assistant","content":"こんにちは"},"finish_reason":"stop"}],
+              "usage":{"total_tokens":17,"completion_tokens":4,"prompt_tokens":13,
+                "prompt_tokens_details":{"cached_tokens":7,"cache_write_tokens":0}}}
+            """;
+    private static final LlmRegistry.Route PRIMARY = route("team", "primary", 1, 2, 0, FAILOVER);
+    private static final LlmRegistry.Route BACKUP = route("team", "backup", 1, 3, 1, FAILOVER);
+
+    @Test
+    void canonicalKeyRetainsOrderedContentAndOutputOptions() {
+        var equivalent =
+                """
+            { "stop": ["STOP", "END"], "temperature": 0.5, "messages": [
+                { "content": "brief", "role": "system" }, { "content": "hello", "role": "user" }],
+                "max_tokens": 100, "model": "gpt" }
+            """;
+        assertThat(key(equivalent)).isEqualTo(key(REQUEST));
+        assertThat(key(REQUEST).digest()).matches("[0-9a-f]{64}");
+
+        assertThat(key(REQUEST.replace("[\"STOP\",\"END\"]", "[\"END\",\"STOP\"]")))
+                .isNotEqualTo(key(REQUEST));
+        assertThat(key(REQUEST.replace("brief", "long"))).isNotEqualTo(key(REQUEST));
+        assertThat(key(REQUEST.replace("\"max_tokens\":100", "\"max_tokens\":101")))
+                .isNotEqualTo(key(REQUEST));
+        assertThat(key(REQUEST.replace("\"max_tokens\":100", "\"max_completion_tokens\":100")))
+                .isNotEqualTo(key(REQUEST));
+        assertThat(key(REQUEST.replace("\"temperature\":0.5", "\"temperature\":0.6")))
+                .isNotEqualTo(key(REQUEST));
+    }
+
+    @Test
+    void fencesCallerTeamPolicyAndAllConfiguredTargetRevisions() {
+        var routes = List.of(PRIMARY, BACKUP);
+        var original = LlmExactChatCache.key(request(REQUEST), "caller-a", routes, 9);
+        assertThat(original).isNotNull();
+        assertThat(LlmExactChatCache.key(request(REQUEST), "caller-b", routes, 9))
+                .isNotEqualTo(original);
+        assertThat(LlmExactChatCache.key(request(REQUEST), "caller-a", routes, 10))
+                .isNotEqualTo(original);
+        assertThat(LlmExactChatCache.key(
+                        request(REQUEST), "caller-a", List.of(route("other", "primary", 1, 2, 0, FAILOVER), BACKUP), 9))
+                .isNotEqualTo(original);
+        assertThat(LlmExactChatCache.key(
+                        request(REQUEST), "caller-a", List.of(route("team", "primary", 2, 2, 0, FAILOVER), BACKUP), 9))
+                .isNotEqualTo(original);
+        assertThat(LlmExactChatCache.key(
+                        request(REQUEST), "caller-a", List.of(PRIMARY, route("team", "backup", 1, 4, 1, FAILOVER)), 9))
+                .isNotEqualTo(original);
+        assertThat(LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(PRIMARY), 9))
+                .isNotEqualTo(original);
+        assertThat(LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(BACKUP, PRIMARY), 9))
+                .isNotEqualTo(original);
+    }
+
+    @Test
+    void unsupportedRequestShapesBypassCache() {
+        assertThat(key(REQUEST.replace("\"max_tokens\":100", "\"stream\":true")))
+                .isNull();
+        assertThat(key(REQUEST.replace("\"max_tokens\":100", "\"response_format\":{\"type\":\"json_object\"}")))
+                .isNull();
+        assertThat(key(REQUEST.replace("\"max_tokens\":100", "\"reasoning_effort\":\"low\"")))
+                .isNull();
+        assertThat(key(REQUEST.replace("\"hello\"", "[{\"type\":\"text\",\"text\":\"hello\"}]")))
+                .isNull();
+        assertThat(LlmExactChatCache.key(
+                        request(REQUEST), "caller-a", List.of(route("team", "primary", 1, 2, 0, LEAST_BUSY)), 9))
+                .isNull();
+        assertThat(LlmExactChatCache.key(request(REQUEST), null, List.of(PRIMARY), 9))
+                .isNull();
+    }
+
+    @Test
+    void replaysOnlyNormalizedJsonWithFreshMetadataAndOriginalUsage() {
+        var cache = new LlmExactChatCache();
+        var key = key(REQUEST);
+        var upstream = new GatewayResponse(
+                200,
+                Map.of(
+                        "content-type",
+                        "application/json",
+                        "x-clever-request-id",
+                        "upstream-id",
+                        "some-provider-header",
+                        "sensitive"),
+                RESPONSE.getBytes(StandardCharsets.UTF_8));
+
+        cache.put(key, upstream, 60);
+        var hit = cache.get(key);
+        var second = cache.get(key);
+        var json = OpenAiChatJson.object(hit.body());
+        assertThat(hit.status()).isEqualTo(200);
+        assertThat(hit.headers())
+                .containsEntry("cache-control", "no-store")
+                .doesNotContainKeys("x-clever-request-id", "some-provider-header");
+        assertThat(json.path("id").textValue())
+                .startsWith("chatcmpl-")
+                .isNotEqualTo("provider-id")
+                .isNotEqualTo(OpenAiChatJson.object(second.body()).path("id").textValue());
+        assertThat(json.path("created").longValue())
+                .isBetween(11L, Instant.now().getEpochSecond());
+        assertThat(json.path("choices")).isEqualTo(request(RESPONSE).path("choices"));
+        assertThat(json.path("usage")).isEqualTo(request(RESPONSE).path("usage"));
+    }
+
+    @Test
+    void doesNotAdmitStreamingErrorsTruncationRefusalsOrUnexpectedPayload() {
+        var cache = new LlmExactChatCache();
+        var key = key(REQUEST);
+        for (var unsafe : List.of(
+                GatewayResponse.stream(200, Map.of(), sink -> {}),
+                GatewayResponse.json(502, RESPONSE),
+                GatewayResponse.text(200, RESPONSE),
+                GatewayResponse.json(200, RESPONSE.replace("\"stop\"", "\"length\"")),
+                GatewayResponse.json(200, RESPONSE.replace("\"stop\"", "\"content_filter\"")),
+                GatewayResponse.json(200, RESPONSE.replace("\"content\":", "\"refusal\":\"refused\",\"content\":")),
+                GatewayResponse.json(
+                        200, RESPONSE.replace("\"content\":", "\"reasoning_content\":\"text\",\"content\":")),
+                GatewayResponse.json(
+                        200, RESPONSE.replace("\"total_tokens\":17", "\"unexpected\":0,\"total_tokens\":17")),
+                GatewayResponse.json(200, RESPONSE + "{}"))) {
+            cache.put(key, unsafe, 60);
+            assertThat(cache.get(key)).isNull();
+        }
+    }
+
+    @Test
+    void enforcesExpiryCountAndByteBudgetsWithReplacement() {
+        var now = new AtomicLong(Long.MAX_VALUE - TimeUnit.MILLISECONDS.toNanos(50));
+        var cache = new LlmExactChatCache(2, 8 * 1024, now::get);
+        var first = key(REQUEST);
+        var second = key(REQUEST.replace("hello", "second"));
+        var third = key(REQUEST.replace("hello", "third"));
+        var response = GatewayResponse.json(200, RESPONSE);
+        cache.put(first, response, 1);
+        cache.put(second, response, 2);
+        now.addAndGet(TimeUnit.MILLISECONDS.toNanos(800));
+        assertThat(cache.get(first)).isNotNull();
+        cache.put(third, response, 3);
+        assertThat(cache.get(second)).isNull();
+        now.addAndGet(TimeUnit.MILLISECONDS.toNanos(200));
+        assertThat(cache.get(first)).isNull();
+        cache.put(third, response, 30);
+        now.addAndGet(TimeUnit.SECONDS.toNanos(3));
+        assertThat(cache.get(third)).isNotNull();
+
+        var byteBound = new LlmExactChatCache(10, 450, now::get);
+        byteBound.put(first, response, 60);
+        assertThat(byteBound.get(first)).isNotNull();
+        byteBound.put(second, response, 60);
+        assertThat(byteBound.get(first)).isNull();
+        assertThat(byteBound.get(second)).isNotNull();
+
+        var cacheWithSizeLimit = new LlmExactChatCache();
+        cacheWithSizeLimit.put(first, GatewayResponse.json(200, RESPONSE.replace("こんにちは", "x".repeat(256 * 1024))), 60);
+        assertThat(cacheWithSizeLimit.get(first)).isNull();
+        cacheWithSizeLimit.put(first, response, 3601);
+        assertThat(cacheWithSizeLimit.get(first)).isNull();
+    }
+
+    private static LlmExactChatCache.Key key(String json) {
+        return LlmExactChatCache.key(
+                OpenAiChatJson.request(json.getBytes(StandardCharsets.UTF_8)), "caller-a", List.of(PRIMARY, BACKUP), 9);
+    }
+
+    private static ObjectNode request(String json) {
+        return OpenAiChatJson.object(json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static LlmRegistry.Route route(
+            String team,
+            String provider,
+            long modelVersion,
+            long providerVersion,
+            int priority,
+            LlmRegistry.RoutingStrategy strategy) {
+        return new LlmRegistry.Route(
+                team,
+                "gpt",
+                "model",
+                modelVersion,
+                provider,
+                providerVersion,
+                "https://example.invalid/v1",
+                priority,
+                "openai",
+                strategy,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                null,
+                "deployment",
+                LlmRegistry.Capability.CHAT);
+    }
+}

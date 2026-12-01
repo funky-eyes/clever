@@ -88,7 +88,14 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         "LLM attempt diagnostics fallback attribution",
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_usage", "route_fallback", "BOOLEAN")),
-                new JdbcMigration(16, "Conditional LLM request quota policies", LlmJdbcModule::createRatePolicies));
+                new JdbcMigration(16, "Conditional LLM request quota policies", LlmJdbcModule::createRatePolicies),
+                new JdbcMigration(17, "LLM Chat guardrails and exact response cache policy", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_model", "chat_policy_version", "BIGINT NOT NULL DEFAULT 0");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_guardrails", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_model", "chat_cache_ttl_seconds", "INTEGER NOT NULL DEFAULT 0");
+                }));
     }
 
     private static void createRatePolicies(Connection connection) throws SQLException {

@@ -361,6 +361,9 @@ public final class LlmManagementApi {
                         "llm_model",
                         AuditAction.READ,
                         r -> json(200, view(registry.model(team(r), id(r)).orElseThrow()))));
+        String chatPolicy = models + "/{id}/chat-policy";
+        router.get(chatPolicy, secure("llm_chat_policy", AuditAction.READ, "llm.manage", this::readChatPolicy));
+        router.put(chatPolicy, secure("llm_chat_policy", AuditAction.UPDATE, this::replaceChatPolicy));
         String fallbacks = models + "/{id}/fallbacks";
         router.get(fallbacks, secure("llm_model", AuditAction.READ, r -> {
             var current = registry.fallbacks(team(r), id(r));
@@ -398,6 +401,49 @@ public final class LlmManagementApi {
             registry.deleteModel(team(r), id(r), deleteVersion(r));
             return GatewayResponse.empty(204);
         }));
+    }
+
+    private GatewayResponse readChatPolicy(GatewayRequest request) throws SQLException {
+        requireChatModel(request);
+        return json(200, chatPolicyView(registry.chatPolicy(team(request), id(request))));
+    }
+
+    private GatewayResponse replaceChatPolicy(GatewayRequest request) throws SQLException {
+        requireChatModel(request);
+        var input = body(request, "version", "guardrails", "cache_ttl_seconds");
+        var guardrails = input.get("guardrails");
+        var ttl = input.path("cache_ttl_seconds");
+        if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
+            throw new BadInput("Expected guardrails and an integer cache TTL");
+        long expected = version(input, false);
+        LlmRegistry.ChatPolicy policy;
+        try {
+            policy = new LlmRegistry.ChatPolicy(
+                    expected, guardrails.isNull() ? null : LlmChatGuardrails.Policy.parse(guardrails), ttl.intValue());
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput("Invalid Chat guardrails or cache TTL");
+        }
+        return json(200, chatPolicyView(registry.replaceChatPolicy(team(request), id(request), policy)));
+    }
+
+    private void requireChatModel(GatewayRequest request) throws SQLException {
+        String team = team(request);
+        String id = id(request);
+        var model = registry.model(team, id)
+                .filter(found -> team.equals(found.teamId()) && id.equals(found.id()))
+                .orElseThrow();
+        if (model.capability() != LlmRegistry.Capability.CHAT
+                && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT)
+            throw new BadInput("This policy requires a Chat model alias");
+    }
+
+    private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {
+        var value = JSON.createObjectNode()
+                .put("version", policy.version())
+                .put("cache_ttl_seconds", policy.cacheTtlSeconds());
+        return policy.guardrails() == null
+                ? value.putNull("guardrails")
+                : value.set("guardrails", policy.guardrails().toJson());
     }
 
     private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {
@@ -462,8 +508,11 @@ public final class LlmManagementApi {
     }
 
     private GatewayHandler secure(String resource, AuditAction action, GatewayHandler handler) {
+        return secure(resource, action, action == AuditAction.READ ? "llm.read" : "llm.manage", handler);
+    }
+
+    private GatewayHandler secure(String resource, AuditAction action, String permission, GatewayHandler handler) {
         boolean read = action == AuditAction.READ;
-        String permission = read ? "llm.read" : "llm.manage";
         return request -> {
             GatewayResponse response;
             try {

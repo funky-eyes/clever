@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerStore;
@@ -314,7 +315,8 @@ public final class AuthService {
         var claims = jwt.verify(raw);
         if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent())
             throw new AuthenticationException("An API token is required");
-        return new ApiCaller(claims.jti(), claims.teams(), () -> requireActiveApiToken(claims));
+        return new ApiCaller(
+                claims.jti(), claims.teams(), "local:" + claims.jti(), () -> requireActiveApiToken(claims));
     }
 
     static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
@@ -326,9 +328,18 @@ public final class AuthService {
         return requireBearer(values.getFirst());
     }
 
-    ApiCaller oidcBoundLlmCaller(String callerId, String teamId, long oidcExpiresAt) {
+    ApiCaller oidcBoundLlmCaller(String callerId, String teamId, OidcAuthenticator.VerifiedIdentity verified) {
         var teams = Set.of(teamId);
-        return new ApiCaller(callerId, teams, () -> {
+        var identity = verified.identity();
+        var utf8 = StandardCharsets.UTF_8.newEncoder();
+        String cacheIdentity =
+                utf8.canEncode(identity.subject()) && utf8.canEncode(identity.issuer()) && utf8.canEncode(callerId)
+                        ? "oidc:"
+                                + StableKeyHash.composite(
+                                        callerId, StableKeyHash.composite(identity.issuer(), identity.subject()))
+                        : null;
+        long oidcExpiresAt = verified.expiresAt();
+        return new ApiCaller(callerId, teams, cacheIdentity, () -> {
             long now = Instant.now().getEpochSecond();
             if (oidcExpiresAt <= now) throw new AuthenticationException("OIDC JWT expired");
             ApiTokenRecord record = findApiToken(callerId);
@@ -352,11 +363,13 @@ public final class AuthService {
     public static final class ApiCaller {
         private final String credentialId;
         private final Set<String> teams;
+        private final String cacheIdentity;
         private final CurrentApiToken current;
 
-        private ApiCaller(String credentialId, Set<String> teams, CurrentApiToken current) {
+        private ApiCaller(String credentialId, Set<String> teams, String cacheIdentity, CurrentApiToken current) {
             this.credentialId = credentialId;
             this.teams = teams;
+            this.cacheIdentity = cacheIdentity;
             this.current = current;
         }
 
@@ -367,6 +380,11 @@ public final class AuthService {
 
         public Set<String> teams() {
             return teams;
+        }
+
+        /** Local token or verified issuer/subject binding, even when external subjects share a managed caller. */
+        public String cacheIdentity() {
+            return cacheIdentity;
         }
 
         /** Read the current catalog and owner delegation from the shared authority. */
