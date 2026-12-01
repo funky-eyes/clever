@@ -37,7 +37,10 @@ final class OpenAiImageGeneration {
         boolean matches(String data) {
             if (data.length() < 16 || !OpenAiChatContent.validBase64(data, 0)) return false;
             // Decode one bounded prefix to validate the type without allocating a second image.
-            byte[] prefix = Base64.getDecoder().decode(data.substring(0, 16));
+            return matchesPrefix(Base64.getDecoder().decode(data.substring(0, 16)));
+        }
+
+        boolean matchesPrefix(byte[] prefix) {
             if (prefix.length < 12
                     || !java.util.Arrays.equals(signature, 0, signature.length, prefix, 0, signature.length))
                 return false;
@@ -50,7 +53,10 @@ final class OpenAiImageGeneration {
     record Result(ObjectNode body, LlmUsageStore.Counts counts) {}
 
     static Request request(byte[] bytes) {
-        ObjectNode body = OpenAiChatJson.requestObject(bytes);
+        return request(OpenAiChatJson.requestObject(bytes));
+    }
+
+    static Request request(ObjectNode body) {
         if (body == null) throw Failure.invalid(null, "Expected a JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
             throw Failure.invalid(null, "Unsupported Image Generation request field.");
