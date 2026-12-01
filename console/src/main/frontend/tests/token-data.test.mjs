@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readTokens, tokenPayload } from '../src/token-data.ts';
+import { readCallerToken, readTokens, tokenPayload } from '../src/token-data.ts';
 import { createTokenAccessGuard, createTokenIssueGuard, isTokenAccessDenied, shouldHandleTokenListFailure, tokenIssueGuard } from '../src/token-issue-guard.ts';
 
 test('token requests explicitly restrict empty team scope and reject empty permissions', () => {
@@ -88,4 +88,19 @@ test('authorization denial invalidates older reads and only a fresh list restore
   const fresh = guard.startRead();
   assert.equal(guard.loaded(fresh), true);
   assert.equal(guard.canManage(), true);
+});
+
+test('caller token editor accepts only its authoritative version and scope', () => {
+  const detail = {
+    id: 'id', name: 'caller', subject: 'owner', permissions: ['llm.invoke'], teams: ['team'],
+    expires_at: 1, is_active: false, is_revoked: false, suspended: true, version: 3,
+    allowed_model_ids: ['chat'],
+  };
+  assert.deepEqual(readCallerToken(detail, 'id', 'team'), {
+    token: detail, ids: ['chat'], version: 3, suspended: true,
+  });
+  assert.throws(() => readCallerToken(detail, 'different', 'team'));
+  assert.throws(() => readCallerToken(detail, 'id', null));
+  assert.throws(() => readCallerToken({ ...detail, version: '3' }, 'id', 'team'));
+  assert.throws(() => readCallerToken({ ...detail, allowed_model_ids: ['chat', 'chat'] }, 'id', 'team'));
 });

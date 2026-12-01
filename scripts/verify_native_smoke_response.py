@@ -24,6 +24,10 @@ class ResponseError(ValueError):
     """The response cannot be accepted as exact-candidate smoke evidence."""
 
 
+class ToolListPending(ResponseError):
+    """The bounded fixture probe needs a fresh tools/list attempt."""
+
+
 def strict_object(body: bytes) -> dict[str, Any]:
     if len(body) > MAX_BYTES:
         raise ResponseError("response exceeds 1 MiB limit")
@@ -57,11 +61,20 @@ def strict_object(body: bytes) -> dict[str, Any]:
 
 def check_response(body: bytes, kind: str, http_status: int, *, request_id: int | None = None,
                    expected_name: str | None = None, expected_source: str | None = None,
-                   require_output_schema: bool = False) -> None:
+                   require_output_schema: bool = False, wait_for_tool: bool = False) -> None:
     expected_status = 201 if kind in {"tool-create", "openapi-import"} else 200
     if http_status != expected_status:
         raise ResponseError(f"{kind}: expected HTTP {expected_status}, received {http_status}")
     data = strict_object(body)
+    if (wait_for_tool and kind == "mcp-list" and expected_name
+            and type(request_id) is int and request_id >= 0
+            and data.get("jsonrpc") == "2.0" and type(data.get("id")) is int
+            and data["id"] == request_id and "result" not in data):
+        failure = data.get("error")
+        if (isinstance(failure, dict) and type(failure.get("code")) is int
+                and failure["code"] == -32003
+                and failure.get("message") == "Caller snapshot changed during request"):
+            raise ToolListPending("mcp-list: caller snapshot changed")
     if "error" in data:
         raise ResponseError(f"{kind}: response includes an error")
 
@@ -87,9 +100,16 @@ def check_response(body: bytes, kind: str, http_status: int, *, request_id: int 
             tools = result.get("tools")
             if not isinstance(tools, list):
                 raise ResponseError("mcp-list: tools must be an array")
-            if expected_name is not None and sum(
-                    isinstance(t, dict) and t.get("name") == expected_name for t in tools) != 1:
-                raise ResponseError("mcp-list: required tool missing or ambiguous")
+            if expected_name is not None:
+                if any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str)
+                       or not tool["name"] for tool in tools):
+                    raise ResponseError("mcp-list: malformed Tool entry")
+                count = sum(tool["name"] == expected_name for tool in tools)
+                if count == 0:
+                    error = ToolListPending if wait_for_tool else ResponseError
+                    raise error("mcp-list: required Tool is missing")
+                if count != 1:
+                    raise ResponseError("mcp-list: required Tool is ambiguous")
         else:
             if (result.get("isError") is not False
                     or not isinstance(result.get("content"), list)):
@@ -131,6 +151,7 @@ def main() -> int:
     parser.add_argument("--expected-name")
     parser.add_argument("--expected-source")
     parser.add_argument("--require-output-schema", action="store_true")
+    parser.add_argument("--wait-for-tool", action="store_true")
     args = parser.parse_args()
     if (args.kind in RPC_KINDS) != (args.id is not None):
         parser.error("--id must be supplied exactly for MCP responses")
@@ -142,12 +163,17 @@ def main() -> int:
         parser.error("management responses require --expected-name")
     if args.kind not in {"mcp-list"} | MANAGEMENT_KINDS and args.expected_name:
         parser.error("--expected-name is not supported for this response")
+    if args.wait_for_tool and (args.kind != "mcp-list" or not args.expected_name):
+        parser.error("--wait-for-tool requires mcp-list and --expected-name")
     try:
         with args.file.open("rb") as stream:
             body = stream.read(MAX_BYTES + 1)
         check_response(body, args.kind, args.http_status, request_id=args.id,
                        expected_name=args.expected_name, expected_source=args.expected_source,
-                       require_output_schema=args.require_output_schema)
+                       require_output_schema=args.require_output_schema, wait_for_tool=args.wait_for_tool)
+    except ToolListPending as exc:
+        print(f"Native response smoke: {exc}. Retrying.", file=sys.stderr)
+        return 3
     except (OSError, ResponseError) as exc:
         print(f"Native response smoke FAILED: {exc}", file=sys.stderr)
         return 1

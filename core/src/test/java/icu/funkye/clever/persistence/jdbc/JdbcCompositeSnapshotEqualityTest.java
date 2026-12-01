@@ -175,7 +175,9 @@ class JdbcCompositeSnapshotEqualityTest {
                 "id name description icon tags enabled visibility teamId ownerId toolIds resourceIds promptIds a2aAgentIds grpcServiceIds createdAt updatedAt version incarnation");
         assertFields(UserIdentity.class, "id username email displayName");
         assertFields(SessionTokenRecord.class, "jti userId issuedAt expiresAt revokedAt");
-        assertFields(ApiTokenRecord.class, "jti subject name permissions teams admin issuedAt expiresAt revokedAt");
+        assertFields(
+                ApiTokenRecord.class,
+                "jti subject name permissions teams admin issuedAt expiresAt revokedAt suspended");
         assertFields(
                 WorkloadRecord.class,
                 "id kind name permissions teams serverIds enabled createdBy createdAt updatedAt version");
@@ -202,7 +204,7 @@ class JdbcCompositeSnapshotEqualityTest {
                 "String String String String List boolean Visibility String String Set Set Set Set Set long long long String");
         assertTypes(UserIdentity.class, "String String String String");
         assertTypes(SessionTokenRecord.class, "String String long long long");
-        assertTypes(ApiTokenRecord.class, "String String String Set Set boolean long long Long");
+        assertTypes(ApiTokenRecord.class, "String String String Set Set boolean long long Long boolean");
         assertTypes(WorkloadRecord.class, "String WorkloadKind String Set Set Set boolean String long long long");
         assertTypes(WorkloadCredentialRecord.class, "String String String String long long Long");
     }

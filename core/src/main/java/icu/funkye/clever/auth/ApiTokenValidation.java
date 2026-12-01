@@ -11,6 +11,7 @@ public final class ApiTokenValidation {
             throws AuthenticationException {
         if (record.revoked() || record.expiresAt() <= now)
             throw new AuthenticationException("API token revoked or expired");
+        if (record.suspended()) throw new AuthenticationException("API token suspended");
         if (!record.subject().equals(claims.subject())
                 || record.expiresAt() != claims.expiresAt()
                 || record.issuedAt() != claims.issuedAt()

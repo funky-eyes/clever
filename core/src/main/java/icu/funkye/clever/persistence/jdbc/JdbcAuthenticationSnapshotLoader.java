@@ -149,7 +149,7 @@ public final class JdbcAuthenticationSnapshotLoader {
         }
         Map<String, ApiTokenRecord> tokens = new LinkedHashMap<>();
         try (var s = c.prepareStatement(
-                "SELECT jti,subject,name,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at FROM clever_api_token WHERE revoked_at IS NULL AND expires_at>?")) {
+                "SELECT jti,subject,name,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at FROM clever_api_token WHERE revoked_at IS NULL AND suspended=FALSE AND expires_at>?")) {
             s.setLong(1, now);
             try (var r = s.executeQuery()) {
                 while (r.next()) {

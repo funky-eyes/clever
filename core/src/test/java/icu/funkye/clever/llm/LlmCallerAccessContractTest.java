@@ -3,6 +3,9 @@ package icu.funkye.clever.llm;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.*;
@@ -82,7 +85,9 @@ class LlmCallerAccessContractTest {
                     .token();
             var tokens = new JdbcApiTokenStore(primary);
             var router = new Router();
-            new TokenApi(auth(primary), tokens, JWT, null, grants).register(router);
+            var auditStore = new JdbcAuditTrailStore(primary);
+            new TokenApi(auth(primary), tokens, JWT, new AuditTrailService(auditStore, identities), grants)
+                    .register(router);
             var caller = new LlmCallerAccess(auth(second), reader.require(LlmCallerStore.class), POLICY);
             var called = new AtomicInteger();
             var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -139,6 +144,19 @@ class LlmCallerAccessContractTest {
                             return credential;
                         });
                 assertThat(platformResult).isEqualTo(platformKey.id());
+                var platformUri =
+                        netty.get("/tokens/" + platformKey.id(), catalogSession).uri();
+                var scopedCatalogSession = sessions.issue(
+                                JWT, catalogAdmin.id(), Set.of(team), catalogAdmin.version(), now, now + 3600)
+                        .token();
+                patch(http, platformUri, scopedCatalogSession, "{\"version\":0,\"suspended\":true}", 403);
+                patch(http, platformUri, catalogSession, "{\"version\":0,\"suspended\":true}", 204);
+                assertThatThrownBy(() -> caller.discover(platformRequest)).isInstanceOf(AuthenticationException.class);
+                patch(http, platformUri, catalogSession, "{\"version\":1,\"suspended\":false}", 204);
+                assertThat(caller.discover(platformRequest)).hasSize(1);
+                assertThat(quotas.get(LlmRegistry.PLATFORM, LlmQuotaStore.Scope.CALLER, platformKey.id())
+                                .limits())
+                        .isEqualTo(limits);
                 try (var connection = primary.getConnection();
                         var statement = connection.prepareStatement(
                                 "DELETE FROM clever_user_role WHERE user_id=? AND role_name='platform_admin'")) {
@@ -247,14 +265,76 @@ class LlmCallerAccessContractTest {
                 var replacement = issue(netty, session, payload("replacement-" + id(), team, "llm.invoke", model.id()));
                 var grantReader = reader.require(LlmCallerStore.class);
                 var selected = grantReader.resolveGranted(issued.id(), team, "chat");
-                var deletion = HttpRequest.newBuilder(metadata.uri())
+                var tokenUri = metadata.uri();
+                assertThat(JSON.readTree(metadata.body()).path("version").intValue())
+                        .isZero();
+                patch(http, tokenUri, null, "{\"version\":0,\"suspended\":true}", 401);
+                patch(http, tokenUri, issued.bearer(), "{\"version\":0,\"suspended\":true}", 403);
+                patch(http, tokenUri, session, "{\"version\":0,\"suspended\":true,\"suspended\":false}", 400);
+                patch(http, tokenUri, session, "{\"version\":0,\"suspended\":null}", 400);
+                patch(
+                        http,
+                        tokenUri,
+                        session,
+                        "{\"version\":0,\"suspended\":true,\"allowed_model_ids\":[\"" + model.id() + "\",\""
+                                + foreign.id() + "\"]}",
+                        400);
+                assertThat(grantReader.settings(issued.id()))
+                        .isEqualTo(new LlmCallerStore.Settings(0, false, null, List.of(model.id())));
+                // Remove a grant from another replica after route selection and before the last SQL read.
+                assertThatThrownBy(() -> grantReader.dispatchGranted(
+                                issued.id(),
+                                selected,
+                                POLICY,
+                                () -> patch(http, tokenUri, session, "{\"version\":0,\"allowed_model_ids\":[]}", 204),
+                                (m, a, u, k) -> send.send(issued.id(), m, a, u, k)))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThat(caller.discover(req)).isEmpty();
+                assertThatThrownBy(() -> caller.invoke(req, "chat", send)).isInstanceOf(LlmCallerAccess.Denied.class);
+                patch(http, tokenUri, session, "{\"version\":0,\"suspended\":true}", 409);
+
+                patch(http, tokenUri, session, "{\"version\":1,\"allowed_model_ids\":[\"" + model.id() + "\"]}", 204);
+                var routeBeforeSuspend = grantReader.resolveGranted(issued.id(), team, "chat");
+                assertThatThrownBy(() -> grantReader.dispatchGranted(
+                                issued.id(),
+                                routeBeforeSuspend,
+                                POLICY,
+                                () -> patch(http, tokenUri, session, "{\"version\":2,\"suspended\":true}", 204),
+                                (m, a, u, k) -> send.send(issued.id(), m, a, u, k)))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThat(caller.discover(request(replacement.bearer()))).hasSize(1);
+                assertThatThrownBy(() -> caller.discover(req)).isInstanceOf(AuthenticationException.class);
+                assertThatThrownBy(() -> caller.invoke(req, "chat", send)).isInstanceOf(AuthenticationException.class);
+                assertThatThrownBy(() -> auth(second).authenticate(req)).isInstanceOf(AuthenticationException.class);
+                var snapshotLoader = new JdbcAuthenticationSnapshotLoader(second);
+                var claims = JWT.verify(issued.bearer());
+                var pausedSnapshot = snapshotLoader.load();
+                assertThatThrownBy(() -> pausedSnapshot.authenticate(claims, now, false))
+                        .isInstanceOf(AuthenticationException.class);
+                var suspended = netty.get("/tokens/" + issued.id(), session);
+                assertThat(suspended.body()).doesNotContain("access_token", issued.bearer());
+                var detail = JSON.readTree(suspended.body());
+                assertThat(detail.path("suspended").booleanValue()).isTrue();
+                assertThat(detail.path("is_active").booleanValue()).isFalse();
+                assertThat(detail.path("is_revoked").booleanValue()).isFalse();
+                assertThat(called.get()).isEqualTo(1);
+
+                patch(http, tokenUri, session, "{\"version\":3,\"suspended\":false}", 204);
+                assertThat(snapshotLoader
+                                .load()
+                                .authenticate(claims, now, false)
+                                .subject())
+                        .isEqualTo(owner.id());
+                assertThat(caller.invoke(req, "chat", send)).isEqualTo(issued.id());
+                var finalRoute = grantReader.resolveGranted(issued.id(), team, "chat");
+                var deletion = HttpRequest.newBuilder(tokenUri)
                         .header("Authorization", "Bearer " + session)
                         .DELETE()
                         .build();
                 // Revoke between route selection and the last SQL read, from a different pool.
                 assertThatThrownBy(() -> grantReader.dispatchGranted(
                                 issued.id(),
-                                selected,
+                                finalRoute,
                                 POLICY,
                                 () -> {
                                     var result = http.send(deletion, HttpResponse.BodyHandlers.discarding());
@@ -266,6 +346,7 @@ class LlmCallerAccessContractTest {
                         .isInstanceOf(LlmRegistry.Conflict.class);
                 assertThatThrownBy(() -> caller.discover(req)).isInstanceOf(AuthenticationException.class);
                 assertThatThrownBy(() -> caller.invoke(req, "chat", send)).isInstanceOf(AuthenticationException.class);
+                patch(http, tokenUri, session, "{\"version\":4,\"suspended\":false}", 409);
                 assertThat(caller.invoke(request(replacement.bearer()), "chat", send))
                         .isEqualTo(replacement.id());
                 assertThat(identities.removeTeamMember(team, owner.id())).isTrue();
@@ -298,13 +379,36 @@ class LlmCallerAccessContractTest {
                 assertThat(identities.removeTeamMember(team, owner.id())).isTrue();
                 assertThatThrownBy(() -> caller.discover(request(replacement.bearer())))
                         .isInstanceOf(AuthenticationException.class);
-                assertThat(called.get()).isEqualTo(2);
+                assertThat(called.get()).isEqualTo(3);
+                var updates = auditStore.search(AuditQuery.latest(100)).stream()
+                        .filter(record -> record.action() == AuditAction.UPDATE
+                                && issued.id().equals(record.resourceId()))
+                        .toList();
+                assertThat(updates).anyMatch(record -> record.success() && "PATCH".equals(record.requestMethod()));
+                assertThat(updates)
+                        .anyMatch(record ->
+                                !record.success() && record.contextJson().contains("409"));
+                assertThat(updates.toString()).doesNotContain(issued.bearer(), session);
             } finally {
                 upstream.stop(0);
             }
             assertThat(primary.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(second.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void patch(HttpClient http, java.net.URI uri, String bearer, String payload, int status)
+            throws Exception {
+        var request = HttpRequest.newBuilder(uri)
+                .header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString(payload));
+        if (bearer != null) request.header("Authorization", "Bearer " + bearer);
+        var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode())
+                .as("PATCH response %s", response.body())
+                .isEqualTo(status);
+        assertThat(response.headers().firstValue("cache-control")).contains("no-store");
+        assertThat(response.body()).doesNotContain("access_token");
     }
 
     private record Issued(String id, String bearer) {

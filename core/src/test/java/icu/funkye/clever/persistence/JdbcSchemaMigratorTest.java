@@ -200,6 +200,38 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void callerLifecycleMigrationKeepsExistingTokensActive() throws Exception {
+        DataSource ds = dataSource("jdbc:h2:mem:caller-lifecycle-v25;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2);
+        migrator.migrate();
+        try (Connection c = ds.getConnection();
+                Statement s = c.createStatement()) {
+            s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='core' AND version=25");
+            s.executeUpdate("DELETE FROM clever_schema_version WHERE version=25");
+            s.execute("ALTER TABLE clever_api_token DROP COLUMN suspended");
+            s.execute("ALTER TABLE clever_api_token DROP COLUMN llm_version");
+            s.executeUpdate(
+                    """
+                    INSERT INTO clever_api_token
+                    (jti,subject,name,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at)
+                    VALUES ('pre-v25','owner','caller','legacy-token-hash','["llm.invoke"]','[]',FALSE,1,4102444800)
+                    """);
+        }
+        migrator.migrate();
+        migrator.migrate();
+        try (Connection c = ds.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT suspended,llm_version,revoked_at,expires_at FROM clever_api_token WHERE jti='pre-v25'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getBoolean(1)).isFalse();
+            assertThat(rs.getLong(2)).isZero();
+            assertThat(rs.getObject(3)).isNull();
+            assertThat(rs.getLong(4)).isEqualTo(4_102_444_800L);
+        }
+    }
+
+    @Test
     void migration22UpgradesCatalogDefaultsIdempotentlyAcrossDialects() throws Exception {
         for (StandardDatabaseDialect dialect : List.of(
                 StandardDatabaseDialect.POSTGRESQL, StandardDatabaseDialect.MYSQL, StandardDatabaseDialect.H2)) {
@@ -586,6 +618,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(23);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(24);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(25);
             assertThat(rs.next()).isFalse();
         }
     }

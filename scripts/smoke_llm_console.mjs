@@ -127,7 +127,10 @@ try {
     for (const name of input.teams) {
       await picker.click();
       await grantsDialog.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: name }).click();
-      await grantsDialog.getByRole('button', { name: 'Grant access', exact: true }).click();
+      const granted = page.waitForResponse((r) => r.request().method() === 'PUT' && /\/llm\/models\/[^/]+\/teams\/[^/]+$/.test(r.url()));
+      // Ant Design can keep the loading icon's accessible name during the button transition.
+      await grantsDialog.getByRole('button', { name: /Grant access$/ }).click();
+      assert.equal((await granted).status(), 204);
       await grantsDialog.getByRole('row').filter({ hasText: name }).waitFor();
     }
     const row = grantsDialog.getByRole('row').filter({ hasText: input.teams[0] });

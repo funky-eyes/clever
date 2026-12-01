@@ -7,13 +7,17 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Set;
 
-/** Explicit grants are immutable for the lifetime of a token. Deleting a model removes its grants. */
+/** Explicit model grants and lifecycle state for a caller token. Deleting a model removes its grants. */
 public interface LlmCallerStore {
     int MAX_GRANTS = 100;
 
     void issue(ApiTokenRecord record, Set<String> modelIds) throws Exception;
 
-    List<String> grantedIds(String tokenId) throws SQLException;
+    record Settings(long version, boolean suspended, Long revokedAt, List<String> modelIds) {}
+
+    Settings settings(String tokenId) throws SQLException;
+
+    void update(ApiTokenRecord record, long version, Set<String> modelIds, Boolean suspended) throws SQLException;
 
     record Alias(String id, String name) {}
 
