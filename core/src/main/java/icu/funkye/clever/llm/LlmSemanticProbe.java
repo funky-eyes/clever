@@ -25,7 +25,7 @@ final class LlmSemanticProbe {
     record Result(LlmSemanticChatCache.Query query, LlmSemanticChatCache.Vector vector) {}
 
     /** An offered probe reserves request attempt ordinal one even if it fails before admission. */
-    record Attempt(Result result, long deadline) {}
+    record Attempt(Result result, long remainingNanos, long requestDeadline) {}
 
     private final Semaphore inFlight = new Semaphore(16);
     private final LlmCallerAccess callers;
@@ -56,7 +56,9 @@ final class LlmSemanticProbe {
         long probeDeadline = now + budget;
         var task = start(
                 () -> embed(caller, chatRoutes, policy, body, requestId, abort, probeDeadline, guardRevision), abort);
-        return task == null ? null : new Attempt(await(task, probeDeadline), probeDeadline);
+        if (task == null) return null;
+        var result = await(task, probeDeadline);
+        return new Attempt(result, Math.max(0, probeDeadline - System.nanoTime()), deadline);
     }
 
     boolean current(
@@ -67,9 +69,13 @@ final class LlmSemanticProbe {
             Attempt attempt,
             RequestAbortSignal abort)
             throws InterruptedException {
-        if (attempt.deadline() - System.nanoTime() <= 0 || abort.isAborted()) return false;
+        // The selected response passes output guardrails before this final embedding-state check.
+        // Give the check only the optional work budget left by the probe, within the Chat deadline.
+        long now = System.nanoTime();
+        long budget = Math.min(attempt.remainingNanos(), attempt.requestDeadline() - now - CHAT_RESERVE_NANOS);
+        if (budget <= 0 || abort.isAborted()) return false;
         var task = start(() -> current(caller, chatRoutes, policy, body, attempt.result()), abort);
-        return task != null && Boolean.TRUE.equals(await(task, attempt.deadline()));
+        return task != null && Boolean.TRUE.equals(await(task, now + budget));
     }
 
     private <T> FutureTask<T> start(Callable<T> operation, RequestAbortSignal abort) {
@@ -144,9 +150,7 @@ final class LlmSemanticProbe {
                         ? callers.dispatch(caller, route, send)
                         : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
         var vector = LlmSemanticChatCache.vector(response);
-        if (vector == null) return null;
-        var result = new Result(query, vector);
-        return current(caller, chatRoutes, policy, body, result) ? result : null;
+        return vector == null ? null : new Result(query, vector);
     }
 
     private boolean current(

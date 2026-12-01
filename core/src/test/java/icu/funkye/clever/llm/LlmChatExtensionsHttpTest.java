@@ -84,7 +84,7 @@ class LlmChatExtensionsHttpTest {
                 var external = LlmExternalChatInspector.Config.parse(JSON.readTree(
                         """
                     {"endpoint":"%s/analyze", "direction":"both", "mode":"enforce", "action":"block",
-                     "language":"en", "entities":["PERSON"], "timeout_ms":600}
+                     "language":"en", "entities":["PERSON"], "timeout_ms":1800}
                     """
                                 .formatted(fixture.origin())));
                 var semantic = new LlmSemanticChatCache.Settings(embedding.id(), 0.98);
@@ -139,7 +139,10 @@ class LlmChatExtensionsHttpTest {
         var exact = gateway.post(CHAT, caller, prompt("clear question"));
         assertThat(exact.headers().firstValue("x-clever-cache")).contains("hit");
         assertThat(fixture.embeddingCalls).hasValue(1);
+        // Output inspection has a separate budget and must not exhaust the optional embedding work budget.
+        fixture.delayedInspection.set("answer-1");
         var similar = gateway.post(CHAT, caller, prompt("similar question"));
+        assertThat(fixture.delayedInspection.get()).isNull();
         assertThat(similar.headers().firstValue("x-clever-cache")).contains("semantic-hit");
         assertThat(answer(similar)).isEqualTo(answer(original));
         assertThat(json(similar).path("id")).isNotEqualTo(json(original).path("id"));
@@ -271,6 +274,7 @@ class LlmChatExtensionsHttpTest {
         private final AtomicInteger embeddingCalls = new AtomicInteger();
         private final AtomicInteger inspectionCount = new AtomicInteger();
         private final AtomicReference<String> flagged = new AtomicReference<>();
+        private final AtomicReference<String> delayedInspection = new AtomicReference<>();
         private final AtomicReference<String> inspectorAuth = new AtomicReference<>();
         private final AtomicReference<Boolean> probeWasPendingWhenChatRan = new AtomicReference<>(false);
         private final CountDownLatch probeEntered = new CountDownLatch(1);
@@ -355,6 +359,14 @@ class LlmChatExtensionsHttpTest {
                 inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
                 String text = read(exchange).path("text").textValue();
                 inspectionCount.incrementAndGet();
+                if (text.equals(delayedInspection.getAndUpdate(current -> text.equals(current) ? null : current))) {
+                    try {
+                        Thread.sleep(1_100);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
                 var spans = JSON.createArrayNode();
                 if (text.equals(flagged.get()))
                     spans.addObject()
