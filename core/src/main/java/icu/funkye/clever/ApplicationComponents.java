@@ -222,7 +222,12 @@ final class ApplicationComponents {
         if (source == null) throw new IllegalStateException("Shadow snapshot source is unavailable");
         BoundedSnapshot<Object> snapshot = lifecycle.own(
                 SHADOW_SNAPSHOT,
-                new BoundedSnapshot<>(source::load, settings.refreshInterval(), settings.maxStaleness()));
+                new BoundedSnapshot<>(
+                        source::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        null,
+                        settings.outageMaxAge()));
         snapshot.start();
         return snapshot;
     }
@@ -315,7 +320,8 @@ final class ApplicationComponents {
                                 gatewayGovernanceStore,
                                 store,
                                 governanceTiming.refreshInterval(),
-                                governanceTiming.maxStaleness()));
+                                governanceTiming.maxStaleness(),
+                                governanceTiming.outageMaxAge()));
         McpUpstreamClient upstream = lifecycle.own(
                 ApplicationLifecycle.Resource.MCP_UPSTREAM,
                 new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance, apacheHttp));

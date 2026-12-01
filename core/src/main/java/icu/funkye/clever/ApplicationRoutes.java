@@ -517,14 +517,8 @@ final class ApplicationRoutes {
             ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
         var settings = ProductionSnapshotSettings.fromSystem();
         var loader = JdbcCompositeSnapshotLoader.forVerifiedResourcePromptLists(core.stores(), core.secretCipher());
-        BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
-                ApplicationLifecycle.Resource.RESOURCE_LIST_SNAPSHOT,
-                new BoundedSnapshot<>(
-                        loader::load,
-                        settings.refreshInterval(),
-                        settings.maxStaleness(),
-                        JdbcCompositeSnapshotLoader.Snapshot::sameData));
-        snapshot.start();
+        var snapshot = startProductionSnapshot(
+                lifecycle, ApplicationLifecycle.Resource.RESOURCE_LIST_SNAPSHOT, loader, settings);
         return new ProductionSnapshot(
                 request -> {
                     var current = snapshot.get();
@@ -575,14 +569,8 @@ final class ApplicationRoutes {
                         domain.workload(),
                         pluginCapabilities,
                         governanceCapabilities);
-        BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot = lifecycle.own(
-                ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT,
-                new BoundedSnapshot<>(
-                        loader::load,
-                        settings.refreshInterval(),
-                        settings.maxStaleness(),
-                        JdbcCompositeSnapshotLoader.Snapshot::sameData));
-        snapshot.start();
+        var snapshot =
+                startProductionSnapshot(lifecycle, ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT, loader, settings);
         McpSnapshotAccess access = new McpSnapshotAccess() {
             @Override
             public View current(icu.funkye.clever.routing.GatewayRequest request) throws Exception {
@@ -598,6 +586,24 @@ final class ApplicationRoutes {
             }
         };
         return new ProductionSnapshot(access, snapshot);
+    }
+
+    private static BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> startProductionSnapshot(
+            ApplicationLifecycle lifecycle,
+            ApplicationLifecycle.Resource resource,
+            JdbcCompositeSnapshotLoader loader,
+            ProductionSnapshotSettings settings)
+            throws Exception {
+        var snapshot = lifecycle.own(
+                resource,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcCompositeSnapshotLoader.Snapshot::sameData,
+                        settings.outageMaxAge()));
+        snapshot.start();
+        return snapshot;
     }
 
     private static GrpcReflectionService registerManagement(

@@ -3,6 +3,9 @@ package icu.funkye.clever.snapshot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Executors;
@@ -23,6 +26,7 @@ import java.util.function.LongSupplier;
 public final class BoundedSnapshot<T> implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(BoundedSnapshot.class);
     public static final Duration DEFAULT_MAX_STALENESS = Duration.ofSeconds(5);
+    public static final Duration DEFAULT_OUTAGE_MAX_AGE = Duration.ofHours(1);
 
     @FunctionalInterface
     public interface SnapshotLoader<T> {
@@ -35,18 +39,19 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         }
     }
 
-    private record Value<T>(T data, long startedNanos, long startedMillis) {}
+    private record Value<T>(T data, long startedNanos, long startedMillis, boolean outageEligible) {}
 
     private final SnapshotLoader<T> loader;
     private final BiPredicate<T, T> equivalent;
     private final long intervalNanos;
     private final long maxStalenessNanos;
+    private final long outageMaxAgeNanos;
     private final LongSupplier ticker;
     private final LongSupplier wallClock;
     private final AtomicLong latestWallMillis = new AtomicLong(Long.MIN_VALUE);
     private final ScheduledExecutorService scheduler;
     private final AtomicReference<Value<T>> current = new AtomicReference<>();
-    private final Value<T> closedValue = new Value<>(null, 0, 0);
+    private final Value<T> closedValue = new Value<>(null, 0, 0, false);
     private final AtomicBoolean refreshing = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -73,6 +78,16 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                 Objects.requireNonNull(equivalent, "equivalent"));
     }
 
+    /** Allows a longer serving age while the authoritative load is pending or unavailable. */
+    public BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            BiPredicate<T, T> equivalent,
+            Duration outageMaxAge) {
+        this(loader, interval, maxStaleness, System::nanoTime, System::currentTimeMillis, equivalent, outageMaxAge);
+    }
+
     BoundedSnapshot(SnapshotLoader<T> loader, Duration interval, Duration maxStaleness, LongSupplier ticker) {
         this(loader, interval, maxStaleness, ticker, System::currentTimeMillis, null);
     }
@@ -93,6 +108,17 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
             LongSupplier ticker,
             LongSupplier wallClock,
             BiPredicate<T, T> equivalent) {
+        this(loader, interval, maxStaleness, ticker, wallClock, equivalent, Duration.ZERO);
+    }
+
+    BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            LongSupplier ticker,
+            LongSupplier wallClock,
+            BiPredicate<T, T> equivalent,
+            Duration outageMaxAge) {
         this.loader = Objects.requireNonNull(loader, "loader");
         this.equivalent = equivalent;
         this.ticker = Objects.requireNonNull(ticker, "ticker");
@@ -100,6 +126,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         this.intervalNanos = Objects.requireNonNull(interval, "interval").toNanos();
         this.maxStalenessNanos =
                 Objects.requireNonNull(maxStaleness, "maxStaleness").toNanos();
+        this.outageMaxAgeNanos = Math.max(maxStalenessNanos, outageMaxAge.toNanos());
         if (maxStalenessNanos <= 0 || intervalNanos <= 0 || intervalNanos >= maxStalenessNanos) {
             throw new IllegalArgumentException("Refresh interval must be positive and below maximum staleness");
         }
@@ -128,7 +155,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
             wallMillis = wallClock.getAsLong();
             wallObserved = observeWallTime(wallMillis);
         }
-        if (!wallObserved || expired(value.startedNanos(), value.startedMillis(), ticker.getAsLong(), wallMillis)) {
+        if (!wallObserved || servingAgeExpired(value, ticker.getAsLong(), wallMillis)) {
             current.compareAndSet(value, null);
             throw new SnapshotUnavailableException();
         }
@@ -151,10 +178,12 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                 wallObserved = observeWallTime(startedMillis);
             }
             if (!wallObserved) {
-                recordFailure();
+                recordFailure(false);
                 return;
             }
             long startedNanos = ticker.getAsLong();
+            // Connection acquisition can block past the normal age limit before JDBC reports an outage.
+            setOutageEligibility(true);
             T value = Objects.requireNonNull(loader.load(), "Snapshot loader returned null");
             while (!closed.get()) {
                 Value<T> previous = current.get();
@@ -166,11 +195,11 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                     completedObserved = observeWallTime(completedMillis);
                 }
                 if (!completedObserved || expired(startedNanos, startedMillis, ticker.getAsLong(), completedMillis)) {
-                    if (!closed.get()) recordFailure();
+                    if (!closed.get()) recordFailure(completedObserved);
                     return;
                 }
                 if (equivalent == null) {
-                    if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
+                    if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis, false))) {
                         if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
                         return;
                     }
@@ -190,36 +219,60 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                 }
                 long publishNanos = ticker.getAsLong();
                 if (!publishObserved || expired(startedNanos, startedMillis, publishNanos, publishMillis)) {
-                    if (!closed.get()) recordFailure();
+                    if (!closed.get()) recordFailure(false);
                     return;
                 }
                 if (reuse && expired(previous.startedNanos(), previous.startedMillis(), publishNanos, publishMillis)) {
                     reuse = false;
                 }
                 if (current.compareAndSet(
-                        previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis))) {
+                        previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis, false))) {
                     if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
                     return;
                 }
                 // An expiring reader may have cleared the old generation after it was sampled.
                 // Retry only after checking the candidate's age and the close sentinel again.
             }
-        } catch (Exception | StackOverflowError ignored) {
+        } catch (Exception | StackOverflowError failure) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                    "core/src/main/java/icu/funkye/clever/snapshot/BoundedSnapshot.java:207", ignored);
-            // Preserve the previous value only until its original deadline; the next run retries.
-            if (!closed.get()) recordFailure();
+                    "core/src/main/java/icu/funkye/clever/snapshot/BoundedSnapshot.java:207", failure);
+            if (!closed.get()) recordFailure(isDatabaseUnavailable(failure));
         } finally {
             refreshing.set(false);
         }
     }
 
-    private void recordFailure() {
+    private static boolean isDatabaseUnavailable(Throwable failure) {
+        for (int i = 0; failure != null && i < 16; i++, failure = failure.getCause()) {
+            if (failure instanceof SQLTransientConnectionException || failure instanceof SQLRecoverableException) {
+                return true;
+            }
+            if (failure instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null
+                        && (state.startsWith("08")
+                                || "57P01".equals(state)
+                                || "57P02".equals(state)
+                                || "57P03".equals(state))) return true;
+            }
+        }
+        return false;
+    }
+
+    private void setOutageEligibility(boolean eligible) {
+        if (outageMaxAgeNanos == maxStalenessNanos) return;
+        current.updateAndGet(
+                previous -> previous == null || previous == closedValue || previous.outageEligible() == eligible
+                        ? previous
+                        : new Value<>(previous.data(), previous.startedNanos(), previous.startedMillis(), eligible));
+    }
+
+    private void recordFailure(boolean databaseUnavailable) {
+        setOutageEligibility(databaseUnavailable);
         Value<T> previous = current.get();
         if (previous != null
                 && previous != closedValue
-                && expired(
-                        previous.startedNanos(), previous.startedMillis(), ticker.getAsLong(), wallClock.getAsLong())) {
+                && servingAgeExpired(previous, ticker.getAsLong(), wallClock.getAsLong())) {
             // Idle instances must release expired generations even without a reader.
             current.compareAndSet(previous, null);
         }
@@ -239,13 +292,22 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     }
 
     private boolean expired(long start, long startMillis, long now, long nowMillis) {
+        return expired(start, startMillis, now, nowMillis, maxStalenessNanos);
+    }
+
+    private boolean servingAgeExpired(Value<T> value, long now, long nowMillis) {
+        long limit = value.outageEligible() ? outageMaxAgeNanos : maxStalenessNanos;
+        return expired(value.startedNanos(), value.startedMillis(), now, nowMillis, limit);
+    }
+
+    private static boolean expired(long start, long startMillis, long now, long nowMillis, long limitNanos) {
         long elapsed = now - start;
         long wallElapsed = nowMillis - startMillis;
         // currentTimeMillis has millisecond precision. Reserve one millisecond so quantization
         // cannot make the wall-clock freshness bound exceed the configured limit.
-        long wallLimitMillis = maxStalenessNanos / 1_000_000;
+        long wallLimitMillis = limitNanos / 1_000_000;
         return elapsed < 0
-                || elapsed >= maxStalenessNanos
+                || elapsed >= limitNanos
                 || nowMillis < startMillis
                 || wallElapsed < 0
                 || wallLimitMillis <= 1

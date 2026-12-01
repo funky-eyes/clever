@@ -28,6 +28,8 @@ class ShadowSnapshotLifecycleTest {
         assertThat(ShadowSnapshotSettings.from(Map.of()).enabled()).isFalse();
         assertThat(ShadowSnapshotSettings.from(Map.of()).maxStaleness().toMillis())
                 .isEqualTo(5000);
+        assertThat(ShadowSnapshotSettings.from(Map.of()).refreshInterval().toMillis())
+                .isEqualTo(1250);
         var configured = ShadowSnapshotSettings.from(
                 Map.of(ShadowSnapshotSettings.ENABLED, "true", ShadowSnapshotSettings.MAX_STALENESS, "2000"));
         assertThat(configured.enabled()).isTrue();
@@ -43,6 +45,19 @@ class ShadowSnapshotLifecycleTest {
         }
         assertThatThrownBy(() -> ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.ENABLED, "yes")))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void extendingFreshnessDoesNotSlowDownRefresh() {
+        var extended = ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.MAX_STALENESS, "30000"));
+        assertThat(extended.maxStaleness().toMillis()).isEqualTo(30000);
+        assertThat(extended.refreshInterval().toMillis()).isEqualTo(1250);
+        for (String invalid : new String[] {"", "0", "-1", "1.5", "5000", "5001", "999999999999999999999999"}) {
+            assertThatThrownBy(
+                            () -> ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.REFRESH_INTERVAL, invalid)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(ShadowSnapshotSettings.REFRESH_INTERVAL);
+        }
     }
 
     @Test

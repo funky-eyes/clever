@@ -26,7 +26,11 @@ public final class ReplicaGovernanceSnapshot implements AutoCloseable {
     private final BoundedSnapshot<View> snapshot;
 
     public ReplicaGovernanceSnapshot(
-            RegistryStore registry, GatewayGovernanceStore store, Duration refreshInterval, Duration maxAge) {
+            RegistryStore registry,
+            GatewayGovernanceStore store,
+            Duration refreshInterval,
+            Duration maxAge,
+            Duration outageMaxAge) {
         java.util.Objects.requireNonNull(registry, "registry");
         java.util.Objects.requireNonNull(store, "store");
         snapshot = new BoundedSnapshot<>(
@@ -46,7 +50,8 @@ public final class ReplicaGovernanceSnapshot implements AutoCloseable {
                 },
                 refreshInterval,
                 maxAge,
-                View::equals);
+                View::equals,
+                outageMaxAge);
         snapshot.start();
     }
 

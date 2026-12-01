@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -18,6 +19,90 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class BoundedSnapshotTest {
     private static final Duration INTERVAL = Duration.ofSeconds(1);
     private static final long FIVE_SECONDS = Duration.ofSeconds(5).toNanos();
+
+    @Test
+    void servesLastSnapshotWhileDatabaseConnectionIsPendingAndPublishesRevocationAfterRecovery() throws Exception {
+        var monotonic = new AtomicLong();
+        var wall = new AtomicLong(1_000_000);
+        var calls = new AtomicInteger();
+        var acquiring = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    return switch (calls.incrementAndGet()) {
+                        case 1 -> "allowed";
+                        case 2 -> {
+                            acquiring.countDown();
+                            assertThat(release.await(3, TimeUnit.SECONDS)).isTrue();
+                            throw new SQLException("shutdown", "57P01");
+                        }
+                        default -> "revoked";
+                    };
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                wall::get,
+                String::equals,
+                Duration.ofHours(1))) {
+            snapshot.refresh();
+            try {
+                Thread worker = Thread.startVirtualThread(snapshot::refresh);
+                assertThat(acquiring.await(3, TimeUnit.SECONDS)).isTrue();
+                monotonic.set(Duration.ofSeconds(6).toNanos());
+                wall.addAndGet(6000);
+                assertThat(snapshot.get()).isEqualTo("allowed");
+                release.countDown();
+                worker.join(Duration.ofSeconds(3));
+                assertThat(snapshot.refreshFailures()).isEqualTo(1);
+                assertThat(snapshot.get()).isEqualTo("allowed");
+                snapshot.refresh();
+                assertThat(snapshot.get()).isEqualTo("revoked");
+                monotonic.addAndGet(FIVE_SECONDS);
+                wall.addAndGet(5000);
+                assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void repeatedOutagesCannotRenewSnapshotAndSqlConfigurationErrorsKeepTheNormalLimit() {
+        var monotonic = new AtomicLong();
+        var wall = new AtomicLong(1_000_000);
+        var failure = new java.util.concurrent.atomic.AtomicReference<SQLException>();
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    if (failure.get() != null) throw failure.get();
+                    return "allowed";
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                wall::get,
+                String::equals,
+                Duration.ofHours(1))) {
+            snapshot.refresh();
+            failure.set(new SQLException("connection lost", "08006"));
+            monotonic.set(Duration.ofMinutes(59).toNanos());
+            wall.addAndGet(Duration.ofMinutes(59).toMillis());
+            snapshot.refresh();
+            assertThat(snapshot.get()).isEqualTo("allowed");
+            monotonic.addAndGet(Duration.ofMinutes(1).toNanos());
+            wall.addAndGet(Duration.ofMinutes(1).toMillis());
+            snapshot.refresh();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+
+            failure.set(null);
+            snapshot.refresh();
+            monotonic.addAndGet(Duration.ofSeconds(6).toNanos());
+            wall.addAndGet(6000);
+            failure.set(new SQLException("schema error", "42P01"));
+            snapshot.refresh();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
 
     @Test
     void scheduledRefreshRecoversAfterStackOverflowWithoutPublishingFailedValue() throws Exception {

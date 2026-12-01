@@ -2,6 +2,7 @@ package icu.funkye.clever.governance;
 
 import icu.funkye.clever.auth.IdentityPropagationCodec;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
 
 import java.util.HashSet;
 import java.util.Locale;
@@ -38,8 +39,17 @@ public final class GatewayGovernanceService implements AutoCloseable {
             icu.funkye.clever.registry.RegistryStore registry,
             java.time.Duration interval,
             java.time.Duration maxAge) {
+        this(store, registry, interval, maxAge, BoundedSnapshot.DEFAULT_OUTAGE_MAX_AGE);
+    }
+
+    public GatewayGovernanceService(
+            GatewayGovernanceStore store,
+            icu.funkye.clever.registry.RegistryStore registry,
+            java.time.Duration interval,
+            java.time.Duration maxAge,
+            java.time.Duration outageMaxAge) {
         this.store = java.util.Objects.requireNonNull(store, "store");
-        this.local = new ReplicaGovernanceSnapshot(registry, store, interval, maxAge);
+        this.local = new ReplicaGovernanceSnapshot(registry, store, interval, maxAge, outageMaxAge);
     }
 
     public boolean localEnabled() {
