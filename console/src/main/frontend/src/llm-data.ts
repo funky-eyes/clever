@@ -183,10 +183,11 @@ export function policyBody(version: string, limits: Partial<Limits>): string {
 }
 export const usageGroups = {
   counts: ['requests', 'attempts', 'first_content_events'],
-  usage_states: ['pending', 'provider_reported', 'unavailable', 'incomplete'],
+  usage_states: ['pending', 'provider_reported', 'estimated', 'unavailable', 'incomplete'],
   outcomes: ['success', 'client_closed', 'timeout', 'upstream_error', 'shutdown'],
   tokens: ['input', 'output', 'cached', 'cache_creation', 'total'],
 } as const;
+export const estimatedTokenFields = ['attempts', 'input', 'output', 'total'] as const;
 export function readUsage(raw: unknown): NumericReport {
   const parsed = numbers(raw);
   const result: NumericReport = {};
@@ -194,9 +195,20 @@ export function readUsage(raw: unknown): NumericReport {
     const group = name === 'counts' ? parsed : parsed[name];
     if (!record(group)) throw new Error('invalid_llm_usage');
     for (const key of fields) {
+      if (key === 'estimated' && group[key] === undefined) continue;
       const value = key === 'cache_creation' && group[key] === undefined ? null : group[key];
       if (!decimal(value) && !(name === 'tokens' && value === null)) throw new Error('invalid_llm_usage');
       result[key] = value;
+    }
+  }
+  if (parsed.estimated_tokens !== undefined) {
+    const estimated = parsed.estimated_tokens;
+    if (!record(estimated) || !decimal(estimated.attempts)) throw new Error('invalid_llm_usage');
+    result.estimated_attempts = estimated.attempts;
+    for (const key of estimatedTokenFields.slice(1)) {
+      const value = estimated[key] ?? null;
+      if (value !== null && !decimal(value)) throw new Error('invalid_llm_usage');
+      result['estimated_' + key] = value;
     }
   }
   return result;

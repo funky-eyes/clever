@@ -53,3 +53,26 @@ test('usage preserves unknown, zero and precise totals', () => {
   assert.equal(v.total, '92233720368547758070');
   assert.throws(() => readUsage('{}'));
 });
+
+test('usage reads estimated subtotals separately and still accepts older reports', () => {
+  const base = {
+    requests: 2, attempts: 3, first_content_events: 2,
+    usage_states: { pending: 0, provider_reported: 1, unavailable: 0, incomplete: 1 },
+    outcomes: { success: 2, client_closed: 1, timeout: 0, upstream_error: 0, shutdown: 0 },
+    tokens: { input: 10, output: 5, cached: null, total: 15 },
+  };
+  const old = readUsage(JSON.stringify(base));
+  assert.equal(old.estimated, undefined);
+  assert.equal(old.estimated_attempts, undefined);
+  const estimate = readUsage(JSON.stringify({
+    ...base,
+    usage_states: { ...base.usage_states, estimated: 1 },
+    estimated_tokens: { attempts: 2, input: 7, output: 4, total: 11 },
+  }));
+  assert.equal(estimate.attempts, '3');
+  assert.equal(estimate.total, '15');
+  assert.equal(estimate.estimated, '1');
+  assert.equal(estimate.estimated_attempts, '2');
+  assert.equal(estimate.estimated_total, '11');
+  assert.throws(() => readUsage(JSON.stringify({ ...base, estimated_tokens: { attempts: 2, total: 'unknown' } })));
+});
