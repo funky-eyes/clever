@@ -87,7 +87,7 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 
 ## Freeze the version
 
-After these prerequisites, set the root POM's `<revision>` property and `CleverVersion.VERSION` to the frozen release version; call it `VERSION` below. Every Maven reactor module inherits this version through `${revision}`. The current development revision is `0.3.42-SNAPSHOT`; an existing candidate at `0.3.42` does not validate a different source tree. Update README development version examples. No reactor POM may resolve to `-SNAPSHOT`.
+After these prerequisites, set the root POM's `<revision>` property and `CleverVersion.VERSION` to the frozen release version; call it `VERSION` below. Every Maven reactor module inherits this version through `${revision}`. The current development revision is `0.4-SNAPSHOT`; an existing candidate at `0.3.42` does not validate a different source tree. Update the README version examples, configuration and distribution guides, and benchmark server JAR references. No reactor POM may resolve to `-SNAPSHOT`.
 Create a canonical single-parent commit from the final validated tree as specified in `docs/release-candidate.md`. Re-run both automatic JVM workflows on the canonical SHA.
 
 Start the independent JVM RC gate **only after both automatic checks are green on the canonical SHA**. Prefer an annotated `jvm-rc-<VERSION>-<CANONICAL_SHA>` tag on that exact canonical commit. Do not tag an unverified development SHA or attempt RC with a SNAPSHOT Maven version.

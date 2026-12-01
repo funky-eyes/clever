@@ -14,7 +14,7 @@ class McpServerVersionContractTest(unittest.TestCase):
         version_expression = root_pom.findtext("m:version", namespaces=NS)
         version = root_pom.findtext("m:properties/m:revision", namespaces=NS)
         self.assertEqual(version_expression, "${revision}")
-        self.assertRegex(version or "", r"^\d+\.\d+\.\d+(?:-SNAPSHOT)?$")
+        self.assertRegex(version or "", r"^[0-9]+\.[0-9]+(?:\.[0-9]+(?:-SNAPSHOT)?|-SNAPSHOT)$")
         modules = tuple(node.text for node in root_pom.findall("m:modules/m:module", NS))
         self.assertEqual(modules, ("dependencies", "console", "core", "benchmark", "examples/mcp-benchmark-server"))
         for module in modules:
@@ -52,6 +52,9 @@ class McpServerVersionContractTest(unittest.TestCase):
             "upstream/McpUpstreamClient.java": (
                 'clientInfo.put("version", CleverVersion.VERSION);',
                 'clientInfo.put("version", CleverVersion.VERSION);', 1),
+            "registry/GatewayDiagnosticService.java": (
+                'clientInfo.put("version", CleverVersion.VERSION);',
+                'clientInfo.put("version", CleverVersion.VERSION);', 2),
             "subscriptions/SubscriptionService.java": (
                 'serverInfo.put("version", CleverVersion.VERSION);',
                 'serverInfo.put("version", CleverVersion.VERSION);', 1),

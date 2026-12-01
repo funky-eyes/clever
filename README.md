@@ -6,7 +6,7 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 [Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
 
-**Release status.** The source version is `0.3.42-SNAPSHOT`. GA requires a frozen version and separate checks on the exact JVM and Native Image artifacts. [Current state](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
+**Release status.** The source version is `0.4-SNAPSHOT`. GA requires a frozen version and separate checks on the exact JVM and Native Image artifacts. [Historical release evidence](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
 
 ## Capabilities
 
@@ -31,7 +31,7 @@ mvn -B -P release -DskipTests
 After Maven verifies the archive, unpack it.
 
 ```bash
-version=0.3.42-SNAPSHOT
+version=0.4-SNAPSHOT
 archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)

@@ -1,5 +1,6 @@
 package icu.funkye.clever.registry;
 
+import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -143,7 +144,7 @@ public final class GatewayDiagnosticService {
             params.putObject("capabilities");
             ObjectNode clientInfo = params.putObject("clientInfo");
             clientInfo.put("name", "clever");
-            clientInfo.put("version", "0.3.0-SNAPSHOT");
+            clientInfo.put("version", CleverVersion.VERSION);
             McpUpstreamClient.ProbeResult initialized = upstream.probe(
                     gateway,
                     "initialize",
@@ -240,7 +241,7 @@ public final class GatewayDiagnosticService {
                 params.putObject("capabilities");
                 ObjectNode clientInfo = params.putObject("clientInfo");
                 clientInfo.put("name", "clever");
-                clientInfo.put("version", "0.3.0-SNAPSHOT");
+                clientInfo.put("version", CleverVersion.VERSION);
                 JsonNode initialized = upstream.probeWithStoredAuthorization(
                                 gateway,
                                 "initialize",
