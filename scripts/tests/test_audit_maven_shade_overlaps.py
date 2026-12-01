@@ -383,10 +383,12 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                 self.assertIn("--candidate-sha \"$EXPECTED_SHA\"", text)
                 self.assertIn("--inventory \"$RUNNER_TEMP/clever-third-party-inventory.json\"", text)
                 self.assertIn("clever-shade-overlaps.json >> clever-third-party-inventory.sha256", text)
-                self.assertLess(text.index("name: Fingerprint packaged JVM binary resources"),
-                                text.index("name: Record shaded dependency resource overlaps"))
-                self.assertLess(text.index("name: Record shaded dependency resource overlaps"),
-                                text.index("name: Preserve separate SHA-bound third-party audit Draft"))
+                capture = text.index("name: Record shaded dependency resource overlaps")
+                verify = text.index("name: Verify third-party audit evidence before upload")
+                upload = text.index("name: Upload verified third-party audit artifact")
+                self.assertLess(text.index("name: Fingerprint packaged JVM binary resources"), capture)
+                self.assertLess(capture, verify)
+                self.assertLess(verify, upload)
 
 
 if __name__ == "__main__":
