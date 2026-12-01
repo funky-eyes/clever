@@ -57,7 +57,7 @@ class OpenAiResponsesChatBridgeTest {
     void emitsLiveDeltasAndWaitsForDoneBeforePublishingIncompleteTerminalUsage() {
         var input = OpenAiResponses.request(bytes("{\"model\":\"bridge\",\"input\":\"hello\",\"stream\":true}"));
         var events = new OpenAiResponseEvents("bridge", input, null);
-        var bridge = new OpenAiResponsesChatEvents("bridge", OpenAiTools.Selection.NONE, events, 4096, false);
+        var bridge = new OpenAiResponsesChatEvents("bridge", OpenAiTools.Selection.NONE, events, null, 4096, false);
         var frames = new ArrayList<JsonNode>();
         String chunk =
                 """

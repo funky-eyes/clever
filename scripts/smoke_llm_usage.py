@@ -32,8 +32,8 @@ def verify(jar):
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)
         roots = [Path(stack.enter_context(tempfile.TemporaryDirectory())) for _ in range(2)]
-        first, admin, _ = stack.enter_context(gateway(jar, roots[0], settings))
-        second, _, _ = stack.enter_context(gateway(jar, roots[1], settings))
+        first, admin, _ = stack.enter_context(gateway(jar, roots[0], settings, startup_timeout=150))
+        second, _, _ = stack.enter_context(gateway(jar, roots[1], settings, startup_timeout=150))
         suffix = secrets.token_hex(8)
         endpoint = f"http://127.0.0.1:{provider.server_port}"
         issued = setup(first, admin, endpoint, secrets.token_urlsafe(24), "usage-" + suffix)
@@ -84,13 +84,18 @@ def verify(jar):
                     break
                 time.sleep(.05)
             assert usage["requests"] == usage["attempts"] == 8 and usage["first_content_events"] == 7, usage
-            assert usage["tokens"] == {"input":8,"output":12,"cached":2,"total":20}, usage
-            assert usage["usage_states"] == {"pending":0,"provider_reported":3,"unavailable":2,"incomplete":3}, usage
+            # Successful and interrupted estimates stay distinct from provider measurements.
+            assert usage["tokens"] == {"input":71,"output":22,"cached":2,"total":93}, usage
+            assert usage["estimated_tokens"] == {"attempts":4,"input":63,"output":10,"total":73}, usage
+            assert usage["usage_states"] == {
+                "pending":0,"provider_reported":3,"estimated":2,"unavailable":0,"incomplete":3
+            }, usage
             assert usage["outcomes"] == {"success":5,"client_closed":1,"upstream_error":2,"timeout":0,"shutdown":0}, usage
             with urlopen(Request(base + query, headers={"Authorization":"Bearer " + reader}), timeout=5) as r:
                 assert "no-store" in r.headers["Cache-Control"]
-            assert api(base, "GET", path+"?caller_id=unknown", bearer=reader)[1]["tokens"]["total"] is None
-        print("PASS two replicas, 8 attempts, 7 first-content events, 3 reported, 2 unavailable, 3 incomplete; input 8, output 12, cached 2, total 20")
+            empty = api(base, "GET", path+"?caller_id=unknown", bearer=reader)[1]
+            assert empty["tokens"]["total"] is None and empty["estimated_tokens"] == {"attempts":0}, empty
+        print("PASS two replicas, 8 attempts, 4 estimates including 2 interrupted, 3 successful provider reports; total 93 including 73 estimated")
 
 
 if __name__ == "__main__":

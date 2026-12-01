@@ -3,6 +3,7 @@ import { Alert, Button, Descriptions, Form, Input, Select, Space, Typography } f
 import type { MessageKey } from '../i18n';
 import { ApiHttpError } from '../api-error';
 import {
+  estimatedTokenFields,
   llmPath,
   policyBody,
   quotaFields,
@@ -30,6 +31,7 @@ const usageLabels = {
   first_content_events: 'llmFirst',
   pending: 'llmPending',
   provider_reported: 'llmReported',
+  estimated: 'llmEstimatedCompletions',
   unavailable: 'llmUnavailable',
   incomplete: 'llmIncomplete',
   success: 'llmSuccess',
@@ -262,9 +264,22 @@ export function LlmUsagePanel({ api, t, team, models, providers }: Props) {
             key={group}
             size="small"
             column={{ xs: 1, sm: 2, lg: 3 }}
-            items={keys.map((k) => ({ key: k, label: t(usageLabels[k]), children: report[k] ?? t('llmUnknown') }))}
+            items={keys.filter((k) => Object.hasOwn(report, k)).map((k) => ({
+              key: k, label: t(usageLabels[k]), children: report[k] ?? t('llmUnknown'),
+            }))}
           />
         ))}
+      {report?.estimated_attempts && report.estimated_attempts !== '0' && (
+        <Descriptions
+          title={t('llmEstimatedTokens')}
+          bordered
+          size="small"
+          column={{ xs: 1, sm: 2, lg: 3 }}
+          items={estimatedTokenFields.map((key) => ({
+            key, label: t(usageLabels[key]), children: report['estimated_' + key] ?? t('llmUnknown'),
+          }))}
+        />
+      )}
     </Space>
   );
 }

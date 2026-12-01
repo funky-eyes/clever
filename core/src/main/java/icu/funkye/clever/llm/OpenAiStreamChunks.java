@@ -171,12 +171,13 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
                 result.remove("usage");
             }
         } else if (includeUsage && usage != null) result.putNull("usage");
-        if (!sawContent
-                && attempt != null
-                && !output.isEmpty()
-                && OpenAiChatJson.hasContent(output.get(0).path("delta"))) {
-            sawContent = true;
-            attempt.content();
+        if (attempt != null && !output.isEmpty()) {
+            var delta = output.get(0).path("delta");
+            attempt.observedChat(delta);
+            if (!sawContent && OpenAiChatJson.hasContent(delta)) {
+                sawContent = true;
+                attempt.content();
+            }
         }
         return result;
     }

@@ -129,7 +129,7 @@ final class OpenAiStreams implements AutoCloseable {
             boolean anthropic)
             throws IOException, InterruptedException {
         var events = new OpenAiResponseEvents(alias, spec, usage);
-        var bridge = new OpenAiResponsesChatEvents(alias, tools, events, eventLimit, anthropic);
+        var bridge = new OpenAiResponsesChatEvents(alias, tools, events, usage, eventLimit, anthropic);
         return dispatch(request, abort, deadline, new Attempt(events, bridge, usage));
     }
 
@@ -399,7 +399,12 @@ final class OpenAiStreams implements AutoCloseable {
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
                 if (messages != null) counts = messages.counts();
-                else counts = responses == null ? chunks.counts() : responses.counts;
+                else if (anthropic != null) counts = anthropic.counts();
+                else if (responses == null) counts = chunks.counts();
+                else {
+                    var reported = responses.counts;
+                    counts = reported == null && bridge != null ? bridge.counts() : reported;
+                }
                 if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
                 if (handedOff) {
                     var healthOutcome =

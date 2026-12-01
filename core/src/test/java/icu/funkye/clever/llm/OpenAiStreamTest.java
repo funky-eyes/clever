@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.RequestAbortSignal;
@@ -237,6 +238,146 @@ class OpenAiStreamTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void estimatesAcceptedOutputWithoutChangingWireUsage() throws Exception {
+        var report = new ConcurrentHashMap<Integer, Settlement>();
+        var store = new LlmUsageStore() {
+            @Override
+            public boolean begin(Key key, String credential, LlmRegistry.Model model, boolean streaming, long start) {
+                return true;
+            }
+
+            @Override
+            public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long firstContent) {
+                return report.putIfAbsent(key.attempt(), new Settlement(outcome, counts)) == null;
+            }
+
+            @Override
+            public Aggregate aggregate(String team, String caller, String model, String provider) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                String mode = exchange.getRequestURI().getPath().split("/")[1];
+                var events =
+                        switch (mode) {
+                            case "cut" -> "data: " + DELTA + "\n\n";
+                            case "done", "bridge-done" ->
+                                "data: " + DELTA + "\n\ndata: " + FINISH.replace("你好", "") + "\n\ndata: [DONE]\n\n";
+                            case "bridge-cut" ->
+                                "data: " + DELTA + "\n\ndata: " + FINISH.replace("你好", "") + "\n\ndata: " + USAGE
+                                        + "\n\n";
+                            case "claude-cut" ->
+                                """
+                        data: {"type":"message_start","message":{"type":"message","role":"assistant","id":"m","model":"vendor","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}
+
+                        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"你好"}}
+
+                        data: {"type":"content_block_stop","index":0}
+
+                        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}
+
+                        """;
+                            default -> null;
+                        };
+                String wire = events != null
+                        ? events
+                        : """
+                        {"id":"r","object":"chat.completion","model":"private","created":1,"choices":[
+                        {"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"你好"}}]%s}
+                        """
+                                .formatted(
+                                        mode.equals("zero")
+                                                ? ",\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}"
+                                                : "");
+                byte[] response = bytes(wire);
+                exchange.getResponseHeaders()
+                        .add("Content-Type", events != null ? "text/event-stream" : "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        try (var client = new ApacheLlmTransport(1, Duration.ofSeconds(3));
+                var adapter = new OpenAiChatAdapter(
+                        client, Duration.ofSeconds(3), 4096, 4096, new PlatformRuntimeMetrics(), store)) {
+            var body = OpenAiChatJson.request(
+                    bytes(
+                            """
+                    {"model":"public","messages":[{"role":"user","content":"Hello"}]}
+                    """));
+            var model = new LlmRegistry.Model("id", "team", "public", "provider", "gpt-4o", true, 0);
+            var modes = List.of("cut", "done", "json", "zero");
+            for (int i = 0; i < modes.size(); i++) {
+                var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/" + modes.get(i));
+                boolean stream = i < 2;
+                var response = adapter.complete(
+                        body.deepCopy().put("stream", stream),
+                        model,
+                        base,
+                        "key",
+                        RequestAbortSignal.NONE,
+                        new LlmUsageStore.Key("request", i + 1),
+                        "caller");
+                if (stream) {
+                    var output = new java.io.ByteArrayOutputStream();
+                    response.stream().produce(sink(output::writeBytes));
+                    response.abortStream();
+                    assertThat(output.toString(StandardCharsets.UTF_8))
+                            .contains("你好")
+                            .doesNotContain("total_tokens");
+                } else {
+                    var usage = OpenAiChatJson.object(response.body()).get("usage");
+                    if (i == 2) assertThat(usage).isNull();
+                    else assertThat(usage.path("total_tokens").longValue()).isZero();
+                }
+            }
+            var input = OpenAiResponses.request(bytes(
+                    """
+                    {"model":"public","input":"Hello","stream":true}
+                    """));
+            var bridges = List.of("bridge-cut", "bridge-done", "claude-cut");
+            for (int i = 0; i < bridges.size(); i++) {
+                var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/" + bridges.get(i));
+                var response = adapter.respondFromChat(
+                        input,
+                        model,
+                        base,
+                        "key",
+                        RequestAbortSignal.NONE,
+                        new LlmUsageStore.Key("request", i + 5),
+                        "caller",
+                        adapter.deadline(),
+                        i == 2);
+                var output = new java.io.ByteArrayOutputStream();
+                response.stream().produce(sink(output::writeBytes));
+                response.abortStream();
+                var wire = output.toString(StandardCharsets.UTF_8);
+                assertThat(wire).contains("你好").doesNotContain("total_tokens");
+                if (i == 1) assertThat(wire).contains("response.completed").doesNotContain("upstream_error");
+                else assertThat(wire).contains("upstream_error").doesNotContain("response.completed");
+            }
+        } finally {
+            server.stop(0);
+        }
+        var estimate = new LlmUsageStore.Counts(12, 2, null, 14, null, true);
+        var exact = new Settlement(LlmStreamOutcome.UPSTREAM_ERROR, new LlmUsageStore.Counts(2, 4, null, 6));
+        assertThat(report)
+                .containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+                        1, new Settlement(LlmStreamOutcome.UPSTREAM_ERROR, estimate),
+                        2, new Settlement(LlmStreamOutcome.SUCCESS, estimate),
+                        3, new Settlement(LlmStreamOutcome.SUCCESS, estimate),
+                        4, new Settlement(LlmStreamOutcome.SUCCESS, new LlmUsageStore.Counts(0, 0, null, 0)),
+                        5, exact,
+                        6, new Settlement(LlmStreamOutcome.SUCCESS, estimate),
+                        7, exact));
+    }
+
+    private record Settlement(LlmStreamOutcome outcome, LlmUsageStore.Counts counts) {}
 
     private interface Writer {
         void write(byte[] chunk) throws Exception;

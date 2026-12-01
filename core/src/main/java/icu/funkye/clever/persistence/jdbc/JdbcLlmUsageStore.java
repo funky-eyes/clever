@@ -264,7 +264,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                     c.rollback();
                     return false;
                 }
-                JdbcLlmSpendStore.settle(c, key, counts, refundable);
+                // An approximation can reconcile token quotas. Financial holds require provider usage.
+                JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, refundable);
                 boolean updated = complete(c, FINISH, key, outcome, counts, duration, first);
                 c.commit();
                 return updated;
@@ -299,9 +300,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private static boolean complete(
             Connection c, String sql, Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first)
             throws SQLException {
-        String state = outcome != LlmStreamOutcome.SUCCESS
-                ? "incomplete"
-                : counts == null ? "unavailable" : "provider_reported";
+        boolean success = outcome == LlmStreamOutcome.SUCCESS;
+        String state = estimated(counts)
+                ? success ? "estimated" : "estimated_incomplete"
+                : success ? counts == null ? "unavailable" : "provider_reported" : "incomplete";
         try (var s = c.prepareStatement(sql)) {
             s.setString(1, outcome.name());
             s.setString(2, state);
@@ -318,6 +320,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         }
     }
 
+    private static boolean estimated(Counts counts) {
+        return counts != null && counts.estimated();
+    }
+
     @Override
     public Aggregate aggregate(String team, String caller, String model, String provider) throws SQLException {
         String sql =
@@ -326,7 +332,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                  COUNT(CASE WHEN usage_state='pending' THEN 1 END),
                  COUNT(CASE WHEN usage_state='provider_reported' THEN 1 END),
                  COUNT(CASE WHEN usage_state='unavailable' THEN 1 END),
-                 COUNT(CASE WHEN usage_state='incomplete' THEN 1 END),
+                 COUNT(CASE WHEN usage_state IN ('incomplete','estimated_incomplete') THEN 1 END),
                  COUNT(CASE WHEN outcome='SUCCESS' THEN 1 END),
                  COUNT(CASE WHEN outcome='CLIENT_CLOSED' THEN 1 END),
                  COUNT(CASE WHEN outcome='TIMEOUT' THEN 1 END),
@@ -334,7 +340,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                  COUNT(CASE WHEN outcome='SHUTDOWN' THEN 1 END), COUNT(first_content_ns),
                  SUM(CAST(input_tokens AS DECIMAL(38,0))), SUM(CAST(output_tokens AS DECIMAL(38,0))),
                  SUM(CAST(cached_tokens AS DECIMAL(38,0))), SUM(CAST(total_tokens AS DECIMAL(38,0))),
-                 SUM(CAST(cache_creation_tokens AS DECIMAL(38,0)))
+                 SUM(CAST(cache_creation_tokens AS DECIMAL(38,0))),
+                 COUNT(CASE WHEN usage_state='estimated' THEN 1 END),
+                 COUNT(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN 1 END),
+                 SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(input_tokens AS DECIMAL(38,0)) END),
+                 SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(output_tokens AS DECIMAL(38,0)) END),
+                 SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(total_tokens AS DECIMAL(38,0)) END)
                 FROM clever_llm_usage WHERE team_id=?
                 """
                         + (caller == null ? "" : " AND caller_id=?") + (model == null ? "" : " AND model_id=?");
@@ -365,7 +376,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         r.getBigDecimal(14),
                         r.getBigDecimal(15),
                         r.getBigDecimal(16),
-                        r.getBigDecimal(17));
+                        r.getBigDecimal(17),
+                        new Estimates(
+                                r.getLong(18),
+                                r.getLong(19),
+                                r.getBigDecimal(20),
+                                r.getBigDecimal(21),
+                                r.getBigDecimal(22)));
             }
         }
     }

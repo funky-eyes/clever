@@ -68,9 +68,11 @@ public final class LlmManagementApi {
                         .put("requests", a.requests())
                         .put("attempts", a.attempts())
                         .put("first_content_events", a.firstContentEvents());
+                var estimates = a.estimates();
                 result.putObject("usage_states")
                         .put("pending", a.pending())
                         .put("provider_reported", a.reported())
+                        .put("estimated", estimates.successful())
                         .put("unavailable", a.unavailable())
                         .put("incomplete", a.incomplete());
                 result.putObject("outcomes")
@@ -85,6 +87,12 @@ public final class LlmManagementApi {
                         .put("cached", a.cached())
                         .put("total", a.total());
                 if (a.cacheCreation() != null) tokens.put("cache_creation", a.cacheCreation());
+                var estimatedTokens = result.putObject("estimated_tokens").put("attempts", estimates.attempts());
+                if (estimates.attempts() > 0)
+                    estimatedTokens
+                            .put("input", estimates.input())
+                            .put("output", estimates.output())
+                            .put("total", estimates.total());
                 return json(200, result);
             }));
         var spend = usage.spend();
