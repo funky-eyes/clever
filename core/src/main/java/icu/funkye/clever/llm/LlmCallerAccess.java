@@ -7,7 +7,9 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import java.net.URI;
+import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 
 /** Shared data-plane authorization for model discovery and each outbound LLM attempt. */
 public final class LlmCallerAccess {
@@ -45,6 +47,11 @@ public final class LlmCallerAccess {
             throw new Denied();
         }
         return routes;
+    }
+
+    Map<String, LlmRoutingSignal> routingSignals(
+            List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming) throws SQLException {
+        return store.routingSignals(routes, kind, streaming);
     }
 
     LlmHealthStore healthStore() {

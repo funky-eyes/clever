@@ -1,0 +1,14 @@
+package icu.funkye.clever.llm;
+
+/** Secret-free routing observations and the selected price revision used to fence admission. */
+public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos, long inFlight) {
+    public enum Kind {
+        CHAT,
+        MESSAGES,
+        COUNT,
+        EMBEDDINGS,
+        RESPONSES
+    }
+
+    public record Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {}
+}

@@ -117,6 +117,7 @@ class LlmUsageContractTest {
                 }
             }
             exerciseSpending(db, writer, reader, threads, team, counts);
+            exerciseRoutingSignals(db, replica, writer, reader, counts);
         }
     }
 
@@ -218,6 +219,126 @@ class LlmUsageContractTest {
             assertThat(row.currency()).isEqualTo(usd);
             assertThat(row.estimated()).isEqualByComparingTo("1.3");
         });
+    }
+
+    private static void exerciseRoutingSignals(
+            HikariDataSource db,
+            HikariDataSource replica,
+            LlmUsageStore writer,
+            LlmUsageStore reader,
+            LlmUsageStore.Counts counts)
+            throws Exception {
+        var identities = new JdbcIdentityStore(db);
+        String team = identities
+                .createTeam("routing-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String foreign = identities
+                .createTeam("routing-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String modelId = UUID.randomUUID().toString();
+        String provider = UUID.randomUUID().toString();
+        var cipher = SecretCipher.fromBase64(Optional.empty());
+        var registry = new JdbcLlmRegistry(db, cipher);
+        var peer = new JdbcLlmRegistry(replica, cipher);
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        provider, team, "priced-route", "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var local = new LlmRegistry.Model(modelId, team, "alias", provider, "wire/Model", true, 0);
+        var external = new LlmRegistry.Model(modelId, foreign, "alias", provider, "wire/Model", true, 0);
+        var chat = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 7, 60_000, null);
+        var messages = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.MESSAGES, 7, 60_000, null);
+        var busy = List.of(routingRoute(local, LlmRegistry.RoutingStrategy.LEAST_BUSY));
+        var latency = List.of(routingRoute(local, LlmRegistry.RoutingStrategy.LEAST_LATENCY));
+        var cost = List.of(routingRoute(local, LlmRegistry.RoutingStrategy.LEAST_COST));
+        var pending = admitRoute(writer, local, chat, true);
+        var foreignPending = admitRoute(reader, external, chat, true);
+        assertThat(peer.routingSignals(busy, LlmRoutingSignal.Kind.CHAT, false)
+                        .get(provider)
+                        .inFlight())
+                .isOne();
+        assertThat(reader.finish(pending, SUCCESS, counts, 500, 35L)).isTrue();
+        assertThat(writer.finish(foreignPending, SUCCESS, counts, 20, 1L)).isTrue();
+        assertThat(peer.routingSignals(busy, LlmRoutingSignal.Kind.CHAT, false)
+                        .get(provider)
+                        .inFlight())
+                .isZero();
+        assertThat(peer.routingSignals(latency, LlmRoutingSignal.Kind.CHAT, true)
+                        .get(provider)
+                        .latencyNanos())
+                .isEqualTo(35.0);
+
+        var sample = admitRoute(reader, local, chat, false);
+        var quicker = admitRoute(writer, local, messages, false);
+        var previous = admitRoute(
+                writer, local, new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 6, 60_000, null), false);
+        assertThat(writer.finish(sample, SUCCESS, counts, 80, null)).isTrue();
+        assertThat(writer.finish(quicker, SUCCESS, counts, 1, null)).isTrue();
+        assertThat(writer.finish(previous, SUCCESS, counts, 1, null)).isTrue();
+        assertThat(peer.routingSignals(latency, LlmRoutingSignal.Kind.CHAT, false)
+                        .get(provider)
+                        .latencyNanos())
+                .isEqualTo(80.0);
+        var expired = admitRoute(writer, local, chat, false);
+        try (var c = db.getConnection();
+                var update = c.prepareStatement(
+                        "UPDATE clever_llm_usage SET route_started_ms=0,route_expires_at_ms=0 WHERE team_id=?")) {
+            update.setString(1, team);
+            update.executeUpdate();
+        }
+        assertThat(expired).isNotNull();
+        assertThat(peer.routingSignals(latency, LlmRoutingSignal.Kind.CHAT, false)
+                        .get(provider)
+                        .latencyNanos())
+                .isNull();
+        assertThat(peer.routingSignals(busy, LlmRoutingSignal.Kind.CHAT, false)
+                        .get(provider)
+                        .inFlight())
+                .isZero();
+
+        var price = new LlmSpendStore.Price(
+                LlmSpendStore.Currency.USD, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.ONE);
+        writer.spend().replacePricing(provider, local.providerModel(), 0, price);
+        var quote = peer.routingSignals(cost, LlmRoutingSignal.Kind.CHAT, false)
+                .get(provider)
+                .price();
+        assertThat(quote.version()).isOne();
+        writer.spend().replacePricing(provider, local.providerModel(), quote.version(), null);
+        long attempts = reader.aggregate(team, null, modelId).attempts();
+        assertThatThrownBy(() -> admitRoute(
+                        reader,
+                        local,
+                        new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 7, 60_000, quote.version()),
+                        false))
+                .isInstanceOf(LlmSpendStore.PriceChanged.class);
+        assertThat(writer.aggregate(team, null, modelId).attempts()).isEqualTo(attempts);
+    }
+
+    private static LlmUsageStore.Key admitRoute(
+            LlmUsageStore store, LlmRegistry.Model model, LlmRoutingSignal.Attempt route, boolean streaming)
+            throws Exception {
+        var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(store.beginRouted(key, "caller", model, streaming, 0, 61_000, false, route))
+                .isTrue();
+        return key;
+    }
+
+    private static LlmRegistry.Route routingRoute(LlmRegistry.Model model, LlmRegistry.RoutingStrategy strategy) {
+        return new LlmRegistry.Route(
+                model.teamId(),
+                model.name(),
+                model.id(),
+                model.version(),
+                model.providerId(),
+                7,
+                "https://example.invalid/v1",
+                0,
+                "openai",
+                strategy,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                null,
+                model.providerModel());
     }
 
     private static boolean allowed(LlmUsageStore store, LlmUsageStore.Key key, LlmRegistry.Model model)

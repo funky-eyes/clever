@@ -161,8 +161,10 @@ def verify(jar):
         )
         assert status == 200 and policy == {
             "version": model["version"],
+            "strategy": "least_busy",
+            "primary_weight": 2,
             "targets": [
-                {"provider_id": standby["id"], "provider_model": "standby-native"}
+                {"provider_id": standby["id"], "provider_model": "standby-native", "weight": 1}
             ],
             "retry_policy": {
                 "max_fallbacks": 1, "same_target_retries": 2, "delay_ms": 125,
@@ -334,7 +336,7 @@ def verify(jar):
             for _, headers, body in server.calls
         )
         print(
-            "PASS Chromium console setup, routing, target health, pricing and team budget, key rotation, caller grants and revocation, model quota and usage; "
+            "PASS Chromium console setup, metric routing, target health, pricing and team budget, key rotation, caller grants and revocation, model quota and usage; "
             "two team admins, two PostgreSQL-backed JVMs, SDK discovery/JSON/SSE, two upstream calls, 10 tokens"
         )
 

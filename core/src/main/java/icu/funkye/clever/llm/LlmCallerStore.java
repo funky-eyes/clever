@@ -5,6 +5,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Explicit model grants and lifecycle state for a caller token. Deleting a model removes its grants. */
@@ -26,6 +27,11 @@ public interface LlmCallerStore {
     LlmRegistry.Route resolveGranted(String tokenId, String team, String alias) throws SQLException;
 
     List<LlmRegistry.Route> candidates(String tokenId, String team, String alias) throws SQLException;
+
+    default Map<String, LlmRoutingSignal> routingSignals(
+            List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming) throws SQLException {
+        return Map.of();
+    }
 
     default LlmHealthStore healthStore() {
         throw new UnsupportedOperationException("LLM target health store is unavailable");

@@ -85,6 +85,12 @@ public interface LlmSpendStore {
         }
     }
 
+    final class PriceChanged extends RuntimeException {
+        public PriceChanged() {
+            super("A target price changed before admission. Resolve the route again.");
+        }
+    }
+
     final class PriceRequired extends RuntimeException {
         public PriceRequired() {
             super("The selected model target needs a price in the team budget currency.");

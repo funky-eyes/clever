@@ -140,12 +140,29 @@ public final class OpenAiApi {
             caller.current();
             throw upstreamUnavailable();
         }
+        var kind = observationKind(capability, anthropic);
+        boolean streaming = body.path("stream").asBoolean(false);
+        var strategy = routes.getFirst().strategy();
+        boolean costRanked = strategy == LlmRegistry.RoutingStrategy.LEAST_COST && kind != LlmRoutingSignal.Kind.COUNT;
+        Map<String, LlmRoutingSignal> signals = strategy.usesSignals()
+                        && (costRanked || strategy != LlmRegistry.RoutingStrategy.LEAST_COST && routes.size() > 1)
+                ? callers.routingSignals(routes, kind, streaming)
+                : Map.of();
         try {
-            routes = targetSelection.order(
-                    routes, caller.credentialId(), request.headerValues(LlmTargetSelection.SESSION_HEADER));
-        } catch (Failure invalidSessionKey) {
+            if (kind != LlmRoutingSignal.Kind.COUNT || strategy != LlmRegistry.RoutingStrategy.LEAST_COST) {
+                long estimatedInput = costRanked ? (request.body().length + 3L) / 4 : 0;
+                long estimatedOutput = costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS ? outputTokens(body) : 0;
+                routes = targetSelection.order(
+                        routes,
+                        caller.credentialId(),
+                        request.headerValues(LlmTargetSelection.SESSION_HEADER),
+                        signals,
+                        estimatedInput,
+                        estimatedOutput);
+            }
+        } catch (Failure invalidSelection) {
             caller.current();
-            throw invalidSessionKey;
+            throw invalidSelection;
         }
         var policy = routes.getFirst().retryPolicy();
         String requestId = java.util.UUID.randomUUID().toString();
@@ -241,9 +258,16 @@ public final class OpenAiApi {
                         "anthropic".equals(wire));
             };
             try {
-                return health == null
-                        ? callers.dispatch(caller, route, send)
-                        : health.execute(() -> callers.dispatch(caller, route, send));
+                var healthAttempt = health;
+                Long priceVersion =
+                        costRanked ? signals.get(route.providerId()).price().version() : null;
+                var observation = new LlmRoutingSignal.Attempt(
+                        kind, route.providerVersion(), remaining.toMillis() + 1_000, priceVersion);
+                return LlmUsageAttempt.withRoute(
+                        observation,
+                        () -> healthAttempt == null
+                                ? callers.dispatch(caller, route, send)
+                                : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
             } catch (LlmQuotaStore.Exceeded e) {
                 if (!e.targetOnly() || last || fallbacksTried >= policy.maxFallbacks()) throw e;
                 // No admission row or provider attempt was committed.
@@ -265,6 +289,24 @@ public final class OpenAiApi {
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private static LlmRoutingSignal.Kind observationKind(LlmRegistry.Capability capability, AnthropicAction action) {
+        if (action == AnthropicAction.COUNT) return LlmRoutingSignal.Kind.COUNT;
+        if (action == AnthropicAction.GENERATE) return LlmRoutingSignal.Kind.MESSAGES;
+        return switch (capability) {
+            case CHAT -> LlmRoutingSignal.Kind.CHAT;
+            case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
+            case RESPONSES -> LlmRoutingSignal.Kind.RESPONSES;
+        };
+    }
+
+    private static long outputTokens(ObjectNode body) {
+        for (var field : List.of("max_completion_tokens", "max_tokens", "max_output_tokens")) {
+            var value = body.get(field);
+            if (value != null && value.isIntegralNumber() && value.canConvertToInt()) return value.intValue();
+        }
+        return 256;
     }
 
     private static Failure upstreamUnavailable() {
@@ -321,6 +363,9 @@ public final class OpenAiApi {
                 var headers = new java.util.HashMap<>(response.headers());
                 headers.put("retry-after", Long.toString(e.retryAfter()));
                 return response.withHeaders(headers).withNoStore();
+            } catch (LlmSpendStore.PriceChanged e) {
+                return error(503, "server_error", "routing_price_changed", null, e.getMessage())
+                        .withNoStore();
             } catch (LlmSpendStore.PriceRequired e) {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();

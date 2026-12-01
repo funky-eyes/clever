@@ -76,7 +76,41 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_model", "retry_policy", "VARCHAR(256)")),
                 new JdbcMigration(11, "LLM target health and cooldown", LlmJdbcModule::createHealth),
-                new JdbcMigration(12, "LLM prices, spend estimates and team budgets", LlmJdbcModule::createSpend));
+                new JdbcMigration(12, "LLM prices, spend estimates and team budgets", LlmJdbcModule::createSpend),
+                new JdbcMigration(13, "LLM routing observations", LlmJdbcModule::createRoutingObservations));
+    }
+
+    private static void createRoutingObservations(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "route_kind", "VARCHAR(16)");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "route_provider_version", "BIGINT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "route_model_key", "VARCHAR(64)");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "route_started_ms", "BIGINT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "route_expires_at_ms", "BIGINT");
+        JdbcSchemaMigrator.ensureIndex(
+                c,
+                "idx_llm_route_latency",
+                "clever_llm_usage",
+                false,
+                "team_id",
+                "model_id",
+                "provider_id",
+                "route_provider_version",
+                "route_model_key",
+                "route_kind",
+                "streaming",
+                "route_started_ms");
+        JdbcSchemaMigrator.ensureIndex(
+                c,
+                "idx_llm_route_active",
+                "clever_llm_usage",
+                false,
+                "team_id",
+                "model_id",
+                "provider_id",
+                "route_provider_version",
+                "route_model_key",
+                "outcome",
+                "route_expires_at_ms");
     }
 
     private static void createSpend(Connection c) throws SQLException {

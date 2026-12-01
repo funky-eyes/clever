@@ -121,7 +121,10 @@ public interface LlmRegistry {
     enum RoutingStrategy {
         FAILOVER("failover"),
         ROUND_ROBIN("round_robin"),
-        CONSISTENT_HASH("consistent_hash");
+        CONSISTENT_HASH("consistent_hash"),
+        LEAST_COST("least_cost"),
+        LEAST_LATENCY("least_latency"),
+        LEAST_BUSY("least_busy");
 
         private final String wireName;
 
@@ -133,11 +136,18 @@ public interface LlmRegistry {
             return wireName;
         }
 
+        public boolean usesSignals() {
+            return this == LEAST_COST || this == LEAST_LATENCY || this == LEAST_BUSY;
+        }
+
         public static RoutingStrategy fromWireName(String value) {
             return switch (value) {
                 case "failover" -> FAILOVER;
                 case "round_robin" -> ROUND_ROBIN;
                 case "consistent_hash" -> CONSISTENT_HASH;
+                case "least_cost" -> LEAST_COST;
+                case "least_latency" -> LEAST_LATENCY;
+                case "least_busy" -> LEAST_BUSY;
                 default -> throw new IllegalArgumentException("Invalid LLM routing strategy");
             };
         }
@@ -157,11 +167,43 @@ public interface LlmRegistry {
             RoutingStrategy strategy,
             int weight,
             LlmRetryPolicy retryPolicy,
-            LlmHealthStore.Candidate health) {
+            LlmHealthStore.Candidate health,
+            String providerModel) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    null);
         }
 
         public Route(

@@ -7,6 +7,7 @@ import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRetryPolicy;
+import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
@@ -78,10 +79,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " AND h.model_version=" + MODEL_VERSION + " AND h.provider_version=p.version";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
-    private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + ","
-            + PRIMARY_WEIGHT + "," + RETRY_POLICY + HEALTH_COLUMNS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
-    private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
-            + ",f.target_weight," + RETRY_POLICY + HEALTH_COLUMNS + BACKUP + ROUTE_HEALTH + BY_ALIAS;
+    private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
+    private static final String ROUTE_PRIMARY =
+            ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
+                    + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+    private static final String ROUTE_BACKUP =
+            ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
+                    + HEALTH_COLUMNS + ",f.provider_model" + BACKUP + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
@@ -452,11 +456,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 RoutingStrategy.fromWireName(rows.getString(10)),
                                 rows.getInt(11),
                                 retryPolicy(rows.getString(12)),
-                                readHealth(rows)));
+                                readHealth(rows),
+                                rows.getString(18)));
                 }
                 return result;
             }
         }
+    }
+
+    @Override
+    public java.util.Map<String, LlmRoutingSignal> routingSignals(
+            List<Route> routes, LlmRoutingSignal.Kind kind, boolean streaming) throws SQLException {
+        return JdbcLlmRoutingSignals.read(db, routes, kind, streaming);
     }
 
     private static LlmHealthStore.Candidate readHealth(ResultSet row) throws SQLException {
@@ -505,6 +516,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 if (!rows.next()) throw new Conflict();
                 if (!selected.baseUrl().equals(rows.getString(11))) throw new Conflict();
                 model = readModel(rows);
+                if (selected.providerModel() != null
+                        && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
                 if (!selected.teamId().equals(model.teamId())
                         || !selected.alias().equals(model.name())) throw new Conflict();
                 adapter = rows.getString(9);

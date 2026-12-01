@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
@@ -31,18 +32,20 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private static final String INSERT =
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
-            provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms)
+            provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
+            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms)
             """;
     private static final String UNMETERED = INSERT
             + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL WHERE NOT EXISTS (
+            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+? WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
             AND (?=0 OR (
               NOT EXISTS (SELECT 1 FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
-    private static final String METERED = INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?)";
+    private static final String METERED =
+            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?)";
     private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
     private static final String FINISH =
             """
@@ -65,13 +68,27 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, true, false);
+        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null);
     }
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, false, started, leaseMillis, false, false);
+        return begin(key, credential, model, false, started, leaseMillis, false, false, null);
+    }
+
+    @Override
+    public boolean beginRouted(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt)
+            throws SQLException {
+        return begin(key, credential, model, streaming, started, leaseMillis, !countOnly, false, attempt);
     }
 
     private boolean begin(
@@ -82,11 +99,25 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             long started,
             long leaseMillis,
             boolean meteredTokens,
-            boolean retriedScope)
+            boolean retriedScope,
+            LlmRoutingSignal.Attempt attempt)
             throws SQLException {
+        Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
         try (var c = db.getConnection()) {
-            if (insert(c, key, credential, model, streaming, started, null, null, null, true, meteredTokens))
-                return true;
+            if (expectedPriceVersion == null
+                    && insert(
+                            c,
+                            key,
+                            credential,
+                            model,
+                            streaming,
+                            started,
+                            null,
+                            null,
+                            null,
+                            true,
+                            meteredTokens,
+                            attempt)) return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
@@ -121,8 +152,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         alias == null ? null : expires,
                         target == null ? null : expires,
                         false,
-                        meteredTokens);
-                if (meteredTokens) JdbcLlmSpendStore.reserve(c, key, model, leaseMillis);
+                        meteredTokens,
+                        attempt);
+                if (meteredTokens) JdbcLlmSpendStore.reserve(c, key, model, leaseMillis, expectedPriceVersion);
                 c.commit();
                 return true;
             } catch (SQLException | RuntimeException e) {
@@ -147,7 +179,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         throw e;
                     }
                 }
-                return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, true);
+                return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, true, attempt);
             }
             throw e;
         }
@@ -174,9 +206,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long modelLease,
             Long targetLease,
             boolean unmetered,
-            boolean meteredTokens)
+            boolean meteredTokens,
+            LlmRoutingSignal.Attempt attempt)
             throws SQLException {
-        try (var s = c.prepareStatement(unmetered ? UNMETERED : METERED)) {
+        String clock = JdbcLlmQuotaStore.clockMillis(c);
+        String modelKey = StableKeyHash.sha256(model.providerModel());
+        try (var s = c.prepareStatement((unmetered ? UNMETERED : METERED).formatted(clock, clock))) {
             s.setString(1, key.requestId());
             s.setInt(2, key.attempt());
             s.setString(3, model.teamId());
@@ -187,19 +222,25 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setString(8, model.providerModel());
             s.setBoolean(9, streaming);
             s.setLong(10, started);
+            int index = 11;
+            if (!unmetered) {
+                s.setObject(index++, callerLease, Types.BIGINT);
+                s.setObject(index++, modelLease, Types.BIGINT);
+                s.setObject(index++, targetLease, Types.BIGINT);
+            }
+            s.setString(index++, attempt == null ? null : attempt.kind().name());
+            s.setObject(index++, attempt == null ? null : attempt.providerVersion(), Types.BIGINT);
+            s.setString(index++, attempt == null ? null : modelKey);
+            s.setLong(index++, attempt == null ? 0 : attempt.leaseMillis());
             if (unmetered) {
-                s.setString(11, model.teamId());
-                s.setString(12, credential);
-                s.setString(13, model.id());
-                s.setString(14, model.providerId());
-                s.setInt(15, meteredTokens ? 1 : 0);
-                s.setString(16, model.teamId());
-                s.setString(17, model.providerId());
-                s.setString(18, StableKeyHash.sha256(model.providerModel()));
-            } else {
-                s.setObject(11, callerLease, Types.BIGINT);
-                s.setObject(12, modelLease, Types.BIGINT);
-                s.setObject(13, targetLease, Types.BIGINT);
+                s.setString(index++, model.teamId());
+                s.setString(index++, credential);
+                s.setString(index++, model.id());
+                s.setString(index++, model.providerId());
+                s.setInt(index++, meteredTokens ? 1 : 0);
+                s.setString(index++, model.teamId());
+                s.setString(index++, model.providerId());
+                s.setString(index, modelKey);
             }
             return s.executeUpdate() == 1;
         }

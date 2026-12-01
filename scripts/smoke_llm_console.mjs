@@ -172,6 +172,13 @@ try {
     await dialog.getByRole('button', { name: 'Add fallback target' }).click();
     await select(dialog.getByLabel('Provider', { exact: true }), 'Standby');
     await dialog.getByLabel('Provider model ID').fill('standby-native');
+    const routingStrategy = dialog.getByLabel('Routing strategy', { exact: true });
+    await select(routingStrategy, 'Lowest cost');
+    await dialog.getByText('Uses current model prices in a common currency.', { exact: true }).waitFor();
+    await select(routingStrategy, 'Lowest latency');
+    await dialog.getByText('Uses recent successful calls for this team and model alias.', { exact: true }).waitFor();
+    await select(routingStrategy, 'Lowest load');
+    await dialog.getByRole('spinbutton', { name: /Primary target weight/ }).fill('2');
     const maxFallbacks = dialog.getByRole('spinbutton', { name: /Maximum fallback targets/ });
     const retries = dialog.getByRole('spinbutton', { name: /Retries per target/ });
     const delay = dialog.getByRole('spinbutton', { name: /Retry delay/ });
@@ -202,6 +209,8 @@ try {
     await tab('Model aliases');
     await modelRow.getByRole('button', { name: 'Routing policy' }).click();
     await dialog.getByRole('button', { name: 'OK', exact: true }).and(page.locator('button:enabled')).waitFor();
+    await dialog.getByText('Lowest load', { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('spinbutton', { name: /Primary target weight/ }).inputValue(), '2');
     assert.equal(await maxFallbacks.inputValue(), '1');
     assert.equal(await retries.inputValue(), '2');
     assert.equal(await delay.inputValue(), '125');

@@ -36,6 +36,8 @@ class Target(BaseHTTPRequestHandler):
                 )
             )
             mode = target.mode
+            if target.delay:
+                time.sleep(target.delay)
             if target.before_reply:
                 target.before_reply()
             if mode == "lost":
@@ -137,6 +139,7 @@ def verify(jar):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.shutdown)
             server.arrivals = []
+            server.delay = 0
             server.retry_after = ()
             server.stream_release = threading.Event()
             targets.append(server)
@@ -781,6 +784,112 @@ def verify(jar):
         assert delta(before) == [0, 0, 0] and spending(0)["held"] == "0"
         print("PASS two-replica team budget: exclusive admission, price versions, currency/model fencing, "
               "refund before fallback, separate unknown usage, overrun and revoked-access denial")
+
+        manage("PATCH", token_path, {"version": token_version + 1, "allowed_model_ids": [model]}, 204)
+        limit(None)
+
+        def metric_strategy(strategy, **kwargs):
+            current = manage("GET", path)
+            manage("PUT", path, {"version": current["version"], "targets": current["targets"],
+                                 "strategy": strategy, **kwargs})
+            status, peer = api(second, "GET", path, bearer=admin)
+            assert status == 200 and peer.get("strategy", "failover") == strategy
+            return peer
+
+        def chosen(replica):
+            before = hits()
+            assert retry_chat(replica).model == "chat"
+            attempts = delta(before)
+            assert sum(attempts) == 1, attempts
+            return attempts.index(1)
+
+        def clear_price(index):
+            price_path = root + f"pricing/{providers[index]}?model=wire-{index}"
+            version = manage("GET", price_path)["version"]
+            manage("PUT", price_path, {"version": version, "price": None})
+
+        metric_strategy("least_cost")
+        primary.mode = backup.mode = "ok"
+        price(0, "400000")
+        price(1, "100000")
+        assert [chosen(0), chosen(1)] == [1, 1]
+        price(1, "500000")
+        assert [chosen(1), chosen(0)] == [0, 0]
+
+        totals = manage("GET", root + "usage?model_id=" + model)
+        before = hits()
+        primary.mode = "rate"
+        assert retry_chat(1).model == "chat" and delta(before) == [1, 1, 0]
+        later = manage("GET", root + "usage?model_id=" + model)
+        assert later["requests"] == totals["requests"] + 1
+        assert later["attempts"] == totals["attempts"] + 2
+        primary.mode = "ok"
+        price(1, "100000", "CNY")
+        before = hits()
+        expect(lambda: retry_chat(0), 503, "routing_price_unavailable")
+        assert delta(before) == [0, 0, 0]
+        clear_price(0)
+        assert [chosen(0), chosen(1)] == [1, 1]
+        clear_price(1)
+        before = hits()
+        expect(lambda: retry_chat(1), 503, "routing_price_unavailable")
+        assert delta(before) == [0, 0, 0]
+        price(0, "200000")
+        price(1, "100000")
+
+        metric_strategy("least_cost", health_policy={"failure_threshold": 1, "cooldown_ms": 3000})
+        backup.mode = "unavailable"
+        expect(lambda: retry_chat(0), 502, "upstream_error")
+        assert phases(1)[providers[1]] == "cooldown"
+        assert chosen(1) == 0
+        backup.mode = "ok"
+
+        # Fresh registrations isolate controlled latency from earlier traffic.
+        for index, target in enumerate((primary, backup)):
+            provider_path = root + "providers/" + providers[index]
+            version = manage("GET", provider_path)["version"]
+            target.key = secrets.token_urlsafe(18)
+            manage("PUT", provider_path, {"version": version, "secret": target.key})
+
+        metric_strategy("least_latency", health_policy=None)
+        assert chosen(0) == 0
+        metric_strategy("round_robin", primary_weight=1)
+        primary.delay, backup.delay = 0.24, 0.015
+        picks = [chosen(0) for _ in range(16)]
+        assert picks.count(0) == picks.count(1) == 8
+        metric_strategy("least_latency")
+        assert [chosen(0), chosen(1)] == [1, 1]
+        metric_strategy("round_robin")
+        primary.delay, backup.delay = 0.015, 0.24
+        picks = [chosen(1) for _ in range(16)]
+        assert picks.count(0) == picks.count(1) == 8
+        metric_strategy("least_latency")
+        assert [chosen(1), chosen(0)] == [0, 0]
+
+        metric_strategy("least_busy")
+        primary.delay = backup.delay = 0
+        assert [chosen(0), chosen(1)] == [0, 0]
+        primary.mode = "held-stream"
+        primary.stream_release.clear()
+        before = hits()
+        with retry_chat(0, stream=True) as held:
+            assert next(held).choices[0].delta.content == "hello"
+            try:
+                assert chosen(1) == 1
+                assert delta(before) == [1, 1, 0]
+            finally:
+                primary.stream_release.set()
+            assert any(c.choices and c.choices[0].finish_reason == "stop" for c in held)
+        primary.mode = "ok"
+        until = time.monotonic() + 5
+        while manage("GET", root + "usage?model_id=" + model)["usage_states"]["pending"]:
+            assert time.monotonic() < until
+            time.sleep(0.05)
+        assert chosen(1) == 0
+        enable(0, False)
+        assert [chosen(0), chosen(1)] == [1, 1]
+        print("PASS two-replica metric routing: current prices, price gates, usage on fallback, latency changes, "
+              "shared live stream load, deterministic ties, cooldown and disabled-target eligibility")
 
 
 if __name__ == "__main__":
