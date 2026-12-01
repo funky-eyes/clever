@@ -425,6 +425,7 @@ const adapterLabels = {
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
   embeddings: 'llmCapabilityEmbeddings',
+  rerank: 'llmCapabilityRerank',
   responses: 'llmCapabilityResponses',
   responses_bridge: 'llmCapabilityResponsesBridge',
 } as const;
@@ -670,6 +671,7 @@ function RegistryPanel({
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
+                    { value: 'rerank', label: t('llmCapabilityRerank') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
                     { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
                   ]}

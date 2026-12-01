@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | 已授权、已启用且可路由的别名 |
 | `POST /v1/chat/completions` | 使用公开别名，返回一条 JSON 或 SSE 文本补全 |
 | `POST /v1/embeddings` | 使用支持向量嵌入的别名，返回单条或批量向量 |
+| `POST /v1/rerank` | 使用重排序别名给文本列表排序 |
 | `POST /v1/responses` | 使用支持 Responses 的别名调用无状态文本或函数工具，支持 JSON 和 SSE |
 | `messages` | 非空数组；角色为 developer、system、user 或 assistant，内容为字符串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依次为 0–2、0–1、−2–2、−2–2 |
@@ -274,6 +275,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `stream`、`stream_options.include_usage` | 布尔值。最终用量取决于供应商报告 |
 
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
+
+将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)
 
 将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 [Responses API](../../llm-registry.md#responses-api)
 

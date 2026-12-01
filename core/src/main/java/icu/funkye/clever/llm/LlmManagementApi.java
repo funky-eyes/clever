@@ -560,7 +560,7 @@ public final class LlmManagementApi {
             capability = LlmRegistry.Capability.fromWireName(field(
                     b, "capability", 16, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
-            throw new BadInput("Expected chat, embeddings, responses or responses_bridge model capability");
+            throw new BadInput("Expected chat, embeddings, responses, responses_bridge or rerank model capability");
         }
         requireCompatible(team(r), provider, capability, upstream);
         if (!create && old.capability() != capability)

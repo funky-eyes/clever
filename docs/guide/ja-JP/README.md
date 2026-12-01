@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | 許可済みで利用可能なモデル別名 |
 | `POST /v1/chat/completions` | 公開別名を指定し JSON または SSE のテキスト応答を一件取得 |
 | `POST /v1/embeddings` | 埋め込み対応のエイリアスで単件またはバッチのベクトルを取得 |
+| `POST /v1/rerank` | Rerank エイリアスでテキスト文書を順位付け |
 | `POST /v1/responses` | ステートレスなテキストと関数ツールの Responses。JSON と SSE に対応 |
 | `messages` | 空でない配列。ロールは developer/system/user/assistant、内容は文字列 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 順に 0–2、0–1、−2–2、−2–2 |
@@ -274,6 +275,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `stream`、`stream_options.include_usage` | 真偽値。最終使用量はプロバイダーの報告に依存 |
 
 埋め込みモデルのエイリアスを設定するときは、モデルの機能を **Embeddings** にし、呼び出しトークンにそのエイリアスを許可します。SDK では `client.embeddings.create(model="search-embedding", input=["文書1", "文書2"])` を使用できます。使用量はトークン、エイリアス、実際のプロバイダー別に集計されます。 [Embeddings API](../../llm-registry.md#embeddings)
+
+モデル機能を **Rerank** に設定し、互換性のある `/rerank` エンドポイントを提供するプロバイダーを選びます。呼び出しトークンにエイリアスを許可し、クエリ、テキスト文書の一覧、必要に応じて `top_n` を送信します。結果は並べ替え前の文書インデックスで示されます。 [Rerank API](../../llm-registry.md#rerank)
 
 対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 [Responses API](../../llm-registry.md#responses-api)
 

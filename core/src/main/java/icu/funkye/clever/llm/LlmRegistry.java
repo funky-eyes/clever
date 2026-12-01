@@ -25,7 +25,8 @@ public interface LlmRegistry {
         CHAT("chat"),
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
-        RESPONSES_BRIDGE("responses_bridge");
+        RESPONSES_BRIDGE("responses_bridge"),
+        RERANK("rerank");
 
         private final String wireName;
 
@@ -43,6 +44,7 @@ public interface LlmRegistry {
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
+                case "rerank" -> RERANK;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
         }
@@ -172,11 +174,45 @@ public interface LlmRegistry {
             int weight,
             LlmRetryPolicy retryPolicy,
             LlmHealthStore.Candidate health,
-            String providerModel) {
+            String providerModel,
+            Capability capability) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    null);
         }
 
         public Route(

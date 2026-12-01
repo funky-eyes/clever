@@ -200,6 +200,38 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    GatewayResponse rerank(
+            OpenAiRerank.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = upstreamRequest(
+                endpoint(base, "rerank"), payload(modelPayload(input.body(), model)), secret, false, deadline);
+        var usage = begin(key, credential, model, false);
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers());
+            var types = upstream.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiRerank.response(upstream.body(), model.name(), input);
+            var response = OpenAiApi.json(200, result.body());
+            if (response.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                usage.content();
+                usage.finish(SUCCESS, result.counts(), null);
+            }
+            return response;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     GatewayResponse messages(
             AnthropicMessages.Request input,
             LlmRegistry.Model model,

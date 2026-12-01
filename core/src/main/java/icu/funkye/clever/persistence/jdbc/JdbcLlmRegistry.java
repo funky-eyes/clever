@@ -79,13 +79,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " AND h.model_version=" + MODEL_VERSION + " AND h.provider_version=p.version";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
+    private static final String ROUTE_CAPABILITY = ",COALESCE(s.capability,m.capability)";
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
     private static final String ROUTE_PRIMARY =
             ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
-                    + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+                    + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP =
             ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
-                    + HEALTH_COLUMNS + ",f.provider_model" + BACKUP + ROUTE_HEALTH + BY_ALIAS;
+                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + BACKUP + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
@@ -457,7 +458,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getInt(11),
                                 retryPolicy(rows.getString(12)),
                                 readHealth(rows),
-                                rows.getString(18)));
+                                rows.getString(18),
+                                Capability.fromWireName(rows.getString(19))));
                 }
                 return result;
             }

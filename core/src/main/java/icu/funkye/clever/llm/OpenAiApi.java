@@ -41,6 +41,7 @@ public final class OpenAiApi {
         router.get("/v1/models", guarded(this::models));
         router.post("/v1/chat/completions", guarded(this::chat));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
+        router.post("/v1/rerank", guarded(r -> invoke(r, LlmRegistry.Capability.RERANK)));
         router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
         router.post("/v1/messages", anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)));
         router.post("/v1/messages/count_tokens", anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT)));
@@ -102,15 +103,22 @@ public final class OpenAiApi {
         var nativeInput = anthropic == null ? null : anthropicBody(request, anthropic);
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
+        var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
         var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
                     case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
+                    case RERANK -> rerank.body();
                     case RESPONSES, RESPONSES_BRIDGE -> responses.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
+        boolean rerankAlias = routes.getFirst().capability() == LlmRegistry.Capability.RERANK;
+        if (rerankAlias != (rerank != null)) {
+            caller.current();
+            throw new LlmCallerAccess.Denied();
+        }
         boolean openAiAvailable = anthropic == AnthropicAction.GENERATE
                 && routes.stream().anyMatch(route -> LlmRegistry.openAiChatWire(route.adapter()));
         var translated = openAiAvailable ? OpenAiAnthropicBridge.request(nativeInput) : null;
@@ -151,7 +159,10 @@ public final class OpenAiApi {
         try {
             if (kind != LlmRoutingSignal.Kind.COUNT || strategy != LlmRegistry.RoutingStrategy.LEAST_COST) {
                 long estimatedInput = costRanked ? (request.body().length + 3L) / 4 : 0;
-                long estimatedOutput = costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS ? outputTokens(body) : 0;
+                long estimatedOutput =
+                        costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS && kind != LlmRoutingSignal.Kind.RERANK
+                                ? outputTokens(body)
+                                : 0;
                 routes = targetSelection.order(
                         routes,
                         caller.credentialId(),
@@ -244,6 +255,9 @@ public final class OpenAiApi {
                 if (embeddings != null)
                     return adapter.embed(
                             embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                if (rerank != null)
+                    return adapter.rerank(
+                            rerank, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 if (bridge)
                     return adapter.respondFromChat(
                             responses,
@@ -309,6 +323,7 @@ public final class OpenAiApi {
         return switch (capability) {
             case CHAT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
+            case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case RESPONSES, RESPONSES_BRIDGE -> LlmRoutingSignal.Kind.RESPONSES;
         };
     }
