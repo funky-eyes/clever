@@ -30,6 +30,15 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt",
     "LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt",
     "LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt",
+    "LICENSES/third-party/h2-2.4.240-LICENSE.txt",
+    "LICENSES/third-party/logback-1.5.18-LICENSE.txt",
+    "LICENSES/third-party/logback-1.5.18-modules-LICENSE.txt",
+    "LICENSES/third-party/EPL-1.0.txt",
+    "LICENSES/third-party/LGPL-2.1-only.txt",
+    "LICENSES/third-party/joni-2.2.6-LICENSE.txt",
+    "LICENSES/third-party/jcodings-1.0.63-LICENSE.txt",
+    "LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt",
+    "LICENSES/third-party/protobuf-3.25.9-LICENSE.txt",
 )
 MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
 FRONTEND_LICENSE_REPORT = "static/assets/third-party-licenses.json"

@@ -272,19 +272,26 @@ trap 'exit 143' TERM
 
 ready=0
 attempt=0
-# GraalVM 25 JAR startup includes fresh MySQL migrations; allow a bounded
-# longer readiness window without weakening the default Native smoke.
-ready_attempts=20
+readiness_deadline=
 if [ "${CLEVER_SMOKE_RUNTIME:-native}" = "jvm" ]; then
-  ready_attempts=60
+  # TCP refuses quickly before migrations finish, while /health can wait for
+  # the default MCP warmup. Give both a single elapsed readiness budget.
+  readiness_budget=$(( ${SMOKE_DURATION#0} * 3 / 4 ))
+  if [ "$readiness_budget" -gt 70 ]; then readiness_budget=70; fi
+  readiness_deadline=$(( $(date +%s) + readiness_budget ))
 fi
-while [ "$attempt" -lt "$ready_attempts" ]; do
-  if ! kill -0 "$RUNNER" 2>/dev/null; then
+while kill -0 "$RUNNER" 2>/dev/null; do
+  probe_timeout=5
+  if [ -n "$readiness_deadline" ]; then
+    remaining=$((readiness_deadline - $(date +%s)))
+    if [ "$remaining" -le 0 ]; then break; fi
+    if [ "$remaining" -lt "$probe_timeout" ]; then probe_timeout=$remaining; fi
+  elif [ "$attempt" -ge 20 ]; then
     break
   fi
   # Curl -f accepts redirects as success. Require the actual HTTP 200 and
   # ignore incomplete/timed-out transfers, not just a valid-looking body.
-  health_status=$(smoke_curl -sS -o "$HEALTH" -w '%{http_code}' "$BASE_URL/health" 2>/dev/null) || health_status=""
+  health_status=$(smoke_curl -sS -o "$HEALTH" -w '%{http_code}' --max-time "$probe_timeout" "$BASE_URL/health" 2>/dev/null) || health_status=""
   if [ "$health_status" = "200" ]; then
     ready=1
     break

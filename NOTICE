@@ -29,6 +29,34 @@ License, with the required copyright, conditions and disclaimer retained
 in LICENSES/third-party/postgresql-42.7.13.txt (independent of the
 project-owned license).
 
+The JVM distribution includes H2 Database Engine 2.4.240, copyright H2 Group.
+H2 is separately offered under MPL 2.0 or EPL 1.0. Its complete upstream
+license file is retained at LICENSES/third-party/h2-2.4.240-LICENSE.txt.
+Corresponding upstream source:
+https://github.com/h2database/h2database/tree/c8eb81be7a30786b7534377a7e475bdaa08aeeb8
+
+Logback Classic and Core 1.5.18 are copyright QOS.ch and are separately
+offered under EPL 1.0 or LGPL 2.1. The upstream root and module notices
+are retained at LICENSES/third-party/logback-1.5.18-LICENSE.txt and
+LICENSES/third-party/logback-1.5.18-modules-LICENSE.txt. The complete
+license texts are in LICENSES/third-party/EPL-1.0.txt and
+LICENSES/third-party/LGPL-2.1-only.txt.
+Corresponding upstream source:
+https://github.com/qos-ch/logback/tree/b2a02f065379a9b1ba5ff837fc08913b744774bc
+
+Protocol Buffers Java and Java Util 3.25.9 are copyright Google Inc. and
+separately licensed under BSD-3-Clause. The complete upstream copyright,
+conditions and disclaimer are retained at
+LICENSES/third-party/protobuf-3.25.9-LICENSE.txt.
+
+Joni 2.2.6 and JCodings 1.0.63 are copyright the JRuby Team and separately
+MIT-licensed. Their upstream license and copyright texts are retained at
+LICENSES/third-party/joni-2.2.6-LICENSE.txt and
+LICENSES/third-party/jcodings-1.0.63-LICENSE.txt.
+Animal Sniffer Annotations 1.27 is copyright codehaus.org and separately
+MIT-licensed, with its upstream text retained at
+LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt.
+
 Checker Qual 3.55.1 is independently MIT-licensed, with copyright by
 the Checker Framework developers and terms preserved at
 LICENSES/third-party/checker-qual-3.55.1.txt.

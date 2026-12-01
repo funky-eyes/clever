@@ -109,6 +109,38 @@ class JvmRuntimeSmokeLaunchTest(unittest.TestCase):
         )
         self.assertIn("http://127.0.0.1:" + str(self.port) + "/health", argv)
 
+    def test_jvm_readiness_reserves_time_for_protocol_checks(self):
+        jar = self.work / "clever-test.jar"
+        jar.write_bytes(b"dummy jar")
+        fake_java = self.work / "bin/java"
+        fake_java.write_text("#!/bin/sh\nsleep 3\nexit 17\n")
+        fake_date = self.work / "bin/date"
+        fake_date.write_text(
+            "#!/bin/sh\n"
+            "tick=$(cat \"$SMOKE_TEST_TIME\" 2>/dev/null || printf 0)\n"
+            "printf '%s\\n' \"$((tick + 1))\" > \"$SMOKE_TEST_TIME\"\n"
+            "case $tick in 0|1) echo 100 ;; 2) echo 164 ;; *) echo 167 ;; esac\n"
+        )
+        fake_curl = self.work / "bin/curl"
+        fake_curl.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SMOKE_TEST_CURL_ARGS\"\nexit 7\n"
+        )
+        for fake in (fake_java, fake_date, fake_curl):
+            fake.chmod(0o755)
+        curl_args = self.work / "curl-args.txt"
+        result = self.script(
+            jar,
+            CLEVER_SMOKE_RUNTIME="jvm",
+            CLEVER_SMOKE_DURATION_SECONDS="090",
+            SMOKE_TEST_TIME=str(self.work / "time.txt"),
+            SMOKE_TEST_CURL_ARGS=str(curl_args),
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("did not become healthy", result.stderr)
+        limits = [line.rsplit("--max-time ", 1)[-1].split()[0]
+                  for line in curl_args.read_text().splitlines()]
+        self.assertEqual(limits, ["5", "3"])
+
     def test_native_launch_retains_strict_missing_registration_flag(self):
         binary = self.work / "mock-native"
         binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SMOKE_TEST_LAUNCH_ARGS\"\nexit 17\n")

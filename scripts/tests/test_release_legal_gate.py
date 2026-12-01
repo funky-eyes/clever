@@ -7,10 +7,21 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify_release_legal import VerificationError, verify, digest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_distribution_package import fake_jar, fake_native
+from package import build as build_distribution, verify as verify_distribution
+from verify_jvm_release_artifacts import (
+    EvidenceError,
+    PROJECT_LEGAL_ENTRIES,
+    THIRD_PARTY_LEGAL_ENTRIES,
+    verify_embedded_project_legal,
+)
 
 LICENSE = ("Example License Text\n" + "Approved sample content for unit tests.\n" * 10).encode()
 NOTICE = "Sample Clever Notice\nCopyright 2026 Example Entity\n".encode()
@@ -348,6 +359,88 @@ class NettyQuicNativeLicenseRetentionTest(unittest.TestCase):
                 self.assertIn(name, packager)
                 self.assertIn(path, verifier)
                 self.assertIn(path, notice)
+
+
+class CandidateBinaryLicenseRetentionTest(unittest.TestCase):
+    root = Path(__file__).resolve().parents[2]
+    license_dir = "LICENSES/third-party/"
+    h2_license = "h2-2.4.240-LICENSE.txt"
+    # Full upstream texts from the released upstream tags, with the Logback
+    # alternatives independently pinned to SPDX license-list-data v3.26.0.
+    upstream_sha256 = {
+        h2_license: "827b84bb8f84dbd60d1a8955cefab142d65cc17d267e32996db400138a1e0fcf",
+        "logback-1.5.18-LICENSE.txt": "39a40e634ad63b550cc3e9e20d5a8dd740bed89f22650150b55fc298b9be736e",
+        "logback-1.5.18-modules-LICENSE.txt": "94a99c6ee7e8b5ba3ef66a1d234c22a55c149e93584040d66a7f6694d552e7ea",
+        "EPL-1.0.txt": "f3d8dc494be2e7ea9cd31ac2fb902e35dce7ff8181b9b30d05861b47c339cb25",
+        "LGPL-2.1-only.txt": "5749785c8bdefafcb5d798270ed0a967036fe2ca63dcedade1627565dfef81d2",
+        "joni-2.2.6-LICENSE.txt": "cd6c90a4a6f514d1e797f090839d0fc553b61ff032037ec1cd94ab437ba68159",
+        "jcodings-1.0.63-LICENSE.txt": "5d3d477f7450dc6abb60ede67707f3365836cb4caf914f63d0c2baa3a5e7764e",
+        "animal-sniffer-annotations-1.27-LICENSE.txt": "0d17e86dbd1f3504cfa311e67827e1569ad27bbfff29cc405194e4a2549e9df8",
+        "protobuf-3.25.9-LICENSE.txt": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
+    }
+
+    def test_pinned_upstream_licenses_are_mapped_to_the_shaded_jar(self):
+        namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
+        pom = ET.parse(self.root / "core/pom.xml")
+        shade = pom.find("m:build/m:plugins/m:plugin[m:artifactId='maven-shade-plugin']", namespace)
+        entries = {
+            item.findtext("m:resource", namespaces=namespace): item.findtext("m:file", namespaces=namespace)
+            for item in shade.findall("m:executions/m:execution/m:configuration/m:transformers/m:transformer", namespace)
+            if item.get("implementation") == "org.apache.maven.plugins.shade.resource.IncludeResourceTransformer"
+        }
+        notice = (self.root / "NOTICE").read_text()
+        for filename, expected_sha in self.upstream_sha256.items():
+            with self.subTest(filename=filename):
+                relative = self.license_dir + filename
+                source = self.root / relative
+                self.assertFalse(source.is_symlink())
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected_sha)
+                self.assertIn(relative, notice)
+                self.assertEqual(entries["META-INF/clever/" + relative], "${project.basedir}/../" + relative)
+                self.assertIn(relative, THIRD_PARTY_LEGAL_ENTRIES)
+
+        native = pom.find(
+            "m:build/m:pluginManagement/m:plugins/m:plugin[m:artifactId='native-maven-plugin']", namespace
+        )
+        h2_exclusion = native.find("m:configuration/m:exclusions/m:exclusion[m:artifactId='h2']", namespace)
+        self.assertEqual(h2_exclusion.findtext("m:groupId", namespaces=namespace), "com.h2database")
+
+    def test_runtime_archives_preserve_applicable_license_bytes(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            for runtime, create_payload in (("jvm", fake_jar), ("aot", fake_native)):
+                with self.subTest(runtime=runtime):
+                    payload = folder / (runtime + "-payload")
+                    create_payload(payload)
+                    identity = dict(runtime=runtime, platform="linux-amd64", version="0.3.42",
+                                    sha="a" * 40, tree="b" * 40, release_grade=True)
+                    archive = build_distribution(folder, payload, **identity)
+                    verify_distribution(archive, payload, **identity)
+                    prefix = archive.name.removesuffix(".tar.gz") + "/"
+                    with tarfile.open(archive, "r:gz") as package:
+                        for filename in self.upstream_sha256:
+                            relative = self.license_dir + filename
+                            member_name = prefix + relative
+                            if filename == self.h2_license and runtime == "aot":
+                                self.assertNotIn(member_name, package.getnames())
+                            else:
+                                with package.extractfile(member_name) as member:
+                                    self.assertEqual(member.read(), (self.root / relative).read_bytes())
+
+    def test_independent_jar_verifier_rejects_missing_or_altered_license(self):
+        target = self.license_dir + "EPL-1.0.txt"
+        for replacement, reason in ((None, "missing or ambiguous"), (b"altered", "differs from source")):
+            with self.subTest(reason=reason):
+                payload = BytesIO()
+                with zipfile.ZipFile(payload, "w") as jar:
+                    for name in (*PROJECT_LEGAL_ENTRIES, *THIRD_PARTY_LEGAL_ENTRIES):
+                        if name != target or replacement is not None:
+                            data = replacement if name == target else (self.root / name).read_bytes()
+                            jar.writestr("META-INF/clever/" + name, data)
+                with zipfile.ZipFile(payload) as jar, self.assertRaises(EvidenceError) as raised:
+                    verify_embedded_project_legal(jar, self.root)
+                self.assertIn(reason, str(raised.exception))
+                self.assertIn(target, str(raised.exception))
 
 
 class LegalWorkflowContractTest(unittest.TestCase):

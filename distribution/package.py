@@ -162,17 +162,30 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
     # Never add any libs/*.jar to expected_files() or their checksums here.
     # Preserve independent third-party binary redistribution terms. This does
     # not make them part of Clever's cumulative project-owned license.
-    for name in ("postgresql-42.7.13.txt", "checker-qual-3.55.1.txt",
-                 "slf4j-api-2.0.17.txt", "fastdoubleparser-2.0.1-LICENSE.txt",
-                 "jackson-core-3.3.0-FastDoubleParser-LICENSE.txt",
-                 "jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt",
-                 "jackson-core-3.3.0-jsoniter-scala-LICENSE.txt",
-                 "jackson-core-3.3.0-xjb-LICENSE.txt",
-                 "reactive-streams-1.0.4-LICENSE.txt",
-                 "grpc-java-1.83.1-NOTICE.txt",
-                 "netty-4.2.21.Final-NOTICE.txt",
-                 "netty-4.2.21.Final-quiche-LICENSE.txt",
-                 "netty-4.2.21.Final-boringssl-LICENSE.txt"):
+    third_party_licenses = (
+        "postgresql-42.7.13.txt", "checker-qual-3.55.1.txt",
+        "slf4j-api-2.0.17.txt", "fastdoubleparser-2.0.1-LICENSE.txt",
+        "jackson-core-3.3.0-FastDoubleParser-LICENSE.txt",
+        "jackson-core-3.3.0-FastDoubleParser-ThirdParty-LICENSE.txt",
+        "jackson-core-3.3.0-jsoniter-scala-LICENSE.txt",
+        "jackson-core-3.3.0-xjb-LICENSE.txt",
+        "reactive-streams-1.0.4-LICENSE.txt",
+        "grpc-java-1.83.1-NOTICE.txt",
+        "netty-4.2.21.Final-NOTICE.txt",
+        "netty-4.2.21.Final-quiche-LICENSE.txt",
+        "netty-4.2.21.Final-boringssl-LICENSE.txt",
+        "logback-1.5.18-LICENSE.txt",
+        "logback-1.5.18-modules-LICENSE.txt",
+        "EPL-1.0.txt",
+        "LGPL-2.1-only.txt",
+        "joni-2.2.6-LICENSE.txt",
+        "jcodings-1.0.63-LICENSE.txt",
+        "animal-sniffer-annotations-1.27-LICENSE.txt",
+        "protobuf-3.25.9-LICENSE.txt",
+    )
+    if runtime == "jvm":
+        third_party_licenses += ("h2-2.4.240-LICENSE.txt",)
+    for name in third_party_licenses:
         source_name = "LICENSES/third-party/" + name
         legal = ROOT / source_name
         if legal.is_symlink() or not legal.is_file():

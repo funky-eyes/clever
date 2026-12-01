@@ -268,6 +268,45 @@
                   <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt</resource>
                   <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt</file>
                 </transformer>
+                <!-- H2 is bundled in the JVM shade and excluded by Native Image. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/h2-2.4.240-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/h2-2.4.240-LICENSE.txt</file>
+                </transformer>
+                <!-- Preserve Logback declarations and complete alternative license texts. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/logback-1.5.18-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/logback-1.5.18-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/logback-1.5.18-modules-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/logback-1.5.18-modules-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/EPL-1.0.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/EPL-1.0.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/LGPL-2.1-only.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/LGPL-2.1-only.txt</file>
+                </transformer>
+                <!-- Keep these upstream notices independent of Shade resource collisions. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/joni-2.2.6-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/joni-2.2.6-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jcodings-1.0.63-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jcodings-1.0.63-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/protobuf-3.25.9-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/protobuf-3.25.9-LICENSE.txt</file>
+                </transformer>
                 <!-- Collect conventional upstream NOTICE.TXT resources where present;
                      other nonstandard notices still require the third-party audit. -->
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer">
