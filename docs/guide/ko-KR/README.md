@@ -38,35 +38,73 @@ Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 �
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
-| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
+| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
+| AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
+
+`main` 소스에서 빌드한 JVM 설치 패키지의 파일명은 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`입니다. `main` 패키징 도구로 고정 버전의 Linux amd64 JVM 후보를 만들면 파일명은 `clever-<version>-jvm-linux-amd64.tar.gz`입니다. [소스 패키징](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용하려면 별도로 구한 Connector/J를 `libs/`에 넣어야 합니다. Native는 PostgreSQL만 지원합니다. Connector/J를 네이티브 실행 파일에 재배포할 권한이 확인되지 않았고 H2도 PostgreSQL 전용 배포 범위에 포함되지 않기 때문입니다. 이는 배포 범위의 선택이며 GraalVM의 제약이 아닙니다. 두 설치 패키지는 PostgreSQL 및 보안 기본값과 설정 파일·환경 변수 우선순위가 같으며, Native 실행 파일을 직접 실행할 때는 PostgreSQL을 명시적으로 설정해야 합니다.
 
-> 현재는 후보 배포 형식입니다. JVM RC 통과는 Native GA 또는 공개 배포 승인을 의미하지 않습니다. 공식 공개 전에 프로젝트에서 승인한 LICENSE와 NOTICE가 필요합니다.
+> RC2의 GitHub Release는 `lib/clever-core.jar`가 포함된 JVM 설치 패키지를 제공합니다. 설치 패키지에는 프로젝트의 `LICENSE`와 `NOTICE`가 포함됩니다. Native Image는 별도의 릴리스 검증을 거칩니다. [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
-## 압축 해제 및 실행
+<a id="압축-해제-및-실행"></a>
 
-운영체제 및 런타임에 맞는 검증된 아카이브를 내려받습니다. Native 버전을 사용하려면 다음 명령의 `jvm`을 `aot`로 변경하세요.
+## 다운로드 및 압축 해제
+
+릴리스 페이지에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 검증이 끝나면 압축을 풉니다.
 
 ```bash
-VERSION=0.3.42
-tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
-cd "clever-$VERSION-jvm-linux-amd64"
-./bin/clever run
+sha256sum -c jvm-checksums.sha256
+```
+
+macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
+
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
 ```
 
 ## 안전한 설정
 
-설정 템플릿을 복사하고 운영 환경에서 실제 비밀값을 입력하세요. 설정 파일은 신뢰할 수 있는 POSIX 셸 코드로 실행되므로 관리자만 편집할 수 있도록 권한을 제한해야 합니다. 신뢰할 수 없는 파일은 실행하지 마세요. 프로덕션에서는 외부 비밀 관리와 MySQL/PostgreSQL을 권장하며 기본 H2 파일 DB는 클러스터 운영용이 아닙니다.
+새로 설치할 때 properties 템플릿을 복사하고 생성한 파일의 접근 권한을 제한합니다.
 
-```bash
-cp conf/clever.env.example conf/clever.env
-chmod 600 conf/clever.env
-# Edit conf/clever.env: protect real passwords, signing/encryption keys,
-# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
-# Typical production: CLEVER_AUTH_REQUIRED=true
+```sh
+(
+  umask 077
+  test ! -e conf/clever.properties && test ! -L conf/clever.properties &&
+    cp conf/clever.properties.example conf/clever.properties &&
+    chmod 600 conf/clever.properties
+)
 ```
+
+`conf/clever.properties`에 다음 키를 설정하고 자리 표시자는 각각 생성한 비밀값으로 바꿉니다. 예를 들어 서명 키는 `openssl rand -hex 32`, 초기 비밀번호는 `openssl rand -hex 16`으로 생성합니다.
+
+```properties
+clever.auth.required=true
+clever.jwt.secret=<generated-signing-secret>
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=<generated-admin-password>
+```
+
+설치 패키지는 PostgreSQL을 기본으로 사용합니다. 배포할 때 `clever.db.url`, `clever.db.user`, `clever.db.password`, 유지할 `clever.encryption.key` 및 TLS를 설정합니다. `CLEVER_DB_URL`, `CLEVER_AUTH_REQUIRED` 등의 환경 변수는 대응하는 파일 설정보다 우선합니다. [로컬 H2 실행 예제](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/README.ko-KR.md#2-로컬-인스턴스-실행)
+
+## Clever 시작 및 준비 상태 확인
+
+`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리에서 다음 명령을 실행해 Clever를 포그라운드에서 시작합니다. macOS에서 백그라운드 실행이 필요하면 프로세스 관리 도구를 사용합니다.
+
+```sh
+./bin/clever run
+```
+
+TLS를 끈 로컬 루프백 환경에서는 다른 터미널에서 준비 상태를 확인합니다.
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+```
+
+[관리 콘솔](http://127.0.0.1:6011/console/)을 열고 설정한 관리자 자격 증명으로 로그인합니다. TLS를 활성화했다면 설정한 HTTPS 호스트와 포트에서 `/health` 및 `/console/`에 접속합니다. 사설 CA를 사용한다면 curl의 `--cacert`로 해당 인증서를 지정합니다.
+
+## 추가 설정
 
 ### JVM / AOT 메모리 설정
 
@@ -193,7 +231,7 @@ ID/API 토큰 관리 응답에는 인증 실패를 포함하여 `Cache-Control: 
 
 **RC MySQL 논리 백업 복원 검증:** JVM 비정상 종료 복구 이후 데이터가 채워진 테스트 MySQL 스키마를 일시 백업하고 **별도의 임시 스키마**로 복원합니다. 동일한 JVM 후보를 한 번만 실행해 Gateway/Tool 영속성과 익명 관리 요청 HTTP 401을 다시 확인합니다. 기밀 정보가 포함될 수 있는 SQL 덤프는 CI Runner 임시 디렉터리에서만 사용하며 배포 아티팩트로 업로드하지 않습니다. 이 검증은 **동일 버전 MySQL 논리 백업 복원**에 한정되며 버전 간 업그레이드/롤백 또는 PostgreSQL 복원 검증을 의미하지 않습니다.
 
-**첫 GA의 업그레이드 범위:** Clever에는 이전에 정식 배포된 버전이 없으므로 미공개 Draft에서 업그레이드하는 검증은 첫 GA의 필수 조건이 아닙니다. 향후 버전 간 업그레이드를 지원하려면 정식 배포된 이전 버전과 대표적인 지원 대상 원본 스키마를 검증해야 합니다.
+**첫 GA의 업그레이드 범위:** 이전 프리릴리스는 변경 이력을 확인하는 데 사용할 수 있습니다. 버전 간 업그레이드를 지원하려면 공개된 기준 릴리스와 대표적인 원본 스키마가 필요합니다.
 
 ## 운영 명령
 

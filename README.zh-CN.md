@@ -6,7 +6,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 [能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
 
-**发布状态**　当前源码版本为 `0.4.0-SNAPSHOT`。正式 GA 需要冻结版本，并分别对精确的 JVM 和 Native Image 产物完成验收。[历史发布验证记录](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+**发布状态**　`main` 的源码版本是 `0.4.0-SNAPSHOT`。可下载的 `0.3.42-RC2` 是提供 POSIX 启动脚本的 Java 25 JVM 预发行版本。 [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 发布说明](docs/releases/0.3.42-RC2.md) · [历史发布验证记录](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
 
 ## 能力总览
 
@@ -20,64 +20,91 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 ## 快速开始
 
-准备 Linux amd64、GraalVM JDK 25（25.4 系列）、Maven、Git、Python 3.9+ 和 OpenSSL，从干净的源码检出目录开始。Maven 会用锁定的 Node/npm 工具链构建控制台，并将它打入可执行 JVM JAR。最小化 Linux 镜像上，运行 Node 可能需要安装系统 libatomic 运行库（Debian 的 `libatomic1` 包）。
+准备受支持的 POSIX 主机和 Java 25 运行环境。RC2 使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
 
-### 构建并解包 JVM 快照
+### 1. 下载、校验并解压 JVM 安装包
+
+从 [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) 下载 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
 
 ```bash
-mvn -B -P release -DskipTests
+sha256sum -c jvm-checksums.sha256
 ```
 
-Maven 校验归档后，解压安装包。
+在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。两个文件均校验通过后再解包。
 
-```bash
-version=0.4.0-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64-worktree"
-mkdir -p target
-out=$(mktemp -d target/quickstart.XXXXXX)
-tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
-cd "$out/$archive"
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
 ```
 
-构建 AOT 安装包时，请在配有 Native Image 工具链的 Linux x86-64 主机上从仓库根目录运行 `mvn -P release-aot`。参见[发行包指南](distribution/README.md)。
+<a id="配置并在本机运行"></a>
 
-### 配置并在本机运行
+### 2. 创建本机配置
 
-本例仅绑定回环地址，在 `data/` 下使用 H2 文件数据库，并生成仅当前用户可读写的登录配置。
+为全新安装生成私有的 `conf/clever.properties`。本例仅监听回环地址，使用 `data/` 下的 H2 文件数据库，并用 OpenSSL 生成凭据。
 
-```bash
+```sh
 (
+  set -euC
   umask 077
-  cat > conf/clever.env <<EOF
-CLEVER_HOST=127.0.0.1
-CLEVER_PORT=6011
-CLEVER_AUTH_REQUIRED=true
-CLEVER_TCP_TLS_ENABLED=false
-CLEVER_HTTP3_ENABLED=false
-CLEVER_DB_DIALECT=h2
-CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
-CLEVER_DB_USER=sa
-CLEVER_DB_PASSWORD=''
-CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
-CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
-CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
-CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+  jwt_secret=$(openssl rand -hex 32)
+  encryption_key=$(openssl rand -base64 32)
+  admin_password=$(openssl rand -hex 16)
+  cat > conf/clever.properties <<EOF
+clever.auth.required=true
+clever.jwt.secret=$jwt_secret
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=$admin_password
+clever.encryption.key=$encryption_key
+clever.host=127.0.0.1
+clever.port=6011
+clever.tcp.tls.enabled=false
+clever.http3.enabled=false
+clever.db.dialect=h2
+clever.db.url=jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE
+clever.db.user=sa
+clever.db.password=
 EOF
 )
-CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
 ```
 
-另开一个终端检查健康状态。
+### 3. 启动 Clever 并检查健康状态
 
-```bash
+保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-RC2-jvm/` 下运行以下命令。
+
+```sh
+./bin/clever run
+```
+
+Clever 会在前台运行。保持当前终端打开，再用另一个终端检查健康状态。
+
+```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
-打开控制台，用 `admin` 和 `conf/clever.env` 中生成的密码登录。[管理控制台](http://127.0.0.1:6011/console/)
+打开[管理控制台](http://127.0.0.1:6011/console/)，使用 `admin` 和 `conf/clever.properties` 中的 `clever.bootstrap.admin.password` 登录。
 
-发行包默认使用 PostgreSQL。部署时请配置数据库凭证、持久的签名与加密密钥，以及适用的 TLS 设置。[发行包指南](distribution/README.md) · [配置说明](docs/CONFIGURATION.md)
+如需为本机运行分配更小的堆，可在启动前导出环境变量 `CLEVER_JVM_XMS=256m` 和 `CLEVER_JVM_XMX=768m`。
 
-在 IntelliJ IDEA 或 VS Code 中导入根 Maven 项目，使用 GraalVM JDK 25 执行 `mvn install`。以仓库根目录为工作目录，从 `core` 模块启动 `icu.funkye.clever.CleverApplication`。Maven 会将构建好的 Console 加入运行 classpath。[IDE 配置](docs/CONFIGURATION.md#properties-and-environment)
+安装包默认使用 PostgreSQL。部署时将 `conf/clever.properties.example` 复制为私有的 `conf/clever.properties`，配置数据库、固定的签名和加密密钥、初始管理员凭据及 TLS。[部署配置](docs/CONFIGURATION.md)
+
+## 从 IDE 运行
+
+在仓库根目录下创建本地 IDE 配置文件。已有同名配置时继续使用该文件。
+
+```sh
+(
+  set -eu
+  umask 077
+  ide_config=core/src/main/resources/clever.properties
+  if [ ! -e "$ide_config" ] && [ ! -L "$ide_config" ]; then
+    cp core/src/main/resources/clever-defaults.properties "$ide_config"
+    chmod 600 "$ide_config"
+  fi
+)
+```
+
+按上方示例设置认证、签名密钥和初始管理员凭据。Git 会忽略此文件，Maven 打包时也会排除它。在 IntelliJ IDEA 或 VS Code 中导入根 Maven 项目，使用 GraalVM JDK 25 执行 `mvn install`，然后以仓库根目录为工作目录，从 `core` 模块启动 `icu.funkye.clever.CleverApplication`。[IDE 配置查找顺序](docs/CONFIGURATION.md#ide-run-with-local-properties)
 
 ## 运行参数
 
