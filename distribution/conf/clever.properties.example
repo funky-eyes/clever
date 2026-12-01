@@ -432,6 +432,7 @@ clever.snapshot.max.staleness.ms=5000
 # clever.upstream.max.response.bytes=
 # Upstream request timeout in milliseconds. Default: 60000. Environment: CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS.
 # clever.upstream.request.timeout.ms=
+# Legacy env-only MCP h2c switch: CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c. Prefer the hostname list below.
 # Direct cleartext HTTP/2 prior-knowledge MCP and Local Tool hostnames, comma separated. Environment: CLEVER_UPSTREAM_H2C_HOSTS.
 # clever.upstream.h2c.hosts=
 # Direct cleartext HTTP/2 prior-knowledge hostnames for auxiliary outbound clients, comma separated. Environment: CLEVER_AUXILIARY_H2C_HOSTS.
