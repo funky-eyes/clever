@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Popover, Select, Space, Table, Tag, Typography } from 'antd';
 import type { MessageKey } from '../i18n';
-import { readTokens, tokenPayload, type Token, type TokenFields } from '../token-data';
+import { readCallerToken, readTokens, tokenPayload, type Token, type TokenFields } from '../token-data';
 import type { Model } from '../llm-data';
 import { ApiHttpError } from '../api-error';
 import { createTokenAccessGuard, isTokenAccessDenied, shouldHandleTokenListFailure, tokenIssueGuard } from '../token-issue-guard';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 type Fields = TokenFields & { modelIds?: string[] };
-type Props = { api: Api; authenticated: boolean; llm?: {team:string | null; models:Model[]}; t: (key: MessageKey) => string };
+type Props = {
+  api: Api;
+  authenticated: boolean;
+  llm?: { team: string | null; models: Model[]; moreModels?: () => void; loadingMore: boolean };
+  t: (key: MessageKey) => string;
+};
 
 function visibleTokens(body: unknown, team?: string | null) {
   const tokens = readTokens(body);
@@ -23,7 +28,9 @@ export function TokensPage({ api, authenticated, t, llm }: Props) {
   const [tokens, setTokens] = useState<Token[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [grants,setGrants] = useState<{id:string; ids:string[]} | null>(null);
+  const [grants, setGrants] = useState<ReturnType<typeof readCallerToken> | null>(null);
+  const [modelIds, setModelIds] = useState<string[]>([]);
+  const [suspended, setSuspended] = useState(false);
   const detailRead = useRef(0);
   const team = llm?.team;
   const [revision, setRevision] = useState(0);
@@ -100,16 +107,68 @@ export function TokensPage({ api, authenticated, t, llm }: Props) {
     finally { if (!signal.aborted) setBusy(false); }
   }
   async function viewGrants(token: Token) {
-    const signal=lifecycle.current?.signal, read=++detailRead.current;
-    if (!llm || !signal || signal.aborted || !listVerified) return;
+    const signal = lifecycle.current?.signal;
+    const read = ++detailRead.current;
+    if (!llm || !signal || signal.aborted || !listVerified || !access.canManage()) return;
     setGrants(null);
+    setError('');
     try {
-      const detail=await api('/tokens/'+encodeURIComponent(token.id),{signal,cache:'no-store'}) as {id:string;teams:string[];allowed_model_ids:unknown};
-      if (signal.aborted || read!==detailRead.current) return;
-      if(detail.id!==token.id || !Array.isArray(detail.teams) || (team === null ? detail.teams.length !== 0 : detail.teams.length!==1 || detail.teams[0]!==team) || !Array.isArray(detail.allowed_model_ids) ||
-          !detail.allowed_model_ids.every(id=>typeof id==='string')) throw new Error(t('tokensInvalidResponse'));
-      setGrants({id:token.id,ids:detail.allowed_model_ids});
-    } catch(e) {if(!signal.aborted && read===detailRead.current) showFailure(e);}
+      const body = await api('/tokens/' + encodeURIComponent(token.id), { signal, cache: 'no-store' });
+      if (signal.aborted || read !== detailRead.current || !access.canManage()) return;
+      let detail;
+      try {
+        detail = readCallerToken(body, token.id, llm.team);
+      } catch {
+        throw new Error(t('tokensInvalidResponse'));
+      }
+      setModelIds(detail.ids);
+      setSuspended(detail.suspended);
+      setGrants(detail);
+    } catch (cause) {
+      if (!signal.aborted && read === detailRead.current) showFailure(cause);
+    }
+  }
+  const editable = !!grants && !grants.token.is_revoked && grants.token.expires_at > Date.now() / 1000;
+  const changedGrants = !!grants &&
+    (modelIds.length !== grants.ids.length || modelIds.some(id => !grants.ids.includes(id)));
+  const changedStatus = !!grants && suspended !== grants.suspended;
+
+  async function saveGrants() {
+    const signal = lifecycle.current?.signal;
+    if (!grants || !editable || !signal || signal.aborted || busy || !listVerified || !access.canManage()) return;
+    if (!changedGrants && !changedStatus) return;
+    access.invalidateReads();
+    setBusy(true);
+    setError('');
+    try {
+      await api('/tokens/' + encodeURIComponent(grants.token.id), {
+        method: 'PATCH',
+        signal,
+        cache: 'no-store',
+        body: JSON.stringify({
+          version: grants.version,
+          ...(changedGrants ? { allowed_model_ids: modelIds } : {}),
+          ...(changedStatus ? { suspended } : {}),
+        }),
+      });
+      if (!signal.aborted) {
+        setGrants(null);
+        setRevision(v => v + 1);
+      }
+    } catch (cause) {
+      if (!signal.aborted) {
+        setGrants(null);
+        showFailure(cause);
+        if (!(cause instanceof ApiHttpError && isTokenAccessDenied(cause.status))) setRevision(v => v + 1);
+      }
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  const modelOptions = new Map(llm?.models.map(model => [model.id, model.name]));
+  for (const id of grants?.ids ?? []) {
+    if (!modelOptions.has(id)) modelOptions.set(id, id);
   }
   return <Card title={t(llm?'llmCallers':'tokensTitle')} extra={<Space><Button disabled={!authenticated || busy} onClick={() => setRevision(v => v + 1)}>{t('refreshView')}</Button><Button type="primary" disabled={!authenticated || !listVerified || busy || issueBlocked || (needsReview && !reviewed) || Boolean(secret)} onClick={() => { guard.reviewed(); setNeedsReview(false); setReviewed(false); setOpen(true); }}>{t('tokensCreate')}</Button></Space>}>
     <Typography.Paragraph>{t(llm?'llmCallerHint':'tokensDescription')}</Typography.Paragraph>
@@ -117,17 +176,29 @@ export function TokensPage({ api, authenticated, t, llm }: Props) {
     {needsReview && <Alert showIcon type="warning" message={t('workloadIssueUncertain')} />}
     {needsReview && <Checkbox checked={reviewed} disabled={issueBlocked || !listVerified} onChange={event => setReviewed(event.target.checked)}>{t('workloadIssueReviewed')}</Checkbox>}
     {secret && <Alert showIcon type="warning" message={t('tokensOneTime')} description={<Space direction="vertical"><Typography.Text copyable code>{secret}</Typography.Text><Button onClick={() => setSecret('')}>{t('tokensDismiss')}</Button></Space>} />}
-    {llm && grants && <Modal open title={t('llmGrants')} footer={null} onCancel={()=>setGrants(null)}>
-      <Typography.Paragraph copyable>{grants.id}</Typography.Paragraph>
-      {grants.ids.length ? grants.ids.map(id=><Typography.Paragraph key={id} copyable={{text:id}}>{llm.models.find(m=>m.id===id)?.name ?? id}</Typography.Paragraph>) : t('llmNoGrants')}
+    {llm && grants && <Modal open title={t('llmGrants')}
+      onCancel={() => { if (!busy) setGrants(null); }}
+      onOk={() => void saveGrants()}
+      okButtonProps={{ disabled: !editable || !listVerified || (!changedGrants && !changedStatus) }}
+      cancelButtonProps={{ disabled: busy }} confirmLoading={busy}>
+      <Typography.Paragraph copyable>{grants.token.id}</Typography.Paragraph>
+      <Space orientation="vertical" style={{ display: 'flex' }}>
+        <Select aria-label={t('llmGrants')} mode="multiple" maxCount={100} optionFilterProp="label"
+          value={modelIds} onChange={setModelIds} disabled={!editable || busy} placeholder={t('llmNoGrants')}
+          options={Array.from(modelOptions, ([value, label]) => ({ value, label }))} />
+        {llm.moreModels && editable && <Button loading={llm.loadingMore} disabled={busy}
+          onClick={llm.moreModels}>{t('llmMoreModels')}</Button>}
+        <Checkbox checked={suspended} disabled={!editable || busy}
+          onChange={event => setSuspended(event.target.checked)}>{t('llmSuspendCaller')}</Checkbox>
+      </Space>
     </Modal>}
     <Table<Token> rowKey="id" dataSource={tokens} scroll={{ x: 850 }} columns={[
       { title: t('name'), dataIndex: 'name' }, ...(llm ? [{title:t('llmCallerId'),render:(_v:unknown,row:Token)=><Space orientation="vertical"><Typography.Text copyable>{row.id}</Typography.Text><Button onClick={()=>void viewGrants(row)}>{t('llmGrants')}</Button></Space>}] : []), { title: t('tokensOwner'), dataIndex: 'subject' },
       { title: t('tokensPermissions'), render: (_v, row) => row.permissions?.join(', ') },
       { title: t('tokensTeams'), render: (_v, row) => row.teams === null ? t('tokensUnrestricted') : row.teams?.join(', ') },
       { title: t('tokensExpires'), render: (_v, row) => { const date = new Date(row.expires_at * 1000); return Number.isNaN(date.getTime()) ? `${t('tokensExpiresEpoch')} ${row.expires_at}` : date.toLocaleString(); } },
-      { title: t('tokensStatus'), render: (_v, row) => <Tag color={row.is_active ? 'green' : 'default'}>{t(row.is_active ? 'tokensActive' : 'tokensInactive')}</Tag> },
-      { title: t('actions'), render: (_v, row) => <Popconfirm title={t('tokensRevokeConfirm')} onConfirm={() => revoke(row)}><Button danger disabled={!authenticated || !listVerified || !row.is_active || busy}>{t('tokensRevoke')}</Button></Popconfirm> }
+      { title: t('tokensStatus'), render: (_v, row) => <Tag color={row.is_active ? 'green' : 'default'}>{t(row.is_active ? 'tokensActive' : row.suspended && !row.is_revoked ? 'llmCallerSuspended' : 'tokensInactive')}</Tag> },
+      { title: t('actions'), render: (_v, row) => <Popconfirm title={t('tokensRevokeConfirm')} onConfirm={() => revoke(row)}><Button danger disabled={!authenticated || !listVerified || row.is_revoked || (!row.is_active && !row.suspended) || busy}>{t('tokensRevoke')}</Button></Popconfirm> }
     ]} />
     <Modal open={open} title={t('tokensCreate')} onCancel={() => { setOpen(false); form.resetFields(); }} onOk={() => form.submit()} confirmLoading={busy} destroyOnHidden>
       <Form<Fields> form={form} layout="vertical" onFinish={create} initialValues={{ validity: 30, validityUnit: 'days' }}>

@@ -84,9 +84,19 @@ From an authorized management session, send `POST /tokens` with a token name, `l
 
 Use the model ID returned by the registry's create or list API. Grants accept up to 100 distinct IDs from the token's platform or team scope. Omitting the list or sending an empty list grants zero models, including for existing and administrator-issued tokens. Issuance stores the token and all grants in one transaction. The response contains the bearer in `access_token` once. Keep `token.id` for revocation and usage attribution. An authorized management session can read the surviving grants via `GET /tokens/{id}`.
 
+In **Caller tokens → Granted models**, replace the model selection, suspend the token, or clear the suspension. The existing bearer, caller ID, usage history and quotas carry across these changes. Team callers manage models in the token's team. Platform edits require global `llm.manage`.
+
+`GET /tokens/{id}` returns the current `version`, `allowed_model_ids` and `suspended` state for an eligible LLM token. Send `PATCH /tokens/{id}` from an authorized interactive session with that version and at least one change:
+
+```json
+{"version": 0, "allowed_model_ids": ["<model-id>"], "suspended": true}
+```
+
+Omit a field to keep its value. An empty `allowed_model_ids` removes every model grant. A successful update returns HTTP 204. HTTP 409 requires a fresh read before editing again. Revoked or expired tokens cannot be reactivated. Reads and mutations return `Cache-Control: no-store`. The mutation audit records the resource, actor and outcome.
+
 To rotate, issue a new token with a new name and the desired model IDs, switch the client, then revoke the old token with `DELETE /tokens/{old-id}`. The replacement has its own credential ID. Both tokens remain usable within their respective grants until the old token is revoked or expires. Removing a model also removes its grants. Recreating the alias requires granting its new model ID.
 
-Discovery and invocation both require a currently authorized caller and an explicit grant to an enabled, routable alias. They use the authoritative primary shared by the replicas. At each dispatch the gateway checks the caller's current token and owner delegation after destination validation, then rechecks the token's activity, the grant and both resource versions in the final routing read. A revocation committed before that read blocks the attempt. An attempt already past the read may finish. Only the stable caller credential ID reaches the transport alongside the provider credential.
+Discovery and invocation both require a currently authorized caller and an explicit grant to an enabled, routable alias. They use the authoritative primary shared by the replicas. At each dispatch the gateway checks the caller's current token and owner delegation after destination validation, then rechecks the token's activity, the grant and both resource versions in the final routing read. A suspension, grant removal or revocation committed before that read blocks the affected attempt. An attempt already past the read may finish. Only the stable caller credential ID reaches the transport alongside the provider credential.
 
 This uses the AISIX explicit model-ID grant design. [AISIX caller key](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/apikey.rs)
 

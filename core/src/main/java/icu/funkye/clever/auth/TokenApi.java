@@ -4,6 +4,7 @@ import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -30,6 +31,7 @@ public final class TokenApi {
             JsonMapper.builderWithJackson2Defaults().build();
     private static final java.util.regex.Pattern MODEL_ID =
             java.util.regex.Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Set<String> CALLER_UPDATE_FIELDS = Set.of("version", "allowed_model_ids", "suspended");
     private static final ObjectReader INPUT = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
@@ -67,6 +69,7 @@ public final class TokenApi {
         router.post("/tokens", management("tokens.create", AuditAction.CREATE, "api_token", this::create));
         router.get("/tokens", management("tokens.read", this::list));
         router.get("/tokens/{id}", management("tokens.read", this::get));
+        router.patch("/tokens/{id}", management("tokens.create", AuditAction.UPDATE, "api_token", this::updateCaller));
         router.delete("/tokens/{id}", management("tokens.revoke", AuditAction.DELETE, "api_token", this::revoke));
     }
 
@@ -121,13 +124,7 @@ public final class TokenApi {
 
     private GatewayResponse create(GatewayRequest request) throws Exception {
         if (!jwt.configured()) return error(503, "CLEVER_JWT_SECRET is required before API tokens can be issued");
-        JsonNode body;
-        try {
-            body = INPUT.readValue(request.body());
-        } catch (tools.jackson.core.JacksonException e) {
-            throw new IllegalArgumentException("Invalid token request JSON");
-        }
-        if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON object body required");
+        JsonNode body = input(request);
         JsonNode nameNode = body.get("name");
         if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
             throw new IllegalArgumentException("name is required and must be a non-empty string");
@@ -198,6 +195,17 @@ public final class TokenApi {
         return GatewayResponse.json(201, response.toString());
     }
 
+    private static JsonNode input(GatewayRequest request) {
+        JsonNode body;
+        try {
+            body = INPUT.readValue(request.body());
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new IllegalArgumentException("Invalid token request JSON");
+        }
+        if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON object body required");
+        return body;
+    }
+
     private static Set<String> modelIds(JsonNode body) {
         JsonNode values = body.get("allowed_model_ids");
         if (values == null) return Set.of();
@@ -245,14 +253,76 @@ public final class TokenApi {
     }
 
     private GatewayResponse get(GatewayRequest request) throws Exception {
+        ApiTokenRecord record = ownedToken(request);
+        if (record == null) return error(404, "Token not found");
+        ObjectNode metadata = tokenJson(record);
+        if (modelGrants != null) {
+            var settings = modelGrants.settings(record.jti());
+            metadata.set("allowed_model_ids", JSON.valueToTree(settings.modelIds()));
+            if (isLlmCaller(record)) metadata.put("version", settings.version());
+            putStatus(metadata, record.expiresAt(), settings.revokedAt() != null, settings.suspended());
+            if (settings.revokedAt() != null) metadata.put("revoked_at", settings.revokedAt());
+        }
+        return GatewayResponse.json(200, metadata.toString());
+    }
+
+    private GatewayResponse updateCaller(GatewayRequest request) throws Exception {
+        ApiTokenRecord record = ownedToken(request);
+        if (record == null || !isLlmCaller(record)) return error(404, "Caller token not found");
+        if (modelGrants == null) return error(503, "LLM model grants unavailable");
+
+        JsonNode body = input(request);
+        for (String field : body.propertyNames()) {
+            if (!CALLER_UPDATE_FIELDS.contains(field))
+                throw new IllegalArgumentException("Unknown caller update field");
+        }
+        JsonNode version = body.path("version");
+        if (!version.isIntegralNumber() || !version.canConvertToLong() || version.longValue() < 0)
+            throw new IllegalArgumentException("version must be a non-negative integer");
+        Set<String> ids = body.has("allowed_model_ids") ? modelIds(body) : null;
+        JsonNode state = body.get("suspended");
+        if (state != null && !state.isBoolean()) throw new IllegalArgumentException("suspended must be a boolean");
+        Boolean suspend = state == null ? null : state.booleanValue();
+        if (ids == null && suspend == null) throw new IllegalArgumentException("No caller token changes supplied");
+
+        Principal caller = request.principal();
+        String team = record.teams().stream().findFirst().orElse(null);
+        if (team == null) {
+            if (!auth.hasUnscopedPermission(request, "llm.manage"))
+                return error(403, "Global LLM management permission required for platform callers");
+        } else if (!PermissionPolicy.can(caller, "tokens.create", Visibility.TEAM, team, null)) {
+            return error(403, "Team token access denied");
+        }
+        if (Boolean.TRUE.equals(suspend) && !caller.hasPermission("tokens.revoke", team))
+            return error(403, "Permission tokens.revoke required to suspend a caller token");
+        if (ids != null || Boolean.FALSE.equals(suspend)) {
+            Set<String> delegable = caller.delegablePermissions(record.teams());
+            if (!delegable.contains("*") && !delegable.containsAll(record.permissions()))
+                return error(
+                        403, "API token permissions must be a subset of caller permissions in the delegated scope");
+        }
+
+        try {
+            modelGrants.update(record, version.longValue(), ids, suspend);
+            return GatewayResponse.empty(204);
+        } catch (LlmRegistry.Conflict e) {
+            return error(409, "Caller token changed, expired or was revoked");
+        }
+    }
+
+    private ApiTokenRecord ownedToken(GatewayRequest request) throws Exception {
         Principal caller = request.principal();
         ApiTokenRecord record = store.find(request.pathParam("id")).orElse(null);
-        if (record == null || (!caller.adminBypass() && !caller.subject().equals(record.subject())))
-            return error(404, "Token not found");
-        ObjectNode metadata = tokenJson(record);
-        if (modelGrants != null)
-            metadata.set("allowed_model_ids", JSON.valueToTree(modelGrants.grantedIds(record.jti())));
-        return GatewayResponse.json(200, metadata.toString());
+        if (record == null || (!caller.adminBypass() && !caller.subject().equals(record.subject()))) return null;
+        return record;
+    }
+
+    private static boolean isLlmCaller(ApiTokenRecord record) {
+        return record.teams() != null
+                && record.teams().size() <= 1
+                && !record.teams().contains(LlmRegistry.PLATFORM)
+                && (record.permissions().contains("llm.invoke")
+                        || record.permissions().contains("*"));
     }
 
     private GatewayResponse revoke(GatewayRequest request) throws Exception {
@@ -313,12 +383,16 @@ public final class TokenApi {
         node.put("is_admin", record.admin());
         node.put("created_at", record.issuedAt());
         node.put("expires_at", record.expiresAt());
-        node.put(
-                "is_active",
-                !record.revoked() && record.expiresAt() > Instant.now().getEpochSecond());
-        node.put("is_revoked", record.revoked());
+        putStatus(node, record.expiresAt(), record.revoked(), record.suspended());
         if (record.revokedAt() != null) node.put("revoked_at", record.revokedAt());
         return node;
+    }
+
+    private static void putStatus(ObjectNode node, long expiresAt, boolean revoked, boolean suspended) {
+        node.put(
+                "is_active", !revoked && !suspended && expiresAt > Instant.now().getEpochSecond());
+        node.put("is_revoked", revoked);
+        node.put("suspended", suspended);
     }
 
     private static GatewayResponse unauthorized(String message) {

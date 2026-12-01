@@ -411,7 +411,11 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(
                                 24,
                                 "fence Server safe deletion against ID reuse",
-                                JdbcSchemaMigrator.this::createServerIncarnations));
+                                JdbcSchemaMigrator.this::createServerIncarnations),
+                        new JdbcMigration(25, "Versioned caller token lifecycle", connection -> {
+                            ensureColumn(connection, "clever_api_token", "suspended", "BOOLEAN NOT NULL DEFAULT FALSE");
+                            ensureColumn(connection, "clever_api_token", "llm_version", "BIGINT NOT NULL DEFAULT 0");
+                        }));
             }
         };
     }

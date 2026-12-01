@@ -62,7 +62,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
              AND EXISTS (SELECT 1 FROM clever_llm_token_model g JOIN clever_api_token t ON t.jti=g.token_id
              JOIN clever_llm_scope owner_scope ON owner_scope.id=g.team_id
                          WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
-                           AND t.revoked_at IS NULL AND t.expires_at>?)
+                           AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?)
             """;
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
@@ -492,46 +492,106 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     @Override
-    public List<String> grantedIds(String tokenId) throws SQLException {
-        return query(
-                "SELECT model_id FROM clever_llm_token_model WHERE token_id=? ORDER BY model_id",
-                row -> row.getString(1),
-                tokenId);
+    public Settings settings(String tokenId) throws SQLException {
+        try (var c = db.getConnection();
+                var ps = prepare(
+                        c,
+                        """
+                        SELECT t.llm_version,t.suspended,t.revoked_at,g.model_id
+                        FROM clever_api_token t LEFT JOIN clever_llm_token_model g ON g.token_id=t.jti
+                        WHERE t.jti=? ORDER BY g.model_id
+                        """,
+                        tokenId);
+                var rows = ps.executeQuery()) {
+            if (!rows.next()) throw new java.util.NoSuchElementException();
+            long version = rows.getLong(1);
+            boolean suspended = rows.getBoolean(2);
+            long revoked = rows.getLong(3);
+            Long revokedAt = rows.wasNull() ? null : revoked;
+            List<String> ids = new ArrayList<>();
+            do {
+                String id = rows.getString(4);
+                if (id != null) ids.add(id);
+            } while (rows.next());
+            return new Settings(version, suspended, revokedAt, List.copyOf(ids));
+        }
     }
 
     @Override
     public void issue(ApiTokenRecord record, Set<String> modelIds) throws Exception {
-        if (record.teams() == null
-                || record.teams().size() > 1
-                || modelIds.size() > MAX_GRANTS
-                || !(record.permissions().contains("llm.invoke")
-                        || record.permissions().contains("*")))
-            throw new IllegalArgumentException("Model grants require llm.invoke and at most one team");
-        String team =
-                record.teams().isEmpty() ? PLATFORM : record.teams().iterator().next();
-        if (!record.teams().isEmpty() && PLATFORM.equals(team))
-            throw new IllegalArgumentException("Invalid model grant scope");
+        String team = grantScope(record);
         try (Connection c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
                 JdbcApiTokenStore.insert(c, record);
-                try (var ps = c.prepareStatement(
-                        """
-                        INSERT INTO clever_llm_token_model(token_id,team_id,model_id)
-                        SELECT ?,m.team_id,m.id FROM clever_llm_model m
-JOIN clever_llm_scope owner_scope ON owner_scope.id=m.team_id WHERE m.team_id=? AND m.id=?
-                        """)) {
-                    ps.setString(1, record.jti());
-                    ps.setString(2, team);
-                    for (String id : modelIds) {
-                        ps.setString(3, id);
-                        if (ps.executeUpdate() != 1) throw new IllegalArgumentException("Invalid model grant for team");
-                    }
-                }
+                insertGrants(c, record.jti(), team, modelIds);
                 c.commit();
             } catch (Exception e) {
                 c.rollback();
                 throw e;
+            }
+        }
+    }
+
+    @Override
+    public void update(ApiTokenRecord record, long version, Set<String> modelIds, Boolean suspended)
+            throws SQLException {
+        String team = grantScope(record);
+        try (Connection c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (var ps = prepare(
+                        c,
+                        """
+                        UPDATE clever_api_token SET llm_version=llm_version+1,suspended=COALESCE(?,suspended)
+                        WHERE jti=? AND subject=? AND llm_version=? AND revoked_at IS NULL AND expires_at>?
+                        """,
+                        suspended,
+                        record.jti(),
+                        record.subject(),
+                        version,
+                        Instant.now().getEpochSecond())) {
+                    if (ps.executeUpdate() != 1) throw new Conflict();
+                }
+                if (modelIds != null) {
+                    try (var ps = prepare(c, "DELETE FROM clever_llm_token_model WHERE token_id=?", record.jti())) {
+                        ps.executeUpdate();
+                    }
+                    insertGrants(c, record.jti(), team, modelIds);
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                if (e instanceof SQLException sql && constraintViolation(sql)) throw new Conflict();
+                throw e;
+            }
+        }
+    }
+
+    private static String grantScope(ApiTokenRecord record) {
+        if (record.teams() == null
+                || record.teams().size() > 1
+                || record.teams().contains(PLATFORM)
+                || !(record.permissions().contains("llm.invoke")
+                        || record.permissions().contains("*")))
+            throw new IllegalArgumentException("Model grants require llm.invoke and at most one team");
+        return record.teams().isEmpty() ? PLATFORM : record.teams().iterator().next();
+    }
+
+    private static void insertGrants(Connection c, String tokenId, String team, Set<String> modelIds)
+            throws SQLException {
+        if (modelIds.size() > MAX_GRANTS) throw new IllegalArgumentException("Too many model grants");
+        try (var ps = c.prepareStatement(
+                """
+                INSERT INTO clever_llm_token_model(token_id,team_id,model_id)
+                SELECT ?,m.team_id,m.id FROM clever_llm_model m
+                JOIN clever_llm_scope owner_scope ON owner_scope.id=m.team_id WHERE m.team_id=? AND m.id=?
+                """)) {
+            ps.setString(1, tokenId);
+            ps.setString(2, team);
+            for (String id : modelIds) {
+                ps.setString(3, id);
+                if (ps.executeUpdate() != 1) throw new IllegalArgumentException("Invalid model grant for scope");
             }
         }
     }

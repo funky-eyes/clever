@@ -41,7 +41,7 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
 
     static void insert(Connection c, ApiTokenRecord record) throws Exception {
         String sql =
-                "INSERT INTO clever_api_token (jti,subject,name,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
+                "INSERT INTO clever_api_token (jti,subject,name,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at,suspended) VALUES (?,?,?,?,?,?,?,?,?,?,?)";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
             ps.setString(i++, record.jti());
@@ -54,8 +54,9 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
             ps.setBoolean(i++, record.admin());
             ps.setLong(i++, record.issuedAt());
             ps.setLong(i++, record.expiresAt());
-            if (record.revokedAt() == null) ps.setNull(i, Types.BIGINT);
-            else ps.setLong(i, record.revokedAt());
+            if (record.revokedAt() == null) ps.setNull(i++, Types.BIGINT);
+            else ps.setLong(i++, record.revokedAt());
+            ps.setBoolean(i, record.suspended());
             ps.executeUpdate();
         }
     }
@@ -115,6 +116,7 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
                 rs.getBoolean("is_admin"),
                 rs.getLong("issued_at"),
                 rs.getLong("expires_at"),
-                revokedAt);
+                revokedAt,
+                rs.getBoolean("suspended"));
     }
 }

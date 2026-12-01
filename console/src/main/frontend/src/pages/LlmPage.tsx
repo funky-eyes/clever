@@ -271,7 +271,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
             {
               key: 'callers',
               label: t('llmCallers'),
-              children: <TokensPage authenticated api={api} t={t} llm={{ team, models }} />,
+              children: <TokensPage authenticated api={api} t={t} llm={{ team, models, loadingMore, moreModels: pages.models.next ? () => void more('models') : undefined }} />,
             },
             {
               key: 'quotas',
