@@ -427,6 +427,7 @@ const capabilityLabels = {
   embeddings: 'llmCapabilityEmbeddings',
   responses: 'llmCapabilityResponses',
   responses_bridge: 'llmCapabilityResponsesBridge',
+  completions: 'llmCapabilityCompletions',
 } as const;
 
 function RegistryPanel({
@@ -672,6 +673,7 @@ function RegistryPanel({
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
                     { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
+                    { value: 'completions', label: t('llmCapabilityCompletions') },
                   ]}
                 />
               </Form.Item>

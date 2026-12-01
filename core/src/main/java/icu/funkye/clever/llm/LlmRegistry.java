@@ -25,7 +25,8 @@ public interface LlmRegistry {
         CHAT("chat"),
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
-        RESPONSES_BRIDGE("responses_bridge");
+        RESPONSES_BRIDGE("responses_bridge"),
+        COMPLETIONS("completions");
 
         private final String wireName;
 
@@ -43,6 +44,7 @@ public interface LlmRegistry {
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
+                case "completions" -> COMPLETIONS;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
         }
