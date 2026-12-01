@@ -16,6 +16,7 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from uuid import UUID
 
 from openai import APIError, APIStatusError, OpenAI
 
@@ -217,6 +218,24 @@ def expect_error(action, status, code):
         raise AssertionError(f"Expected {status} {code}")
 
 
+def attempt_diagnostics(base, session, team, request_id):
+    assert str(UUID(request_id)) == request_id
+    path = f"/teams/{team}/llm/usage/attempts?request_id={request_id}"
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        status, diagnostics = api(base, "GET", path, bearer=session)
+        assert status == 200 and diagnostics["request_id"] == request_id
+        first, = diagnostics["attempts"]
+        if first["outcome"] == "success":
+            assert first["attempt"] == 1 and first["operation"] == "chat"
+            assert first["alias"] == "chat" and first["provider_model"] == "vendor-native"
+            assert first["first_content_ns"] > 0 and first["fallback"] is False
+            return first
+        assert first["outcome"] == "pending"
+        time.sleep(0.01)
+    raise TimeoutError("Attempt diagnostics did not record completion")
+
+
 def exercise(jar):
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as upstream, tempfile.TemporaryDirectory() as root:
         upstream.calls = []
@@ -232,12 +251,19 @@ def exercise(jar):
                 status, error = api(base, "POST", "/v1/chat/completions", {"unsupported": True})
                 assert status == 401 and error["error"]["code"] == "invalid_api_key"
                 with OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0) as client:
-                    def chat(content, model="chat", **kwargs):
-                        return client.chat.completions.create(model=model, messages=[{"role": "user", "content": content}], **kwargs)
+                    def chat(content, model="chat", *, raw=False, **kwargs):
+                        completion = client.chat.completions
+                        response = completion.with_raw_response if raw else completion
+                        return response.create(model=model, messages=[{"role": "user", "content": content}], **kwargs)
                     models = client.models.list()
                     assert [entry.id for entry in models.data] == ["chat"]
-                    reply = chat("hello", temperature=0.25, max_completion_tokens=8, stop=["END"], stream=False,
-                                 extra_headers={"X-Caller-Private": "private", "Cookie": "private"})
+                    reply_raw = chat("hello", raw=True, temperature=0.25, max_completion_tokens=8, stop=["END"], stream=False,
+                                     extra_headers={"X-Caller-Private": "private", "Cookie": "private"})
+                    reply = reply_raw.parse()
+                    team, = token["token"]["teams"]
+                    request_id = reply_raw.headers["x-clever-request-id"]
+                    diagnostic = attempt_diagnostics(base, session, team, request_id)
+                    assert diagnostic["streaming"] is False and diagnostic["tokens"]["total"] == 5
                     assert reply.model == "chat" and reply.choices[0].message.content == "你好, SDK"
                     assert reply.usage.total_tokens == 5 and reply.choices[0].finish_reason == "stop"
                     assert "provider_internal" not in reply.model_dump() and len(upstream.calls) == 1
@@ -262,15 +288,23 @@ def exercise(jar):
                     ]:
                         expect_error(lambda: chat(mode), status, code)
                     assert len(upstream.calls) == 7
-                    with chat("gated", stream=True, stream_options={"include_usage": True}) as stream:
-                        try:
-                            first = next(stream)
-                            assert first.model == "chat" and first.choices[0].delta.content == "你好"
-                        finally:
-                            upstream.release_tail.set()
-                        finish, usage = list(stream)
-                        assert finish.choices[0].finish_reason == "stop"
-                        assert usage.choices == [] and usage.usage.total_tokens == 5
+                    with client.chat.completions.with_streaming_response.create(
+                        model="chat", messages=[{"role": "user", "content": "gated"}],
+                        stream=True, stream_options={"include_usage": True},
+                    ) as raw:
+                        streaming_id = raw.headers["x-clever-request-id"]
+                        assert streaming_id != request_id
+                        with raw.parse() as stream:
+                            try:
+                                first = next(stream)
+                                assert first.model == "chat" and first.choices[0].delta.content == "你好"
+                            finally:
+                                upstream.release_tail.set()
+                            finish, usage = list(stream)
+                            assert finish.choices[0].finish_reason == "stop"
+                            assert usage.choices == [] and usage.usage.total_tokens == 5
+                    diagnostic = attempt_diagnostics(base, session, team, streaming_id)
+                    assert diagnostic["streaming"] is True and diagnostic["tokens"]["total"] == 5
                     with chat("hidden-usage", stream=True, stream_options={"include_usage": False}) as stream:
                         chunks = list(stream)
                         assert len(chunks) == 2 and all(chunk.usage is None for chunk in chunks)
@@ -293,7 +327,7 @@ def exercise(jar):
         finally:
             upstream.shutdown()
             thread.join()
-    print("OpenAI SDK smoke passed: discovery, completion, authorization, header isolation, size limits, timeout, provider errors, incremental SSE, final usage and disconnect.")
+    print("OpenAI SDK smoke passed: discovery, completion, authorization, header isolation, size limits, timeout, provider errors, incremental SSE, final usage, request-to-attempt diagnostics and disconnect.")
 
 
 if __name__ == "__main__":

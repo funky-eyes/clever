@@ -34,7 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 
-/** Buffered inference and bounded SSE deliveries over the Apache HTTP runtime. */
+/** Buffered inference and bounded streaming deliveries over the Apache HTTP runtime. */
 public final class ApacheLlmTransport implements AutoCloseable {
     public static final int MAX_BATCH_BYTES = 64 * 1024;
     private static final int CREDIT = 8192;
@@ -251,13 +251,26 @@ public final class ApacheLlmTransport implements AutoCloseable {
             notifyAll();
         }
 
-        public synchronized ByteBuffer read(long deadline) throws IOException, InterruptedException {
+        public ByteBuffer read(long deadline) throws IOException, InterruptedException {
+            return read(deadline, false);
+        }
+
+        /** Return null only once a normally completed body has been drained. */
+        public ByteBuffer readOrEnd(long deadline) throws IOException, InterruptedException {
+            return read(deadline, true);
+        }
+
+        private synchronized ByteBuffer read(long deadline, boolean allowEof) throws IOException, InterruptedException {
             while (size == 0 && !ended) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
                 TimeUnit.NANOSECONDS.timedWait(this, remaining);
             }
-            if (size == 0) throw new IOException("Provider stream closed before its terminal event");
+            if (size == 0) {
+                if (!allowEof || cancelled) throw new IOException("Provider stream closed before its terminal event");
+                await(completed, deadline - System.nanoTime());
+                return null;
+            }
             var batch = ByteBuffer.wrap(pending, 0, size);
             pending = null;
             size = 0;

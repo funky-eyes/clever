@@ -104,6 +104,38 @@ class LlmUsageContractTest {
             assertThat(reader.aggregate(team, "other", null).requests()).isZero();
             assertThat(reader.aggregate(team, null, "other").requests()).isZero();
             assertThat(reader.aggregate("other", "caller-a", "model-a").total()).isNull();
+            var recent = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            long recentStarted = System.currentTimeMillis();
+            assertThat(writer.begin(recent, "caller-a", model, false, recentStarted))
+                    .isTrue();
+            assertThat(reader.finish(recent, SUCCESS, counts, 52L, 31L)).isTrue();
+            try (var c = db.getConnection();
+                    var update = c.prepareStatement(
+                            "UPDATE clever_llm_usage SET route_started_ms=NULL WHERE request_id IN (?,?)")) {
+                update.setString(1, requestId);
+                update.setString(2, recent.requestId());
+                assertThat(update.executeUpdate()).isEqualTo(3);
+            }
+            assertThat(reader.diagnostics(team, requestId)).isEmpty();
+            assertThat(reader.aggregate(team, "caller-a", "model-a").attempts()).isEqualTo(3);
+            assertThat(reader.diagnostics("other", recent.requestId())).isEmpty();
+            assertThat(reader.diagnostics(team, recent.requestId()))
+                    .containsExactly(new LlmUsageStore.Attempt(
+                            1,
+                            null,
+                            "chat",
+                            "provider-a",
+                            "vendor-model",
+                            null,
+                            false,
+                            recentStarted,
+                            "SUCCESS",
+                            "provider_reported",
+                            52L,
+                            31L,
+                            8L,
+                            3L,
+                            11L));
             try (var c = replica.getConnection();
                     var q = c.prepareStatement(
                             "SELECT alias_name,provider_id,provider_model,duration_ns,first_content_ns FROM clever_llm_usage WHERE request_id=? AND attempt_no=2")) {

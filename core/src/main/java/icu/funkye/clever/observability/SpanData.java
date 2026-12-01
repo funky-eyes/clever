@@ -91,7 +91,9 @@ public record SpanData(
             String key = entry.getKey();
             if (key == null) continue;
             key = key.trim();
-            if (key.isEmpty() || key.length() > MAX_KEY_LENGTH || isSensitiveKey(key)) continue;
+            if (key.isEmpty() || key.length() > MAX_KEY_LENGTH) continue;
+            if (isSensitiveKey(key)
+                    && (!isGenAiTokenCountKey(key) || !(entry.getValue() instanceof Long count) || count < 0)) continue;
             Object value = normalizeValue(entry.getValue());
             if (value != null) safe.put(key, value);
         }
@@ -133,6 +135,10 @@ public record SpanData(
             return Double.isFinite(number) ? number : null;
         }
         return null;
+    }
+
+    private static boolean isGenAiTokenCountKey(String key) {
+        return "gen_ai.usage.input_tokens".equals(key) || "gen_ai.usage.output_tokens".equals(key);
     }
 
     private static boolean isSensitiveKey(String key) {

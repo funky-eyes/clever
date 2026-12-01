@@ -33,6 +33,7 @@ final class OpenAiStreams implements AutoCloseable {
     private final ApacheLlmTransport http;
     private final long overallNanos, firstNanos, idleNanos;
     private final int eventLimit;
+    private final int responseLimit;
     private final long heartbeatNanos;
     private final PlatformRuntimeMetrics metrics;
     private final HashSet<Attempt> active = new HashSet<>();
@@ -58,6 +59,7 @@ final class OpenAiStreams implements AutoCloseable {
         idleNanos = Math.min(overallNanos, idle.toNanos());
         heartbeatNanos = Math.max(1L, idleNanos / 2);
         eventLimit = Math.min(256 * 1024, limit);
+        responseLimit = limit;
         this.metrics = metrics;
         deadlines.setRemoveOnCancelPolicy(true);
     }
@@ -91,6 +93,16 @@ final class OpenAiStreams implements AutoCloseable {
         var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure);
         var attempt = new Attempt(chunks, anthropic ? new AnthropicEvents(chunks) : null, usage);
         return dispatch(request, abort, deadline, attempt);
+    }
+
+    GatewayResponse openSpeech(
+            ApacheLlmTransport.Request request,
+            OpenAiSpeech.Format format,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
+            throws IOException, InterruptedException {
+        return dispatch(request, abort, deadline, new Attempt(format, usage));
     }
 
     GatewayResponse openText(
@@ -223,6 +235,9 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiResponsesChatEvents bridge;
         final AnthropicEvents anthropic;
         final AnthropicOutputEvents messages;
+        final OpenAiSpeech.Format speechFormat;
+        boolean speechFixedLength;
+        int speechRemaining;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
         ScheduledFuture<?> timer;
@@ -241,6 +256,7 @@ final class OpenAiStreams implements AutoCloseable {
             bridge = null;
             this.anthropic = anthropic;
             messages = null;
+            speechFormat = null;
         }
 
         Attempt(OpenAiResponseEvents responses, OpenAiResponsesChatEvents bridge, LlmUsageAttempt usage) {
@@ -250,6 +266,7 @@ final class OpenAiStreams implements AutoCloseable {
             chunks = null;
             anthropic = null;
             messages = null;
+            speechFormat = null;
         }
 
         Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage) {
@@ -259,6 +276,17 @@ final class OpenAiStreams implements AutoCloseable {
             bridge = null;
             chunks = null;
             anthropic = null;
+            speechFormat = null;
+        }
+
+        Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage) {
+            this.usage = usage;
+            speechFormat = format;
+            responses = null;
+            bridge = null;
+            chunks = null;
+            anthropic = null;
+            messages = null;
         }
 
         GatewayResponse open(ApacheLlmTransport.Request request, long deadline)
@@ -272,20 +300,85 @@ final class OpenAiStreams implements AutoCloseable {
             }
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
-            var response = input.headers(firstDeadline);
+            var response = input.headers(speechFormat == null ? firstDeadline : Math.min(firstDeadline, deadline));
             if (responses != null) responses.checkStatus(response.statusCode());
             OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
+            if (speechFormat != null) {
+                int length = OpenAiSpeech.length(response.headers(), speechFormat, responseLimit);
+                speechFixedLength = length >= 0;
+                speechRemaining = speechFixedLength ? length : responseLimit;
+                byte[] first = nextSpeech(Math.min(firstDeadline, deadline));
+                if (first == null) throw OpenAiApi.Failure.provider();
+                if (usage != null) usage.content();
+                handOff();
+                return GatewayResponse.stream(
+                        200,
+                        Map.of(
+                                "content-type",
+                                speechFormat.mediaType(),
+                                "cache-control",
+                                "no-store",
+                                "pragma",
+                                "no-cache",
+                                "x-content-type-options",
+                                "nosniff"),
+                        sink -> produceSpeech(sink, first, deadline),
+                        () -> finish(CLIENT_CLOSED));
+            }
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matchesEventStream(types.getFirst()))
                 throw OpenAiApi.Failure.provider();
             byte[] first = next(firstDeadline);
+            handOff();
+            return GatewayResponse.stream(200, HEADERS, sink -> produce(sink, first), () -> finish(CLIENT_CLOSED));
+        }
+
+        private void handOff() throws IOException {
             if (health != null) {
                 synchronized (this) {
                     checkActive();
                     handedOff = true;
                 }
             }
-            return GatewayResponse.stream(200, HEADERS, sink -> produce(sink, first), () -> finish(CLIENT_CLOSED));
+        }
+
+        private byte[] nextSpeech(long deadline) throws IOException, InterruptedException {
+            checkActive();
+            var bytes = input.readOrEnd(deadline);
+            if (bytes == null) {
+                if (speechFixedLength && speechRemaining != 0) throw new IOException("Provider audio is truncated");
+                return null;
+            }
+            int count = bytes.remaining();
+            if (count > speechRemaining) throw new IOException("Provider audio exceeded the response limit");
+            speechRemaining -= count;
+            byte[] chunk = new byte[count];
+            bytes.get(chunk);
+            return chunk;
+        }
+
+        private void produceSpeech(GatewayStreamSink sink, byte[] chunk, long deadline) throws Exception {
+            try {
+                while (sink.isOpen()) {
+                    write(sink, chunk, null);
+                    if (!sink.isOpen()) return;
+                    try {
+                        chunk = nextSpeech(Math.min(deadline, System.nanoTime() + idleNanos));
+                    } catch (HttpTimeoutException e) {
+                        finish(TIMEOUT);
+                        throw e;
+                    } catch (IOException e) {
+                        finish(sink.isOpen() ? UPSTREAM_ERROR : CLIENT_CLOSED);
+                        throw e;
+                    }
+                    if (chunk == null) {
+                        finish(SUCCESS);
+                        return;
+                    }
+                }
+            } finally {
+                finish(CLIENT_CLOSED);
+            }
         }
 
         private void checkActive() throws IOException {
@@ -398,7 +491,8 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (messages != null) counts = messages.counts();
+                if (speechFormat != null) counts = null;
+                else if (messages != null) counts = messages.counts();
                 else if (anthropic != null) counts = anthropic.counts();
                 else if (responses == null) counts = chunks.counts();
                 else {

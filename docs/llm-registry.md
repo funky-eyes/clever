@@ -69,7 +69,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
 - Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
-- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting requests use configured order for this strategy.
+- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting and Speech requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
@@ -156,6 +156,28 @@ Discovery and invocation both require a currently authorized caller and an expli
 
 This uses the AISIX explicit model-ID grant design. [AISIX caller key](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/apikey.rs)
 
+
+## Authenticate an inference caller with OIDC
+
+Set `CLEVER_LLM_OIDC_ISSUERS` or `clever.llm.oidc.issuers` in the operator properties file to a JSON array. Use a single-line JSON value in a properties file. With the setting absent or empty, inference continues to use Clever API tokens. Set the same configuration on each serving replica.
+
+```json
+[
+  {
+    "issuer": "https://identity.example.com",
+    "audience": "clever-inference",
+    "bindings": [
+      {"subject":"reporting-job","team_id":"<team-id>","caller_id":"<token.id>"}
+    ]
+  }
+]
+```
+
+Register a separate inference audience in the identity provider. Use the issuer's exact discovery identifier and the token's case-sensitive `sub` claim. The caller ID is the `token.id` of an existing API token in exactly the configured team. Give that caller `llm.invoke` and the model grants it needs. Send the issuer's signed JWT as the bearer on an LLM inference endpoint. Model discovery, model grants, quotas and usage accounting use the same caller ID as its Clever API token. Email, roles and team claims from the issuer carry no authority.
+
+Clever verifies RS256 signatures through the issuer's discovery and JWKS endpoints and checks issuer, audience and token times. The regular OIDC JWKS cache and allowed-host settings apply, and HTTPS is required by default. A new JWKS key ID triggers refresh subject to the existing one-second refresh floor. The binding authorizes LLM data-plane routes only. It grants no MCP, account provisioning or management access.
+
+Add `"enabled":false` to disable a binding. Binding and issuer configuration changes take effect when replicas restart with the new configuration. For immediate enforcement across replicas, remove the existing caller's model grants, suspend it, or revoke it in Clever. Each outbound attempt rechecks the caller's live token, team/delegation and model grant. Suspending or revoking the caller affects both bearer types.
 
 ## Use an OpenAI client
 
@@ -359,6 +381,23 @@ Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text 
 
 Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
 
+### Speech
+
+Set **Capability → Text to Speech** on a model alias for an OpenAI-compatible provider that serves bearer-authenticated `POST /audio/speech` under its API prefix. Upgrade all serving replicas before enabling the capability. Use `"capability":"speech"` in the management API and grant the alias to a caller token with `llm.invoke`. Configure each fallback with a model that accepts the same voice, format and options. [AISIX Speech API](https://docs.api7.ai/ai-gateway/endpoints/audio#send-a-speech-request) · [OpenAI Speech API](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)
+
+```python
+with client.audio.speech.with_streaming_response.create(
+    model="speaker", voice="alloy", input="Welcome.", response_format="wav"
+) as response:
+    response.stream_to_file("welcome.wav")
+```
+
+Send one UTF-8 JSON object with `Content-Type: application/json`. Use a nonblank `input` of at most 4,096 UTF-16 code units and one built-in voice such as `alloy`, `coral` or `marin`. Optional fields are `instructions` (at most 4,096 UTF-16 code units), `speed` (0.25–4) and `stream_format: "audio"`. Custom voice IDs, provider-specific extensions and Speech over SSE are outside this contract.
+
+The response sends the original audio bytes incrementally with the media type for the requested format. Supported values are `mp3` (default, `audio/mpeg`), `opus` (`audio/ogg`), `aac` (`audio/aac`), `flac` (`audio/flac`), `wav` (`audio/wav`) and `pcm` (`audio/pcm`). The request uses the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The body is limited by `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, the shared upstream request deadline and the gateway's first-content and idle timeouts. A disconnect cancels upstream work. Once delivery starts, an upstream failure ends the download and the gateway does not replay it.
+
+Clever records quota admission and usage per provider attempt and attributes it to the caller and alias. A raw audio response provides no authoritative token counts, so its usage remains unavailable and follows the provisional quota charge. Lowest-cost routing uses the configured provider order for Speech. Latency and in-flight load use Speech observations.
+
 ### Legacy text completions
 
 Set **Capability → Text Completions** on an alias backed by an OpenAI-compatible provider that implements the legacy endpoint. Upgrade all serving replicas before enabling the capability. In the management API, set `"capability":"completions"`. Grant the alias to the caller token. Clever appends `/completions` to the configured provider API prefix, sends the registered upstream model ID with the managed credential, and returns the public alias in success responses. [AISIX Text Completions](https://docs.api7.ai/ai-gateway/endpoints/text-completions) · [OpenAI Completions API](https://developers.openai.com/api/reference/resources/completions/methods/create)
@@ -546,6 +585,24 @@ Valid provider JSON or SSE usage remains authoritative, including explicit zero.
 When valid provider usage is absent, Clever can estimate eligible text and function-tool requests sent to OpenAI-compatible or Azure OpenAI Chat Completions upstreams. This also applies to endpoints routed through one of those Chat upstreams. Clever uses bounded, provider-aware approximations for the input and accepted output, including partial output from interrupted streams. Input containing media, unsupported content and attempts without observable model output retain unknown counts when the provider supplies none. The **Usage** report shows local estimates separately. Its `estimated_tokens` object reports the estimated attempt count and available input, output and total subtotals, including interrupted attempts. The overall `tokens` aggregates include those subtotals. Caller-facing usage fields retain the provider values. Spend continues to treat absent provider usage as unconfirmed.
 
 The process-local `clever_llm_*` metrics count admitted requests, provider attempts, terminal outcomes and known tokens. Duration starts at dispatch preparation after accounting admission. First content is the first validated function-call delta, nonempty assistant text or refusal (the complete response for buffered JSON). Role-only events, heartbeats and usage frames do not count. Metrics use fixed dimensions. The usage table contains identifiers, timing, outcome and counts, with no message text or credential values.
+
+### Request and attempt diagnostics
+
+Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.
+
+```python
+response = client.chat.completions.with_raw_response.create(
+    model="assist", messages=[{"role": "user", "content": "Hello"}]
+)
+request_id = response.headers["x-clever-request-id"]
+answer = response.parse()
+```
+
+Look up the ID with `GET /teams/{team}/llm/usage/attempts?request_id=<id>` using `llm.read` on that team, or `GET /llm/usage/attempts?request_id=<id>` for platform traffic using global `llm.manage`. The routes return at most nine admitted attempts in attempt order with `Cache-Control: no-store`. An unknown ID, a request with no admitted attempts, or an ID outside the authorized scope returns an empty `attempts` array. Each attempt is visible for 24 hours from its recorded start time, compared against the database clock. This lookup window leaves the stored accounting rows and aggregate usage intact.
+
+Each row shows the public alias, configured model sent to the selected provider, provider ID, fallback flag, operation, streaming flag, start in epoch milliseconds, outcome, usage state and available token counts. Duration and time to first accepted content are in nanoseconds. A same-target retry keeps its target's fallback flag. A legacy row can have an unknown operation or fallback flag, represented by JSON `null`. A pending attempt or an attempt that ended before content has no first-content time.
+
+When OTLP/HTTP tracing is enabled, admitted attempts export GenAI client spans under the HTTP request span, subject to existing sampling and exporter limits. The span includes `gen_ai.operation.name`, `gen_ai.provider.name` (provider protocol), `gen_ai.request.model`, `gen_ai.request.stream`, provider-reported input/output token counts when present, and `clever.llm.*` attributes for the request ID, ordinal, alias, fallback, outcome and first-content timing. An available local estimate is marked without sending estimated counts as provider usage. Model identifiers in spans are limited to simple configured labels. Diagnostics and GenAI spans carry no prompt, response or tool content, credentials, provider endpoint or query. Export failure is independent of the inference response and the JDBC attempt record. Configure trace retention at the collector. [OpenTelemetry GenAI span conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)
 
 ## Shared caller, model and provider quotas
 

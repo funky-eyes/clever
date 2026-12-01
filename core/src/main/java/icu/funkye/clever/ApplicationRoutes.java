@@ -14,6 +14,7 @@ import icu.funkye.clever.auth.AuthApi;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.IdentityAdminApi;
 import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.auth.LocalCredentialStore;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.LoginProtectionSettings;
@@ -491,6 +492,7 @@ final class ApplicationRoutes {
         }
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
         if (llm != null) {
+            var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
             var targets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             var client = lifecycle.own(
@@ -506,7 +508,12 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             stores.require(LlmUsageStore.class)));
-            new OpenAiApi(new LlmCallerAccess(auth, llm, targets), adapter, requestLimit, secretCipher)
+            new OpenAiApi(
+                            new LlmCallerAccess(auth, llm, targets, oidcCallers),
+                            adapter,
+                            requestLimit,
+                            secretCipher,
+                            telemetry)
                     .register(router);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null

@@ -9,8 +9,13 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
         EMBEDDINGS,
         RESPONSES,
         RERANK,
+        SPEECH,
         COMPLETIONS
     }
 
-    public record Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {}
+    public record Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion, Boolean fallback) {
+        public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {
+            this(kind, providerVersion, leaseMillis, priceVersion, null);
+        }
+    }
 }

@@ -82,7 +82,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_model", "anthropic_prompt_cache", "VARCHAR(8)");
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_usage", "cache_creation_tokens", "BIGINT");
-                }));
+                }),
+                new JdbcMigration(
+                        15,
+                        "LLM attempt diagnostics fallback attribution",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_usage", "route_fallback", "BOOLEAN")));
     }
 
     private static void createRoutingObservations(Connection c) throws SQLException {

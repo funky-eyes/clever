@@ -30,6 +30,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Locale;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.UUID;
@@ -95,8 +96,44 @@ public final class LlmManagementApi {
                             .put("total", estimates.total());
                 return json(200, result);
             }));
+        for (String base : List.of(BASE, CATALOG)) {
+            router.get(base + "usage/attempts", secure("llm_usage", AuditAction.READ, r -> diagnostics(r, usage)));
+        }
         var spend = usage.spend();
         if (spend != null) registerSpend(router, spend);
+    }
+
+    private static GatewayResponse diagnostics(GatewayRequest request, LlmUsageStore usage) throws SQLException {
+        if (!request.queryParams().keySet().equals(Set.of("request_id")))
+            throw new BadInput("Expected exactly one request_id filter");
+        String id = filter(request, "request_id", 36);
+        if (!id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) throw new BadInput("Invalid request_id");
+        var result = JSON.createObjectNode().put("request_id", id);
+        var rows = result.putArray("attempts");
+        for (var attempt : usage.diagnostics(team(request), id)) {
+            var row = rows.addObject()
+                    .put("attempt", attempt.ordinal())
+                    .put(
+                            "operation",
+                            attempt.operation() == null
+                                    ? null
+                                    : attempt.operation().toLowerCase(Locale.ROOT))
+                    .put("alias", attempt.alias())
+                    .put("provider_id", attempt.providerId())
+                    .put("provider_model", attempt.providerModel())
+                    .put("fallback", attempt.fallback())
+                    .put("streaming", attempt.streaming())
+                    .put("started_ms", attempt.startedMillis())
+                    .put("outcome", attempt.outcome().toLowerCase(Locale.ROOT))
+                    .put("usage_state", attempt.usageState())
+                    .put("duration_ns", attempt.durationNanos())
+                    .put("first_content_ns", attempt.firstContentNanos());
+            row.putObject("tokens")
+                    .put("input", attempt.inputTokens())
+                    .put("output", attempt.outputTokens())
+                    .put("total", attempt.totalTokens());
+        }
+        return json(200, result);
     }
 
     private void registerSpend(Router router, LlmSpendStore spend) {
@@ -578,7 +615,7 @@ public final class LlmManagementApi {
                     b, "capability", 16, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
             throw new BadInput(
-                    "Expected chat, chat_audio_input, embeddings, responses, responses_bridge, responses_state, rerank or completions model capability");
+                    "Expected chat, chat_audio_input, embeddings, responses, responses_bridge, responses_state, rerank, speech or completions model capability");
         }
         var selected = requireCompatible(team(r), provider, capability, upstream);
         var cache = b.has("anthropic_prompt_cache")
