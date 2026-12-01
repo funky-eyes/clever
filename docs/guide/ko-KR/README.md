@@ -269,6 +269,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `POST /v1/chat/completions` | 공개 별칭을 사용한 단일 JSON 또는 SSE 텍스트 응답 |
 | `POST /v1/embeddings` | 임베딩 기능을 사용하는 별칭으로 단일 또는 일괄 벡터 반환 |
 | `POST /v1/rerank` | Rerank 별칭으로 텍스트 문서의 순위 지정 |
+| `POST /v1/audio/speech` | 텍스트 음성 변환 별칭으로 오디오 생성 |
 | `POST /v1/responses` | JSON과 SSE를 지원하는 상태 비저장 텍스트 및 함수 도구 Responses |
 | `messages` | 비어 있지 않은 배열, developer/system/user/assistant 역할과 문자열 본문 |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 순서대로 0–2, 0–1, −2–2, −2–2 |
@@ -278,6 +279,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
 
 모델 기능을 **Rerank**로 설정하고 호환되는 `/rerank` 엔드포인트를 제공하는 공급자를 선택한 다음 호출 토큰에 별칭을 부여합니다. 쿼리, 텍스트 문서 목록 및 선택 사항인 `top_n`을 보냅니다. 결과는 원본 문서의 인덱스로 표시됩니다. [Rerank API](../../llm-registry.md#rerank)
+
+Speech 엔드포인트를 제공하는 OpenAI 호환 공급자에서 **텍스트 음성 변환** 기능을 선택하고 호출 토큰에 별칭을 부여합니다. `client.audio.speech.create(model="speaker", voice="alloy", input="안녕하세요")`를 호출해 바이너리 오디오를 생성합니다. SDK는 스트리밍 다운로드도 지원합니다. [Speech API](../../llm-registry.md#speech)
 
 지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. 응답을 저장하는 네이티브 업스트림에는 상태 저장 Responses API를 선택합니다. 같은 별칭으로 다음 요청을 보낼 때 반환된 ID를 `previous_response_id`에 전달합니다. [Responses API](../../llm-registry.md#responses-api)
 

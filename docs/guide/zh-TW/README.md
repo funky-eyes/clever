@@ -269,6 +269,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `POST /v1/chat/completions` | 以公開別名取得一筆 JSON 或 SSE 文字回覆 |
 | `POST /v1/embeddings` | 使用支援向量嵌入的別名，回傳單筆或批次向量 |
 | `POST /v1/rerank` | 使用重新排序別名將文字文件排序 |
+| `POST /v1/audio/speech` | 透過文字轉語音別名產生音訊 |
 | `POST /v1/responses` | 使用支援 Responses 的別名呼叫無狀態文字或函式工具，支援 JSON 和 SSE |
 | `messages` | 非空陣列，角色為 developer、system、user、assistant，內容為字串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依序為 0–2、0–1、−2–2、−2–2 |
@@ -278,6 +279,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)
 
 將模型能力設為**重新排序**，選擇提供相容 `/rerank` 端點的供應商，並將別名授權給呼叫權杖。請求包含查詢、文字文件清單及選填的 `top_n`。結果使用原始索引識別排序後的文件。 [Rerank API](../../llm-registry.md#rerank)
+
+為提供 Speech 端點的 OpenAI 相容供應商選擇**文字轉語音**能力，並將別名授權給呼叫權杖。呼叫 `client.audio.speech.create(model="speaker", voice="alloy", input="你好")` 產生二進位音訊。SDK 也支援串流下載。 [Speech API](../../llm-registry.md#speech)
 
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 

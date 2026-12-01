@@ -69,7 +69,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
 - Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
-- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting requests use configured order for this strategy.
+- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting and Speech requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
@@ -358,6 +358,23 @@ curl https://clever.example/v1/rerank \
 Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text documents, each of up to 32,768 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Clever bounds the upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the shared request deadline. `top_n` is an integer between 1 and the number of documents and defaults to that number. Results contain unique zero-based document indices and finite relevance scores in descending order. The request supports plain text and buffered JSON responses. Native Cohere/Jina adapters, provider-specific request extensions and streaming are outside this compatibility contract.
 
 Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
+
+### Speech
+
+Set **Capability → Text to Speech** on a model alias for an OpenAI-compatible provider that serves bearer-authenticated `POST /audio/speech` under its API prefix. Upgrade all serving replicas before enabling the capability. Use `"capability":"speech"` in the management API and grant the alias to a caller token with `llm.invoke`. Configure each fallback with a model that accepts the same voice, format and options. [AISIX Speech API](https://docs.api7.ai/ai-gateway/endpoints/audio#send-a-speech-request) · [OpenAI Speech API](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)
+
+```python
+with client.audio.speech.with_streaming_response.create(
+    model="speaker", voice="alloy", input="Welcome.", response_format="wav"
+) as response:
+    response.stream_to_file("welcome.wav")
+```
+
+Send one UTF-8 JSON object with `Content-Type: application/json`. Use a nonblank `input` of at most 4,096 UTF-16 code units and one built-in voice such as `alloy`, `coral` or `marin`. Optional fields are `instructions` (at most 4,096 UTF-16 code units), `speed` (0.25–4) and `stream_format: "audio"`. Custom voice IDs, provider-specific extensions and Speech over SSE are outside this contract.
+
+The response sends the original audio bytes incrementally with the media type for the requested format. Supported values are `mp3` (default, `audio/mpeg`), `opus` (`audio/ogg`), `aac` (`audio/aac`), `flac` (`audio/flac`), `wav` (`audio/wav`) and `pcm` (`audio/pcm`). The request uses the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The body is limited by `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, the shared upstream request deadline and the gateway's first-content and idle timeouts. A disconnect cancels upstream work. Once delivery starts, an upstream failure ends the download and the gateway does not replay it.
+
+Clever records quota admission and usage per provider attempt and attributes it to the caller and alias. A raw audio response provides no authoritative token counts, so its usage remains unavailable and follows the provisional quota charge. Lowest-cost routing uses the configured provider order for Speech. Latency and in-flight load use Speech observations.
 
 ### Legacy text completions
 
