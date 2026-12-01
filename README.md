@@ -6,7 +6,7 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 [Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
 
-**Release status.** The source version is `0.4.0-SNAPSHOT`. GA requires a frozen version and separate checks on the exact JVM and Native Image artifacts. [Historical release evidence](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
+**Release status.** The `main` source version is `0.4.0-SNAPSHOT`. The downloadable `0.3.42-RC2` JVM prerelease requires Java 25 and includes a POSIX launcher. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 release notes](docs/releases/0.3.42-RC2.md) · [Historical release evidence](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
 
 ## Capabilities
 
@@ -20,64 +20,85 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 ## Quick start
 
-Use Linux amd64, GraalVM JDK 25 (25.4 release line), Maven, Git, Python 3.9+ and OpenSSL. Start from a clean source checkout. Maven builds the console with the pinned Node/npm toolchain and includes it in the executable JVM JAR. Minimal Linux images may need the system libatomic runtime (`libatomic1` on Debian) for Node to run.
+Use a compatible POSIX host and a Java 25 runtime. RC2 was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
 
-### Build and unpack the JVM snapshot
+### Download and verify the JVM installer
 
-```bash
-mvn -B -P release -DskipTests
-```
-
-After Maven verifies the archive, unpack it.
+Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
 
 ```bash
-version=0.4.0-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64-worktree"
-mkdir -p target
-out=$(mktemp -d target/quickstart.XXXXXX)
-tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
-cd "$out/$archive"
+sha256sum -c jvm-checksums.sha256
 ```
 
-For AOT, run `mvn -P release-aot` from the repository root on Linux x86-64 with the Native Image toolchain. See the [distribution guide](distribution/README.md).
+On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
+
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
+```
 
 ### Configure and run locally
 
-This example binds to loopback, uses an H2 file under `data/` and generates a private login configuration.
+Create a private `conf/clever.properties` for a fresh installation. This example binds to loopback, uses an H2 file under `data/` and generates credentials with OpenSSL.
 
-```bash
+```sh
 (
+  set -euC
   umask 077
-  cat > conf/clever.env <<EOF
-CLEVER_HOST=127.0.0.1
-CLEVER_PORT=6011
-CLEVER_AUTH_REQUIRED=true
-CLEVER_TCP_TLS_ENABLED=false
-CLEVER_HTTP3_ENABLED=false
-CLEVER_DB_DIALECT=h2
-CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
-CLEVER_DB_USER=sa
-CLEVER_DB_PASSWORD=''
-CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
-CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
-CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
-CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+  jwt_secret=$(openssl rand -hex 32)
+  encryption_key=$(openssl rand -base64 32)
+  admin_password=$(openssl rand -hex 16)
+  cat > conf/clever.properties <<EOF
+clever.auth.required=true
+clever.jwt.secret=$jwt_secret
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=$admin_password
+clever.encryption.key=$encryption_key
+clever.host=127.0.0.1
+clever.port=6011
+clever.tcp.tls.enabled=false
+clever.http3.enabled=false
+clever.db.dialect=h2
+clever.db.url=jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE
+clever.db.user=sa
+clever.db.password=
 EOF
 )
+```
+
+After the file is created, run the JVM in the foreground.
+
+```sh
 CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
 ```
 
 Check health from a second terminal.
 
-```bash
+```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
-Open the console and sign in as `admin` with the password generated in `conf/clever.env`. [Console](http://127.0.0.1:6011/console/)
+Open the [management console](http://127.0.0.1:6011/console/) and sign in as `admin` with the value of `clever.bootstrap.admin.password` in `conf/clever.properties`.
 
-For deployments, the packaged launcher defaults to PostgreSQL. Configure database credentials, stable signing and encryption secrets, and TLS for your environment. [Distribution guide](distribution/README.md) · [Configuration](docs/CONFIGURATION.md)
+The installer defaults to PostgreSQL. For deployment, copy `conf/clever.properties.example` to a private `conf/clever.properties` and configure your database, stable signing and encryption keys, bootstrap credentials and TLS. [Deployment configuration](docs/CONFIGURATION.md)
 
-To run from IntelliJ IDEA or VS Code, import the root Maven project and run `mvn install` with GraalVM JDK 25. Start `icu.funkye.clever.CleverApplication` from the `core` module with the repository root as the working directory. Maven puts the built Console on the runtime classpath. [IDE configuration](docs/CONFIGURATION.md#properties-and-environment)
+## Run from an IDE
+
+From the repository root, create your local IDE settings file if it does not already exist.
+
+```sh
+(
+  set -eu
+  umask 077
+  ide_config=core/src/main/resources/clever.properties
+  if [ ! -e "$ide_config" ] && [ ! -L "$ide_config" ]; then
+    cp core/src/main/resources/clever-defaults.properties "$ide_config"
+    chmod 600 "$ide_config"
+  fi
+)
+```
+
+Set the authentication, signing and bootstrap values as in the local example. Git ignores the file and Maven excludes it from the JAR. Import the root Maven project in IntelliJ IDEA or VS Code and run `mvn install` with GraalVM JDK 25. Launch `icu.funkye.clever.CleverApplication` from the `core` module with the repository root as the working directory. [IDE configuration lookup](docs/CONFIGURATION.md#ide-run-with-local-properties)
 
 ## Runtime settings
 

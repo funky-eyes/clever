@@ -12,9 +12,28 @@ runtime payload and versioned archive belong to one install directory.
 Do not copy Seata's bundled NOTICE or third-party licenses verbatim.
 One user-facing service and configuration contract supports two runtimes.
 
-## Linux amd64 archive layout
+## RC2 JVM installer
 
-    clever-<version>-jvm-linux-amd64/
+The [0.3.42-RC2 GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) provides one JVM installer with a POSIX launcher and a bundled `lib/clever-core.jar`. Bring a compatible Java 25 runtime. The shaded JAR includes Netty QUIC JNI libraries for Linux and macOS on x86-64 and ARM64. Linux io_uring support is included for x86-64 and ARM64.
+
+Download the installer, `jvm-checksums.sha256` and `jvm-build-provenance.json` into one directory and verify them.
+
+```sh
+sha256sum -c jvm-checksums.sha256
+```
+
+On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
+
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
+```
+
+The checksum manifest covers the installer and `jvm-build-provenance.json`. The build provenance records the tag, exact Git commit and tree, and the bundled JAR digest. See the [RC2 release notes](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/docs/releases/0.3.42-RC2.md) for compatibility and verification.
+
+## Archive layout
+
+    clever-0.3.42-RC2-jvm/
       bin/clever                    common launcher
       lib/clever-core.jar           shaded Java 25 JVM JAR
       libs/                         empty; operator-only external JDBC JARs
@@ -33,17 +52,14 @@ One user-facing service and configuration contract supports two runtimes.
       meta/manifest.properties
       data/ logs/ run/
 
-**PostgreSQL is the default distribution database and the only Native database.** Even if no private
-`conf/clever.env` has been installed, the packaged `bin/clever` launcher
-exports `CLEVER_DB_DIALECT=postgresql` and
-`CLEVER_DB_URL=jdbc:postgresql://127.0.0.1:5432/clever`, with username
-`clever`. Copy `conf/clever.env.example` to private
-`conf/clever.env` (`chmod 600`) and supply a real URL, database credentials
-and managed secrets. An explicitly set JDBC URL without a dialect retains the
-original `auto` detection behavior. **Only direct source JAR development**
-without the distribution launcher retains the zero-config H2 fallback;
-that is not an HA or production database. PostgreSQL JDBC is already included in the shaded JVM
-JAR and needs no external driver installation.
+**PostgreSQL is the default distribution database and the only Native database.**
+The installed profile defaults to `jdbc:postgresql://127.0.0.1:5432/clever`
+with user `clever`. Copy `conf/clever.properties.example` to a private
+`conf/clever.properties` (`chmod 600`) and set `clever.db.url`,
+`clever.db.user`, `clever.db.password` and the deployment secrets. An explicit JDBC
+URL with no dialect uses automatic detection. Direct source JAR launches
+default to a local H2 database for development. The shaded JVM JAR bundles the
+PostgreSQL JDBC driver.
 
 **MySQL is optional on the JVM only, and Connector/J is not redistributed.** As with
 Apache Seata's external JDBC driver convention, the JVM archive contains an
@@ -51,19 +67,20 @@ empty `libs/` directory. After extracting the archive, independently obtain
 a compatible Connector/J 9.7.0 JAR under its own license and place it there:
 
 ```text
-clever-0.3.42-jvm-linux-amd64/
+clever-0.3.42-RC2-jvm/
   bin/clever
   lib/clever-core.jar
   libs/mysql-connector-j-9.7.0.jar  # copied by the operator; NOT in the archive
 ```
 
-```sh
-# In private conf/clever.env (chmod 600), switch to MySQL:
-CLEVER_DB_DIALECT=mysql
-CLEVER_DB_URL='jdbc:mysql://db.example:3306/clever?sslMode=REQUIRED'
-# Place the driver in libs/, then run normally:
-./bin/clever run
+In the private `conf/clever.properties` file, select MySQL and set the connection details.
+
+```properties
+clever.db.dialect=mysql
+clever.db.url=jdbc:mysql://db.example:3306/clever?sslMode=REQUIRED
 ```
+
+Set `clever.db.user` and `clever.db.password`, place Connector/J in `libs/`, then run `./bin/clever run`.
 
 The launcher validates the real `libs/` directory (no symlinks or
 group/world write access), and accepts only readable, nonempty, regular
@@ -157,9 +174,8 @@ process that renames itself to a name containing spaces or parentheses does
 not become an orphaned false-negative for `status`/`stop`. `start`, `stop`
 and `restart` share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
 operations fail closed rather than terminating a process while it starts.
-If Linux `/proc` process identity is unavailable, `start` refuses before
-launching the server; use foreground `run` under a suitable supervisor. The
-published archives and their managed lifecycle remain Linux amd64 targets.
+Managed background commands require Linux `/proc` process identity.
+On macOS, use foreground `./bin/clever run` and a supervisor to manage the process.
 A leftover lock after a crash must be investigated before manual removal.
 `status` checks the process identity but is not an HTTP health/readiness
 probe. Run the service under an external supervisor for automatic recovery.
@@ -232,23 +248,27 @@ explicit `--sha` and `--tree` for a JVM `x.y.z-SNAPSHOT` archive.
 
 ## From immutable release-candidate binaries
 
+The examples use the Linux amd64 packager on `main`. Set `VERSION` to the
+frozen version of the verified candidate. For the portable RC2 release, use
+the [commands in the tagged source](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/distribution/README.md#from-immutable-release-candidate-binaries).
+
     python3 distribution/package.py build --runtime jvm \
-      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
-      --payload "core/target/clever-core-0.3.42.jar" --out-dir dist-artifacts
+      --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-$VERSION.jar" --out-dir dist-artifacts
 
     python3 distribution/package.py build --runtime aot \
-      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
+      --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
       --payload core/target/clever --out-dir dist-artifacts
 
     python3 distribution/package.py verify --runtime jvm \
-      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
-      --payload "core/target/clever-core-0.3.42.jar" \
-      --archive dist-artifacts/clever-0.3.42-jvm-linux-amd64.tar.gz
+      --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-$VERSION.jar" \
+      --archive "dist-artifacts/clever-$VERSION-jvm-linux-amd64.tar.gz"
 
     python3 distribution/package.py verify --runtime aot \
-      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
+      --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
       --payload core/target/clever \
-      --archive dist-artifacts/clever-0.3.42-aot-linux-amd64.tar.gz
+      --archive "dist-artifacts/clever-$VERSION-aot-linux-amd64.tar.gz"
 
 Use a new empty out-dir per candidate; the builder refuses overwrite.
 Builds are deterministic: gzip mtime, tar metadata, path order, permission

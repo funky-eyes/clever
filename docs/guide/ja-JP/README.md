@@ -38,35 +38,55 @@ Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロ�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
-| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
+| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
+
+`main` のソースから作成する JVM パッケージは `clever-<version>-jvm-linux-amd64-worktree.tar.gz` です。`main` のパッケージングツールで作成する、バージョンを固定した Linux amd64 JVM 候補のファイル名は `clever-<version>-jvm-linux-amd64.tar.gz` です。[ソースからのパッケージ作成](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には別途入手した Connector/J を `libs/` に配置します。Native は PostgreSQL のみをサポートします。Connector/J のネイティブ実行ファイルへの再配布権が未確認であり、H2 も PostgreSQL 限定の配布対象外だからです。これは配布方針であり、GraalVM の制限ではありません。両インストーラーの PostgreSQL・セキュリティ既定値と設定ファイル／環境変数の優先順位は同じです。Native 実行ファイルを直接起動する場合は PostgreSQL を明示的に設定してください。
 
-> 現在はリリース候補の配布形式です。JVM RC の成功は Native GA や正式公開の承認を意味しません。公開前にプロジェクトで承認された LICENSE と NOTICE が必要です。
+> RC2 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
 ## 展開と起動
 
-対象プラットフォーム向けの検証済みアーカイブを取得します。Native 版の場合は、以下の `jvm` を `aot` に置き換えてください。
+リリースページから `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
 
 ```bash
-VERSION=0.3.42
-tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
-cd "clever-$VERSION-jvm-linux-amd64"
-./bin/clever run
+sha256sum -c jvm-checksums.sha256
 ```
+
+macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の検証に成功したら展開します。
+
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
+```
+
+次の節に従ってデータベース接続と秘密鍵を設定してから、`./bin/clever run` で Clever を起動します。macOS ではフォアグラウンドモードを使用し、必要に応じてスーパーバイザーで管理します。
 
 ## 安全な設定
 
-設定テンプレートをコピーし、運用環境で秘密情報を指定してください。このファイルは信頼済みの POSIX シェルコードとして読み込まれるため、管理者が所有し、アクセスを制限する必要があります。不審なソースの設定ファイルを実行しないでください。本番環境では外部のシークレット管理と MySQL/PostgreSQL を推奨します。デフォルトの H2 ファイル DB はクラスタ運用向けではありません。
+新規インストールでは properties のテンプレートをコピーし、作成したファイルを非公開にします。
 
-```bash
-cp conf/clever.env.example conf/clever.env
-chmod 600 conf/clever.env
-# Edit conf/clever.env: protect real passwords, signing/encryption keys,
-# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
-# Typical production: CLEVER_AUTH_REQUIRED=true
+```sh
+(
+  umask 077
+  test ! -e conf/clever.properties && test ! -L conf/clever.properties &&
+    cp conf/clever.properties.example conf/clever.properties &&
+    chmod 600 conf/clever.properties
+)
 ```
+
+`conf/clever.properties` に以下のキーを設定し、それぞれ生成した秘密値でプレースホルダーを置き換えます。たとえば、署名鍵には `openssl rand -hex 32`、初期パスワードには `openssl rand -hex 16` を使います。
+
+```properties
+clever.auth.required=true
+clever.jwt.secret=<generated-signing-secret>
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=<generated-admin-password>
+```
+
+インストーラーの既定データベースは PostgreSQL です。デプロイでは `clever.db.url`、`clever.db.user`、`clever.db.password`、継続して使う `clever.encryption.key`、TLS を設定します。`CLEVER_DB_URL` や `CLEVER_AUTH_REQUIRED` などの環境変数が対応するファイル設定より優先されます。[ローカル H2 の実行例](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/README.ja-JP.md#2-ローカルインスタンスの起動)
 
 ### JVM / AOT のメモリ設定
 
@@ -193,7 +213,7 @@ ID 管理と API トークン管理の応答（認証失敗を含む）には `C
 
 **RC の MySQL 論理バックアップ復元テスト：**JVM の異常終了回復後、データが入ったテスト用 MySQL スキーマを一時ディレクトリへダンプし、**別の**使い捨てスキーマへ復元します。同じ JVM 候補を一度だけ起動し、Gateway/Tool の永続化と匿名管理 API の HTTP 401 を再確認します。機密情報を含むダンプは CI Runner の一時領域だけに保持し、配布物へアップロードしません。この証拠は**同一バージョンの MySQL 論理バックアップ復元**に限り、バージョン間のアップグレード／ロールバックや PostgreSQL 復元の保証ではありません。
 
-**初回 GA のアップグレード範囲：**Clever に公開済みの旧バージョンはないため、未公開 Draft からのアップグレード検証は初回 GA の要件ではありません。将来バージョン間のアップグレードをサポートする場合は、公開済みの旧版と代表的なサポート対象スキーマによる検証が必要です。
+**初回 GA のアップグレード範囲：** 前回のプレリリースは変更履歴の参照に使用できます。バージョン間のアップグレードをサポートするには、リリース済みの基準版と代表的な移行元スキーマで検証が必要です。
 
 ## 運用コマンド
 

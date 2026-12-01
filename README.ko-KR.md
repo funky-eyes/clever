@@ -6,7 +6,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 [주요 기능](#capabilities) · [빠른 시작](#quick-start) · [런타임 설정](#runtime-settings) · [문서](#문서) · [벤치마크](#mcp-ha-soak-2026-11-29)
 
-개발 버전은 `0.4.0-SNAPSHOT`입니다. GA 릴리스 후보는 버전을 고정하고 JVM 및 Native Image 배포물을 각각 검증합니다. [이전 릴리스 검증 기록](docs/CURRENT_STATE.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
+`main`의 개발 버전은 `0.4.0-SNAPSHOT`입니다. 다운로드할 수 있는 `0.3.42-RC2`는 POSIX 실행 스크립트를 포함하는 Java 25용 JVM 프리릴리스입니다. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 릴리스 노트](docs/releases/0.3.42-RC2.md) · [이전 릴리스 검증 기록](docs/CURRENT_STATE.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
 
 <a id="capabilities"></a>
 
@@ -25,66 +25,85 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 ## 빠른 시작
 
-Linux amd64, GraalVM JDK 25(25.4 계열), Maven, Git, Python 3.9 이상, OpenSSL이 필요합니다. 소스를 체크아웃한 뒤 변경 사항이 없는 작업 트리의 루트에서 실행하세요.
+호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. RC2는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
 
-최소 구성의 Linux에서는 Node.js를 실행하려면 시스템 `libatomic` 런타임이 필요할 수 있습니다. Debian의 패키지 이름은 `libatomic1`입니다.
+### 1. JVM 설치 패키지 다운로드 및 확인
 
-### 1. 빌드 및 압축 풀기
-
-Maven이 지정된 버전의 Node/npm으로 관리 콘솔을 빌드하고 실행 가능한 JVM JAR에 포함합니다.
+[RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
 
 ```bash
-mvn -B -P release -DskipTests
+sha256sum -c jvm-checksums.sha256
 ```
 
-Maven이 아카이브를 검증한 뒤 압축을 풉니다.
+macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
 
-```bash
-version=0.4.0-SNAPSHOT
-archive="clever-$version-jvm-linux-amd64-worktree"
-mkdir -p target
-out=$(mktemp -d target/quickstart.XXXXXX)
-tar -xzf "core/target/distribution/$archive.tar.gz" -C "$out"
-cd "$out/$archive"
+```sh
+tar -xzf clever-0.3.42-RC2-jvm.tar.gz
+cd clever-0.3.42-RC2-jvm
 ```
-
-AOT 패키지를 빌드하려면 Native Image 도구 체인이 있는 Linux x86-64 환경에서 저장소 루트의 `mvn -P release-aot`를 실행하세요. [배포 가이드](distribution/README.md)를 참고하세요.
 
 ### 2. 로컬 인스턴스 실행
 
-루프백 주소에서 개발 인스턴스를 시작합니다. H2 데이터는 `data/`에 저장하고, 처음 로그인할 관리자의 자격 증명은 소유자만 읽고 쓸 수 있는 파일에 생성합니다.
+새 설치에 사용할 비공개 `conf/clever.properties`를 만듭니다. 이 예제는 루프백 주소에서 수신하고 `data/`의 H2 파일을 사용하며 OpenSSL로 자격 증명을 생성합니다.
 
-```bash
+```sh
 (
+  set -euC
   umask 077
-  cat > conf/clever.env <<EOF
-CLEVER_HOST=127.0.0.1
-CLEVER_PORT=6011
-CLEVER_AUTH_REQUIRED=true
-CLEVER_TCP_TLS_ENABLED=false
-CLEVER_HTTP3_ENABLED=false
-CLEVER_DB_DIALECT=h2
-CLEVER_DB_URL='jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
-CLEVER_DB_USER=sa
-CLEVER_DB_PASSWORD=''
-CLEVER_JWT_SECRET='$(openssl rand -hex 32)'
-CLEVER_ENCRYPTION_KEY='$(openssl rand -base64 32)'
-CLEVER_BOOTSTRAP_ADMIN_USERNAME=admin
-CLEVER_BOOTSTRAP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+  jwt_secret=$(openssl rand -hex 32)
+  encryption_key=$(openssl rand -base64 32)
+  admin_password=$(openssl rand -hex 16)
+  cat > conf/clever.properties <<EOF
+clever.auth.required=true
+clever.jwt.secret=$jwt_secret
+clever.bootstrap.admin.username=admin
+clever.bootstrap.admin.password=$admin_password
+clever.encryption.key=$encryption_key
+clever.host=127.0.0.1
+clever.port=6011
+clever.tcp.tls.enabled=false
+clever.http3.enabled=false
+clever.db.dialect=h2
+clever.db.url=jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE
+clever.db.user=sa
+clever.db.password=
 EOF
 )
+```
+
+설정 파일을 만들었으면 포그라운드에서 JVM을 실행합니다.
+
+```sh
 CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
 ```
 
-별도의 터미널에서 상태를 확인합니다.
+다른 터미널에서 서비스 상태를 확인합니다.
 
-```bash
+```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
-[관리 콘솔](http://127.0.0.1:6011/console/)을 열고 사용자 이름 `admin`과 `conf/clever.env`에 생성된 비밀번호로 로그인하세요. 배포 패키지의 기본 데이터베이스는 PostgreSQL입니다. 운영 환경에서는 데이터베이스, 암호화 키, 인증 자격 증명, TLS를 설정하세요. [설정](docs/CONFIGURATION.md) · [스토리지](docs/STORAGE.md)
+[관리 콘솔](http://127.0.0.1:6011/console/)을 열고 `admin`과 `conf/clever.properties`의 `clever.bootstrap.admin.password`로 로그인합니다.
 
-IntelliJ IDEA 또는 VS Code에서 루트 Maven 프로젝트를 가져오고 GraalVM JDK 25로 `mvn install`을 실행하세요. 저장소 루트를 작업 디렉터리로 지정하고 `core` 모듈의 `icu.funkye.clever.CleverApplication`을 실행하세요. Maven은 빌드된 콘솔을 런타임 클래스패스에 포함합니다.
+설치 패키지의 기본 데이터베이스는 PostgreSQL입니다. 배포하려면 `conf/clever.properties.example`을 비공개 `conf/clever.properties`로 복사하고 데이터베이스, 지속해서 사용할 서명·암호화 키, 초기 관리자 자격 증명 및 TLS를 설정합니다. [배포 설정](docs/CONFIGURATION.md)
+
+## IDE에서 실행
+
+저장소 루트에서 로컬 IDE 설정 파일이 아직 없으면 생성합니다.
+
+```sh
+(
+  set -eu
+  umask 077
+  ide_config=core/src/main/resources/clever.properties
+  if [ ! -e "$ide_config" ] && [ ! -L "$ide_config" ]; then
+    cp core/src/main/resources/clever-defaults.properties "$ide_config"
+    chmod 600 "$ide_config"
+  fi
+)
+```
+
+위의 예처럼 인증, 서명 키, 초기 관리자를 설정합니다. Git은 이 파일을 무시하고 Maven은 JAR에서 제외합니다. IntelliJ IDEA 또는 VS Code에서 루트 Maven 프로젝트를 열고 GraalVM JDK 25로 `mvn install`을 실행합니다. 작업 디렉터리를 저장소 루트로 지정하고 `core` 모듈의 `icu.funkye.clever.CleverApplication`을 시작합니다. [IDE 설정 검색 순서](docs/CONFIGURATION.md#ide-run-with-local-properties)
 
 <a id="runtime-settings"></a>
 
