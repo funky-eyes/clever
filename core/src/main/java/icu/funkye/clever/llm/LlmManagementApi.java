@@ -831,17 +831,7 @@ public final class LlmManagementApi {
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
         String secret = replace && !b.get("secret").isNull() ? field(b, "secret", 8192, null) : null;
-        if (secret != null) {
-            if (AzureOpenAi.ADAPTER.equals(adapter)) {
-                try {
-                    AzureOpenAi.validateCredential(secret);
-                } catch (IllegalArgumentException e) {
-                    throw new BadInput("Invalid Azure provider credential");
-                }
-            } else if (!secret.chars().allMatch(c -> c >= 33 && c <= 126)) {
-                throw new BadInput("Invalid provider secret");
-            }
-        }
+        if (secret != null) validateProviderSecret(adapter, base, secret);
         boolean changedUrl = create || !base.equals(old.baseUrl());
         if (changedUrl) validateBase(base, adapter);
         if (!create && changedUrl && old.hasSecret() && !replace)
@@ -861,12 +851,34 @@ public final class LlmManagementApi {
         return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
     }
 
+    private static void validateProviderSecret(String adapter, String base, String secret) {
+        try {
+            switch (adapter) {
+                case AzureOpenAi.ADAPTER -> AzureOpenAi.validateCredential(secret);
+                case "bedrock" -> BedrockLlm.validateCredential(URI.create(base), secret);
+                case "vertex" -> VertexLlm.validateCredential(URI.create(base), secret);
+                default -> {
+                    if (!secret.chars().allMatch(c -> c >= 33 && c <= 126))
+                        throw new IllegalArgumentException("Invalid provider key");
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            throw new BadInput("Invalid provider credential");
+        }
+    }
+
     private void validateBase(String base, String adapter) {
         try {
             URI uri = new URI(base);
-            if (AzureOpenAi.ADAPTER.equals(adapter)) AzureOpenAi.version(uri);
-            else if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
-                throw new BadInput("Invalid provider base URL");
+            switch (adapter) {
+                case AzureOpenAi.ADAPTER -> AzureOpenAi.version(uri);
+                case "bedrock" -> BedrockLlm.validateBase(uri);
+                case "vertex" -> VertexLlm.validateBase(uri);
+                default -> {
+                    if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
+                        throw new BadInput("Invalid provider base URL");
+                }
+            }
             targets.validate(base);
         } catch (URISyntaxException | IllegalArgumentException e) {
             throw new BadInput("Invalid or disallowed provider base URL");
@@ -954,8 +966,11 @@ public final class LlmManagementApi {
             LlmRegistry.Provider provider, LlmRegistry.Capability capability, String upstream) {
         if (!LlmRegistry.supports(provider.adapter(), capability))
             throw new BadInput("Provider adapter does not support this model capability");
-        if (AzureOpenAi.ADAPTER.equals(provider.adapter()) && !AzureOpenAi.deployment(upstream))
-            throw new BadInput("Invalid Azure deployment name");
+        if (!LlmRegistry.supportsModel(provider.adapter(), capability, upstream))
+            throw new BadInput(
+                    AzureOpenAi.ADAPTER.equals(provider.adapter())
+                            ? "Invalid Azure deployment name"
+                            : "The upstream model is unsupported for this provider and capability");
     }
 
     private static ObjectNode view(LlmRegistry.Provider p, String scope) {

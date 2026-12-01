@@ -34,6 +34,7 @@ import {
   type RegistryFields,
   type RegistryRow,
 } from '../llm-data';
+import { adapterCredentialHelp, adapterEndpointHelp, adapterLabels, upstreamModelHelp } from '../llm-provider-help';
 import { TokensPage } from './TokensPage';
 import { LlmFallbacks } from './LlmFallbacks';
 import { LlmChatPolicy } from './LlmChatPolicy';
@@ -417,12 +418,6 @@ function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
   );
 }
 
-const adapterLabels = {
-  openai: 'llmAdapterOpenAi',
-  anthropic: 'llmAdapterAnthropic',
-  'azure-openai': 'llmAdapterAzure',
-} as const;
-
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
   chat_audio_input: 'llmCapabilityChatAudioInput',
@@ -456,11 +451,15 @@ function RegistryPanel({
   const secretMode = Form.useWatch('secretMode', form);
   const capability = Form.useWatch('capability', form) ?? 'chat';
   const adapter = Form.useWatch('adapter', form) ?? 'openai';
-  const selectedProviderId = Form.useWatch('provider_id', form);
+  const providerId = Form.useWatch('provider_id', form);
+  const selectedProvider = providers.find((provider) => provider.id === providerId);
   const upstreamModel = Form.useWatch('provider_model', form);
   const promptCacheEnabled = Form.useWatch('promptCacheEnabled', form);
-  const cacheEligible = providers.find((p) => p.id === selectedProviderId)?.adapter === 'anthropic' &&
+  const cacheEligible = selectedProvider?.adapter === 'anthropic' &&
     typeof upstreamModel === 'string' && upstreamModel.startsWith('claude-') && upstreamModel.length > 7;
+  const endpointHelp = adapterEndpointHelp[adapter];
+  const credentialHelp = adapterCredentialHelp[adapter];
+  const modelHelp = upstreamModelHelp(selectedProvider?.adapter, capability);
   const [editor, setEditor] = useState<RegistryRow | 'new'>();
   const hasSavedCache = !!(editor && typeof editor !== 'string' && 'anthropic_prompt_cache' in editor
     && editor.anthropic_prompt_cache);
@@ -668,6 +667,7 @@ function RegistryPanel({
               <Form.Item label={t('llmAdapter')} name="adapter" rules={[{ required: true }]}>
                 <Select
                   disabled={editor !== 'new'}
+                  onChange={() => form.setFieldValue('secret', '')}
                   options={providerAdapters.map((value) => ({
                     value,
                     label: t(adapterLabels[value]),
@@ -675,7 +675,7 @@ function RegistryPanel({
                 />
               </Form.Item>
               <Form.Item label={t('llmBaseUrl')} name="base_url" rules={[{ required: true }]}
-                extra={adapter === 'azure-openai' ? t('llmAzureEndpointHelp') : undefined}>
+                extra={endpointHelp && t(endpointHelp)}>
                 <Input maxLength={2048} placeholder={adapter === 'anthropic' ? 'https://api.anthropic.com/v1' : undefined} />
               </Form.Item>
               <Form.Item label={t('llmCredential')} name="secretMode">
@@ -688,8 +688,9 @@ function RegistryPanel({
               </Form.Item>
               {secretMode === 'replace' && (
                 <Form.Item label={t('llmNewSecret')} name="secret" rules={[{ required: true }]}
-                  extra={adapter === 'azure-openai' ? t('llmAzureCredentialHelp') : undefined}>
-                  <Input.Password autoComplete="new-password" maxLength={8192} />
+                  extra={credentialHelp && t(credentialHelp)}>
+                  <Input.Password key={adapter} autoComplete="new-password" maxLength={8192}
+                    visibilityToggle={adapter !== 'bedrock' && adapter !== 'vertex'} />
                 </Form.Item>
               )}
             </>
@@ -729,7 +730,8 @@ function RegistryPanel({
                   ]}
                 />
               </Form.Item>
-              <Form.Item label={t('llmUpstreamModel')} name="provider_model" rules={[{ required: true }]}>
+              <Form.Item label={t('llmUpstreamModel')} name="provider_model" rules={[{ required: true }]}
+                extra={modelHelp && t(modelHelp)}>
                 <Input maxLength={255} />
               </Form.Item>
               {(cacheEligible || hasSavedCache) && (

@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -109,6 +110,22 @@ final class OpenAiStreams implements AutoCloseable {
         var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure, audio);
         var attempt = new Attempt(chunks, anthropic ? new AnthropicEvents(chunks) : null, usage);
         return dispatch(request, abort, deadline, attempt);
+    }
+
+    GatewayResponse openNative(
+            ApacheLlmTransport.Request request,
+            String alias,
+            boolean includeUsage,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline,
+            OpenAiTools.Selection tools,
+            NativeLlmProvider provider,
+            String nativeModel)
+            throws IOException, InterruptedException {
+        var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
+        var frames = new NativeFrames(chunks, provider.stream(nativeModel, eventLimit), provider.streamContentType());
+        return dispatch(request, abort, deadline, new Attempt(chunks, null, usage, frames));
     }
 
     GatewayResponse openSpeech(
@@ -243,6 +260,45 @@ final class OpenAiStreams implements AutoCloseable {
         LlmUsageStore.Counts counts();
     }
 
+    private final class NativeFrames {
+        private static final byte[] DONE = {'[', 'D', 'O', 'N', 'E', ']'};
+        private final OpenAiStreamChunks chunks;
+        private final NativeLlmProvider.Stream provider;
+        private final String contentType;
+        private final ArrayDeque<byte[]> outputs = new ArrayDeque<>();
+        private int remainingBytes = responseLimit;
+        private boolean ended;
+
+        NativeFrames(OpenAiStreamChunks chunks, NativeLlmProvider.Stream provider, String contentType) {
+            this.chunks = chunks;
+            this.provider = provider;
+            this.contentType = contentType;
+        }
+
+        void append(tools.jackson.databind.node.ObjectNode event) {
+            var frame = chunks.project(event);
+            if (frame == null) return;
+            if (frame.length > eventLimit || outputs.size() >= 16) throw OpenAiApi.Failure.provider();
+            outputs.addLast(frame);
+        }
+
+        void accept(ByteBuffer batch) {
+            var event = provider.next(batch);
+            if (event != null) provider.accept(event, this::append);
+        }
+
+        void limit(ByteBuffer batch) {
+            if (batch.remaining() > remainingBytes) throw OpenAiApi.Failure.provider();
+            remainingBytes -= batch.remaining();
+        }
+
+        void end() {
+            provider.end(this::append);
+            outputs.addLast(chunks.project(DONE));
+            ended = true;
+        }
+    }
+
     private final class Attempt {
         final ApacheLlmTransport.Stream input = new ApacheLlmTransport.Stream();
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
@@ -250,6 +306,7 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiResponseEvents responses;
         final OpenAiResponsesChatEvents bridge;
         final AnthropicEvents anthropic;
+        final NativeFrames nativeFrames;
         final AnthropicOutputEvents messages;
         final OpenAiSpeech.Format speechFormat;
         boolean speechFixedLength;
@@ -266,7 +323,12 @@ final class OpenAiStreams implements AutoCloseable {
         boolean handedOff;
 
         Attempt(CompletionChunks chunks, AnthropicEvents anthropic, LlmUsageAttempt usage) {
+            this(chunks, anthropic, usage, null);
+        }
+
+        Attempt(CompletionChunks chunks, AnthropicEvents anthropic, LlmUsageAttempt usage, NativeFrames nativeFrames) {
             this.usage = usage;
+            this.nativeFrames = nativeFrames;
             this.chunks = chunks;
             responses = null;
             bridge = null;
@@ -281,6 +343,7 @@ final class OpenAiStreams implements AutoCloseable {
             this.bridge = bridge;
             chunks = null;
             anthropic = null;
+            nativeFrames = null;
             messages = null;
             speechFormat = null;
         }
@@ -292,6 +355,7 @@ final class OpenAiStreams implements AutoCloseable {
             bridge = null;
             chunks = null;
             anthropic = null;
+            nativeFrames = null;
             speechFormat = null;
         }
 
@@ -302,6 +366,7 @@ final class OpenAiStreams implements AutoCloseable {
             bridge = null;
             chunks = null;
             anthropic = null;
+            nativeFrames = null;
             messages = null;
         }
 
@@ -342,7 +407,8 @@ final class OpenAiStreams implements AutoCloseable {
                         () -> finish(CLIENT_CLOSED));
             }
             var types = response.headers().allValues("content-type");
-            if (types.size() != 1 || !JsonContentType.matchesEventStream(types.getFirst()))
+            String contentType = nativeFrames == null ? "text/event-stream" : nativeFrames.contentType;
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst(), contentType))
                 throw OpenAiApi.Failure.provider();
             byte[] first = next(firstDeadline);
             handOff();
@@ -402,7 +468,26 @@ final class OpenAiStreams implements AutoCloseable {
             if (outcome != null) throw new IOException("Chat stream closed");
         }
 
+        private byte[] nextNative(long deadline) throws IOException, InterruptedException {
+            while (true) {
+                checkActive();
+                if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream timed out");
+                if (!nativeFrames.outputs.isEmpty()) return nativeFrames.outputs.removeFirst();
+                if (nativeFrames.ended) throw OpenAiApi.Failure.provider();
+                if (batch == null || !batch.hasRemaining()) {
+                    batch = input.readOrEnd(deadline);
+                    if (batch == null) {
+                        nativeFrames.end();
+                        continue;
+                    }
+                    nativeFrames.limit(batch);
+                }
+                nativeFrames.accept(batch);
+            }
+        }
+
         private byte[] next(long deadline) throws IOException, InterruptedException {
+            if (nativeFrames != null) return nextNative(deadline);
             while (true) {
                 checkActive();
                 if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream timed out");

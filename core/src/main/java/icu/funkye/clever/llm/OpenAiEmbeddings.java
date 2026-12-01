@@ -67,7 +67,10 @@ final class OpenAiEmbeddings {
     }
 
     static ObjectNode response(byte[] bytes, String alias, Request request) {
-        var src = OpenAiChatJson.object(bytes);
+        return response(OpenAiChatJson.object(bytes), alias, request);
+    }
+
+    static ObjectNode response(ObjectNode src, String alias, Request request) {
         if (src == null || !matches(src.path("object"), "list") || !text(src.path("model"), 255))
             throw Failure.provider();
         var data = src.path("data");

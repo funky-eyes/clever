@@ -111,6 +111,8 @@ final class LlmUsageAttempt {
                 switch (route.adapter()) {
                     case "anthropic" -> "anthropic";
                     case "azure-openai" -> "azure.ai.openai";
+                    case "bedrock" -> "aws.bedrock";
+                    case "vertex" -> "gcp.vertex_ai";
                     case null, default -> "openai";
                 };
         Map<String, Object> dimensions = new LinkedHashMap<>();

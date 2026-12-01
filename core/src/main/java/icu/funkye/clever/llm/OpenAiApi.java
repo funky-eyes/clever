@@ -288,6 +288,15 @@ public final class OpenAiApi {
             }
         }
         if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
+        if (chat || embeddings != null) {
+            routes = routes.stream()
+                    .filter(route -> supportsNativeRequest(route, body, embeddings))
+                    .toList();
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid("model", "No configured provider supports this request.");
+            }
+        }
         if (chatPolicy.ensemble() != null) LlmChatEnsemble.validateRequest(body);
         if (chatPolicy.guardrails() != null || chatPolicy.externalGuardrails() != null)
             callers.recheck(caller, chatRoute);
@@ -486,6 +495,21 @@ public final class OpenAiApi {
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
+                var nativeProvider = adapter.nativeProvider(wire);
+                if (nativeProvider != null) {
+                    return adapter.invokeNative(
+                            nativeProvider,
+                            body,
+                            embeddings,
+                            model,
+                            base,
+                            secret,
+                            request.requestAborted(),
+                            key,
+                            credentialId,
+                            deadline,
+                            nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat));
+                }
                 if (AzureOpenAi.ADAPTER.equals(wire)) {
                     var azureBody = translated == null ? body : translated;
                     return adapter.invokeAzure(
@@ -649,6 +673,34 @@ public final class OpenAiApi {
         throw new LlmCallerAccess.Denied();
     }
 
+    private boolean supportsNativeRequest(
+            LlmRegistry.Route route, ObjectNode body, OpenAiEmbeddings.Request embeddings) {
+        var provider = adapter.nativeProvider(route.adapter());
+        return provider == null
+                || LlmRegistry.supportsModel(route.adapter(), route.capability(), route.providerModel())
+                        && provider.supportsRequest(body, embeddings, route.providerModel());
+    }
+
+    private LlmCallerStore.Recheck nativeRecheck(
+            AuthService.ApiCaller caller,
+            LlmRegistry.Route route,
+            LlmRegistry.Model model,
+            String wire,
+            java.net.URI endpoint,
+            String secret,
+            LlmRegistry.ChatPolicy policy,
+            boolean chat) {
+        return () ->
+                callers.dispatch(caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                    if (chat) requireCurrentChatPolicy(route, policy);
+                    if (!wire.equals(freshWire)
+                            || !secret.equals(freshSecret)
+                            || !endpoint.equals(freshBase)
+                            || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                    return null;
+                });
+    }
+
     private GatewayResponse dispatchEnsemble(
             AuthService.ApiCaller caller,
             LlmRegistry.Route route,
@@ -677,6 +729,21 @@ public final class OpenAiApi {
                             && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
                             && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT)
                     || !LlmRegistry.supports(wire, model.capability())) throw new LlmCallerAccess.Denied();
+            var nativeProvider = adapter.nativeProvider(wire);
+            if (nativeProvider != null) {
+                return adapter.invokeNative(
+                        nativeProvider,
+                        body,
+                        null,
+                        model,
+                        endpoint,
+                        secret,
+                        abort,
+                        key,
+                        credential,
+                        deadline,
+                        nativeRecheck(caller, route, model, wire, endpoint, secret, policy, true));
+            }
             if (AzureOpenAi.ADAPTER.equals(wire)) {
                 return adapter.invokeAzure(
                         body,

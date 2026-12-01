@@ -41,6 +41,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -331,6 +332,7 @@ public class LlmRegistryContractTest {
                         next);
                 exercisePromptCache(router, replica, team, token, providers, models, base, suffix);
                 exerciseChatAudio(router, netty, replica, usage, upstream, sent, base, team, token);
+                exerciseNativeCloud(router, db, replica, base, team, token);
             } finally {
                 upstream.stop(0);
             }
@@ -779,6 +781,111 @@ public class LlmRegistryContractTest {
                 .isFalse();
         assertThat(reader.model(team, model).orElseThrow().anthropicPromptCache())
                 .isNull();
+    }
+
+    private static void exerciseNativeCloud(
+            Router router, HikariDataSource db, LlmRegistry replica, String base, String team, String session)
+            throws Exception {
+        String providers = "/teams/" + team + "/llm/providers";
+        String models = "/teams/" + team + "/llm/models";
+        var keyGenerator = KeyPairGenerator.getInstance("RSA");
+        keyGenerator.initialize(2048);
+        byte[] privateKey = keyGenerator.generateKeyPair().getPrivate().getEncoded();
+        var vertex = JSON.createObjectNode()
+                .put("type", "service_account")
+                .put("client_email", "fixture@example-cloud.iam.gserviceaccount.com")
+                .put(
+                        "private_key",
+                        "-----BEGIN PRIVATE KEY-----\n"
+                                + Base64.getEncoder().encodeToString(privateKey)
+                                + "\n-----END PRIVATE KEY-----");
+        String vertexEndpoint = URI.create(base)
+                .resolve("/v1/projects/example-cloud/locations/us-central1")
+                .toString();
+        var google = JSON.createObjectNode()
+                .put("name", "native-vertex")
+                .put("adapter", "vertex")
+                .put("base_url", vertexEndpoint);
+        // A loopback fixture must also use its own OAuth endpoint.
+        call(
+                router,
+                "POST",
+                providers,
+                session,
+                google.put("secret", vertex.toString()).toString(),
+                400);
+        String vertexSecret = vertex.put(
+                        "token_uri", URI.create(base).resolve("/token").toString())
+                .toString();
+        var vertexProvider = call(
+                router,
+                "POST",
+                providers,
+                session,
+                google.put("secret", vertexSecret).toString(),
+                201);
+        assertThat(vertexProvider.has("secret")).isFalse();
+        String vertexId = vertexProvider.path("id").asText();
+        assertThat(ciphertext(db, vertexId)).isNotEqualTo(vertexSecret);
+
+        var credential = JSON.createObjectNode()
+                .put("region", "us-east-1")
+                .put("access_key_id", "ASIA" + "A".repeat(16))
+                .put("secret_access_key", "B".repeat(40))
+                .put("session_token", "session-fixture");
+        var aws = JSON.createObjectNode()
+                .put("name", "native-aws")
+                .put("adapter", "bedrock")
+                .put("base_url", "https://bedrock-runtime.us-west-2.amazonaws.com")
+                .put("secret", credential.toString());
+        call(router, "POST", providers, session, aws.toString(), 400);
+        String bedrockSecret = credential.toString();
+        var awsProvider = call(
+                router,
+                "POST",
+                providers,
+                session,
+                aws.put("base_url", base + "/bedrock").toString(),
+                201);
+        assertThat(awsProvider.has("secret")).isFalse();
+        String awsId = awsProvider.path("id").asText();
+        assertThat(ciphertext(db, awsId)).isNotEqualTo(bedrockSecret);
+
+        var input = JSON.createObjectNode()
+                .put("capability", "embeddings")
+                .put("name", "native-embeddings")
+                .put("provider_id", awsId)
+                .put("provider_model", "amazon.unsupported-embed");
+        call(router, "POST", models, session, input.toString(), 400);
+        var model = call(
+                router,
+                "POST",
+                models,
+                session,
+                input.put("provider_model", "amazon.titan-embed-text-v2:0").toString(),
+                201);
+        var route = replica.resolve(team, "native-embeddings");
+        assertThat(route.adapter()).isEqualTo("bedrock");
+        assertThat(route.capability()).isEqualTo(LlmRegistry.Capability.EMBEDDINGS);
+        var requestModel = replica.dispatchCurrent(route, POLICY, (entry, adapter, endpoint, secret) -> {
+            assertThat(endpoint).isEqualTo(URI.create(base + "/bedrock"));
+            assertThat(secret).isEqualTo(bedrockSecret);
+            return entry.providerModel();
+        });
+        assertThat(requestModel).isEqualTo("amazon.titan-embed-text-v2:0");
+        String fallback = models + "/" + model.path("id").asText() + "/fallbacks";
+        var fallbacks = JSON.createObjectNode().put("version", 0);
+        var target = fallbacks
+                .putArray("targets")
+                .addObject()
+                .put("provider_id", vertexId)
+                .put("provider_model", "gemini-2.5-flash");
+        call(router, "PUT", fallback, session, fallbacks.toString(), 400);
+        target.put("provider_model", "text-embedding-005");
+        call(router, "PUT", fallback, session, fallbacks.toString(), 200);
+        assertThat(replica.fallbacks(team, model.path("id").asText()).targets())
+                .extracting(LlmRegistry.Target::providerId)
+                .containsExactly(vertexId);
     }
 
     private static void exerciseChatAudio(

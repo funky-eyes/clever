@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, 
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
+import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
 type Strategy = typeof strategies[number];
@@ -72,6 +73,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   const [form] = Form.useForm<RoutingFields>();
   const strategy = Form.useWatch('strategy', form);
   const healthEnabled = Form.useWatch('health_enabled', form);
+  const targets = Form.useWatch('targets', form);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
   const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash' || strategy === 'least_busy';
   const [version, setVersion] = useState<number>();
@@ -215,33 +217,38 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         <Form.List name="targets">
           {(fields, { add, remove, move }) => (
             <>
-              {fields.map(({ key, name }) => (
-                <div key={key}>
-                  <Form.Item label={t('llmProvider')} name={[name, 'provider_id']} rules={[{ required: true }]}>
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      options={providers
-                        .filter((p) => p.id !== model.provider_id && supportsModelCapability(p.adapter, model.capability))
-                        .map((p) => ({ label: p.name, value: p.id }))}
-                    />
-                  </Form.Item>
-                  <Form.Item label={t('llmUpstreamModel')} name={[name, 'provider_model']} rules={[{ required: true }]}>
-                    <Input maxLength={255} />
-                  </Form.Item>
-                  {showWeights && (
-                    <Form.Item label={t('llmTargetWeight')} name={[name, 'weight']} rules={[{ required: true }]}>
-                      <InputNumber min={1} max={100} precision={0} />
+              {fields.map(({ key, name }) => {
+                const provider = providers.find((row) => row.id === targets?.[name]?.provider_id);
+                const modelHelp = upstreamModelHelp(provider?.adapter, model.capability);
+                return (
+                  <div key={key}>
+                    <Form.Item label={t('llmProvider')} name={[name, 'provider_id']} rules={[{ required: true }]}>
+                      <Select
+                        showSearch
+                        optionFilterProp="label"
+                        options={providers
+                          .filter((p) => p.id !== model.provider_id && supportsModelCapability(p.adapter, model.capability))
+                          .map((p) => ({ label: p.name, value: p.id }))}
+                      />
                     </Form.Item>
-                  )}
-                  {manage && (
-                    <Space>
-                      {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}
-                      <Button onClick={() => remove(name)}>{t('llmDelete')}</Button>
-                    </Space>
-                  )}
-                </div>
-              ))}
+                    <Form.Item label={t('llmUpstreamModel')} name={[name, 'provider_model']} rules={[{ required: true }]}
+                      extra={modelHelp && t(modelHelp)}>
+                      <Input maxLength={255} />
+                    </Form.Item>
+                    {showWeights && (
+                      <Form.Item label={t('llmTargetWeight')} name={[name, 'weight']} rules={[{ required: true }]}>
+                        <InputNumber min={1} max={100} precision={0} />
+                      </Form.Item>
+                    )}
+                    {manage && (
+                      <Space>
+                        {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}
+                        <Button onClick={() => remove(name)}>{t('llmDelete')}</Button>
+                      </Space>
+                    )}
+                  </div>
+                );
+              })}
               {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1 })}>{t('llmAddTarget')}</Button>}
             </>
           )}
