@@ -247,9 +247,20 @@ class ApplicationRoutesSnapshotTest {
                 .put("e", oidcUnsigned(publicKey.getPublicExponent()));
         byte[] jwksBody = JSON.writeValueAsBytes(jwks);
         var upstreamCalls = new AtomicInteger();
+        var a2aUpstreamCalls = new AtomicInteger();
+        var jwksGate = new Gate();
         HttpServer jwksServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         jwksServer.createContext("/jwks", exchange -> {
             try {
+                jwksGate.reached.countDown();
+                try {
+                    if (!jwksGate.resume.await(5, TimeUnit.SECONDS)) {
+                        throw new java.io.IOException("JWKS test gate timed out");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException(interrupted);
+                }
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, jwksBody.length);
                 exchange.getResponseBody().write(jwksBody);
@@ -277,9 +288,25 @@ class ApplicationRoutesSnapshotTest {
                 exchange.close();
             }
         });
+        jwksServer.createContext("/a2a", exchange -> {
+            try {
+                a2aUpstreamCalls.incrementAndGet();
+                var input = JSON.readTree(exchange.getRequestBody());
+                var response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", input.get("id"));
+                response.putObject("result").put("ok", true);
+                byte[] body = JSON.writeValueAsBytes(response);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
         jwksServer.start();
         String issuer = "https://oidc-route.example/issuer";
         String jwksUri = "http://127.0.0.1:" + jwksServer.getAddress().getPort() + "/jwks";
+        String a2aEndpoint = "http://127.0.0.1:" + jwksServer.getAddress().getPort() + "/a2a";
         try (var lifecycle = new ApplicationLifecycle()) {
             CleverConfig config = oidcRouteConfig(config("jdbc:clever-probe:" + rawUrl), issuer, jwksUri);
             var core = ApplicationComponents.openCore(lifecycle, config);
@@ -301,6 +328,9 @@ class ApplicationRoutesSnapshotTest {
                     .findOrCreateOidcUser(issuer, "route-subject", "oidc-route", null, false, "OIDC Route", true);
             identity.identities()
                     .assignRole(user.id(), "platform_admin", icu.funkye.clever.auth.RoleCatalog.Scope.GLOBAL, null);
+            core.a2aAgents()
+                    .create(directSnapshotAgent(
+                            "oidc-agent-id", "oidc-planner", a2aEndpoint, "oidc-upstream", true, 1L));
             var toolGateway = new GatewayRecord(
                     "oidc-g",
                     "oidc-g",
@@ -411,6 +441,43 @@ class ApplicationRoutesSnapshotTest {
                         new icu.funkye.clever.mcp.DirectProxySettings(false));
                 String token = oidcRouteToken(keys, issuer);
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
+                    awaitRefreshes(driver, 2);
+                    String a2aPath = "/a2a/oidc-planner/jsonrpc";
+                    String a2aRequest = "{\"jsonrpc\":\"2.0\",\"id\":\"jwks-probe\",\"method\":\"SendMessage\"}";
+                    var a2aInFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return netty.post(a2aPath, token, a2aRequest);
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    try {
+                        assertThat(jwksGate.reached.await(5, TimeUnit.SECONDS)).isTrue();
+                        // Publish a new generation while verification is acquiring the signing key.
+                        // Keep the requested Agent unchanged so the registration fence alone cannot reject it.
+                        core.a2aAgents()
+                                .create(directSnapshotAgent(
+                                        "another-oidc-agent-id",
+                                        "another-oidc-planner",
+                                        a2aEndpoint,
+                                        "unused",
+                                        true,
+                                        1L));
+                        awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                    } finally {
+                        jwksGate.resume.countDown();
+                    }
+                    var staleA2a = a2aInFlight.get(10, TimeUnit.SECONDS);
+                    assertThat(staleA2a.statusCode())
+                            .as("A2A response after stale JWKS verification: %s", staleA2a.body())
+                            .isEqualTo(503);
+                    assertThat(a2aUpstreamCalls).hasValue(0);
+                    var freshA2a = netty.post(a2aPath, token, a2aRequest);
+                    assertThat(freshA2a.statusCode()).isEqualTo(200);
+                    assertThat(JSON.readTree(freshA2a.body()).path("id").asText())
+                            .isEqualTo("jwks-probe");
+                    assertThat(a2aUpstreamCalls).hasValue(1);
+
                     awaitStatus(netty, token, 200, 10);
                     driver.executions.set(0);
                     driver.borrows.set(0);
@@ -523,6 +590,7 @@ class ApplicationRoutesSnapshotTest {
                 }
             }
         } finally {
+            jwksGate.resume.countDown();
             jwksServer.stop(0);
             DriverManager.deregisterDriver(driver);
         }
