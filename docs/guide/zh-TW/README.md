@@ -10,7 +10,7 @@ Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預�
 
 正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；正常最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。資料庫無法提供新鮮快照時，正式 MCP 可繼續使用上一次成功的快照，預設最多一小時，可用 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 調整。這段期間可能還未反映撤權。資料庫代理或複寫延遲需另行驗證。
 
-使用正式 MCP 快照的 gRPC Tool 清單和呼叫會從記憶體讀取服務註冊與 Reflection 結果。gRPC 管理 API、工具預覽和舊版 MCP 的 gRPC 路徑仍在收到請求時查詢資料庫。直接 A2A 呼叫會在傳送前重新讀取 Agent 註冊，如果讀取失敗就停止傳送。[各路徑在資料庫中斷時的行為](../../CONFIGURATION.md#database-outage-behavior-by-route)
+使用正式 MCP 快照的 gRPC Tool 清單和呼叫會從記憶體讀取服務註冊與 Reflection 結果。gRPC 管理 API、工具預覽和舊版 MCP 的 gRPC 路徑仍在收到請求時查詢資料庫。已運行的執行個體上，符合條件的直接 A2A 呼叫適用相同的中斷續用期限，並在派送前依目前快照重新檢查呼叫者和 Agent。快照缺失或逾期時回傳 HTTP 503。舊版 A2A 路徑和程序啟動仍需要資料庫連線。[各路徑在資料庫中斷時的行為](../../CONFIGURATION.md#database-outage-behavior-by-route)
 
 Gateway 熔斷策略會持久化並在背景重新整理；熔斷狀態和半開探測由各副本獨立維護，狀態查詢和重設只作用於處理該管理請求的副本。未設定熔斷策略時不限制請求。策略變更在快照更新後生效；策略快照不可用或過期時拒絕請求。
 

@@ -6,10 +6,9 @@ import icu.funkye.clever.auth.Principal;
 import java.util.Objects;
 
 /**
- * Shared A2A registration fence for direct API and legacy MCP Tool dispatch.
- * The authoritative store read verifies identity, version, effective transport
- * configuration, enablement, scope and current permission. A store failure
- * stops dispatch, independently of the production MCP snapshot's outage window.
+ * A2A registration comparison for both dispatch paths. The legacy path reads the
+ * authoritative store before dispatch. Verified direct invocation supplies the
+ * registration and caller from the current data-plane snapshot.
  *
  * <p>This prevents calls whose credentials changed before dispatch. It does not
  * revoke requests that already left the process or make the read/send atomic.</p>
@@ -19,7 +18,10 @@ public final class A2ARegistrationFence {
 
     public static boolean matches(A2AAgentStore store, A2AAgentRecord resolved, Principal caller) throws Exception {
         if (resolved == null || caller == null) return false;
-        A2AAgentRecord current = store.get(resolved.id()).orElse(null);
+        return matchesRegistration(resolved, store.get(resolved.id()).orElse(null), caller);
+    }
+
+    static boolean matchesRegistration(A2AAgentRecord resolved, A2AAgentRecord current, Principal caller) {
         return current != null
                 && Objects.equals(current.id(), resolved.id())
                 && Objects.equals(current.name(), resolved.name())

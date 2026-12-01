@@ -27,7 +27,9 @@ import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
@@ -136,6 +138,7 @@ class SnapshotA2AFreshnessTest {
                     true,
                     new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true));
             var generation = new AtomicReference<>(loader.load());
+            var originalGeneration = generation.get();
             var expired = new AtomicBoolean();
             var swapOnNextAgentHook = new AtomicBoolean();
             var replacement = new AtomicReference<JdbcCompositeSnapshotLoader.Snapshot>();
@@ -304,8 +307,66 @@ class SnapshotA2AFreshnessTest {
                                 assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
                 assertThat(calls).hasValue(4);
             }
+            assertDirectDispatchFences(
+                    noAgentReads, executor, originalGeneration, replacement.get(), calls, authorization);
         } finally {
             http.stop(0);
+        }
+    }
+
+    private static void assertDirectDispatchFences(
+            A2AAgentStore store,
+            A2AExecutor executor,
+            JdbcCompositeSnapshotLoader.Snapshot oldGeneration,
+            JdbcCompositeSnapshotLoader.Snapshot newGeneration,
+            AtomicInteger calls,
+            AtomicReference<String> authorization)
+            throws Exception {
+        var selected = new AtomicReference<>(oldGeneration);
+        var failure = new AtomicReference<Exception>();
+        var access = new McpSnapshotAccess() {
+            @Override
+            public View current(GatewayRequest request) {
+                return new View(selected.get(), Principal.bootstrap());
+            }
+
+            @Override
+            public View current(GatewayRequest request, View previous) throws Exception {
+                assertThat(previous.snapshot()).isSameAs(selected.get());
+                if (failure.get() != null) throw failure.get();
+                return new View(newGeneration, Principal.bootstrap());
+            }
+        };
+        var router = new Router();
+        new A2AManagementApi(store, null, null, null, executor, null, null, null, null, access).register(router);
+        String body = "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":\"a2a-42\"}";
+        try (var netty = new NettyHttp1TestServer(router)) {
+            int before = calls.get();
+            var rotated = netty.post("/a2a/planner/jsonrpc", "test", body);
+            assertThat(rotated.statusCode()).isEqualTo(409);
+            assertThat(JsonMapper.builder()
+                            .build()
+                            .readTree(rotated.body())
+                            .path("id")
+                            .asText())
+                    .isEqualTo("a2a-42");
+            assertThat(calls).hasValue(before);
+
+            selected.set(newGeneration);
+            failure.set(new icu.funkye.clever.auth.AuthenticationException("test revocation"));
+            assertThat(netty.post("/a2a/planner/jsonrpc", "test", body).statusCode())
+                    .isEqualTo(409);
+            failure.set(new BoundedSnapshot.SnapshotUnavailableException());
+            var expired = netty.post("/a2a/planner/jsonrpc", "test", body);
+            assertThat(expired.statusCode()).isEqualTo(503);
+            assertThat(expired.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(calls).hasValue(before);
+
+            failure.set(null);
+            assertThat(netty.post("/a2a/planner/jsonrpc", "test", body).statusCode())
+                    .isEqualTo(200);
+            assertThat(calls).hasValue(before + 1);
+            assertThat(authorization).hasValue("Bearer new-secret");
         }
     }
 }

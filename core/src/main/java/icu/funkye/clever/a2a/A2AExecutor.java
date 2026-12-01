@@ -116,8 +116,8 @@ public final class A2AExecutor {
     }
 
     /**
-     * Revalidate durable registration and scope after the outbound request
-     * is assembled but before a socket is used. Implementations must not
+     * Revalidate the selected route's registration and authorization after
+     * assembling the outbound request and before sending it. Implementations must not
      * make an upstream request or mutate the prepared HTTP request.
      */
     @FunctionalInterface

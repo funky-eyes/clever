@@ -4,6 +4,8 @@ import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
+import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 
 public final class Router {
     private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
@@ -28,12 +31,14 @@ public final class Router {
     private static final String MCP_PARAM_PREFIX = "mcp-param-";
     private static final String SERVER_MCP_PREFIX = "/servers/";
     private static final String SERVER_MCP_SUFFIX = "/mcp";
+    private static final String A2A_PREFIX = "/a2a/";
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final PluginPipeline httpPlugins;
     private final java.util.function.Predicate<GatewayRequest> internalRequest;
+    private final Supplier<PluginRuntimeStore.Snapshot> a2aPluginSnapshot;
 
     public Router() {
         this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), PluginPipeline.disabled());
@@ -56,10 +61,21 @@ public final class Router {
             TelemetryTracer tracer,
             PluginPipeline httpPlugins,
             java.util.function.Predicate<GatewayRequest> internalRequest) {
+        this(metrics, tracer, httpPlugins, internalRequest, null);
+    }
+
+    /** A non-null supplier opts direct A2A HTTP hooks into snapshot-based runtime overrides. */
+    public Router(
+            PlatformRuntimeMetrics metrics,
+            TelemetryTracer tracer,
+            PluginPipeline httpPlugins,
+            java.util.function.Predicate<GatewayRequest> internalRequest,
+            Supplier<PluginRuntimeStore.Snapshot> a2aPluginSnapshot) {
         this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.tracer = Objects.requireNonNull(tracer, "tracer");
         this.httpPlugins = Objects.requireNonNull(httpPlugins, "httpPlugins");
         this.internalRequest = Objects.requireNonNull(internalRequest, "internalRequest");
+        this.a2aPluginSnapshot = a2aPluginSnapshot;
     }
 
     /** Identifies traffic that skips HTTP plugin hooks after wire security validation. */
@@ -69,12 +85,27 @@ public final class Router {
     }
 
     public GatewayRequest beforeHttp(GatewayRequest request) {
-        GatewayRequest transformed = httpPlugins.beforeHttp(request);
+        GatewayRequest transformed;
+        try {
+            transformed = useA2aPluginSnapshot(request)
+                    ? httpPlugins.beforeHttp(request, a2aPluginSnapshot.get())
+                    : httpPlugins.beforeHttp(request);
+        } catch (SnapshotUnavailableException unavailable) {
+            // HTTP hooks are best-effort. The A2A handler still checks its authorization snapshot.
+            return request;
+        }
         return transformed == request ? request : restoreRequestIntegrityHeaders(request, transformed);
     }
 
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
-        GatewayResponse transformed = httpPlugins.afterHttp(request, response);
+        GatewayResponse transformed;
+        try {
+            transformed = useA2aPluginSnapshot(request)
+                    ? httpPlugins.afterHttp(request, response, a2aPluginSnapshot.get())
+                    : httpPlugins.afterHttp(request, response);
+        } catch (SnapshotUnavailableException unavailable) {
+            transformed = response;
+        }
         // A post-response plugin may add ordinary headers, but must never
         // replace or strip a route's explicit no-store confidentiality policy.
         if (hasNoStore(response.headers())
@@ -83,6 +114,13 @@ public final class Router {
             return transformed.withNoStore();
         }
         return transformed;
+    }
+
+    private boolean useA2aPluginSnapshot(GatewayRequest request) {
+        return a2aPluginSnapshot != null
+                && httpPlugins.hasInstalledPlugins()
+                && "POST".equals(request.method())
+                && directA2aInvocationPath(RequestPathSemantics.normalizeForRouting(request.path()));
     }
 
     public void get(String path, GatewayHandler handler) {
@@ -215,14 +253,17 @@ public final class Router {
     private static boolean a2aJsonEndpoint(String method, String path) {
         if (!"POST".equals(method) && !"PUT".equals(method)) return false;
         String normalized = RequestPathSemantics.normalizeForRouting(path);
-        if ("POST".equals(method) && "/a2a".equals(normalized)) return true;
-        if (!normalized.startsWith("/a2a/")) return false;
-        String suffix = normalized.substring("/a2a/".length());
-        if (suffix.isEmpty()) return false;
-        int slash = suffix.indexOf('/');
-        if ("PUT".equals(method)) return slash < 0;
-        if (slash <= 0) return false;
-        String action = suffix.substring(slash + 1);
+        if ("POST".equals(method)) return "/a2a".equals(normalized) || directA2aInvocationPath(normalized);
+        return normalized.startsWith(A2A_PREFIX)
+                && normalized.length() > A2A_PREFIX.length()
+                && normalized.indexOf('/', A2A_PREFIX.length()) < 0;
+    }
+
+    private static boolean directA2aInvocationPath(String normalized) {
+        if (!normalized.startsWith(A2A_PREFIX)) return false;
+        int selectorEnd = normalized.indexOf('/', A2A_PREFIX.length());
+        if (selectorEnd <= A2A_PREFIX.length()) return false;
+        String action = normalized.substring(selectorEnd + 1);
         return "invoke".equals(action) || "jsonrpc".equals(action);
     }
 

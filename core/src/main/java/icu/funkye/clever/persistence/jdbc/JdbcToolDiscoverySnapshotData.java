@@ -14,9 +14,11 @@ import tools.jackson.databind.JsonNode;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -40,6 +42,9 @@ public final class JdbcToolDiscoverySnapshotData {
     private final Map<String, LocalToolRecord> localToolsById;
     private final Map<String, List<A2AAgentRecord>> agentsByName;
     private final Map<String, A2AAgentRecord> agentsById;
+    private final Set<String> disabledAgentIds;
+    private final Map<String, String> agentIdsByNameSelector;
+    private final Map<String, String> caseInsensitiveAgentIds;
     private final Map<String, List<GrpcEntry>> grpcByName;
     private final Map<String, String> localHashes;
     private final Map<String, String> agentHashes;
@@ -50,6 +55,9 @@ public final class JdbcToolDiscoverySnapshotData {
             Capabilities capabilities,
             List<LocalToolRecord> localTools,
             List<A2AAgentRecord> agents,
+            Set<String> disabledAgentIds,
+            Map<String, String> agentIdsByNameSelector,
+            Map<String, String> caseInsensitiveAgentIds,
             List<GrpcServiceRecord> services,
             Map<String, GrpcDiscoverySnapshot> discoveries,
             Map<String, ServerRecord> servers,
@@ -60,6 +68,9 @@ public final class JdbcToolDiscoverySnapshotData {
         this.agentHashes = Map.copyOf(agentHashes);
         this.localTools = List.copyOf(localTools);
         this.agents = List.copyOf(agents);
+        this.disabledAgentIds = Set.copyOf(disabledAgentIds);
+        this.agentIdsByNameSelector = Map.copyOf(agentIdsByNameSelector);
+        this.caseInsensitiveAgentIds = Map.copyOf(caseInsensitiveAgentIds);
         this.services = List.copyOf(services);
         this.discoveries = Map.copyOf(discoveries);
         this.servers = Map.copyOf(servers);
@@ -123,13 +134,35 @@ public final class JdbcToolDiscoverySnapshotData {
             }
         }
         List<A2AAgentRecord> agents = new ArrayList<>();
+        Set<String> disabledAgentIds = new HashSet<>();
+        Map<String, String> agentIdsByNameSelector = new LinkedHashMap<>();
+        Map<String, String> caseInsensitiveAgentIds = new LinkedHashMap<>();
         Map<String, String> agentHashes = new LinkedHashMap<>();
         if (capabilities.a2a()) {
             var store = new JdbcA2AAgentStore(dataSource, cipher);
+            // Direct invocation resolves IDs before names. Capture ID/name collisions
+            // and accepted case aliases from the database, including disabled IDs.
             try (var st = connection.prepareStatement(
-                            "SELECT * FROM clever_a2a_agent WHERE enabled=TRUE ORDER BY name,id");
+                            """
+                            SELECT agent.*, matching_id.id AS name_selector_id,
+                                   (agent.id = LOWER(agent.id) AND agent.id = UPPER(agent.id)) AS case_insensitive_id
+                            FROM clever_a2a_agent agent
+                            LEFT JOIN clever_a2a_agent matching_id ON matching_id.id = agent.name
+                            ORDER BY agent.name,agent.id
+                            """);
                     var rows = st.executeQuery()) {
                 while (rows.next()) {
+                    String id = rows.getString("id");
+                    String name = rows.getString("name");
+                    String nameSelectorId = rows.getString("name_selector_id");
+                    if (nameSelectorId != null && !name.equals(nameSelectorId))
+                        agentIdsByNameSelector.put(name, nameSelectorId);
+                    if (rows.getBoolean("case_insensitive_id"))
+                        caseInsensitiveAgentIds.put(id.toLowerCase(Locale.ROOT), id);
+                    if (!rows.getBoolean("enabled")) {
+                        disabledAgentIds.add(id);
+                        continue;
+                    }
                     var agent = store.read(rows);
                     agents.add(agent);
                     agentHashes.put(agent.id(), JdbcGatewayToolSnapshotLoader.checkedHash(rows.getString("name_hash")));
@@ -174,7 +207,17 @@ public final class JdbcToolDiscoverySnapshotData {
             }
         }
         return new JdbcToolDiscoverySnapshotData(
-                capabilities, local, agents, services, discoveries, servers, localHashes, agentHashes);
+                capabilities,
+                local,
+                agents,
+                disabledAgentIds,
+                agentIdsByNameSelector,
+                caseInsensitiveAgentIds,
+                services,
+                discoveries,
+                servers,
+                localHashes,
+                agentHashes);
     }
 
     private static JsonNode copy(JsonNode value) {
@@ -231,6 +274,9 @@ public final class JdbcToolDiscoverySnapshotData {
                 || !capabilities.equals(other.capabilities)
                 || !localHashes.equals(other.localHashes)
                 || !agentHashes.equals(other.agentHashes)
+                || !disabledAgentIds.equals(other.disabledAgentIds)
+                || !agentIdsByNameSelector.equals(other.agentIdsByNameSelector)
+                || !caseInsensitiveAgentIds.equals(other.caseInsensitiveAgentIds)
                 || localTools.size() != other.localTools.size()
                 || agents.size() != other.agents.size()
                 || services.size() != other.services.size()
@@ -318,6 +364,16 @@ public final class JdbcToolDiscoverySnapshotData {
         return id == null
                 ? Optional.empty()
                 : Optional.ofNullable(agentsById.get(id)).map(JdbcToolDiscoverySnapshotData::copyAgent);
+    }
+
+    public Optional<A2AAgentRecord> agentByIdOrName(String selector) {
+        if (selector == null) return Optional.empty();
+        String id = agentIdsByNameSelector.get(selector);
+        if (id == null) id = caseInsensitiveAgentIds.getOrDefault(selector.toLowerCase(Locale.ROOT), selector);
+        var byId = agentById(id);
+        if (byId.isPresent() || disabledAgentIds.contains(id)) return byId;
+        var matches = agentsByName.getOrDefault(selector, List.of());
+        return matches.isEmpty() ? Optional.empty() : Optional.of(copyAgent(matches.getFirst()));
     }
 
     public List<GrpcServiceRecord> services() {
