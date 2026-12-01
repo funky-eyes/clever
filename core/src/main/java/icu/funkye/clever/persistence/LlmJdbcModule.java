@@ -87,7 +87,30 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         15,
                         "LLM attempt diagnostics fallback attribution",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_usage", "route_fallback", "BOOLEAN")));
+                                connection, "clever_llm_usage", "route_fallback", "BOOLEAN")),
+                new JdbcMigration(16, "Conditional LLM request quota policies", LlmJdbcModule::createRatePolicies));
+    }
+
+    private static void createRatePolicies(Connection connection) throws SQLException {
+        try (var sql = connection.createStatement()) {
+            sql.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_rate_policy (
+                      id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) NOT NULL,
+                      version BIGINT NOT NULL, enabled BOOLEAN NOT NULL, definition TEXT NOT NULL,
+                      FOREIGN KEY(team_id) REFERENCES clever_llm_scope(id) ON DELETE CASCADE)
+                    """);
+            sql.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_rate_counter (
+                      policy_id VARCHAR(36) NOT NULL, bucket_id VARCHAR(64) NOT NULL,
+                      window_slot BIGINT NOT NULL, requests_used BIGINT NOT NULL,
+                      PRIMARY KEY(policy_id,bucket_id),
+                      FOREIGN KEY(policy_id) REFERENCES clever_llm_rate_policy(id) ON DELETE CASCADE)
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                connection, "idx_llm_rate_policy_team", "clever_llm_rate_policy", false, "team_id", "enabled");
     }
 
     private static void createRoutingObservations(Connection c) throws SQLException {

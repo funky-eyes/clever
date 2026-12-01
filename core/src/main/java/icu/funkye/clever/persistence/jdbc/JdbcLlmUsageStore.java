@@ -47,6 +47,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,? WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
+            AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE)
             AND (?=0 OR (
               NOT EXISTS (SELECT 1 FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
@@ -131,12 +132,16 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 var caller = JdbcLlmQuotaStore.lock(c, team, CALLER, credential);
                 var alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
                 var target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
+                var policies = JdbcLlmQuotaPolicies.lockEnabled(c, team);
                 long now = JdbcLlmQuotaStore.now(c);
+                var conditional = JdbcLlmQuotaPolicies.evaluate(c, policies, credential, model, now);
                 long wait = Math.max(
                         JdbcLlmQuotaStore.waitSeconds(c, team, CALLER, credential, caller, now, meteredTokens),
                         JdbcLlmQuotaStore.waitSeconds(c, team, MODEL, model.id(), alias, now, meteredTokens));
                 long targetWait =
                         JdbcLlmQuotaStore.waitSeconds(c, team, TARGET, model.providerId(), target, now, meteredTokens);
+                wait = Math.max(wait, conditional.callerWait());
+                targetWait = Math.max(targetWait, conditional.targetWait());
                 if (wait >= 0 || targetWait >= 0) {
                     if (exists(c, key)) {
                         c.rollback();
@@ -147,6 +152,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now, meteredTokens);
                 JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now, meteredTokens);
                 JdbcLlmQuotaStore.reserve(c, team, TARGET, model.providerId(), target, now, meteredTokens);
+                conditional.reserve(c);
                 long expires = Math.addExact(now, leaseMillis);
                 insert(
                         c,
@@ -245,6 +251,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 s.setString(index++, credential);
                 s.setString(index++, model.id());
                 s.setString(index++, model.providerId());
+                s.setString(index++, model.teamId());
                 s.setInt(index++, meteredTokens ? 1 : 0);
                 s.setString(index++, model.teamId());
                 s.setString(index++, model.providerId());

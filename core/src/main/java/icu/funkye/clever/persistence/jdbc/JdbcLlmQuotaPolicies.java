@@ -1,0 +1,253 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.llm.LlmQuotaPolicy;
+import icu.funkye.clever.llm.LlmQuotaStore.Scope;
+import icu.funkye.clever.llm.LlmRegistry;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.UUID;
+
+final class JdbcLlmQuotaPolicies {
+    private static final String COLUMNS = "SELECT id,version,definition FROM clever_llm_rate_policy WHERE team_id=?";
+    private final DataSource db;
+
+    JdbcLlmQuotaPolicies(DataSource db) {
+        this.db = db;
+    }
+
+    List<LlmQuotaPolicy> list(String team) throws SQLException {
+        try (var connection = db.getConnection()) {
+            return list(connection, team, false);
+        }
+    }
+
+    LlmQuotaPolicy get(String team, String id) throws SQLException {
+        try (var connection = db.getConnection()) {
+            return get(connection, team, id);
+        }
+    }
+
+    LlmQuotaPolicy create(String team, LlmQuotaPolicy.Definition definition) throws SQLException {
+        return write(team, connection -> {
+            try (var statement =
+                    connection.prepareStatement("SELECT COUNT(*) FROM clever_llm_rate_policy WHERE team_id=?")) {
+                statement.setString(1, team);
+                try (var rows = statement.executeQuery()) {
+                    rows.next();
+                    if (rows.getInt(1) >= LlmQuotaPolicy.MAX_POLICIES_PER_SCOPE) throw new LlmRegistry.Conflict();
+                }
+            }
+            checkSelectors(connection, team, definition.match());
+            String id = UUID.randomUUID().toString();
+            try (var statement = connection.prepareStatement(
+                    """
+                    INSERT INTO clever_llm_rate_policy(id,team_id,version,enabled,definition) VALUES(?,?,0,?,?)
+                    """)) {
+                statement.setString(1, id);
+                statement.setString(2, team);
+                statement.setBoolean(3, definition.enabled());
+                statement.setString(4, definition.toJson().toString());
+                statement.executeUpdate();
+            }
+            return new LlmQuotaPolicy(id, 0, definition);
+        });
+    }
+
+    LlmQuotaPolicy replace(String team, String id, long expected, LlmQuotaPolicy.Definition definition)
+            throws SQLException {
+        return write(team, connection -> {
+            var current = get(connection, team, id);
+            if (current.version() != expected) throw new LlmRegistry.Conflict();
+            checkSelectors(connection, team, definition.match());
+            if (current.definition().group() != definition.group()
+                    || current.definition().window() != definition.window()) {
+                try (var statement =
+                        connection.prepareStatement("DELETE FROM clever_llm_rate_counter WHERE policy_id=?")) {
+                    statement.setString(1, id);
+                    statement.executeUpdate();
+                }
+            }
+            try (var statement = connection.prepareStatement(
+                    """
+                    UPDATE clever_llm_rate_policy SET version=version+1, enabled=?, definition=?
+                    WHERE team_id=? AND id=? AND version=?
+                    """)) {
+                statement.setBoolean(1, definition.enabled());
+                statement.setString(2, definition.toJson().toString());
+                statement.setString(3, team);
+                statement.setString(4, id);
+                statement.setLong(5, expected);
+                if (statement.executeUpdate() != 1) throw new LlmRegistry.Conflict();
+            }
+            return new LlmQuotaPolicy(id, expected + 1, definition);
+        });
+    }
+
+    void delete(String team, String id, long expected) throws SQLException {
+        write(team, connection -> {
+            if (get(connection, team, id).version() != expected) throw new LlmRegistry.Conflict();
+            try (var statement = connection.prepareStatement(
+                    "DELETE FROM clever_llm_rate_policy WHERE team_id=? AND id=? AND version=?")) {
+                statement.setString(1, team);
+                statement.setString(2, id);
+                statement.setLong(3, expected);
+                if (statement.executeUpdate() != 1) throw new LlmRegistry.Conflict();
+            }
+            return null;
+        });
+    }
+
+    private <T> T write(String team, Mutation<T> mutation) throws SQLException {
+        try (var connection = db.getConnection()) {
+            JdbcLlmQuotaStore.transaction(connection);
+            try {
+                if (!LlmRegistry.PLATFORM.equals(team)) JdbcLlmRegistry.ensureTeamScope(connection, team);
+                lockScope(connection, team);
+                T result = mutation.apply(connection);
+                connection.commit();
+                return result;
+            } catch (SQLException | RuntimeException failure) {
+                connection.rollback();
+                throw failure;
+            }
+        }
+    }
+
+    private static void checkSelectors(Connection connection, String team, LlmQuotaPolicy.Match match)
+            throws SQLException {
+        if (match.callerId() != null)
+            JdbcLlmQuotaStore.checkTarget(connection, team, Scope.CALLER, match.callerId(), false);
+        if (match.modelId() != null)
+            JdbcLlmQuotaStore.checkTarget(connection, team, Scope.MODEL, match.modelId(), false);
+        if (match.providerId() != null)
+            JdbcLlmQuotaStore.checkTarget(connection, team, Scope.TARGET, match.providerId(), false);
+    }
+
+    private static LlmQuotaPolicy get(Connection connection, String team, String id) throws SQLException {
+        try (var statement = connection.prepareStatement(COLUMNS + " AND id=?")) {
+            statement.setString(1, team);
+            statement.setString(2, id);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next() || !id.equals(rows.getString(1))) throw new NoSuchElementException();
+                return policy(rows);
+            }
+        }
+    }
+
+    private static List<LlmQuotaPolicy> list(Connection connection, String team, boolean enabled) throws SQLException {
+        String sql = COLUMNS + (enabled ? " AND enabled=TRUE" : "") + " ORDER BY id";
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setString(1, team);
+            try (var rows = statement.executeQuery()) {
+                var result = new ArrayList<LlmQuotaPolicy>();
+                while (rows.next()) result.add(policy(rows));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private static LlmQuotaPolicy policy(ResultSet rows) throws SQLException {
+        return new LlmQuotaPolicy(rows.getString(1), rows.getLong(2), LlmQuotaPolicy.fromJson(rows.getString(3)));
+    }
+
+    private static void lockScope(Connection connection, String team) throws SQLException {
+        try (var statement = connection.prepareStatement("SELECT id FROM clever_llm_scope WHERE id=? FOR UPDATE")) {
+            statement.setString(1, team);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next() || !team.equals(rows.getString(1))) throw new SQLException("Missing LLM quota scope");
+            }
+        }
+    }
+
+    static List<LlmQuotaPolicy> lockEnabled(Connection connection, String team) throws SQLException {
+        // Keep the common metered path free from per-team locks until the team enables a policy.
+        try (var statement = connection.prepareStatement(
+                "SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE LIMIT 1")) {
+            statement.setString(1, team);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) return List.of();
+            }
+        }
+        lockScope(connection, team);
+        return list(connection, team, true);
+    }
+
+    record Reservations(List<Counter> counters, long callerWait, long targetWait) {
+        private static final Reservations NONE = new Reservations(List.of(), -1, -1);
+
+        void reserve(Connection connection) throws SQLException {
+            for (var counter : counters) counter.reserve(connection);
+        }
+    }
+
+    static Reservations evaluate(
+            Connection connection, List<LlmQuotaPolicy> policies, String credential, LlmRegistry.Model model, long now)
+            throws SQLException {
+        if (policies.isEmpty()) return Reservations.NONE;
+        var when = Instant.ofEpochMilli(now);
+        var counters = new ArrayList<Counter>();
+        long callerWait = -1;
+        long targetWait = -1;
+        for (var policy : policies) {
+            var definition = policy.definition();
+            if (!definition.match().includes(credential, model) || !definition.active(when)) continue;
+            var counter = counter(connection, policy, credential, model.teamId(), now);
+            if (counter.used() < definition.maxRequests()) {
+                counters.add(counter);
+            } else if (definition.match().providerId() != null) {
+                targetWait = Math.max(targetWait, definition.window().retryAfter(now));
+            } else {
+                callerWait = Math.max(callerWait, definition.window().retryAfter(now));
+            }
+        }
+        return new Reservations(List.copyOf(counters), callerWait, targetWait);
+    }
+
+    private static Counter counter(
+            Connection connection, LlmQuotaPolicy policy, String credential, String team, long now)
+            throws SQLException {
+        var definition = policy.definition();
+        var bucket = definition.group().bucket(team, credential);
+        long slot = definition.window().slot(now);
+        try (var statement = connection.prepareStatement(
+                """
+                SELECT window_slot,requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?
+                """)) {
+            statement.setString(1, policy.id());
+            statement.setString(2, bucket);
+            try (var rows = statement.executeQuery()) {
+                boolean exists = rows.next();
+                long used = exists && rows.getLong(1) == slot ? rows.getLong(2) : 0;
+                return new Counter(policy.id(), bucket, slot, used, exists);
+            }
+        }
+    }
+
+    private record Counter(String policy, String bucket, long slot, long used, boolean exists) {
+        void reserve(Connection connection) throws SQLException {
+            String sql = exists
+                    ? "UPDATE clever_llm_rate_counter SET window_slot=?,requests_used=? WHERE policy_id=? AND bucket_id=?"
+                    : "INSERT INTO clever_llm_rate_counter(window_slot,requests_used,policy_id,bucket_id) VALUES(?,?,?,?)";
+            try (var statement = connection.prepareStatement(sql)) {
+                statement.setLong(1, slot);
+                statement.setLong(2, used + 1);
+                statement.setString(3, policy);
+                statement.setString(4, bucket);
+                if (statement.executeUpdate() != 1)
+                    throw new SQLException("LLM quota counter changed during admission");
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface Mutation<T> {
+        T apply(Connection connection) throws SQLException;
+    }
+}

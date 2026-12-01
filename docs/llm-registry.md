@@ -638,6 +638,38 @@ Buffered and streaming requests hold a concurrency slot until the terminal datab
 
 A quota refusal returns HTTP 429 with OpenAI error code `quota_exceeded`. The `Retry-After` header contains seconds to the latest known exhausted window reset. A concurrency-only refusal omits the header because another stream can finish earlier. An admission-store failure returns HTTP 503 before upstream dispatch. Usage aggregates retain the provider's actual or unknown counts independently of quota reservations.
 
+## Conditional request quotas
+
+Use **LLM gateway → Quotas → Conditional policies** or the management API to add fixed request windows and scheduled suspensions. Team policies use `/teams/{team}/llm/quota-policies`. The platform catalog uses `/llm/quota-policies` and matches the platform scope. Team reads require `llm.read` and writes require `llm.manage` in the exact team. Platform policy administration requires global `llm.manage`. Upgrade all serving replicas before enabling a policy.
+
+Send `POST` to the collection to create a policy, or `GET` to list its `items`. Read an individual policy at `/{id}`; `PUT` replaces the definition and requires its current integer `version`. A policy starts at version zero. Delete with `DELETE /{id}?version=<version>`. An outdated version returns HTTP 409.
+
+```json
+{
+  "name": "Reporting requests",
+  "match": {"model_id": "<team-model-id>"},
+  "group_by": "caller",
+  "window": "hour",
+  "max_requests": 20,
+  "schedules": [
+    {
+      "timezone": "Asia/Shanghai",
+      "days_of_week": ["sat", "sun"],
+      "start_time": "00:00",
+      "end_time": "24:00"
+    }
+  ]
+}
+```
+
+`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. Caller IDs are the stable Clever caller IDs, including callers authenticated through OIDC bindings. With `group_by` set to `team` (the default), callers share one bucket per policy. Use `caller` to give each caller an independent bucket. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
+
+Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries on the database clock. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration starts fresh counters.
+
+Each schedule suspends its own policy during a half-open interval in the named IANA timezone. Supply either weekly `days_of_week` or explicit `dates` in `YYYY-MM-DD` format. An overnight interval belongs to its start day. `24:00` is valid for the end time. Repeated local hours on daylight-saving transitions follow the selected wall time in both offsets. Overlapping schedules suspend the policy whenever any window applies. The existing count carries across suspension and resumption.
+
+Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. The increments and usage admission commit together. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token, and concurrency gates also apply. A refusal confined to one provider can fall back; a team, caller or model refusal ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

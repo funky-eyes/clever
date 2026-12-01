@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import tools.jackson.databind.json.JsonMapper;
@@ -11,6 +12,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.List;
 import java.util.NoSuchElementException;
 
 public final class JdbcLlmQuotaStore implements LlmQuotaStore {
@@ -22,9 +24,11 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     private static final long MINUTE = 60_000, DAY = 86_400_000;
     private static final Policy UNSET = new Policy(0, new Limits(null, null, null, null));
     private final DataSource db;
+    private final JdbcLlmQuotaPolicies policies;
 
     public JdbcLlmQuotaStore(DataSource db) {
         this.db = db;
+        this.policies = new JdbcLlmQuotaPolicies(db);
     }
 
     @Override
@@ -77,8 +81,33 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         }
     }
 
-    private static void checkTarget(Connection c, String team, Scope scope, String id, boolean lock)
+    @Override
+    public List<LlmQuotaPolicy> policies(String team) throws SQLException {
+        return policies.list(team);
+    }
+
+    @Override
+    public LlmQuotaPolicy policy(String team, String id) throws SQLException {
+        return policies.get(team, id);
+    }
+
+    @Override
+    public LlmQuotaPolicy createPolicy(String team, LlmQuotaPolicy.Definition definition) throws SQLException {
+        return policies.create(team, definition);
+    }
+
+    @Override
+    public LlmQuotaPolicy replacePolicy(String team, String id, long expected, LlmQuotaPolicy.Definition definition)
             throws SQLException {
+        return policies.replace(team, id, expected, definition);
+    }
+
+    @Override
+    public void deletePolicy(String team, String id, long expected) throws SQLException {
+        policies.delete(team, id, expected);
+    }
+
+    static void checkTarget(Connection c, String team, Scope scope, String id, boolean lock) throws SQLException {
         String sql =
                 switch (scope) {
                     case MODEL -> "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?";
