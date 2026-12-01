@@ -222,13 +222,13 @@ build host. The AOT profile uses Native Image to compile the gateway on Linux
 x86-64. Both profiles include the console and write a verified
 `core/target/distribution/clever-<version>-<runtime>-linux-amd64-worktree.tar.gz`.
 
-Worktree archives use the Maven version, currently `0.4-SNAPSHOT` on `main`.
+Worktree archives use the Maven version, currently `0.4.0-SNAPSHOT` on `main`.
 Their manifest records the base Git commit and tree together with the packaged
 payload's checksum. Official release artifacts go through the exact-candidate
 workflows below.
 
 The standalone builder and verifier also accept `--snapshot` with
-explicit `--sha` and `--tree` for a JVM `x.y-SNAPSHOT` or `x.y.z-SNAPSHOT` archive.
+explicit `--sha` and `--tree` for a JVM `x.y.z-SNAPSHOT` archive.
 
 ## From immutable release-candidate binaries
 

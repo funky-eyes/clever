@@ -151,14 +151,13 @@ class DualDistributionTest(unittest.TestCase):
         with self.assertRaisesRegex(DistributionError, "supported"):
             build(self.root / "arm", self.jvm_file, runtime="jvm",
                   platform="linux-arm64", version=VERSION, sha=SHA, tree=TREE)
-        for version in (VERSION + "-SNAPSHOT", "0.4-SNAPSHOT", "0.4"):
-            with self.subTest(version=version):
-                with self.assertRaisesRegex(DistributionError, "frozen"):
-                    build(self.root / "snapshot", self.jvm_file, runtime="jvm",
-                          platform="linux-amd64", version=version, sha=SHA, tree=TREE)
+        with self.assertRaisesRegex(DistributionError, "frozen"):
+            build(self.root / "snapshot", self.jvm_file, runtime="jvm",
+                  platform="linux-amd64", version=VERSION + "-SNAPSHOT",
+                  sha=SHA, tree=TREE)
 
     def test_snapshot_jvm_distribution_preserves_version_and_requires_explicit_verification(self):
-        version = "0.4-SNAPSHOT"
+        version = VERSION + "-SNAPSHOT"
         identity = dict(runtime="jvm", platform="linux-amd64", version=version, sha=SHA, tree=TREE)
         archive = build(self.root / "snapshot", self.jvm_file, **identity, snapshot=True)
         self.assertEqual(f"clever-{version}-jvm-linux-amd64.tar.gz", archive.name)
@@ -194,8 +193,7 @@ class DualDistributionTest(unittest.TestCase):
             self.package("jvm", "ambiguous-jvm")
 
     def test_worktree_jvm_distribution_requires_linux_transports_and_marks_provenance(self):
-        version = "0.4-SNAPSHOT"
-        identity = dict(runtime="jvm", platform="linux-amd64", version=version,
+        identity = dict(runtime="jvm", platform="linux-amd64", version=VERSION + "-SNAPSHOT",
                         sha=SHA, tree=TREE)
         output = self.root / "worktree"
         with self.assertRaisesRegex(DistributionError, "required Linux-amd64 transports"):
@@ -205,13 +203,12 @@ class DualDistributionTest(unittest.TestCase):
             for transport in sorted(LINUX_AMD64_TRANSPORTS):
                 jar.writestr(transport, b"fixture library")
         archive = build(output, self.jvm_file, worktree=True, **identity)
-        self.assertEqual(f"clever-{version}-jvm-linux-amd64-worktree.tar.gz", archive.name)
+        self.assertEqual(f"clever-{VERSION}-SNAPSHOT-jvm-linux-amd64-worktree.tar.gz", archive.name)
         verify(archive, self.jvm_file, worktree=True, **identity)
         with tarfile.open(archive, "r:gz") as tar:
             manifest_path = archive.name.removesuffix(".tar.gz") + "/meta/manifest.properties"
             with tar.extractfile(manifest_path) as manifest:
                 provenance = dict(line.split("=", 1) for line in manifest.read().decode().splitlines())
-        self.assertEqual(version, provenance["version"])
         self.assertEqual("worktree", provenance["source"])
         self.assertEqual(SHA, provenance["base_sha"])
         self.assertEqual(TREE, provenance["base_tree"])

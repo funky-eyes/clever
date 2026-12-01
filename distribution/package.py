@@ -65,11 +65,9 @@ def validate_identity(runtime: str, platform: str, version: str, sha: str, tree:
         raise DistributionError("worktree mode cannot be combined with snapshot or release-grade packaging")
     if snapshot and (runtime != "jvm" or release_grade):
         raise DistributionError("snapshot mode requires a JVM archive outside release-grade packaging")
-    frozen_version = r"[0-9]+\.[0-9]+\.[0-9]+"
-    snapshot_version = r"[0-9]+\.[0-9]+(?:\.[0-9]+)?-SNAPSHOT"
-    version_pattern = snapshot_version if snapshot else frozen_version
+    version_pattern = r"[0-9]+\.[0-9]+\.[0-9]+" + (r"-SNAPSHOT" if snapshot else "")
     if worktree:
-        version_pattern = f"{frozen_version}|{snapshot_version}"
+        version_pattern += r"(?:-SNAPSHOT)?"
     if re.fullmatch(version_pattern, version) is None:
         raise DistributionError("invalid JVM snapshot version" if snapshot else "invalid frozen release version")
     for value in (sha, tree):
@@ -305,7 +303,7 @@ def main() -> int:
     parser.add_argument("--release-grade", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--snapshot", action="store_true",
-                      help="build or verify a development JVM x.y-SNAPSHOT or x.y.z-SNAPSHOT archive")
+                      help="build or verify a development JVM x.y.z-SNAPSHOT archive")
     mode.add_argument("--worktree", action="store_true",
                       help="use the checkout's HEAD as the base for a local distribution")
     args = parser.parse_args()

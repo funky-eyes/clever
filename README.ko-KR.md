@@ -6,7 +6,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 [주요 기능](#capabilities) · [빠른 시작](#quick-start) · [런타임 설정](#runtime-settings) · [문서](#문서) · [벤치마크](#mcp-ha-soak-2026-11-29)
 
-개발 버전은 `0.4-SNAPSHOT`입니다. GA 릴리스 후보는 버전을 고정하고 JVM 및 Native Image 배포물을 각각 검증합니다. [이전 릴리스 검증 기록](docs/CURRENT_STATE.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
+개발 버전은 `0.4.0-SNAPSHOT`입니다. GA 릴리스 후보는 버전을 고정하고 JVM 및 Native Image 배포물을 각각 검증합니다. [이전 릴리스 검증 기록](docs/CURRENT_STATE.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
 
 <a id="capabilities"></a>
 
@@ -40,7 +40,7 @@ mvn -B -P release -DskipTests
 Maven이 아카이브를 검증한 뒤 압축을 풉니다.
 
 ```bash
-version=0.4-SNAPSHOT
+version=0.4.0-SNAPSHOT
 archive="clever-$version-jvm-linux-amd64-worktree"
 mkdir -p target
 out=$(mktemp -d target/quickstart.XXXXXX)

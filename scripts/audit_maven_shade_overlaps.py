@@ -26,9 +26,7 @@ MAX_JAR_ENTRIES = 120_000
 MAX_LEGAL_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_LEGAL_REVIEW_BYTES = 32 * 1024 * 1024
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
-JAR_PATTERN = re.compile(
-    r"^clever-core-[0-9]+\.[0-9]+(?:\.[0-9]+(?:-SNAPSHOT)?|-SNAPSHOT)\.jar$"
-)
+JAR_PATTERN = re.compile(r"^clever-core-[0-9]+\.[0-9]+\.[0-9]+(?:-SNAPSHOT)?\.jar$")
 SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b[^\n]* @ clever-core ---\s*$")
 ANY_SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b")
 SHADE_FINISHED = "Replacing original artifact with shaded artifact"
