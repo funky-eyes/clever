@@ -133,8 +133,10 @@ final class JdbcLlmQuotaPolicies {
     private static void checkSelector(Connection connection, String team, Scope scope, String previous, String next)
             throws SQLException {
         // Resource deletion can leave an inert selector. Retain it during edits and validate new identifiers.
-        if (next != null && !Objects.equals(previous, next)) {
-            JdbcLlmQuotaStore.checkTarget(connection, team, scope, next, false);
+        if (next != null
+                && !Objects.equals(previous, next)
+                && !next.equals(JdbcLlmQuotaStore.checkTarget(connection, team, scope, next, false))) {
+            throw new NoSuchElementException();
         }
     }
 

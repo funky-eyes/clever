@@ -107,13 +107,13 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         policies.delete(team, id, expected);
     }
 
-    static void checkTarget(Connection c, String team, Scope scope, String id, boolean lock) throws SQLException {
+    static String checkTarget(Connection c, String team, Scope scope, String id, boolean lock) throws SQLException {
         String sql =
                 switch (scope) {
-                    case MODEL -> "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?";
+                    case MODEL -> "SELECT id FROM clever_llm_model WHERE id=? AND team_id=?";
                     case TARGET ->
-                        "SELECT p.team_id FROM clever_llm_provider p WHERE p.id=? AND " + JdbcLlmRegistry.TEAM_PROVIDER;
-                    case CALLER -> "SELECT teams_json FROM clever_api_token WHERE jti=?";
+                        "SELECT p.id FROM clever_llm_provider p WHERE p.id=? AND " + JdbcLlmRegistry.TEAM_PROVIDER;
+                    case CALLER -> "SELECT jti,teams_json FROM clever_api_token WHERE jti=?";
                 };
         try (var s = c.prepareStatement(sql + (lock ? " FOR UPDATE" : ""))) {
             s.setString(1, id);
@@ -122,7 +122,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NoSuchElementException();
                 if (scope == Scope.CALLER) {
-                    String raw = r.getString(1);
+                    String raw = r.getString(2);
                     var teams = raw == null ? null : JSON.readTree(raw);
                     if (teams == null || !teams.isArray()) throw new NoSuchElementException();
                     if (LlmRegistry.PLATFORM.equals(team)
@@ -130,6 +130,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
                             : teams.size() != 1 || !team.equals(teams.get(0).textValue()))
                         throw new NoSuchElementException();
                 }
+                return r.getString(1);
             }
         }
     }

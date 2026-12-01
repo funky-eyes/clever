@@ -17,6 +17,7 @@ import javax.sql.DataSource;
 import java.time.DayOfWeek;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Locale;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
@@ -205,6 +206,25 @@ class LlmConditionalQuotaContractTest {
             var changedCaller = new LlmQuotaPolicy.Match(bob, removable.id(), model.providerId());
             var retained = replica.replacePolicy(team, saved.id(), 1, definition(changedCaller, TEAM, DAY, 1));
             assertThat(retained.definition().match()).isEqualTo(changedCaller);
+
+            String mixedCaseCaller = caller(primary, team, "Ab" + id().substring(2));
+            var exact = new LlmQuotaPolicy.Match(mixedCaseCaller, model.id(), model.providerId());
+            var exactPolicy = policies.createPolicy(team, definition(exact, TEAM, DAY, 1));
+            assertThat(a.begin(key(), mixedCaseCaller, model, false, 0)).isTrue();
+            assertThatThrownBy(() -> b.begin(key(), mixedCaseCaller, model, false, 0))
+                    .isInstanceOf(LlmQuotaStore.Exceeded.class);
+            for (var wrongCase : List.of(
+                    new LlmQuotaPolicy.Match(mixedCaseCaller.toLowerCase(Locale.ROOT), model.id(), model.providerId()),
+                    new LlmQuotaPolicy.Match(mixedCaseCaller, model.id().toUpperCase(Locale.ROOT), model.providerId()),
+                    new LlmQuotaPolicy.Match(
+                            mixedCaseCaller, model.id(), model.providerId().toUpperCase(Locale.ROOT)))) {
+                var invalid = definition(wrongCase, TEAM, DAY, 1);
+                assertThatThrownBy(() -> policies.createPolicy(team, invalid))
+                        .isInstanceOf(NoSuchElementException.class);
+                assertThatThrownBy(() -> replica.replacePolicy(team, exactPolicy.id(), exactPolicy.version(), invalid))
+                        .isInstanceOf(NoSuchElementException.class);
+                assertThat(replica.policy(team, exactPolicy.id())).isEqualTo(exactPolicy);
+            }
         }
     }
 
@@ -235,7 +255,10 @@ class LlmConditionalQuotaContractTest {
     }
 
     private static String caller(DataSource db, String team) throws Exception {
-        String id = id();
+        return caller(db, team, id());
+    }
+
+    private static String caller(DataSource db, String team, String id) throws Exception {
         new JdbcApiTokenStore(db)
                 .create(new ApiTokenRecord(
                         id, "quota-test", id, Set.of("llm.invoke"), Set.of(team), false, 1, Long.MAX_VALUE, null));
@@ -255,6 +278,7 @@ class LlmConditionalQuotaContractTest {
     }
 
     private static String id() {
-        return UUID.randomUUID().toString();
+        // Ensure resource selectors have a case variant on any run.
+        return "a" + UUID.randomUUID().toString().substring(1);
     }
 }
