@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import tools.jackson.databind.JsonNode;
 
 import java.sql.SQLException;
 import java.util.concurrent.Executor;
@@ -16,6 +17,7 @@ final class LlmUsageAttempt {
     private final long started = System.nanoTime();
     private volatile Long firstContent;
     private volatile boolean dispatched;
+    private LlmUsageEstimator estimator;
 
     private LlmUsageAttempt(LlmUsageStore store, LlmUsageStore.Key key, PlatformRuntimeMetrics metrics) {
         this.store = store;
@@ -86,12 +88,25 @@ final class LlmUsageAttempt {
         if (firstContent == null) firstContent = System.nanoTime() - started;
     }
 
+    synchronized void expectChat(JsonNode body, String model, boolean azure) {
+        estimator = LlmUsageEstimator.chat(body, model, azure);
+    }
+
+    synchronized void observedChat(JsonNode message) {
+        if (estimator != null) estimator.observe(message);
+    }
+
+    private synchronized LlmUsageStore.Counts finalCounts(LlmUsageStore.Counts reported) {
+        return reported != null || !dispatched || estimator == null ? reported : estimator.counts();
+    }
+
     void finish(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, Executor executor) {
         long duration = System.nanoTime() - started;
         Long first = firstContent;
         boolean refundable = !dispatched;
-        if (executor == null) persist(outcome, counts, duration, first, refundable);
-        else executor.execute(() -> persist(outcome, counts, duration, first, refundable));
+        var measured = finalCounts(counts);
+        if (executor == null) persist(outcome, measured, duration, first, refundable);
+        else executor.execute(() -> persist(outcome, measured, duration, first, refundable));
     }
 
     void finishBeforeRetry(LlmStreamOutcome outcome, boolean refundable) {
@@ -104,7 +119,7 @@ final class LlmUsageAttempt {
         try {
             if (store.finish(key, outcome, counts, duration, first, refundable)) {
                 metrics.llmAttemptFinished(outcome, duration, first);
-                if (counts != null)
+                if (counts != null && !counts.estimated())
                     metrics.llmKnownTokens(counts.input(), counts.output(), counts.cached(), counts.total());
                 return true;
             }

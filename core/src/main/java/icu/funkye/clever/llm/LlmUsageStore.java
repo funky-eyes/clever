@@ -13,7 +13,11 @@ public interface LlmUsageStore {
     }
 
     /** Cache reads and writes are included in input. Null cache counts were omitted by the provider. */
-    record Counts(long input, long output, Long cached, long total, Long cacheCreation) {
+    record Counts(long input, long output, Long cached, long total, Long cacheCreation, boolean estimated) {
+        public Counts(long input, long output, Long cached, long total, Long cacheCreation) {
+            this(input, output, cached, total, cacheCreation, false);
+        }
+
         public Counts(long input, long output, Long cached, long total) {
             this(input, output, cached, total, null);
         }
@@ -90,7 +94,10 @@ public interface LlmUsageStore {
             BigDecimal output,
             BigDecimal cached,
             BigDecimal total,
-            BigDecimal cacheCreation) {}
+            BigDecimal cacheCreation,
+            Estimates estimates) {}
+
+    record Estimates(long successful, long attempts, BigDecimal input, BigDecimal output, BigDecimal total) {}
 
     default Aggregate aggregate(String team, String caller, String model) throws SQLException {
         return aggregate(team, caller, model, null);

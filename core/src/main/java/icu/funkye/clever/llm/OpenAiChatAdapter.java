@@ -93,6 +93,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 anthropic);
         var tools = OpenAiTools.selection(chat);
         var usage = begin(key, credential, model, input.stream());
+        if (usage != null && input.stream() && !anthropic) usage.expectChat(chat, model.providerModel(), false);
         if (input.stream())
             return streams.openResponsesFromChat(
                     request, model.name(), input, tools, abort, usage, deadline, anthropic);
@@ -103,7 +104,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (response.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
                 if (!output.body().path("output").isEmpty()) usage.content();
-                usage.finish(SUCCESS, output.counts(), null);
+                var counts = output.counts();
+                if (counts == null && !anthropic) {
+                    usage.expectChat(chat, model.providerModel(), false);
+                    usage.observedChat(result.path("choices").path(0).path("message"));
+                }
+                usage.finish(SUCCESS, counts, null);
             }
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
@@ -595,6 +601,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean streaming = body.path("stream").asBoolean(false);
         boolean includeUsage = body.path("stream_options").path("include_usage").asBoolean(false);
         var tools = OpenAiTools.selection(body);
+        if (usage != null && streaming && !anthropic) usage.expectChat(body, model.providerModel(), azure);
         if (streaming) {
             return messagesOutput
                     ? streams.openMessagesFromChat(request, model.name(), tools, abort, usage, deadline, azure)
@@ -608,7 +615,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (usage != null) {
                 var msg = result.path("choices").path(0).path("message");
                 if (OpenAiChatJson.hasContent(msg)) usage.content();
-                usage.finish(SUCCESS, OpenAiChatJson.reported(result.get("usage")), null);
+                var counts = OpenAiChatJson.reported(result.get("usage"));
+                if (counts == null && !anthropic) {
+                    usage.expectChat(body, model.providerModel(), azure);
+                    usage.observedChat(msg);
+                }
+                usage.finish(SUCCESS, counts, null);
             }
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {

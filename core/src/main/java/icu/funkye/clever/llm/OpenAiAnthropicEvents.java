@@ -59,6 +59,7 @@ final class OpenAiAnthropicEvents implements AnthropicOutputEvents {
         var choice = normalized.path("choices").path(0);
         if (!choice.isMissingNode()) {
             var delta = choice.get("delta");
+            if (usage != null) usage.observedChat(delta);
             text(delta.path("content"));
             var refused = delta.path("refusal");
             refusal |= refused.isTextual() && !refused.textValue().isEmpty();

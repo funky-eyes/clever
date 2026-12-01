@@ -117,8 +117,60 @@ class LlmUsageContractTest {
                     assertThat(r.getLong(5)).isEqualTo(30L);
                 }
             }
+            exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
+        }
+    }
+
+    private static void exerciseEstimates(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, String team)
+            throws Exception {
+        String provider = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        provider, team, "estimates", "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "estimated", provider, "gpt-4o", true, 0);
+        registry.createModel(model);
+        new JdbcLlmQuotaStore(db)
+                .replace(
+                        team,
+                        LlmQuotaStore.Scope.MODEL,
+                        model.id(),
+                        0,
+                        new LlmQuotaStore.Limits(null, null, null, 100L));
+        String request = UUID.randomUUID().toString();
+        var complete = new LlmUsageStore.Key(request, 1);
+        var cutoff = new LlmUsageStore.Key(request, 2);
+        var estimate = new LlmUsageStore.Counts(12, 4, null, 16, null, true);
+        for (var key : List.of(complete, cutoff)) {
+            assertThat(writer.begin(key, "estimated-caller", model, true, System.currentTimeMillis()))
+                    .isTrue();
+            var outcome = key.equals(complete) ? SUCCESS : CLIENT_CLOSED;
+            assertThat(reader.finish(key, outcome, estimate, 500, 25L)).isTrue();
+            assertThat(writer.finish(key, outcome, estimate, 501, 26L)).isFalse();
+        }
+        var report = reader.aggregate(team, "estimated-caller", model.id(), model.providerId());
+        assertThat(report.requests()).isOne();
+        assertThat(report.reported()).isZero();
+        assertThat(report.incomplete()).isOne();
+        assertThat(report.total()).isEqualByComparingTo("32");
+        assertThat(report.cached()).isNull();
+        assertThat(report.estimates().successful()).isOne();
+        assertThat(report.estimates().attempts()).isEqualTo(2);
+        assertThat(report.estimates().input()).isEqualByComparingTo("24");
+        assertThat(report.estimates().output()).isEqualByComparingTo("8");
+        assertThat(report.estimates().total()).isEqualByComparingTo("32");
+        try (var c = db.getConnection();
+                var q = c.prepareStatement(
+                        "SELECT day_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+            q.setString(1, team);
+            q.setString(2, model.id());
+            try (var rows = q.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBigDecimal(1)).isEqualByComparingTo("32");
+            }
         }
     }
 
@@ -220,6 +272,13 @@ class LlmUsageContractTest {
             assertThat(row.currency()).isEqualTo(usd);
             assertThat(row.estimated()).isEqualByComparingTo("1.3");
         });
+        var observed = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.begin(observed, "caller-a", model, false, 0)).isTrue();
+        assertThat(reader.finish(observed, SUCCESS, new LlmUsageStore.Counts(5, 4, null, 9, null, true), 80, 1L))
+                .isTrue();
+        var unresolved = peer.budget(team).totals();
+        assertThat(unresolved.estimated()).isEqualByComparingTo("0");
+        assertThat(unresolved.uncertain()).isEqualByComparingTo("1");
     }
 
     private static void exerciseRoutingSignals(

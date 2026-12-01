@@ -141,7 +141,7 @@ final class OpenAiResponsesChatBridge {
         body.put("status", status);
         if ("incomplete".equals(status))
             body.putObject("incomplete_details").put("reason", "length".equals(finish) ? "max_output_tokens" : finish);
-        if (usage.isObject()) {
+        if (usage != null && usage.isObject()) {
             var normalized = body.putObject("usage");
             normalized.set("input_tokens", usage.get("prompt_tokens"));
             normalized.set("output_tokens", usage.get("completion_tokens"));

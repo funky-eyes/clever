@@ -17,6 +17,7 @@ final class OpenAiResponsesChatEvents {
     private final OpenAiStreamChunks chunks;
     private final AnthropicEvents anthropic;
     private final OpenAiResponseEvents events;
+    private final LlmUsageAttempt attempt;
     private final int charLimit;
     private final ArrayDeque<ObjectNode> queue = new ArrayDeque<>();
     private final ArrayList<Item> calls = new ArrayList<>();
@@ -32,9 +33,15 @@ final class OpenAiResponsesChatEvents {
     private record Item(ObjectNode body, int index, StringBuilder value) {}
 
     OpenAiResponsesChatEvents(
-            String alias, OpenAiTools.Selection tools, OpenAiResponseEvents events, int eventLimit, boolean anthropic) {
+            String alias,
+            OpenAiTools.Selection tools,
+            OpenAiResponseEvents events,
+            LlmUsageAttempt attempt,
+            int eventLimit,
+            boolean anthropic) {
         this.alias = alias;
         this.events = events;
+        this.attempt = attempt;
         charLimit = eventLimit;
         chunks = new OpenAiStreamChunks(alias, true, null, tools);
         this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
@@ -54,6 +61,12 @@ final class OpenAiResponsesChatEvents {
         return pending();
     }
 
+    LlmUsageStore.Counts counts() {
+        var reported = anthropic == null ? chunks.counts() : anthropic.counts();
+        // A missing terminal marker cannot bypass the Responses usage-total validation.
+        return reported != null && reported.total() - reported.input() == reported.output() ? reported : null;
+    }
+
     byte[] pending() {
         var event = queue.pollFirst();
         return event == null ? null : events.projectNode(event);
@@ -66,6 +79,7 @@ final class OpenAiResponsesChatEvents {
         }
         var choice = chunk.path("choices").path(0);
         var delta = choice.path("delta");
+        if (attempt != null && !delta.isMissingNode()) attempt.observedChat(delta);
         text("output_text", delta.path("content"));
         text("refusal", delta.path("refusal"));
         for (var call : delta.path("tool_calls")) {

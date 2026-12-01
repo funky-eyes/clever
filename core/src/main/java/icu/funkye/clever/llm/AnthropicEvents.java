@@ -13,6 +13,7 @@ final class AnthropicEvents {
     private final OpenAiStreamChunks chunks;
     private ObjectNode header;
     private ObjectNode usage;
+    private volatile LlmUsageStore.Counts counts;
     private int index;
     private int toolIndex = -1;
     private String block;
@@ -25,6 +26,10 @@ final class AnthropicEvents {
 
     boolean donePending() {
         return donePending;
+    }
+
+    LlmUsageStore.Counts counts() {
+        return counts;
     }
 
     byte[] project(byte[] data) {
@@ -126,11 +131,13 @@ final class AnthropicEvents {
                 || !terminal.hasNonNull("output_tokens")) throw Failure.provider();
         usage.setAll(terminal);
         // Validate the settled counts before publishing the final choice.
-        AnthropicChat.usage(usage);
+        var normalizedUsage = AnthropicChat.usage(usage);
         finished = true;
-        return emit(
+        var chunk = emit(
                 JSON.createObjectNode(),
                 AnthropicChat.stopReason(source.path("delta").path("stop_reason")));
+        counts = OpenAiChatJson.reported(normalizedUsage);
+        return chunk;
     }
 
     private ObjectNode end() {
