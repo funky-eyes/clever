@@ -9,9 +9,7 @@ public final class ApiTokenValidation {
 
     public static void requireMatchingActive(ApiTokenRecord record, LocalJwtService.TokenClaims claims, long now)
             throws AuthenticationException {
-        if (record.revoked() || record.expiresAt() <= now)
-            throw new AuthenticationException("API token revoked or expired");
-        if (record.suspended()) throw new AuthenticationException("API token suspended");
+        requireActive(record, now);
         if (!record.subject().equals(claims.subject())
                 || record.expiresAt() != claims.expiresAt()
                 || record.issuedAt() != claims.issuedAt()
@@ -20,6 +18,12 @@ public final class ApiTokenValidation {
                 || !Objects.equals(record.teams(), claims.teams())) {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
+    }
+
+    static void requireActive(ApiTokenRecord record, long now) throws AuthenticationException {
+        if (record.revoked() || record.expiresAt() <= now)
+            throw new AuthenticationException("API token revoked or expired");
+        if (record.suspended()) throw new AuthenticationException("API token suspended");
     }
 
     public static void requireBootstrapDelegation(ApiTokenRecord record, boolean bootstrapConfigured)

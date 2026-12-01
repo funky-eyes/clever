@@ -157,6 +157,28 @@ Discovery and invocation both require a currently authorized caller and an expli
 This uses the AISIX explicit model-ID grant design. [AISIX caller key](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/apikey.rs)
 
 
+## Authenticate an inference caller with OIDC
+
+Set `CLEVER_LLM_OIDC_ISSUERS` or `clever.llm.oidc.issuers` in the operator properties file to a JSON array. Use a single-line JSON value in a properties file. With the setting absent or empty, inference continues to use Clever API tokens. Set the same configuration on each serving replica.
+
+```json
+[
+  {
+    "issuer": "https://identity.example.com",
+    "audience": "clever-inference",
+    "bindings": [
+      {"subject":"reporting-job","team_id":"<team-id>","caller_id":"<token.id>"}
+    ]
+  }
+]
+```
+
+Register a separate inference audience in the identity provider. Use the issuer's exact discovery identifier and the token's case-sensitive `sub` claim. The caller ID is the `token.id` of an existing API token in exactly the configured team. Give that caller `llm.invoke` and the model grants it needs. Send the issuer's signed JWT as the bearer on an LLM inference endpoint. Model discovery, model grants, quotas and usage accounting use the same caller ID as its Clever API token. Email, roles and team claims from the issuer carry no authority.
+
+Clever verifies RS256 signatures through the issuer's discovery and JWKS endpoints and checks issuer, audience and token times. The regular OIDC JWKS cache and allowed-host settings apply, and HTTPS is required by default. A new JWKS key ID triggers refresh subject to the existing one-second refresh floor. The binding authorizes LLM data-plane routes only. It grants no MCP, account provisioning or management access.
+
+Add `"enabled":false` to disable a binding. Binding and issuer configuration changes take effect when replicas restart with the new configuration. For immediate enforcement across replicas, remove the existing caller's model grants, suspend it, or revoke it in Clever. Each outbound attempt rechecks the caller's live token, team/delegation and model grant. Suspending or revoking the caller affects both bearer types.
+
 ## Use an OpenAI client
 
 Point the SDK at Clever's `/v1` base URL and supply the Clever-issued API token. `GET /v1/models` returns the public aliases currently accessible to that token. `POST /v1/chat/completions` returns one buffered text or function-tool completion. The following example uses the OpenAI Python SDK.

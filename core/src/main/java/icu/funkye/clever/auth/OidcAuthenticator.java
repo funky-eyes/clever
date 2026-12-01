@@ -4,15 +4,21 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.ApacheAsyncHttpTransport;
 import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import icu.funkye.clever.upstream.BoundedHttpClient;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
@@ -37,6 +43,9 @@ public final class OidcAuthenticator {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(OidcAuthenticator.class);
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+    private static final ObjectReader OIDC_JWT = JSON.reader();
+    private static final ObjectReader INFERENCE_JWT = OIDC_JWT.with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Base64.Decoder B64 = Base64.getUrlDecoder();
     private static final long CLOCK_SKEW_SECONDS = 30;
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
@@ -64,11 +73,25 @@ public final class OidcAuthenticator {
     }
 
     public OidcAuthenticator(CleverConfig config, ApacheHttpRuntime runtime) {
-        this.issuer = config.oidcIssuer();
-        this.audience = config.oidcAudience();
+        this(config, runtime, config.oidcIssuer(), config.oidcAudience(), config.oidcJwksUri());
+    }
+
+    static OidcAuthenticator forInference(
+            CleverConfig config, ApacheHttpRuntime runtime, String issuer, String audience) {
+        return new OidcAuthenticator(config, runtime, Optional.of(issuer), Optional.of(audience), Optional.empty());
+    }
+
+    private OidcAuthenticator(
+            CleverConfig config,
+            ApacheHttpRuntime runtime,
+            Optional<String> issuer,
+            Optional<String> audience,
+            Optional<String> jwksUri) {
+        this.issuer = issuer;
+        this.audience = audience;
         this.allowHttp = config.oidcAllowHttp();
         this.cacheTtlMillis = Math.max(1_000, config.oidcJwksCacheTtl().toMillis());
-        this.configuredJwksUri = config.oidcJwksUri().map(this::validatedEndpoint);
+        this.configuredJwksUri = jwksUri.map(this::validatedEndpoint);
         this.allowedDiscoveredJwksHosts = OidcEndpointPolicy.normalizeAllowedHosts(config.oidcAllowedJwksHosts());
         this.issuerUri = issuer.map(this::validatedEndpoint);
         if (issuerUri.isPresent()) {
@@ -101,14 +124,49 @@ public final class OidcAuthenticator {
     }
 
     public OidcIdentity verify(String token) throws AuthenticationException {
-        if (!configured()) throw new AuthenticationException("OIDC authentication is not configured");
+        return verify(token, false).identity();
+    }
+
+    VerifiedIdentity verifyInference(String token) throws AuthenticationException {
+        return verify(token, true);
+    }
+
+    /** Only selects a verifier from configured issuers. The signed issuer is still checked. */
+    static String inferenceIssuerHint(String token) throws AuthenticationException {
+        String[] parts = tokenParts(token);
+        try {
+            return requiredText(jwtPart(parts[1], true), "iss");
+        } catch (Exception invalid) {
+            throw new AuthenticationException("Malformed OIDC JWT claims");
+        }
+    }
+
+    private static String[] tokenParts(String token) throws AuthenticationException {
         if (token == null || token.length() > MAX_TOKEN_CHARS) throw new AuthenticationException("Malformed OIDC JWT");
         String[] parts = token.split("\\.", -1);
         if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
             throw new AuthenticationException("Malformed OIDC JWT");
         }
+        return parts;
+    }
+
+    private static JsonNode jwtPart(String encoded, boolean inference) throws IOException {
+        byte[] data = B64.decode(encoded);
+        if (!inference) return OIDC_JWT.readTree(data);
+        var utf8 = StandardCharsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try (var reader = new InputStreamReader(new ByteArrayInputStream(data), utf8)) {
+            return INFERENCE_JWT.readTree(reader);
+        }
+    }
+
+    private VerifiedIdentity verify(String token, boolean inference) throws AuthenticationException {
+        if (!configured()) throw new AuthenticationException("OIDC authentication is not configured");
+        String[] parts = tokenParts(token);
         try {
-            JsonNode header = JSON.readTree(B64.decode(parts[0]));
+            JsonNode header = jwtPart(parts[0], inference);
             if (header == null || !header.isObject()) throw new AuthenticationException("Malformed OIDC JWT header");
             if (!"RS256".equals(requiredText(header, "alg")))
                 throw new AuthenticationException("OIDC JWT algorithm must be RS256");
@@ -124,7 +182,7 @@ public final class OidcAuthenticator {
             byte[] signature = B64.decode(parts[2]);
             if (!verifier.verify(signature)) throw new AuthenticationException("Invalid OIDC JWT signature");
 
-            JsonNode claims = JSON.readTree(B64.decode(parts[1]));
+            JsonNode claims = jwtPart(parts[1], inference);
             if (claims == null || !claims.isObject()) throw new AuthenticationException("Malformed OIDC JWT claims");
             if (!issuer.orElseThrow().equals(requiredText(claims, "iss")))
                 throw new AuthenticationException("Invalid OIDC issuer");
@@ -135,24 +193,27 @@ public final class OidcAuthenticator {
             // This is Clever policy (OIDC Core recommends, rather than universally mandates, azp checks).
             requireAuthorizedParty(claims.get("aud"), claims.get("azp"), audience.orElseThrow());
             String subject = requiredText(claims, "sub");
-            long exp = requiredIntegral(claims, "exp");
+            long exp = requiredIntegral(claims, "exp", inference);
             long now = Instant.now().getEpochSecond();
-            if (exp <= now - CLOCK_SKEW_SECONDS) throw new AuthenticationException("OIDC JWT expired");
+            if (exp <= now - CLOCK_SKEW_SECONDS || inference && exp <= now) {
+                throw new AuthenticationException("OIDC JWT expired");
+            }
             JsonNode nbf = claims.get("nbf");
-            if (nbf != null && (!nbf.isIntegralNumber() || nbf.longValue() > now + CLOCK_SKEW_SECONDS)) {
+            if (nbf != null && (!validIntegral(nbf, inference) || nbf.longValue() > now + CLOCK_SKEW_SECONDS)) {
                 throw new AuthenticationException("OIDC JWT is not active");
             }
             JsonNode iat = claims.get("iat");
-            if (iat != null && (!iat.isIntegralNumber() || iat.longValue() > now + CLOCK_SKEW_SECONDS)) {
+            if (iat != null && (!validIntegral(iat, inference) || iat.longValue() > now + CLOCK_SKEW_SECONDS)) {
                 throw new AuthenticationException("OIDC JWT issue time is invalid");
             }
-            return new OidcIdentity(
+            var identity = new OidcIdentity(
                     issuer.orElseThrow(),
                     subject,
                     optionalText(claims, "preferred_username"),
                     optionalText(claims, "email"),
                     booleanClaim(claims, "email_verified"),
                     optionalText(claims, "name"));
+            return new VerifiedIdentity(identity, exp);
         } catch (AuthenticationException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:156", e);
@@ -406,11 +467,15 @@ public final class OidcAuthenticator {
         return v != null && v.isTextual() ? v.asText() : null;
     }
 
-    private static long requiredIntegral(JsonNode node, String field) throws AuthenticationException {
+    private static long requiredIntegral(JsonNode node, String field, boolean exact) throws AuthenticationException {
         JsonNode v = node.get(field);
-        if (v == null || !v.isIntegralNumber())
+        if (v == null || !validIntegral(v, exact))
             throw new AuthenticationException("OIDC JWT " + field + " must be an integer");
         return v.longValue();
+    }
+
+    private static boolean validIntegral(JsonNode node, boolean exact) {
+        return node.isIntegralNumber() && (!exact || node.canConvertToLong());
     }
 
     private static boolean booleanClaim(JsonNode node, String field) {
@@ -427,6 +492,8 @@ public final class OidcAuthenticator {
             this.cause = cause;
         }
     }
+
+    record VerifiedIdentity(OidcIdentity identity, long expiresAt) {}
 
     public record OidcIdentity(
             String issuer,

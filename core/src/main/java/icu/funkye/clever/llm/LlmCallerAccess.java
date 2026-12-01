@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
@@ -15,21 +16,28 @@ import java.util.Map;
 public final class LlmCallerAccess {
     private final AuthService auth;
     private final LlmCallerStore store;
+    private final LlmOidcCallers oidcCallers;
     private final UpstreamTargetPolicy targets;
 
     public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
+        this(auth, store, targets, LlmOidcCallers.disabled());
+    }
+
+    public LlmCallerAccess(
+            AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets, LlmOidcCallers oidcCallers) {
         this.auth = auth;
+        this.oidcCallers = oidcCallers;
         this.store = store;
         this.targets = targets;
     }
 
     public List<LlmCallerStore.Alias> discover(GatewayRequest request) throws Exception {
-        var record = auth.verifyApiCaller(request).current();
+        var record = verify(request).current();
         return store.discover(record.jti(), team(record));
     }
 
     AuthService.ApiCaller verify(GatewayRequest request) throws AuthenticationException {
-        return auth.verifyApiCaller(request);
+        return oidcCallers.verify(request, auth);
     }
 
     public <T> T invoke(GatewayRequest request, String alias, Dispatch<T> transport) throws Exception {
