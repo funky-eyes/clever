@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /** Orders targets after protocol eligibility and before the per-attempt registry and quota gates. */
@@ -26,7 +27,18 @@ final class LlmTargetSelection {
     private final LinkedHashMap<Pool, int[]> scores = new LinkedHashMap<>(16, 0.75f, true);
 
     List<Route> order(List<Route> routes, String callerId, List<String> sessionHeaders) {
+        return order(routes, callerId, sessionHeaders, Map.of(), 0, 0);
+    }
+
+    List<Route> order(
+            List<Route> routes,
+            String callerId,
+            List<String> sessionHeaders,
+            Map<String, LlmRoutingSignal> signals,
+            long input,
+            long output) {
         if (routes.isEmpty() || routes.getFirst().strategy() == RoutingStrategy.FAILOVER) return routes;
+        if (routes.getFirst().strategy().usesSignals()) return scored(routes, signals, input, output);
         if (routes.getFirst().strategy() == RoutingStrategy.CONSISTENT_HASH && !sessionHeaders.isEmpty()) {
             if (sessionHeaders.size() != 1
                     || !SESSION_ID.matcher(sessionHeaders.getFirst()).matches())
@@ -40,6 +52,62 @@ final class LlmTargetSelection {
         var ordered = new ArrayList<>(routes);
         ordered.addFirst(ordered.remove(selected));
         return ordered;
+    }
+
+    private static List<Route> scored(
+            List<Route> routes, Map<String, LlmRoutingSignal> signals, long input, long output) {
+        return switch (routes.getFirst().strategy()) {
+            case LEAST_COST -> leastCost(routes, signals, input, output);
+            case LEAST_LATENCY ->
+                routes.stream()
+                        .sorted(Comparator.comparing(
+                                        (Route r) -> signal(signals, r).latencyNanos(),
+                                        Comparator.nullsLast(Comparator.naturalOrder()))
+                                .thenComparingInt(Route::priority))
+                        .toList();
+            case LEAST_BUSY ->
+                routes.stream()
+                        .sorted(Comparator.comparingDouble(
+                                        (Route r) -> (1.0 + signal(signals, r).inFlight()) / r.weight())
+                                .thenComparingInt(Route::priority))
+                        .toList();
+            default -> throw new IllegalArgumentException("Expected metric-based routing strategy");
+        };
+    }
+
+    private static final LlmRoutingSignal MISSING_SIGNAL = new LlmRoutingSignal(null, null, 0);
+
+    private static LlmRoutingSignal signal(Map<String, LlmRoutingSignal> signals, Route r) {
+        return signals.getOrDefault(r.providerId(), MISSING_SIGNAL);
+    }
+
+    private static List<Route> leastCost(
+            List<Route> routes, Map<String, LlmRoutingSignal> signals, long input, long output) {
+        var priced =
+                routes.stream().filter(r -> currentPrice(signals, r) != null).toList();
+        if (priced.isEmpty()) throw priceUnavailable();
+        var currency = currentPrice(signals, priced.getFirst()).currency();
+        if (priced.stream().anyMatch(r -> currentPrice(signals, r).currency() != currency)) throw priceUnavailable();
+        var workload = new LlmUsageStore.Counts(input, output, null, input + output);
+        return priced.stream()
+                .sorted(Comparator.comparing(
+                                (Route r) -> currentPrice(signals, r).estimate(workload))
+                        .thenComparingInt(Route::priority))
+                .toList();
+    }
+
+    private static LlmSpendStore.Price currentPrice(Map<String, LlmRoutingSignal> signals, Route route) {
+        var quote = signal(signals, route).price();
+        return quote == null || quote.version() <= 0 ? null : quote.price();
+    }
+
+    private static OpenAiApi.Failure priceUnavailable() {
+        return new OpenAiApi.Failure(
+                503,
+                "server_error",
+                "routing_price_unavailable",
+                null,
+                "Least-cost routing needs comparable current target prices.");
     }
 
     private synchronized int weightedRoundRobin(List<Route> routes) {

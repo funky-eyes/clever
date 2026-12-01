@@ -160,12 +160,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    static void reserve(Connection c, LlmUsageStore.Key key, LlmRegistry.Model model, long leaseMillis)
+    static void reserve(
+            Connection c, LlmUsageStore.Key key, LlmRegistry.Model model, long leaseMillis, Long expectedPriceVersion)
             throws SQLException {
         String team = model.teamId();
         var budget = budget(c, team, true);
         var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
         var price = pricing.price();
+        if (expectedPriceVersion != null && (price == null || pricing.version() != expectedPriceVersion))
+            throw new PriceChanged();
         long now = JdbcLlmQuotaStore.now(c);
         if (budget.dailyLimit() != null) {
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
@@ -236,7 +239,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    private static Pricing pricing(Connection c, String provider, String modelKey, boolean lock) throws SQLException {
+    static Pricing pricing(Connection c, String provider, String modelKey, boolean lock) throws SQLException {
         try (var s = statement(c, lock ? PRICING + " FOR UPDATE" : PRICING, provider, modelKey);
                 var r = s.executeQuery()) {
             return r.next() ? new Pricing(r.getLong(1), readPrice(r, 2)) : new Pricing(0, null);

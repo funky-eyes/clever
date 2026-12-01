@@ -9,6 +9,7 @@ import java.util.concurrent.Executor;
 /** Only the gateway key and numeric measurements survive transport completion. */
 final class LlmUsageAttempt {
     private static final System.Logger LOG = System.getLogger(LlmUsageAttempt.class.getName());
+    private static final ScopedValue<LlmRoutingSignal.Attempt> ROUTE = ScopedValue.newInstance();
     private final LlmUsageStore store;
     private final LlmUsageStore.Key key;
     private final PlatformRuntimeMetrics metrics;
@@ -20,6 +21,11 @@ final class LlmUsageAttempt {
         this.store = store;
         this.key = key;
         this.metrics = metrics;
+    }
+
+    static <T> T withRoute(LlmRoutingSignal.Attempt attempt, ScopedValue.CallableOp<T, Exception> dispatch)
+            throws Exception {
+        return ScopedValue.where(ROUTE, attempt).call(dispatch);
     }
 
     static LlmUsageAttempt begin(
@@ -54,9 +60,11 @@ final class LlmUsageAttempt {
             boolean countOnly) {
         try {
             long started = System.currentTimeMillis();
-            boolean admitted = countOnly
-                    ? store.beginCount(key, credential, model, started, leaseMillis)
-                    : store.begin(key, credential, model, stream, started, leaseMillis);
+            boolean admitted = ROUTE.isBound()
+                    ? store.beginRouted(key, credential, model, stream, started, leaseMillis, countOnly, ROUTE.get())
+                    : countOnly
+                            ? store.beginCount(key, credential, model, started, leaseMillis)
+                            : store.begin(key, credential, model, stream, started, leaseMillis);
             if (!admitted) throw unavailable();
         } catch (SQLException e) {
             throw unavailable();

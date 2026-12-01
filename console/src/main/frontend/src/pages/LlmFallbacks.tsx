@@ -4,7 +4,7 @@ import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
 
-const strategies = ['failover', 'round_robin', 'consistent_hash'] as const;
+const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
 type Strategy = typeof strategies[number];
 type Target = { provider_id: string; provider_model: string; weight?: number };
 type RetryPolicy = {
@@ -73,7 +73,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   const strategy = Form.useWatch('strategy', form);
   const healthEnabled = Form.useWatch('health_enabled', form);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
-  const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash';
+  const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash' || strategy === 'least_busy';
   const [version, setVersion] = useState<number>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -162,9 +162,15 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             { value: 'failover', label: t('llmRouteFailover') },
             { value: 'round_robin', label: t('llmRouteRoundRobin') },
             { value: 'consistent_hash', label: t('llmRouteConsistentHash') },
+            { value: 'least_cost', label: t('llmRouteLeastCost') },
+            { value: 'least_latency', label: t('llmRouteLeastLatency') },
+            { value: 'least_busy', label: t('llmRouteLeastBusy') },
           ]} />
         </Form.Item>
         {strategy === 'consistent_hash' && <Typography.Paragraph>{t('llmAffinityHeader')}</Typography.Paragraph>}
+        {strategy === 'least_cost' && <Typography.Paragraph>{t('llmLeastCostHelp')}</Typography.Paragraph>}
+        {strategy === 'least_latency' && <Typography.Paragraph>{t('llmLeastLatencyHelp')}</Typography.Paragraph>}
+        {strategy === 'least_busy' && <Typography.Paragraph>{t('llmLeastBusyHelp')}</Typography.Paragraph>}
         {showWeights && (
           <Form.Item name="primary_weight" label={t('llmPrimaryWeight')} rules={[{ required: true }]}>
             <InputNumber min={1} max={100} precision={0} />

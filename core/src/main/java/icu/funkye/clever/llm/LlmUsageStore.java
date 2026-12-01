@@ -36,6 +36,21 @@ public interface LlmUsageStore {
         throw new SQLException("Token-counting admission unavailable");
     }
 
+    default boolean beginRouted(
+            Key key,
+            String credentialId,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long startedMillis,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt)
+            throws SQLException {
+        return countOnly
+                ? beginCount(key, credentialId, model, startedMillis, leaseMillis)
+                : begin(key, credentialId, model, streaming, startedMillis, leaseMillis);
+    }
+
     boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
             throws SQLException;
 
