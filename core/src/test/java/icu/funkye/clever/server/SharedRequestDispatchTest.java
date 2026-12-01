@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -216,6 +217,40 @@ class SharedRequestDispatchTest {
             assertProblem(missing, 404, "route_not_found");
             assertProblem(nullResponse, 500, "internal_server_error");
         }
+    }
+
+    @Test
+    void onlyAnUnstartedRequestIsReportedAsServerShutdown() throws Exception {
+        var handlerCalls = new AtomicInteger();
+        var router = new Router();
+        router.get("/test", request -> {
+            handlerCalls.incrementAndGet();
+            throw new RejectedExecutionException("downstream worker rejected the task");
+        });
+        var metrics = PlatformRuntimeMetrics.disabled();
+        var guard = new HttpSecurityGuard(CleverConfig.fromSystem());
+        var request = new GatewayRequest("GET", "/test", null, Map.of("host", List.of("localhost")), new byte[0], null);
+        var executor = new BusinessExecutor();
+        try (executor) {
+            var failed = HttpRequestDispatch.submit(
+                            executor,
+                            metrics,
+                            PlatformRuntimeMetrics.Protocol.HTTP2,
+                            router,
+                            guard,
+                            () -> request,
+                            "http")
+                    .handle((response, error) -> HttpRequestDispatch.failureResponse(error))
+                    .get(5, TimeUnit.SECONDS);
+            assertProblem(failed, 500, "internal_server_error");
+        }
+        var declined = HttpRequestDispatch.submit(
+                        executor, metrics, PlatformRuntimeMetrics.Protocol.HTTP2, router, guard, () -> request, "http")
+                .handle((response, error) -> HttpRequestDispatch.failureResponse(error))
+                .get(5, TimeUnit.SECONDS);
+        assertProblem(declined, 503, "server_shutting_down");
+        assertThat(declined.headers()).containsEntry("cache-control", "no-store");
+        assertThat(handlerCalls).hasValue(1);
     }
 
     @Test

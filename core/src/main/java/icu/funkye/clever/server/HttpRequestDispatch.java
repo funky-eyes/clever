@@ -16,6 +16,15 @@ import java.util.concurrent.CompletableFuture;
 final class HttpRequestDispatch {
     private HttpRequestDispatch() {}
 
+    static GatewayResponse failureResponse(Throwable failure) {
+        if (failure instanceof BusinessExecutor.SubmissionRejectedException) {
+            return GatewayResponse.problem(
+                            503, "server_shutting_down", "Service Unavailable", "Server is shutting down")
+                    .withNoStore();
+        }
+        return GatewayResponse.problem(500, "internal_server_error", "Internal Server Error", "Request failed");
+    }
+
     static CompletableFuture<GatewayResponse> submit(
             BusinessExecutor executor,
             PlatformRuntimeMetrics metrics,

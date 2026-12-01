@@ -14,25 +14,38 @@ class ApplicationLifecycleTest {
     void closesEveryAcquiredResourceInDependencyOrderEvenWhenSomeFail() throws Exception {
         ApplicationLifecycle lifecycle = new ApplicationLifecycle();
         List<String> closed = new ArrayList<>();
-        RuntimeException first = new RuntimeException("outbox");
-        RuntimeException second = new RuntimeException("server");
+        RuntimeException first = new RuntimeException("server");
+        RuntimeException second = new RuntimeException("outbox");
         lifecycle.own(STORAGE, () -> closed.add("storage"));
         lifecycle.own(APACHE_HTTP, () -> closed.add("apache-http"));
         lifecycle.own(TELEMETRY, () -> closed.add("telemetry"));
+        lifecycle.own(PRODUCTION_SNAPSHOT, () -> closed.add("snapshot"));
+        lifecycle.own(SUBSCRIPTIONS, () -> closed.add("subscriptions"));
+        lifecycle.own(LLM_STREAMS, () -> closed.add("llm-streams"));
         lifecycle.own(SERVER, () -> {
             closed.add("server");
-            throw second;
+            throw first;
         });
         lifecycle.own(OUTBOX, () -> {
             closed.add("outbox");
-            throw first;
+            throw second;
         });
 
         assertSame(first, assertThrows(RuntimeException.class, lifecycle::close));
         assertArrayEquals(new Throwable[] {second}, first.getSuppressed());
-        assertEquals(List.of("outbox", "server", "telemetry", "apache-http", "storage"), closed);
+        assertEquals(
+                List.of(
+                        "subscriptions",
+                        "llm-streams",
+                        "server",
+                        "snapshot",
+                        "outbox",
+                        "telemetry",
+                        "apache-http",
+                        "storage"),
+                closed);
         lifecycle.close();
-        assertEquals(5, closed.size());
+        assertEquals(8, closed.size());
     }
 
     @Test
