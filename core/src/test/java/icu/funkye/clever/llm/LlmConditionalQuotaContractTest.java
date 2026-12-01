@@ -17,6 +17,7 @@ import javax.sql.DataSource;
 import java.time.DayOfWeek;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -90,12 +91,11 @@ class LlmConditionalQuotaContractTest {
             assertThat(a.begin(baseline, alice, model, false, 0)).isTrue();
             assertThat(a.finish(baseline, SUCCESS, null, 1, null)).isTrue();
             assertThatThrownBy(() -> policies.createPolicy(outside, definition(aliceMatch, CALLER, DAY, 1)))
-                    .isInstanceOf(java.util.NoSuchElementException.class);
+                    .isInstanceOf(NoSuchElementException.class);
             var shared = policies.createPolicy(team, definition(teamMatch, TEAM, DAY, 1));
             var perCaller = replica.createPolicy(team, definition(teamMatch, CALLER, DAY, 2));
             assertThat(replica.policies(outside)).isEmpty();
-            assertThatThrownBy(() -> replica.policy(outside, shared.id()))
-                    .isInstanceOf(java.util.NoSuchElementException.class);
+            assertThatThrownBy(() -> replica.policy(outside, shared.id())).isInstanceOf(NoSuchElementException.class);
             assertThat(replica.policy(team, shared.id())).isEqualTo(shared);
 
             var first = key();
@@ -180,6 +180,31 @@ class LlmConditionalQuotaContractTest {
             assertThatThrownBy(() -> b.begin(key(), charlie, model, false, 0))
                     .isInstanceOf(LlmQuotaStore.Exceeded.class);
             assertThat(uses(primary, perCaller.id(), charlie)).isEqualTo(1);
+
+            var removable = new LlmRegistry.Model(id(), team, "removable", model.providerId(), "native", true, 0);
+            registry.createModel(removable);
+            var savedMatch = new LlmQuotaPolicy.Match(alice, removable.id(), model.providerId());
+            var saved = policies.createPolicy(team, definition(savedMatch, TEAM, DAY, 1));
+            registry.deleteModel(team, removable.id(), removable.version());
+            assertThatThrownBy(() -> policies.createPolicy(team, definition(savedMatch, TEAM, DAY, 1)))
+                    .isInstanceOf(NoSuchElementException.class);
+
+            var disabled = new LlmQuotaPolicy.Definition("retired", false, savedMatch, TEAM, DAY, 1, List.of());
+            var updated = replica.replacePolicy(team, saved.id(), saved.version(), disabled);
+            assertThat(updated).isEqualTo(new LlmQuotaPolicy(saved.id(), 1, disabled));
+            for (var invalid : List.of(
+                    new LlmQuotaPolicy.Match(alice, id(), model.providerId()),
+                    new LlmQuotaPolicy.Match(alice, other.id(), model.providerId()),
+                    new LlmQuotaPolicy.Match(unaffiliated, removable.id(), model.providerId()),
+                    new LlmQuotaPolicy.Match(alice, removable.id(), other.providerId()))) {
+                assertThatThrownBy(() -> policies.replacePolicy(team, saved.id(), 1, definition(invalid, TEAM, DAY, 1)))
+                        .isInstanceOf(NoSuchElementException.class);
+                assertThat(replica.policy(team, saved.id())).isEqualTo(updated);
+            }
+
+            var changedCaller = new LlmQuotaPolicy.Match(bob, removable.id(), model.providerId());
+            var retained = replica.replacePolicy(team, saved.id(), 1, definition(changedCaller, TEAM, DAY, 1));
+            assertThat(retained.definition().match()).isEqualTo(changedCaller);
         }
     }
 

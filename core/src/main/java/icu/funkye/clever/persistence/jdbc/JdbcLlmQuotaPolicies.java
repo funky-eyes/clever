@@ -12,10 +12,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.UUID;
 
 final class JdbcLlmQuotaPolicies {
     private static final String COLUMNS = "SELECT id,version,definition FROM clever_llm_rate_policy WHERE team_id=?";
+    private static final LlmQuotaPolicy.Match UNFILTERED = new LlmQuotaPolicy.Match(null, null, null);
     private final DataSource db;
 
     JdbcLlmQuotaPolicies(DataSource db) {
@@ -44,7 +46,7 @@ final class JdbcLlmQuotaPolicies {
                     if (rows.getInt(1) >= LlmQuotaPolicy.MAX_POLICIES_PER_SCOPE) throw new LlmRegistry.Conflict();
                 }
             }
-            checkSelectors(connection, team, definition.match());
+            checkSelectors(connection, team, UNFILTERED, definition.match());
             String id = UUID.randomUUID().toString();
             try (var statement = connection.prepareStatement(
                     """
@@ -65,7 +67,7 @@ final class JdbcLlmQuotaPolicies {
         return write(team, connection -> {
             var current = get(connection, team, id);
             if (current.version() != expected) throw new LlmRegistry.Conflict();
-            checkSelectors(connection, team, definition.match());
+            checkSelectors(connection, team, current.definition().match(), definition.match());
             if (current.definition().group() != definition.group()
                     || current.definition().window() != definition.window()) {
                 try (var statement =
@@ -120,14 +122,20 @@ final class JdbcLlmQuotaPolicies {
         }
     }
 
-    private static void checkSelectors(Connection connection, String team, LlmQuotaPolicy.Match match)
+    private static void checkSelectors(
+            Connection connection, String team, LlmQuotaPolicy.Match previous, LlmQuotaPolicy.Match next)
             throws SQLException {
-        if (match.callerId() != null)
-            JdbcLlmQuotaStore.checkTarget(connection, team, Scope.CALLER, match.callerId(), false);
-        if (match.modelId() != null)
-            JdbcLlmQuotaStore.checkTarget(connection, team, Scope.MODEL, match.modelId(), false);
-        if (match.providerId() != null)
-            JdbcLlmQuotaStore.checkTarget(connection, team, Scope.TARGET, match.providerId(), false);
+        checkSelector(connection, team, Scope.CALLER, previous.callerId(), next.callerId());
+        checkSelector(connection, team, Scope.MODEL, previous.modelId(), next.modelId());
+        checkSelector(connection, team, Scope.TARGET, previous.providerId(), next.providerId());
+    }
+
+    private static void checkSelector(Connection connection, String team, Scope scope, String previous, String next)
+            throws SQLException {
+        // Resource deletion can leave an inert selector. Retain it during edits and validate new identifiers.
+        if (next != null && !Objects.equals(previous, next)) {
+            JdbcLlmQuotaStore.checkTarget(connection, team, scope, next, false);
+        }
     }
 
     private static LlmQuotaPolicy get(Connection connection, String team, String id) throws SQLException {
