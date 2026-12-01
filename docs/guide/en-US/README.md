@@ -275,7 +275,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
-Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. [Responses API](../../llm-registry.md#responses-api)
+Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. For a native upstream that stores responses, choose **Stateful Responses API** and pass the returned ID as `previous_response_id` on the same alias to continue. [Responses API](../../llm-registry.md#responses-api)
 
 Set the provider protocol to **Anthropic Messages** and provide the Anthropic API prefix and key. Use a Chat alias for Claude through `client.chat.completions`. JSON, SSE, function tools and usage are translated for the SDK. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 

@@ -120,22 +120,26 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
-            long deadline)
+            long deadline,
+            OpenAiResponses.NativeIds ids)
             throws IOException, InterruptedException {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
+        if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
         var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
-        if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline);
+        if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
+            ids.checkStatus(response.statusCode());
             checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiResponses.response(response.body(), model.name(), input);
+            result.body().put("id", ids.expose().apply(result.body().path("id").textValue()));
             var output = OpenAiApi.json(200, result.body());
             if (output.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {

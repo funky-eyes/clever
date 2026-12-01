@@ -98,9 +98,10 @@ final class OpenAiStreams implements AutoCloseable {
             OpenAiResponses.Request spec,
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
-            long deadline)
+            long deadline,
+            OpenAiResponses.NativeIds ids)
             throws IOException, InterruptedException {
-        var attempt = new Attempt(new OpenAiResponseEvents(alias, spec, usage), null, usage);
+        var attempt = new Attempt(new OpenAiResponseEvents(alias, spec, usage, ids), null, usage);
         return dispatch(request, abort, deadline, attempt);
     }
 
@@ -259,6 +260,7 @@ final class OpenAiStreams implements AutoCloseable {
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
             var response = input.headers(firstDeadline);
+            if (responses != null) responses.checkStatus(response.statusCode());
             OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matchesEventStream(types.getFirst()))

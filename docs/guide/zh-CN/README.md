@@ -275,7 +275,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
 
-将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 [Responses API](../../llm-registry.md#responses-api)
+将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 如果原生上游支持保存 Responses，请选择 **有状态 Responses API**，并在同一别名的下一次请求中将返回的 ID 作为 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
 将**供应商协议**选为 **Anthropic Messages**，填写 Anthropic API 前缀和密钥。为 Claude 配置 Chat 别名后，可用 `client.chat.completions` 调用。网关转换 JSON、SSE、函数工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 

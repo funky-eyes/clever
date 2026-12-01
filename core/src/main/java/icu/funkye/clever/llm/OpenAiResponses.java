@@ -6,17 +6,19 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
-/** Stateless text and function items on the native OpenAI Responses wire protocol. */
+/** Validates and projects text and function items on the OpenAI Responses wire protocol. */
 final class OpenAiResponses {
     static final int MAX_ITEMS = 128;
     static final int MAX_ARGUMENT_CHARS = 128 * 1024;
     private static final Set<String> FIELDS = Set.of(
             "model",
             "input",
+            "previous_response_id",
             "instructions",
             "stream",
             "store",
@@ -46,7 +48,24 @@ final class OpenAiResponses {
 
     record Response(ObjectNode body, LlmUsageStore.Counts counts) {}
 
+    record NativeIds(String upstreamPrevious, UnaryOperator<String> expose) {
+        static final NativeIds UNCHANGED = new NativeIds(null, UnaryOperator.identity());
+
+        void checkStatus(int status) {
+            if (upstreamPrevious != null && (status == 404 || status == 410)) {
+                LlmHealthAttempt.status(status);
+                throw LlmResponsesAffinity.notFound();
+            }
+        }
+    }
+
     static Request request(byte[] bytes) {
+        var request = readRequest(bytes);
+        configure(request, false);
+        return request;
+    }
+
+    static Request readRequest(byte[] bytes) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
@@ -56,7 +75,9 @@ final class OpenAiResponses {
             throw Failure.invalid("instructions", "Expected text instructions.");
         for (String flag : new String[] {"stream", "store", "background", "parallel_tool_calls"})
             if (body.has(flag) && !body.get(flag).isBoolean()) throw Failure.invalid(flag, "Expected a boolean.");
-        if (body.path("store").asBoolean(false)) throw Failure.invalid("store", "Responses must use store:false.");
+        var previous = body.path("previous_response_id");
+        if (!absent(previous) && !identifier(previous, LlmResponsesAffinity.MAX_ID_LENGTH))
+            throw Failure.invalid("previous_response_id", "Expected a response ID.");
         if (body.path("background").asBoolean(false))
             throw Failure.invalid("background", "Background Responses are unsupported.");
         if (body.has("max_output_tokens")) {
@@ -66,10 +87,19 @@ final class OpenAiResponses {
         }
         range(body, "temperature", 2);
         range(body, "top_p", 1);
-        validateInput(body.path("input"));
+        if (!previous.isTextual() || body.has("input")) validateInput(body.path("input"), previous.isTextual());
         var tools = selection(body);
-        body.put("store", false);
         return new Request(body, body.path("stream").asBoolean(false), tools);
+    }
+
+    static void configure(Request request, boolean stateful) {
+        var body = request.body();
+        if (!stateful && body.has("previous_response_id"))
+            throw Failure.invalid("previous_response_id", "The model alias does not enable stored Responses.");
+        if (!stateful && body.path("store").asBoolean(false))
+            throw Failure.invalid("store", "Responses must use store:false.");
+        if (body.path("previous_response_id").isNull()) body.remove("previous_response_id");
+        body.put("store", body.path("store").asBoolean(stateful));
     }
 
     private static void range(ObjectNode body, String key, int max) {
@@ -80,7 +110,7 @@ final class OpenAiResponses {
         if (!(n >= 0 && n <= max)) throw Failure.invalid(key, "Expected a number in range.");
     }
 
-    private static void validateInput(JsonNode input) {
+    private static void validateInput(JsonNode input, boolean continuation) {
         if (text(input, Integer.MAX_VALUE)) return;
         if (!array(input) || input.isEmpty()) throw Failure.invalid("input", "Expected text or up to 128 input items.");
         Set<String> calls = null;
@@ -102,8 +132,7 @@ final class OpenAiResponses {
                         && optionalId(item.path("id"))
                         && completedOrAbsent(item.path("status"))
                         && id(call)
-                        && calls != null
-                        && calls.contains(call.textValue())
+                        && (continuation || (calls != null && calls.contains(call.textValue())))
                         && answered.add(call.textValue())
                         && item.path("output").isTextual();
             } else {
@@ -111,7 +140,7 @@ final class OpenAiResponses {
             }
             if (!valid) throw Failure.invalid("input", "Invalid message, function call or matching function result.");
         }
-        if (calls != null && !calls.equals(answered))
+        if (calls != null && (answered == null || !answered.containsAll(calls)))
             throw Failure.invalid("input", "Each function call requires one result identified by call_id.");
     }
 
@@ -198,25 +227,32 @@ final class OpenAiResponses {
         var id = source.path("id");
         var created = source.path("created_at");
         var items = source.path("output");
+        boolean stored = request.body().path("store").asBoolean(false);
         if (!id(id)
                 || !whole(created)
                 || !text(source.path("model"), 255)
                 || !matches(source.path("object"), "response")
                 || !matches(source.path("status"), status)
-                || !array(items)) throw Failure.provider();
+                || !array(items)
+                || (stored
+                        && source.hasNonNull("store")
+                        && !(source.get("store").isBoolean()
+                                && source.get("store").booleanValue()))) throw Failure.provider();
         var body = JSON.createObjectNode()
                 .put("id", id.textValue())
                 .put("object", "response")
                 .put("created_at", created.longValue())
                 .put("model", alias)
                 .put("status", status)
-                .put("store", false)
+                .put("store", stored)
                 .put("background", false)
                 .put(
                         "parallel_tool_calls",
                         request.body().path("parallel_tool_calls").asBoolean(true))
                 .putNull("error")
                 .putNull("incomplete_details");
+        if (request.body().hasNonNull("previous_response_id"))
+            body.set("previous_response_id", request.body().get("previous_response_id"));
         var selected = request.body().get("tool_choice");
         if (selected == null) body.put("tool_choice", "auto");
         else body.set("tool_choice", selected);

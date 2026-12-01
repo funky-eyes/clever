@@ -64,6 +64,20 @@ final class SecretCipherRotationTest {
                 .hasMessageContaining("Unsupported secret envelope");
     }
 
+    @Test
+    void scopedEnvelopeUsesHistoricalKeysAndIsIsolatedFromCredentialEnvelopes() {
+        SecretCipher oldCipher = SecretCipher.forTest(OLD);
+        String scoped = oldCipher.seal("responses:tenant:caller", "response-binding");
+        SecretCipher rotated = SecretCipher.forTest(NEW, OLD);
+        assertThat(rotated.open("responses:tenant:caller", scoped)).contains("response-binding");
+        assertThat(rotated.open("responses:other:caller", scoped)).isEmpty();
+        assertThat(rotated.open("responses:tenant:caller", oldCipher.encrypt("not-an-affinity-id")))
+                .isEmpty();
+        assertThat(SecretCipher.forTest(NEW).open("responses:tenant:caller", scoped))
+                .isEmpty();
+        assertThatThrownBy(() -> rotated.decrypt(scoped)).isInstanceOf(IllegalStateException.class);
+    }
+
     private static String legacyV1(String base64Key, String plaintext) throws Exception {
         byte[] key = Base64.getDecoder().decode(base64Key);
         byte[] nonce = new byte[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
