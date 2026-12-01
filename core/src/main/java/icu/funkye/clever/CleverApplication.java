@@ -20,6 +20,9 @@ public final class CleverApplication {
     }
 
     private static void runServer() throws Exception {
+        // Multishot POLLIN can stall HTTP/1.1 reads on reused io_uring connections.
+        // Configure Netty before its io_uring transport initializes; keep explicit JVM overrides.
+        System.getProperties().putIfAbsent("io.netty.iouring.pollAddMultishotEnabled", "false");
         ApplicationLifecycle lifecycle = new ApplicationLifecycle();
         Thread shutdownHook = Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
             try {

@@ -215,6 +215,7 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 
 - Use TLS and enforce authentication in production; do not place bearer tokens into version control.
 - The default TCP port is 6011, and HTTP/3's UDP port follows the TCP port. TCP TLS defaults to enabled when the certificate and key are configured. For an isolated cleartext h1/h2c test alongside TLS HTTP/3, set `CLEVER_TCP_TLS_ENABLED=false` and enable h2c and HTTP/3.
+- On Linux, Clever starts io_uring with one-shot `POLLIN` by default. The JVM option `-Dio.netty.iouring.pollAddMultishotEnabled=true` enables multishot polling.
 - Protect database credentials, the JWT signing secret, and the encryption key; store only a reviewed, private `conf/clever.env` if environment injection is unavailable.
 - Allow specific private-network upstream hosts only when needed, to preserve SSRF protection.
 - JVM and Native release acceptance are independent. Check the exact candidate SHA, archive hashes, and deployment smoke evidence before rollout.

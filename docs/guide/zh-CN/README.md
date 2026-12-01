@@ -215,6 +215,7 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 
 - 生产环境启用 TLS 与身份验证，禁止将 Token 提交进代码仓库。
 - TCP 默认端口为 6011，HTTP/3 的 UDP 端口默认跟随 TCP 端口。配置证书和密钥后，TCP 默认启用 TLS；隔离测试需要明文 h1/h2c 与 TLS HTTP/3 共用端口时，可设置 `CLEVER_TCP_TLS_ENABLED=false` 并启用 h2c 和 HTTP/3。
+- Linux 上 Clever 默认以单次 `POLLIN` 启动 io_uring。通过 JVM 选项 `-Dio.netty.iouring.pollAddMultishotEnabled=true` 可以启用多次轮询。
 - 保护数据库密码、JWT 签名密钥与加密密钥；只有无法通过外部环境安全注入时才使用管理员维护的私有 `conf/clever.env`。
 - 仅在确有必要时允许内网后端主机，避免降低 SSRF 防护能力。
 - JVM 与 Native 发行分别验收，上线前核对精确 SHA、压缩包摘要及真实运行证据。
