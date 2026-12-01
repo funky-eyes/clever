@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | 권한이 있고 활성 상태이며 라우팅 가능한 별칭 |
 | `POST /v1/chat/completions` | 공개 별칭을 사용한 단일 JSON 또는 SSE 텍스트 응답 |
 | `POST /v1/embeddings` | 임베딩 기능을 사용하는 별칭으로 단일 또는 일괄 벡터 반환 |
+| `POST /v1/rerank` | Rerank 별칭으로 텍스트 문서의 순위 지정 |
 | `POST /v1/responses` | JSON과 SSE를 지원하는 상태 비저장 텍스트 및 함수 도구 Responses |
 | `messages` | 비어 있지 않은 배열, developer/system/user/assistant 역할과 문자열 본문 |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 순서대로 0–2, 0–1, −2–2, −2–2 |
@@ -275,9 +276,15 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
 
-지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. [Responses API](../../llm-registry.md#responses-api)
+모델 기능을 **Rerank**로 설정하고 호환되는 `/rerank` 엔드포인트를 제공하는 공급자를 선택한 다음 호출 토큰에 별칭을 부여합니다. 쿼리, 텍스트 문서 목록 및 선택 사항인 `top_n`을 보냅니다. 결과는 원본 문서의 인덱스로 표시됩니다. [Rerank API](../../llm-registry.md#rerank)
+
+지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. 응답을 저장하는 네이티브 업스트림에는 상태 저장 Responses API를 선택합니다. 같은 별칭으로 다음 요청을 보낼 때 반환된 ID를 `previous_response_id`에 전달합니다. [Responses API](../../llm-registry.md#responses-api)
+
+레거시 엔드포인트를 지원하는 OpenAI 호환 공급자의 별칭 기능을 **Text Completions**로 지정하고 호출 토큰에 부여합니다. `client.completions.create(model="text", prompt="한 문장을 써 주세요.")`로 JSON을 받고, `stream=True`를 추가하면 SSE를 사용할 수 있습니다. [레거시 텍스트 완성](../../llm-registry.md#legacy-text-completions)
 
 공급자 프로토콜을 **Anthropic Messages**로 설정하고 Anthropic API 접두사와 키를 입력합니다. Claude의 Chat 별칭을 `client.chat.completions`로 호출합니다. 게이트웨이가 JSON, SSE, 함수 도구 및 사용량을 변환합니다. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
+
+네이티브 Claude 별칭은 모델 별칭 설정에서 Anthropic 프롬프트 캐싱을 켜고 5분 또는 1시간의 유지 시간과 1개 또는 2개의 중단점을 선택할 수 있습니다. 사용량 보고서에 캐시 읽기와 쓰기가 별도로 표시됩니다. [Anthropic 프롬프트 캐싱](../../llm-registry.md#anthropic-prompt-caching)
 
 Azure OpenAI를 사용하려면 공급자 프로토콜로 **Azure OpenAI**를 선택하고 리소스 주소를 입력합니다. 업스트림 모델 ID에는 Azure 배포 이름을 지정합니다. API 키 또는 Entra 서비스 주체 자격 증명을 사용할 수 있습니다. [Azure 설정 및 API 버전](../../llm-registry.md#azure-openai-provider)
 
@@ -296,5 +303,7 @@ JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 �
 `/v1/chat/completions`에서 추론 모델을 호출할 때 OpenAI 호환 대상을 선택하고 모델이 지원하는 `reasoning_effort`를 설정합니다. `reasoning_content`는 답변과 별도로 읽고, 공급자가 도구 호출 후 재전송을 요구하면 어시스턴트 메시지 기록에 보존합니다. [추론 모델](../../llm-registry.md#reasoning-models)
 
 이미지를 지원하는 모델을 호출할 때 사용자 메시지에 `text`와 `image_url` 항목을 함께 넣을 수 있습니다. 공급자가 HTTPS 이미지를 가져오며, 인라인 Base64 이미지는 요청 크기 제한에 포함됩니다. [이미지 입력 형식](../../llm-registry.md#typed-content-and-image-input)
+
+Chat에서 오디오를 입력하려면 별칭 기능을 **Chat Completions with audio input**으로 설정하고 오디오를 지원하는 OpenAI 호환 또는 Azure OpenAI 대상을 선택합니다. 사용자 메시지의 `input_audio` 항목에 Base64로 인코딩한 WAV 또는 MP3를 넣습니다. JSON과 SSE는 일반 텍스트 또는 도구 호출을 반환합니다. [오디오 입력 형식](../../llm-registry.md#chat-audio-input)
 
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

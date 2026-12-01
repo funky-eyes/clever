@@ -327,7 +327,7 @@ def exercise(installs, native_sdk=False):
             if totals["tokens"]["total"] == 70:
                 break
             time.sleep(0.05)
-        assert totals["requests"] == 5 and totals["tokens"] == {"input": 55, "output": 15, "total": 70, "cached": 10}
+        assert totals["requests"] == 5 and totals["tokens"] == {"input": 55, "output": 15, "total": 70, "cached": 10, "cache_creation": 20}
 
         manage("PUT", root + f"models/{public}/fallbacks",
                {"version": 0, "targets": [{"provider_id": backup, "provider_model": "backup-private"}]})
@@ -359,6 +359,25 @@ def exercise(installs, native_sdk=False):
         assert server.cancelled.wait(max(0, 1.1 - (time.monotonic() - started)))
         print("PASS Anthropic Messages JSON/SSE, tool round-trip, cache usage, team credentials, "
               "incompatible targets, mixed-provider fallback, bounds and upstream cancellation")
+        server.mode = "ok"
+        cache_alias = manage("POST", root + "models", {
+            "name": "prompt-cache", "provider_id": primary, "provider_model": "claude-cache-fixture",
+            "anthropic_prompt_cache": {"ttl": "1h", "max_breakpoints": 2},
+        }, 201)["id"]
+        cache = client(second, team, [cache_alias])
+        request = dict(args, model="prompt-cache")
+        marker = {"type": "ephemeral", "ttl": "1h"}
+        result = cache.chat.completions.create(**request)
+        assert result.usage.total_tokens == 14
+        payload = server.hits[-1][1]
+        assert payload["system"][-1]["cache_control"] == marker
+        assert payload["messages"][-1]["content"][-1]["cache_control"] == marker
+        manage("PUT", root + f"models/{cache_alias}/fallbacks",
+               {"version": 0, "targets": [{"provider_id": backup, "provider_model": "backup-private"}]})
+        server.mode = "fallback"
+        assert cache.chat.completions.create(**request).choices[0].message.content == "fallback success"
+        assert server.hits[-2][1]["system"][-1]["cache_control"] == marker
+        assert "cache_control" not in json.dumps(server.hits[-1][1])
         if native_sdk:
             native_clients(
                 stack, server, manage, first, second, team, root, public, b.api_key,
@@ -452,7 +471,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
         if usage["tokens"]["total"] == 42:
             break
         time.sleep(0.05)
-    assert usage["requests"] == 3 and usage["tokens"] == {"input": 33, "output": 9, "total": 42, "cached": 6}
+    assert usage["requests"] == 3 and usage["tokens"] == {"input": 33, "output": 9, "total": 42, "cached": 6, "cache_creation": 12}
 
     standby_key = secrets.token_urlsafe(24)
     standby = manage("POST", root + "providers", {
@@ -537,7 +556,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     assert count_client.messages.count_tokens(**count_args).input_tokens == 37
     usage = manage("GET", count_usage_path)
     assert usage["requests"] == 6 and usage["attempts"] == 7
-    assert usage["tokens"] == {"input": 11, "output": 3, "total": 14, "cached": 2}
+    assert usage["tokens"] == {"input": 11, "output": 3, "total": 14, "cached": 2, "cache_creation": 4}
     print("PASS Anthropic SDK token counting, text/tool/image wire shape, zero-dispatch rejections, "
           "native failover and separation from inference Token quotas")
 

@@ -46,7 +46,7 @@ final class JdbcLlmRoutingSignals {
                                             0);
                                 case LEAST_LATENCY ->
                                     new LlmRoutingSignal(null, latency(c, route, kind, streaming, now), 0);
-                                case LEAST_BUSY -> new LlmRoutingSignal(null, null, inFlight(c, route, now));
+                                case LEAST_BUSY -> new LlmRoutingSignal(null, null, inFlight(c, route, kind, now));
                                 default -> throw new IllegalArgumentException("Expected a metric-based strategy");
                             };
                     result.put(route.providerId(), signal);
@@ -86,9 +86,13 @@ final class JdbcLlmRoutingSignals {
         }
     }
 
-    private static long inFlight(Connection c, LlmRegistry.Route route, long now) throws SQLException {
-        try (var s =
-                c.prepareStatement("SELECT COUNT(*) " + TARGET + " AND outcome='pending' AND route_expires_at_ms>?")) {
+    private static long inFlight(Connection c, LlmRegistry.Route route, LlmRoutingSignal.Kind kind, long now)
+            throws SQLException {
+        String operation = kind == LlmRoutingSignal.Kind.RERANK
+                ? " AND route_kind='RERANK'"
+                : " AND (route_kind IS NULL OR route_kind<>'RERANK')";
+        try (var s = c.prepareStatement(
+                "SELECT COUNT(*) " + TARGET + " AND outcome='pending' AND route_expires_at_ms>?" + operation)) {
             bind(s, route);
             s.setLong(6, now);
             try (var r = s.executeQuery()) {

@@ -69,7 +69,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
 - Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
-- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting requests use configured order for this strategy.
+- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
@@ -213,6 +213,29 @@ Use an absolute HTTPS URL with a hostname, without user info or a fragment. Sign
 
 Run `python3 scripts/smoke_llm_multimodal.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance).
 
+### Chat audio input
+
+Set the model alias capability to **Chat Completions with audio input** (`chat_audio_input`). Use an audio-capable OpenAI-compatible or Azure OpenAI model for the primary and each fallback. Grant the alias to the caller token as usual. The alias also accepts ordinary text Chat Completions. Upgrade every serving replica before enabling the capability.
+
+Include an `input_audio` part in a user message, optionally alongside text. The `data` value is the standard Base64 encoding of a WAV or MP3 file, with padding where required.
+
+```python
+import base64
+
+with open("sample.wav", "rb") as audio:
+    data = base64.b64encode(audio.read()).decode("ascii")
+
+completion = client.chat.completions.create(
+    model="audio-chat",
+    messages=[{"role": "user", "content": [
+        {"type": "text", "text": "Transcribe this clip."},
+        {"type": "input_audio", "input_audio": {"format": "wav", "data": data}},
+    ]}],
+)
+```
+
+Use the configured client from the Chat example and set `stream=True` to receive the usual text SSE response. When supplying `modalities` with audio input, use `["text"]`. Clever validates the audio part and forwards its data and order unchanged. The entire JSON body, including the Base64 audio, must fit the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The upstream validates the audio file and applies its own model limits. This capability covers audio input with text or function-tool output. [OpenAI audio input](https://developers.openai.com/api/docs/guides/audio-chat-completions)
+
 ### Function tools
 
 Send one to 128 unique `tools` of type `function`. Function names use 1–64 ASCII letters, digits, underscores or hyphens. Each declaration accepts `name` and optional `description`, `parameters` (a JSON Schema object) and `strict`. Use `tool_choice` values `none`, `auto`, `required` or the OpenAI named function object. Set `parallel_tool_calls=false` to limit the completion to one call.
@@ -317,9 +340,43 @@ When supplied, provider usage contains nonnegative `prompt_tokens` and matching 
 
 Run `python3 scripts/smoke_llm_embeddings.py <first-installation> <second-installation>` with two separate unpacked JVM distributions, GraalVM 25 and the OpenAI Python SDK. Set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD` for a fresh disposable PostgreSQL database shared by both processes. The script starts and stops both installations through `bin/clever run` and creates test registrations in that database.
 
+### Rerank
+
+Set an alias's **Capability** to **Rerank** under **LLM gateway → Model aliases**, or set `"capability":"rerank"` in the management API. Upgrade all serving replicas before enabling this capability. Select an **OpenAI-compatible** provider whose configured API prefix serves bearer-authenticated `POST /rerank`, such as `https://provider.example/v1/rerank` for the prefix `https://provider.example/v1`. Use the upstream model ID as the provider model and grant the alias to the caller's API token with `llm.invoke`. Each configured fallback must support the same wire contract. [AISIX Rerank API](https://docs.api7.ai/ai-gateway/endpoints/rerank)
+
+```sh
+curl https://clever.example/v1/rerank \
+  -H "Authorization: Bearer $CLEVER_LLM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"search-rerank","query":"What stores embeddings?","documents":["Image encoder","Vector database"],"top_n":1}'
+```
+
+```json
+{"model":"search-rerank","results":[{"index":1,"relevance_score":0.98}],"usage":{"prompt_tokens":14,"total_tokens":14}}
+```
+
+Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text documents, each of up to 32,768 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Clever bounds the upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the shared request deadline. `top_n` is an integer between 1 and the number of documents and defaults to that number. Results contain unique zero-based document indices and finite relevance scores in descending order. The request supports plain text and buffered JSON responses. Native Cohere/Jina adapters, provider-specific request extensions and streaming are outside this compatibility contract.
+
+Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
+
+### Legacy text completions
+
+Set **Capability → Text Completions** on an alias backed by an OpenAI-compatible provider that implements the legacy endpoint. Upgrade all serving replicas before enabling the capability. In the management API, set `"capability":"completions"`. Grant the alias to the caller token. Clever appends `/completions` to the configured provider API prefix, sends the registered upstream model ID with the managed credential, and returns the public alias in success responses. [AISIX Text Completions](https://docs.api7.ai/ai-gateway/endpoints/text-completions) · [OpenAI Completions API](https://developers.openai.com/api/reference/resources/completions/methods/create)
+
+```python
+reply = client.completions.create(model="text", prompt="Write a sentence about gateways.", max_tokens=40)
+print(reply.choices[0].text)
+```
+
+`POST /v1/completions` accepts a single string prompt or a flat array of 1–8192 nonnegative 32-bit token IDs. `n` accepts 1–4 and defaults to one. The optional generation fields are `max_tokens`, `temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `echo`, `suffix`, `seed`, and `user`. `stop` takes one nonempty string or an array of up to four. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Batched prompts, `best_of` and log-probability requests are outside this subset. An alias grant must match the endpoint capability. Provider selection supports the OpenAI-compatible adapter.
+
+Buffered results use object `text_completion` and return choices in index order. Set `stream=True` for an SSE sequence of `text_completion` chunks. Each choice has a stable zero-based index and its own finish reason. A successful stream ends with `[DONE]` after all choices finish. Use `stream_options={"include_usage": True}` to request provider usage in the stream. Clever records reported usage and applies its ordinary quota rules when the provider omits usage. It validates the first chunk before sending HTTP 200. Later provider errors produce an SSE error without `[DONE]` or replay on another target.
+
+Run `python3 scripts/smoke_llm_completions.py core/target/clever-core-<version>.jar` with GraalVM JDK 25 and the OpenAI Python SDK.
+
 ### Responses API
 
-Set **Capability → Responses API** on an alias whose provider and fallback models support the native OpenAI-compatible `/responses` endpoint. In the management API use `"capability":"responses"`. Use that alias with a Clever caller token that has its model grant. The adapter appends `/responses` to the provider URL and uses the managed key and native model ID. Responses delivered to the caller use the public alias. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility) · [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+For stateless native calls, set **Capability → Responses API** on an alias whose provider and fallback models support the OpenAI-compatible `/responses` endpoint. In the management API use `"capability":"responses"`. Use that alias with a Clever caller token that has its model grant. The adapter appends `/responses` to the provider URL and uses the managed key and native model ID. Responses delivered to the caller use the public alias. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility) · [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
 ```python
 response = client.responses.create(model="respond", input="Summarize this request.")
@@ -334,23 +391,42 @@ with client.responses.stream(model="respond", input="Summarize this request.") a
 
 Requests accept one UTF-8 JSON object with `model` and `input`. Input is a string or up to 128 items. Message items accept system, developer, user and assistant roles, with strings or `input_text` parts. Replayed assistant messages can include `output_text` or `refusal` parts. Replay a `function_call` and a later `function_call_output` with the same `call_id` to continue a turn. Each function result is a string. Preserve the tool's argument string and validate it in the application before executing the function.
 
-The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, and reasoning items are outside the supported request shape.
+The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Stateless native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, and reasoning items are outside the supported request shape.
 
-In native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
+In stateless native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
 
 The endpoint uses the same alias authorization, deadline, target selection, and caller/model/provider quotas as the other inference routes. Failover is restricted to eligible pre-commit attempts, including an explicit upstream 429. Once the SSE response is committed, an interruption ends that stream. Provider token counts, including cached input when supplied, feed the existing durable usage reports. Closing the downstream response cancels the upstream body.
 
 Run `python3 scripts/smoke_llm_responses.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured with `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. The script starts both JVM installations with `bin/clever run` and stops them at exit.
 
+#### Stateful native Responses
+
+Select **Stateful Responses API** in the model alias editor, or set `"capability":"responses_state"` through the versioned management API. Use an OpenAI-compatible upstream that supports storing Responses and accepting `previous_response_id`. Upgrade all serving replicas before selecting the new capability.
+
+```python
+first = client.responses.create(model="conversation", input="My preferred language is Chinese.")
+next_turn = client.responses.create(
+    model="conversation",
+    previous_response_id=first.id,
+    input="Please greet me in my preferred language.",
+)
+```
+
+The alias sends `store:true` by default so the upstream can hold the response. Pass `store:false` to make an individual turn without issuing a continuation ID. The same caller and alias can use a prior ID with either storage setting. For a pending function call, send a `function_call_output` with the provider's existing `call_id`. The upstream retains the prior turn, and the client can supply new input or instructions. The gateway supports these operations through `POST /v1/responses`.
+
+For stored responses, Clever returns a gateway-generated response ID in JSON and throughout the SSE lifecycle. It authenticates that ID against the calling token, team and alias, and routes the continuation to the provider registration and deployment that produced it. Changing target priority or weights preserves that binding. A disabled, replaced or changed provider registration invalidates previous IDs. Unknown, expired and mismatched IDs return `404 previous_response_not_found` after caller and alias authorization. An HTTP 404 or 410 from the original provider on a continuation returns the same error. An unavailable original target can reject the continuation without dispatch to an alternate target, and Clever makes one upstream attempt per continuation.
+
+Replicas use the same `CLEVER_ENCRYPTION_KEY` and matching rotation keyrings. `CLEVER_LLM_RESPONSE_AFFINITY_TTL_SECONDS` controls the lifetime of newly issued IDs. It defaults to 86,400 seconds and accepts 1–2,592,000. The provider independently controls its own retention. JSON and SSE requests keep the existing per-attempt authorization, quota and accounting checks. An initial stored request can retry after a confirmed connection-stage failure or explicit upstream 429 when permitted by policy.
+
 #### Responses through a Chat adapter
 
 Set the model alias capability to **Responses API via Chat adapter** (`responses_bridge`) when the upstream serves Chat Completions or Anthropic Messages. Select **Responses API** (`responses`) for an OpenAI-compatible upstream that serves native Responses. Both modes use `POST /v1/responses` and the same caller grant. An owned alias can switch modes with its current version. Its primary and fallback targets must support the selected mode. Upgrade every serving replica before enabling the new capability.
 
-| Provider adapter | `responses` | `responses_bridge` |
-| --- | --- | --- |
-| OpenAI-compatible | `POST /responses` | `POST /chat/completions` |
-| Anthropic | Unavailable | `POST /messages` via the existing Chat adapter |
-| Azure OpenAI | Unavailable | Unavailable |
+| Provider adapter | `responses` | `responses_state` | `responses_bridge` |
+| --- | --- | --- | --- |
+| OpenAI-compatible | `POST /responses` | `POST /responses` with provider storage | `POST /chat/completions` |
+| Anthropic | Unavailable | Unavailable | `POST /messages` via the existing Chat adapter |
+| Azure OpenAI | Unavailable | Unavailable | Unavailable |
 
 | Responses field or result | Bridge behavior |
 | --- | --- |
@@ -393,7 +469,7 @@ Run `python3 scripts/smoke_llm_azure.py core/target/clever-core-<version>.jar` w
 
 Choose **Provider protocol → Anthropic Messages** when creating a provider. Use `https://api.anthropic.com/v1` (or a permitted Messages-compatible API prefix), `"adapter":"anthropic"`, and the Anthropic API key as `secret`. The adapter appends `/messages` and sends the managed key through `x-api-key` with `anthropic-version: 2023-06-01`. An existing provider retains its adapter during rotation. Create a separate provider registration to use a different protocol. [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages) · [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
 
-This adapter supports aliases with `capability: "chat"` on `POST /v1/chat/completions`, in JSON and SSE. Choose a Claude model ID as `provider_model`. Embeddings and Responses require an eligible OpenAI-compatible provider. Both primary and fallback selections check capability. A Chat alias can use an Anthropic primary and an OpenAI-compatible fallback under the existing retry rules.
+This adapter supports aliases with `capability: "chat"` on `POST /v1/chat/completions`, in JSON and SSE. Choose a Claude model ID as `provider_model`. Embeddings, Responses and legacy text completions require an eligible adapter. Both primary and fallback selections check capability. A Chat alias can use an Anthropic primary and an OpenAI-compatible fallback under the existing retry rules.
 
 | OpenAI Chat input | Anthropic Messages conversion |
 | --- | --- |
@@ -409,6 +485,16 @@ The adapter returns the public alias and projects text, tool calls, finish reaso
 LLM upstream I/O uses the lifecycle-owned Apache HttpClient 5 async NIO transport. It shares the MCP Apache connection-pool policies and bounded JSON response consumer. The SSE relay requests bounded byte capacity, retains no transport-owned buffers and cancels its upstream exchange when the client disconnects or the deadline expires.
 
 Run `python3 scripts/smoke_llm_anthropic.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured through `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`.
+
+### Anthropic prompt caching
+
+In **LLM gateway → Model aliases**, select a native **Anthropic Messages** provider with a Claude model ID beginning with `claude-`. Turn on **Anthropic prompt caching**, then choose a lifetime of **5 minutes** or **1 hour** and a limit of **one** or **two** automatic breakpoints. The option is off by default. Its defaults when enabled are five minutes and two breakpoints.
+
+The model create or versioned update body accepts `"anthropic_prompt_cache":{"ttl":"5m","max_breakpoints":2}`. An omitted field preserves the stored setting and `null` turns it off. Platform model grants inherit the setting. Clever evaluates each verified attempt and only inserts markers for a native Claude target. Other compatible fallback targets receive their normal payload. Automatic markers apply to inference requests. Token counting keeps the request shape sent by the caller.
+
+With two automatic breakpoints, Clever can mark an eligible last system block and last block of the final conversation message. A one-breakpoint policy prefers the final message. Eligible blocks contain nonblank text. Scalar system or message text becomes one native text block when marked. Caller-supplied markers and their lifetimes take precedence, including a native top-level `cache_control`. The gateway preserves tool and message order and validates the provider's four-breakpoint request limit. Anthropic applies minimum prefix lengths and decides whether a marked prefix is written or read. [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) · [AISIX automatic prompt caching](https://docs.api7.ai/ai-gateway/traffic-controls/prompt-caching)
+
+Native Messages retains the provider's `cache_read_input_tokens` and `cache_creation_input_tokens`. The translated Chat and Responses APIs expose reported cache writes as `cache_write_tokens` in their input token details. In the **Usage** report, `tokens.cached` counts reads and `tokens.cache_creation` counts writes when reported. Input and total tokens already include both. Existing spend estimates use the configured base input rate for writes and the configured cached input rate for reads.
 
 ### Anthropic Messages clients
 
@@ -435,7 +521,7 @@ JSON responses use the native Message envelope and SSE ends with `message_stop`.
 | --- | --- |
 | Anthropic with a Chat alias | Native JSON and SSE |
 | OpenAI-compatible Chat alias | Translated JSON and SSE for the supported request subset |
-| Embeddings or Responses alias | Ineligible |
+| Embeddings, Responses or Text Completions alias | Ineligible |
 
 The OpenAI-compatible target receives `POST /chat/completions` with the configured model, `max_completion_tokens`, system instructions, text and image parts, custom tools and correlated tool history. It must accept the Chat options in use, including `stream_options.include_usage` for streaming. Explicit cache markers, `top_k`, `metadata.user_id`, more than four stop sequences, image or error-marked tool results, and assistant history with text after a tool call require a native Anthropic target. Clever skips incompatible targets and returns an Anthropic permission error when no eligible target remains.
 

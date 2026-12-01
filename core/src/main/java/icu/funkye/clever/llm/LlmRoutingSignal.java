@@ -7,7 +7,9 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
         MESSAGES,
         COUNT,
         EMBEDDINGS,
-        RESPONSES
+        RESPONSES,
+        RERANK,
+        COMPLETIONS
     }
 
     public record Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {}

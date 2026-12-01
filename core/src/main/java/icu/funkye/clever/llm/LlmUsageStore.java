@@ -12,8 +12,12 @@ public interface LlmUsageStore {
         }
     }
 
-    /** Cached input is included in input. A null cached count means the provider omitted it. */
-    record Counts(long input, long output, Long cached, long total) {}
+    /** Cache reads and writes are included in input. Null cache counts were omitted by the provider. */
+    record Counts(long input, long output, Long cached, long total, Long cacheCreation) {
+        public Counts(long input, long output, Long cached, long total) {
+            this(input, output, cached, total, null);
+        }
+    }
 
     boolean begin(Key key, String credentialId, LlmRegistry.Model model, boolean streaming, long startedMillis)
             throws SQLException;
@@ -85,7 +89,8 @@ public interface LlmUsageStore {
             BigDecimal input,
             BigDecimal output,
             BigDecimal cached,
-            BigDecimal total) {}
+            BigDecimal total,
+            BigDecimal cacheCreation) {}
 
     default Aggregate aggregate(String team, String caller, String model) throws SQLException {
         return aggregate(team, caller, model, null);

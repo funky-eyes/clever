@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | 許可済みで利用可能なモデル別名 |
 | `POST /v1/chat/completions` | 公開別名を指定し JSON または SSE のテキスト応答を一件取得 |
 | `POST /v1/embeddings` | 埋め込み対応のエイリアスで単件またはバッチのベクトルを取得 |
+| `POST /v1/rerank` | Rerank エイリアスでテキスト文書を順位付け |
 | `POST /v1/responses` | ステートレスなテキストと関数ツールの Responses。JSON と SSE に対応 |
 | `messages` | 空でない配列。ロールは developer/system/user/assistant、内容は文字列 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 順に 0–2、0–1、−2–2、−2–2 |
@@ -275,9 +276,15 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 埋め込みモデルのエイリアスを設定するときは、モデルの機能を **Embeddings** にし、呼び出しトークンにそのエイリアスを許可します。SDK では `client.embeddings.create(model="search-embedding", input=["文書1", "文書2"])` を使用できます。使用量はトークン、エイリアス、実際のプロバイダー別に集計されます。 [Embeddings API](../../llm-registry.md#embeddings)
 
-対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 [Responses API](../../llm-registry.md#responses-api)
+モデル機能を **Rerank** に設定し、互換性のある `/rerank` エンドポイントを提供するプロバイダーを選びます。呼び出しトークンにエイリアスを許可し、クエリ、テキスト文書の一覧、必要に応じて `top_n` を送信します。結果は並べ替え前の文書インデックスで示されます。 [Rerank API](../../llm-registry.md#rerank)
+
+対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 応答を保存できるネイティブ上流では、ステートフル Responses API を選択し、同じエイリアスの次のリクエストで返された ID を `previous_response_id` に指定します。 [Responses API](../../llm-registry.md#responses-api)
+
+旧式のエンドポイントに対応する OpenAI 互換プロバイダーで、エイリアスの機能を **Text Completions** に設定し、呼び出しトークンに許可します。`client.completions.create(model="text", prompt="一文を書いてください。")` で JSON を取得し、`stream=True` を追加すると SSE を使用できます。[旧式のテキスト補完](../../llm-registry.md#legacy-text-completions)
 
 プロバイダーのプロトコルに **Anthropic Messages** を選び、Anthropic API のプレフィックスとキーを入力します。Claude 用の Chat エイリアスを `client.chat.completions` で呼び出せます。JSON、SSE、関数ツール、使用量が変換されます。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
+
+ネイティブ Claude のエイリアスでは、モデルエイリアスで Anthropic プロンプトキャッシュを有効にし、有効期間を 5 分または 1 時間、ブレークポイントの上限を 1 または 2 に設定できます。使用量レポートではキャッシュの読み取りと書き込みを分けて表示します。 [Anthropic プロンプトキャッシュ](../../llm-registry.md#anthropic-prompt-caching)
 
 Azure OpenAI を使用する場合は、プロバイダーのプロトコルで **Azure OpenAI** を選び、リソースのオリジンを入力します。上流モデル ID には Azure のデプロイ名を指定し、API キーまたは Entra サービス プリンシパルの資格情報を使用します。[Azure の設定と API バージョン](../../llm-registry.md#azure-openai-provider)
 
@@ -296,5 +303,7 @@ JSON 出力には、`response_format` に対応する OpenAI 互換モデルを 
 `/v1/chat/completions` で推論モデルを使う場合は、OpenAI 互換のターゲットを選び、モデルが対応する `reasoning_effort` を指定します。`reasoning_content` は回答と個別に読み取り、プロバイダーがツール呼び出しの履歴に要求する場合はアシスタントメッセージに保持します。[推論モデル](../../llm-registry.md#reasoning-models)
 
 画像対応モデルでは、ユーザーメッセージに `text` と `image_url` のパートを混在させられます。HTTPS の画像はプロバイダーが取得し、インラインの Base64 画像はリクエストサイズの上限に含まれます。[画像の入力形式](../../llm-registry.md#typed-content-and-image-input)
+
+Chat で音声を入力するには、エイリアスの機能を **Chat Completions with audio input** に設定し、音声対応の OpenAI 互換または Azure OpenAI のターゲットを選択します。ユーザーメッセージの `input_audio` パートに Base64 でエンコードした WAV または MP3 を指定します。JSON と SSE は通常のテキストまたはツール呼び出しを返します。[音声入力の形式](../../llm-registry.md#chat-audio-input)
 
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)

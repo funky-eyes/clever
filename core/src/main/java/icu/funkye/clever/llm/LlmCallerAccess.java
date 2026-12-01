@@ -64,10 +64,12 @@ public final class LlmCallerAccess {
                 id,
                 route,
                 targets,
-                () -> {
-                    if (!route.teamId().equals(team(caller.current()))) throw new Denied();
-                },
+                () -> recheck(caller, route),
                 (model, adapter, uri, key) -> transport.send(id, model, adapter, uri, key));
+    }
+
+    void recheck(AuthService.ApiCaller caller, LlmRegistry.Route route) throws AuthenticationException {
+        if (!route.teamId().equals(team(caller.current()))) throw new Denied();
     }
 
     private static String team(ApiTokenRecord token) {

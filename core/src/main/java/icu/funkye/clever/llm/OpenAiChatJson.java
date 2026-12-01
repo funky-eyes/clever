@@ -26,6 +26,7 @@ final class OpenAiChatJson {
     private static final Set<String> FIELDS = Set.of(
             "model",
             "messages",
+            "modalities",
             "temperature",
             "top_p",
             "max_tokens",
@@ -59,6 +60,10 @@ final class OpenAiChatJson {
         return object(bytes, READER);
     }
 
+    static ObjectNode requestObject(byte[] bytes) {
+        return object(bytes, REQUEST_READER);
+    }
+
     private static ObjectNode object(byte[] bytes, ObjectReader parser) {
         try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder())) {
             JsonNode node = parser.readValue(reader);
@@ -69,7 +74,7 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode request(byte[] bytes) {
-        ObjectNode body = object(bytes, REQUEST_READER);
+        ObjectNode body = requestObject(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames())) throw Failure.invalid(null, "Unsupported chat request field.");
         JsonNode model = body.path("model");
@@ -83,6 +88,13 @@ final class OpenAiChatJson {
             if (!message.isObject() || !validMessage(message))
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
+        JsonNode modalities = body.get("modalities");
+        if (modalities != null
+                && !(modalities.isArray()
+                        && modalities.size() == 1
+                        && textEquals(modalities.get(0), "text")
+                        && OpenAiChatContent.hasAudio(messages)))
+            throw Failure.invalid("modalities", "Only text output is supported for chat audio input.");
         OpenAiTools.validateOptions(body);
         validateResponseFormat(body.get("response_format"));
         var effort = body.path("reasoning_effort");
@@ -111,12 +123,7 @@ final class OpenAiChatJson {
         range(body, "top_p", 0, 1);
         range(body, "frequency_penalty", -2, 2);
         range(body, "presence_penalty", -2, 2);
-        if (body.has("stop")) {
-            JsonNode stop = body.get("stop");
-            if (stop.isArray() && !stop.isEmpty() && stop.size() <= 4) {
-                for (var text : stop) checkStop(text);
-            } else checkStop(stop);
-        }
+        if (body.has("stop")) validateStop(body.get("stop"));
         return body;
     }
 
@@ -180,6 +187,12 @@ final class OpenAiChatJson {
         };
     }
 
+    static void validateStop(JsonNode value) {
+        if (value.isArray() && !value.isEmpty() && value.size() <= 4) {
+            for (var stop : value) checkStop(stop);
+        } else checkStop(value);
+    }
+
     private static void checkStop(JsonNode text) {
         if (!text.isTextual() || text.textValue().isEmpty())
             throw Failure.invalid("stop", "Expected one to four nonempty stop strings.");
@@ -195,7 +208,7 @@ final class OpenAiChatJson {
             throw Failure.invalid(key, "Expected a positive token limit.");
     }
 
-    private static void range(ObjectNode body, String key, long min, long max) {
+    static void range(ObjectNode body, String key, long min, long max) {
         var n = body.get(key);
         if (n == null) return;
         if (!n.isNumber()) throw Failure.invalid(key, "Expected a numeric generation parameter.");
@@ -270,6 +283,10 @@ final class OpenAiChatJson {
                     || cached.longValue() > counts.get("prompt_tokens").longValue()) throw Failure.provider();
             counts.putObject("prompt_tokens_details").put("cached_tokens", cached.longValue());
         }
+        var written = usage.path("prompt_tokens_details").path("cache_write_tokens");
+        long cacheRead = cached == null || cached.isNull() ? 0 : cached.longValue();
+        if (whole(written) && written.longValue() <= counts.get("prompt_tokens").longValue() - cacheRead)
+            counts.withObjectProperty("prompt_tokens_details").put("cache_write_tokens", written.longValue());
         var reasoning = usage.path("completion_tokens_details").path("reasoning_tokens");
         if (whole(reasoning)
                 && reasoning.longValue() <= counts.get("completion_tokens").longValue())
@@ -279,11 +296,13 @@ final class OpenAiChatJson {
     static LlmUsageStore.Counts reported(JsonNode usage) {
         if (usage == null) return null;
         var cached = usage.path("prompt_tokens_details").get("cached_tokens");
+        var written = usage.path("prompt_tokens_details").get("cache_write_tokens");
         return new LlmUsageStore.Counts(
                 usage.get("prompt_tokens").longValue(),
                 usage.get("completion_tokens").longValue(),
                 cached == null ? null : cached.longValue(),
-                usage.get("total_tokens").longValue());
+                usage.get("total_tokens").longValue(),
+                written == null ? null : written.longValue());
     }
 
     static boolean hasContent(JsonNode msg) {

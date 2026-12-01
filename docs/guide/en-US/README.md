@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | Enabled, routable aliases granted to this caller |
 | `POST /v1/chat/completions` | One buffered or SSE text completion; use the public alias |
 | `POST /v1/embeddings` | Batch or single embeddings from an alias with the Embeddings capability |
+| `POST /v1/rerank` | Rank text documents with an alias configured for Rerank |
 | `POST /v1/responses` | Stateless text and function-tool Responses with JSON or SSE |
 | `messages` | Nonempty array, string content, developer/system/user/assistant roles |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 0–2, 0–1, −2–2, −2–2 |
@@ -275,9 +276,15 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
-Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. [Responses API](../../llm-registry.md#responses-api)
+Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)
+
+Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. For a native upstream that stores responses, choose **Stateful Responses API** and pass the returned ID as `previous_response_id` on the same alias to continue. [Responses API](../../llm-registry.md#responses-api)
+
+Set the alias capability to **Text Completions** on an OpenAI-compatible provider that supports the legacy endpoint, and grant the alias to the caller token. Use `client.completions.create(model="text", prompt="Write a sentence.")` for JSON or add `stream=True` for SSE. [Legacy text completions](../../llm-registry.md#legacy-text-completions)
 
 Set the provider protocol to **Anthropic Messages** and provide the Anthropic API prefix and key. Use a Chat alias for Claude through `client.chat.completions`. JSON, SSE, function tools and usage are translated for the SDK. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
+
+For a native Claude alias, enable **Anthropic prompt caching** in **Model aliases** and choose a five-minute or one-hour lifetime and one or two breakpoints. Usage reports separate cache reads and writes. [Anthropic prompt caching](../../llm-registry.md#anthropic-prompt-caching)
 
 For Azure OpenAI, select **Azure OpenAI** as the provider protocol and enter the resource origin. Set the upstream model ID to the Azure deployment name. Use an API key or an Entra service principal credential. [Azure setup and API versions](../../llm-registry.md#azure-openai-provider)
 
@@ -296,5 +303,7 @@ For JSON output on `/v1/chat/completions`, choose an OpenAI-compatible model tha
 For reasoning models on `/v1/chat/completions`, use an OpenAI-compatible target and set `reasoning_effort` as supported by that model. Read `reasoning_content` separately from the answer, and replay it in assistant history when the provider requires it for tool calls. [Reasoning models](../../llm-registry.md#reasoning-models)
 
 Use typed `text` and `image_url` parts in a user message when calling a vision-capable model. The provider retrieves HTTPS images. Inline Base64 images share the request size limit. [Image input formats](../../llm-registry.md#typed-content-and-image-input)
+
+For Chat audio input, choose **Chat Completions with audio input** on an alias with an audio-capable OpenAI-compatible or Azure OpenAI target. Send Base64 WAV or MP3 as an `input_audio` part of the user message. Buffered and SSE calls return the usual text or tool output. [Audio input formats](../../llm-registry.md#chat-audio-input)
 
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)

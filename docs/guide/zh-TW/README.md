@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | 已授權、啟用且可路由的別名 |
 | `POST /v1/chat/completions` | 以公開別名取得一筆 JSON 或 SSE 文字回覆 |
 | `POST /v1/embeddings` | 使用支援向量嵌入的別名，回傳單筆或批次向量 |
+| `POST /v1/rerank` | 使用重新排序別名將文字文件排序 |
 | `POST /v1/responses` | 使用支援 Responses 的別名呼叫無狀態文字或函式工具，支援 JSON 和 SSE |
 | `messages` | 非空陣列，角色為 developer、system、user、assistant，內容為字串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依序為 0–2、0–1、−2–2、−2–2 |
@@ -275,9 +276,15 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)
 
-將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 [Responses API](../../llm-registry.md#responses-api)
+將模型能力設為**重新排序**，選擇提供相容 `/rerank` 端點的供應商，並將別名授權給呼叫權杖。請求包含查詢、文字文件清單及選填的 `top_n`。結果使用原始索引識別排序後的文件。 [Rerank API](../../llm-registry.md#rerank)
+
+將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
+
+為支援舊版補全的 OpenAI 相容供應商設定別名，將**模型能力**設為**文字補全**並授權給呼叫權杖。使用 `client.completions.create(model="text", prompt="寫一句話。")` 取得 JSON，或加入 `stream=True` 以使用 SSE。[舊版文字補全](../../llm-registry.md#legacy-text-completions)
 
 將**供應商協定**選為 **Anthropic Messages**，填入 Anthropic API 前綴和金鑰。為 Claude 設定 Chat 別名後，可用 `client.chat.completions` 呼叫。閘道轉換 JSON、SSE、函式工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
+
+原生 Claude 別名可在**模型別名**中啟用 **Anthropic 提示詞快取**，選擇 5 分鐘或 1 小時的有效期，以及 1 或 2 個自動中斷點。用量報告會分別顯示快取讀取及寫入。 [Anthropic 提示詞快取](../../llm-registry.md#anthropic-prompt-caching)
 
 接入 Azure OpenAI 時，將**供應商協定**選為 **Azure OpenAI**，填寫資源位址，並將上游模型 ID 設為 Azure 部署名稱。可使用 API Key 或 Entra 服務主體認證。[Azure 設定及 API 版本](../../llm-registry.md#azure-openai-provider)
 
@@ -296,5 +303,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 在 `/v1/chat/completions` 中呼叫推理模型時，選擇 OpenAI 相容目標，並依模型支援範圍設定 `reasoning_effort`。單獨讀取 `reasoning_content`。供應商要求在函式呼叫後重送推理內容時，請將它保留在助理歷史中。[推理模型](../../llm-registry.md#reasoning-models)
 
 呼叫支援視覺的模型時，可在使用者訊息中混用 `text` 和 `image_url` 內容片段。HTTPS 圖片由供應商讀取，內嵌 Base64 圖片計入請求大小上限。[圖片輸入格式](../../llm-registry.md#typed-content-and-image-input)
+
+使用 Chat 音訊輸入時，將別名設為**對話補全（音訊輸入）**，並選擇支援音訊的 OpenAI 相容或 Azure OpenAI 目標。在使用者訊息的 `input_audio` 片段中傳入 Base64 編碼的 WAV 或 MP3。JSON 和 SSE 皆回傳原有的文字或工具呼叫結果。[音訊輸入格式](../../llm-registry.md#chat-audio-input)
 
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)

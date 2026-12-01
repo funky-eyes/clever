@@ -424,9 +424,13 @@ const adapterLabels = {
 
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
+  chat_audio_input: 'llmCapabilityChatAudioInput',
   embeddings: 'llmCapabilityEmbeddings',
+  rerank: 'llmCapabilityRerank',
   responses: 'llmCapabilityResponses',
   responses_bridge: 'llmCapabilityResponsesBridge',
+  responses_state: 'llmCapabilityResponsesStateful',
+  completions: 'llmCapabilityCompletions',
 } as const;
 
 function RegistryPanel({
@@ -443,7 +447,14 @@ function RegistryPanel({
   const secretMode = Form.useWatch('secretMode', form);
   const capability = Form.useWatch('capability', form) ?? 'chat';
   const adapter = Form.useWatch('adapter', form) ?? 'openai';
+  const selectedProviderId = Form.useWatch('provider_id', form);
+  const upstreamModel = Form.useWatch('provider_model', form);
+  const promptCacheEnabled = Form.useWatch('promptCacheEnabled', form);
+  const cacheEligible = providers.find((p) => p.id === selectedProviderId)?.adapter === 'anthropic' &&
+    typeof upstreamModel === 'string' && upstreamModel.startsWith('claude-') && upstreamModel.length > 7;
   const [editor, setEditor] = useState<RegistryRow | 'new'>();
+  const hasSavedCache = !!(editor && typeof editor !== 'string' && 'anthropic_prompt_cache' in editor
+    && editor.anthropic_prompt_cache);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lifecycle = useRef<AbortController | null>(null);
@@ -459,7 +470,11 @@ function RegistryPanel({
   function open(row?: RegistryRow) {
     setError('');
     form.resetFields();
+    const cache = row && 'anthropic_prompt_cache' in row ? row.anthropic_prompt_cache : undefined;
     form.setFieldsValue({
+      promptCacheEnabled: !!cache,
+      promptCacheTtl: cache?.ttl ?? '5m',
+      promptCacheBreakpoints: cache?.max_breakpoints ?? 2,
       name: row?.name ?? '',
       enabled: row?.enabled ?? true,
       secretMode: !row && isProvider ? 'replace' : 'keep',
@@ -669,15 +684,40 @@ function RegistryPanel({
                   }}
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
+                    { value: 'chat_audio_input', label: t('llmCapabilityChatAudioInput') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
+                    { value: 'rerank', label: t('llmCapabilityRerank') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
                     { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
+                    { value: 'responses_state', label: t('llmCapabilityResponsesStateful') },
+                    { value: 'completions', label: t('llmCapabilityCompletions') },
                   ]}
                 />
               </Form.Item>
               <Form.Item label={t('llmUpstreamModel')} name="provider_model" rules={[{ required: true }]}>
                 <Input maxLength={255} />
               </Form.Item>
+              {(cacheEligible || hasSavedCache) && (
+                <>
+                  <Form.Item label={t('llmAnthropicPromptCache')} name="promptCacheEnabled"
+                    valuePropName="checked" extra={t('llmAnthropicPromptCacheHelp')}>
+                    <Switch disabled={!cacheEligible && !promptCacheEnabled} />
+                  </Form.Item>
+                  {promptCacheEnabled && (
+                    <>
+                      <Form.Item label={t('llmAnthropicCacheTtl')} name="promptCacheTtl">
+                        <Select options={[
+                          { value: '5m', label: t('llmAnthropicCacheFiveMinutes') },
+                          { value: '1h', label: t('llmAnthropicCacheOneHour') },
+                        ]} />
+                      </Form.Item>
+                      <Form.Item label={t('llmAnthropicCacheBreakpoints')} name="promptCacheBreakpoints">
+                        <Select options={[{ value: 1, label: '1' }, { value: 2, label: '2' }]} />
+                      </Form.Item>
+                    </>
+                  )}
+                </>
+              )}
             </>
           )}
           <Form.Item label={t('llmEnabled')} name="enabled" valuePropName="checked">

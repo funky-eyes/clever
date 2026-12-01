@@ -23,10 +23,12 @@ final class OpenAiResponseEvents {
     private final String alias;
     private final OpenAiResponses.Request request;
     private final LlmUsageAttempt usage;
+    private final OpenAiResponses.NativeIds idsProjection;
     private final List<Item> items = new ArrayList<>();
     private final Set<String> ids = new HashSet<>();
     private final Set<String> calls = new HashSet<>();
     private String responseId;
+    private String publicResponseId;
     private long created;
     private int sequence = -1;
     private int argumentChars;
@@ -35,9 +37,22 @@ final class OpenAiResponseEvents {
     volatile LlmUsageStore.Counts counts;
 
     OpenAiResponseEvents(String alias, OpenAiResponses.Request request, LlmUsageAttempt usage) {
+        this(alias, request, usage, OpenAiResponses.NativeIds.UNCHANGED);
+    }
+
+    OpenAiResponseEvents(
+            String alias,
+            OpenAiResponses.Request request,
+            LlmUsageAttempt usage,
+            OpenAiResponses.NativeIds idsProjection) {
         this.alias = alias;
         this.request = request;
         this.usage = usage;
+        this.idsProjection = idsProjection;
+    }
+
+    void checkStatus(int status) {
+        idsProjection.checkStatus(status);
     }
 
     LlmStreamOutcome terminal() {
@@ -92,6 +107,7 @@ final class OpenAiResponseEvents {
         if (first) {
             if (responseId != null) throw Failure.provider();
             responseId = id;
+            publicResponseId = idsProjection.expose().apply(id);
             created = timestamp;
         } else {
             if (!responseId.equals(id) || created != timestamp) throw Failure.provider();
@@ -104,7 +120,7 @@ final class OpenAiResponseEvents {
                 terminal = "failed".equals(status) ? UPSTREAM_ERROR : SUCCESS;
             }
         }
-        dst.set("response", body);
+        dst.set("response", body.put("id", publicResponseId));
     }
 
     private void finish(JsonNode output, String status) {

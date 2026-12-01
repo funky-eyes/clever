@@ -69,7 +69,8 @@ class AnthropicChatTest {
         var output = OpenAiChatJson.response(nativeResponse, "alias", OpenAiTools.Selection.NONE);
         assertThat(output.path("model").asText()).isEqualTo("alias");
         assertThat(output.toString()).doesNotContain("private");
-        assertThat(OpenAiChatJson.reported(output.path("usage"))).isEqualTo(new LlmUsageStore.Counts(11, 3, 2L, 14));
+        assertThat(OpenAiChatJson.reported(output.path("usage")))
+                .isEqualTo(new LlmUsageStore.Counts(11, 3, 2L, 14, 4L));
         assertThatThrownBy(
                         () -> AnthropicChat.usage(
                                 OpenAiChatJson.object(

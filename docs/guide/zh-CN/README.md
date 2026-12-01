@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | 已授权、已启用且可路由的别名 |
 | `POST /v1/chat/completions` | 使用公开别名，返回一条 JSON 或 SSE 文本补全 |
 | `POST /v1/embeddings` | 使用支持向量嵌入的别名，返回单条或批量向量 |
+| `POST /v1/rerank` | 使用重排序别名给文本列表排序 |
 | `POST /v1/responses` | 使用支持 Responses 的别名调用无状态文本或函数工具，支持 JSON 和 SSE |
 | `messages` | 非空数组；角色为 developer、system、user 或 assistant，内容为字符串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依次为 0–2、0–1、−2–2、−2–2 |
@@ -275,9 +276,15 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
 
-将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 [Responses API](../../llm-registry.md#responses-api)
+将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)
+
+将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 如果原生上游支持保存 Responses，请选择 **有状态 Responses API**，并在同一别名的下一次请求中将返回的 ID 作为 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
+
+为支持旧版补全的 OpenAI 兼容供应商配置别名，将**模型能力**设为**文本补全**，并授权给调用令牌。使用 `client.completions.create(model="text", prompt="写一句话。")` 获取 JSON，或添加 `stream=True` 使用 SSE。[旧版文本补全](../../llm-registry.md#legacy-text-completions)
 
 将**供应商协议**选为 **Anthropic Messages**，填写 Anthropic API 前缀和密钥。为 Claude 配置 Chat 别名后，可用 `client.chat.completions` 调用。网关转换 JSON、SSE、函数工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
+
+原生 Claude 别名可在**模型别名**中启用 **Anthropic 提示词缓存**，选择 5 分钟或 1 小时的有效期，以及 1 或 2 个自动断点。用量报告分别显示缓存读取和写入。 [Anthropic 提示词缓存](../../llm-registry.md#anthropic-prompt-caching)
 
 接入 Azure OpenAI 时，将**供应商协议**选为 **Azure OpenAI**，填写资源地址，并将上游模型 ID 设为 Azure 部署名。可使用 API Key 或 Entra 服务主体凭证。[Azure 配置与 API 版本](../../llm-registry.md#azure-openai-provider)
 
@@ -296,5 +303,7 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 在 `/v1/chat/completions` 中调用推理模型时，选择 OpenAI 兼容目标，并按模型支持范围设置 `reasoning_effort`。单独读取 `reasoning_content`。供应商要求在工具调用后重传推理内容时，将它保留在助手历史中。[推理模型](../../llm-registry.md#reasoning-models)
 
 调用支持视觉的模型时，可在用户消息中混用 `text` 和 `image_url` 内容片段。HTTPS 图片由供应商读取，内联 Base64 图片计入请求体大小上限。[图片输入格式](../../llm-registry.md#typed-content-and-image-input)
+
+使用 Chat 音频输入时，将别名设为**对话补全（音频输入）**，并选择支持音频的 OpenAI 兼容或 Azure OpenAI 目标。在用户消息的 `input_audio` 片段中传入 Base64 编码的 WAV 或 MP3。JSON 和 SSE 均返回原有的文本或工具调用结果。[音频输入格式](../../llm-registry.md#chat-audio-input)
 
 **401** 检查令牌过期或撤销；**403** 检查团队、会话权限、模型授权和启用状态；**409** 刷新版本；**429** 查看错误码并遵循返回的 `Retry-After`；**502/504** 检查供应商配置及超时；**503** 检查依赖服务或数据库。SSE 开始后如收到错误或未见 `[DONE]` 即结束，此次响应不完整。[API 与租约规则](../../llm-registry.md)

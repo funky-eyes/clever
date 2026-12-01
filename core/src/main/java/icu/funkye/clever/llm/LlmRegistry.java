@@ -23,9 +23,13 @@ public interface LlmRegistry {
 
     enum Capability {
         CHAT("chat"),
+        CHAT_AUDIO_INPUT("chat_audio_input"),
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
-        RESPONSES_BRIDGE("responses_bridge");
+        RESPONSES_BRIDGE("responses_bridge"),
+        RESPONSES_STATE("responses_state"),
+        RERANK("rerank"),
+        COMPLETIONS("completions");
 
         private final String wireName;
 
@@ -40,9 +44,13 @@ public interface LlmRegistry {
         public static Capability fromWireName(String value) {
             return switch (value) {
                 case "chat" -> CHAT;
+                case "chat_audio_input" -> CHAT_AUDIO_INPUT;
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
+                case "responses_state" -> RESPONSES_STATE;
+                case "rerank" -> RERANK;
+                case "completions" -> COMPLETIONS;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
         }
@@ -57,7 +65,21 @@ public interface LlmRegistry {
             boolean enabled,
             long version,
             Capability capability,
-            String catalogModelId) {
+            String catalogModelId,
+            AnthropicPromptCache anthropicPromptCache) {
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId) {
+            this(id, teamId, name, providerId, providerModel, enabled, version, capability, catalogModelId, null);
+        }
+
         public Model(
                 String id,
                 String teamId,
@@ -83,6 +105,7 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (capability == Capability.CHAT_AUDIO_INPUT) return openAiChatWire(adapter);
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
@@ -172,11 +195,45 @@ public interface LlmRegistry {
             int weight,
             LlmRetryPolicy retryPolicy,
             LlmHealthStore.Candidate health,
-            String providerModel) {
+            String providerModel,
+            Capability capability) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    null);
         }
 
         public Route(

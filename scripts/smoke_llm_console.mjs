@@ -33,24 +33,27 @@ try {
   await page.getByRole('menuitem', { name: 'LLM gateway' }).click();
   // An actor with only one visible team should land on its management tabs directly.
   await page.getByRole('tab', { name: 'Providers', exact: true }).waitFor();
-  if (input.phase === 'responses-bridge-create') {
+  const responsesCapability = input.phase.startsWith('responses-stateful-')
+    ? 'Stateful Responses API'
+    : 'Responses API via Chat adapter';
+  if (['responses-bridge-create', 'responses-stateful-create'].includes(input.phase)) {
     await tab('Model aliases');
     for (const model of input.models) {
       await button('Add model alias').click();
       await dialog.getByLabel('Name', { exact: true }).fill(model.name);
-      await select(dialog.getByLabel('Capability'), 'Responses API via Chat adapter');
+      await select(dialog.getByLabel('Capability'), responsesCapability);
       await select(dialog.getByLabel('Provider', { exact: true }), model.provider);
       await dialog.getByLabel('Provider model ID').fill(model.upstream);
       const saved = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/llm/models'));
       await ok();
       assert.equal((await saved).status(), 201);
-      await page.getByRole('row').filter({ hasText: model.name }).getByText('Responses API via Chat adapter').waitFor();
+      await page.getByRole('row').filter({ hasText: model.name }).getByText(responsesCapability).waitFor();
     }
-  } else if (input.phase === 'responses-bridge-read') {
+  } else if (['responses-bridge-read', 'responses-stateful-read'].includes(input.phase)) {
     await tab('Model aliases');
     for (const model of input.models) {
       const row = page.getByRole('row').filter({ hasText: model.name });
-      await row.getByText('Responses API via Chat adapter').waitFor();
+      await row.getByText(responsesCapability).waitFor();
       await row.getByText(model.provider).waitFor();
     }
   } else if (input.phase === 'platform') {

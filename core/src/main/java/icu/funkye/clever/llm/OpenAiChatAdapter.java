@@ -120,27 +120,73 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
-            long deadline)
+            long deadline,
+            OpenAiResponses.NativeIds ids)
             throws IOException, InterruptedException {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
+        if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
         var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
-        if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline);
+        if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
+            ids.checkStatus(response.statusCode());
             checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiResponses.response(response.body(), model.name(), input);
+            result.body().put("id", ids.expose().apply(result.body().path("id").textValue()));
             var output = OpenAiApi.json(200, result.body());
             if (output.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
                 if (!result.body().path("output").isEmpty()) usage.content();
                 usage.finish(SUCCESS, result.counts(), null);
+            }
+            return output;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
+    GatewayResponse completeText(
+            OpenAiTextCompletions.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = upstreamRequest(
+                endpoint(base, "completions"),
+                payload(modelPayload(input.body(), model)),
+                secret,
+                input.stream(),
+                deadline);
+        var usage = begin(key, credential, model, input.stream());
+        if (input.stream()) return streams.openText(request, model.name(), input, abort, usage, deadline);
+        try {
+            var response = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(response.statusCode(), response.headers());
+            var types = response.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiTextCompletions.response(response.body(), model.name(), input);
+            var output = OpenAiApi.json(200, result);
+            if (output.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                for (var choice : result.path("choices")) {
+                    if (!choice.get("text").textValue().isEmpty()) {
+                        usage.content();
+                        break;
+                    }
+                }
+                usage.finish(SUCCESS, OpenAiChatJson.reported(result.get("usage")), null);
             }
             return output;
         } catch (IOException | InterruptedException | RuntimeException e) {
@@ -200,6 +246,38 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    GatewayResponse rerank(
+            OpenAiRerank.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = upstreamRequest(
+                endpoint(base, "rerank"), payload(modelPayload(input.body(), model)), secret, false, deadline);
+        var usage = begin(key, credential, model, false);
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers());
+            var types = upstream.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiRerank.response(upstream.body(), model.name(), input);
+            var response = OpenAiApi.json(200, result.body());
+            if (response.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                usage.content();
+                usage.finish(SUCCESS, result.counts(), null);
+            }
+            return response;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     GatewayResponse messages(
             AnthropicMessages.Request input,
             LlmRegistry.Model model,
@@ -212,8 +290,13 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
-        var request =
-                upstreamRequest(endpoint(base, "messages"), payload(upstream), secret, input.stream(), deadline, true);
+        var request = upstreamRequest(
+                endpoint(base, "messages"),
+                payload(AnthropicPromptCache.apply(upstream, model)),
+                secret,
+                input.stream(),
+                deadline,
+                true);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
@@ -495,7 +578,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var upstream = anthropic ? AnthropicChat.request(body, model.providerModel()) : modelPayload(body, model);
         if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
         else upstream.remove("stream_options");
-        return payload(upstream);
+        return payload(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream);
     }
 
     private GatewayResponse complete(
