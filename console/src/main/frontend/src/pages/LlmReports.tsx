@@ -48,7 +48,9 @@ const usageLabels = {
 } as const;
 const modelOptions = (models: Model[]) => models.map((m) => ({ label: m.name, value: m.id }));
 
-export function LlmQuotaPanel({ api, t, team, models, providers, manage }: Props & { manage: boolean }) {
+export function LlmQuotaPanel(
+  { api, t, team, models, providers, manage, refresh }: Props & { manage: boolean; refresh: (reason?: string) => void },
+) {
   const [scope, setScope] = useState<'models' | 'callers' | 'targets'>('models');
   const [id, setId] = useState('');
   const [caller, setCaller] = useState('');
@@ -109,6 +111,7 @@ export function LlmQuotaPanel({ api, t, team, models, providers, manage }: Props
         manage={manage}
         models={models}
         providers={providers}
+        refresh={refresh}
         path={(team === null ? '/llm/' : llmPath(team)) + 'quota-policies'}
       />
     </Space>

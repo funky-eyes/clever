@@ -93,7 +93,12 @@ final class JdbcLlmRoutingSignals {
                     case RERANK -> " AND route_kind='RERANK'";
                     case SPEECH -> " AND route_kind='SPEECH'";
                     case IMAGE_GENERATION -> " AND route_kind='IMAGE_GENERATION'";
-                    default -> " AND (route_kind IS NULL OR route_kind NOT IN ('RERANK','SPEECH','IMAGE_GENERATION'))";
+                    case IMAGE_EDITING -> " AND route_kind='IMAGE_EDITING'";
+                    case TRANSCRIPTION -> " AND route_kind='TRANSCRIPTION'";
+                    case TRANSLATION -> " AND route_kind='TRANSLATION'";
+                    default ->
+                        " AND (route_kind IS NULL OR route_kind NOT IN "
+                                + "('RERANK','SPEECH','IMAGE_GENERATION','IMAGE_EDITING','TRANSCRIPTION','TRANSLATION'))";
                 };
         try (var s = c.prepareStatement(
                 "SELECT COUNT(*) " + TARGET + " AND outcome='pending' AND route_expires_at_ms>?" + operation)) {

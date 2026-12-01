@@ -285,6 +285,8 @@ Speech 엔드포인트를 제공하는 OpenAI 호환 공급자에서 **텍스트
 
 OpenAI 호환 공급자의 모델 별칭에서 **이미지 생성** 기능을 선택하고 호출 토큰에 별칭을 부여합니다. `client.images.generate(model="illustrator", prompt="파란색 자전거")`를 호출하고 `data[0].b64_json`을 디코딩합니다. 요청마다 PNG, JPEG 또는 WebP 이미지 한 장을 버퍼링해 반환합니다. [Image Generation API](../../llm-registry.md#image-generation)
 
+파일을 업로드하려면 호환 별칭에서 **이미지 편집**, **오디오 전사** 또는 **오디오 번역**을 선택하고 호출 토큰에 별칭을 부여합니다. OpenAI SDK의 `client.images.edit`, `client.audio.transcriptions.create`, `client.audio.translations.create`는 multipart 업로드를 지원합니다. **할당량 → 조건부 할당량 정책**에서 호출자, 모델, 공급자 조건에 따라 요청 한도와 일시 중지 시간을 구성할 수 있습니다. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+
 지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. 응답을 저장하는 네이티브 업스트림에는 상태 저장 Responses API를 선택합니다. 같은 별칭으로 다음 요청을 보낼 때 반환된 ID를 `previous_response_id`에 전달합니다. [Responses API](../../llm-registry.md#responses-api)
 
 레거시 엔드포인트를 지원하는 OpenAI 호환 공급자의 별칭 기능을 **Text Completions**로 지정하고 호출 토큰에 부여합니다. `client.completions.create(model="text", prompt="한 문장을 써 주세요.")`로 JSON을 받고, `stream=True`를 추가하면 SSE를 사용할 수 있습니다. [레거시 텍스트 완성](../../llm-registry.md#legacy-text-completions)

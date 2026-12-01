@@ -15,6 +15,7 @@ type Props = {
   models: Model[];
   providers: Provider[];
   manage: boolean;
+  refresh: (reason?: string) => void;
 };
 const windowText = {
   second: 'llmQuotaSecond', minute: 'llmQuotaMinute', hour: 'llmQuotaHour', day: 'llmQuotaDay',
@@ -27,18 +28,22 @@ const initial: ConditionalQuotaFields = {
   name: '', enabled: true, match: {}, group_by: 'team', window: 'minute', max_requests: '', schedules: [],
 };
 
-export function LlmConditionalQuotas({ api, t, path, manage, models, providers }: Props) {
+export function LlmConditionalQuotas({ api, t, path, manage, models, providers, refresh }: Props) {
   const [form] = Form.useForm<ConditionalQuotaFields>();
   const [view, setView] = useState<{ api: LlmApi; path: string; items: ConditionalQuota[] }>();
   const [editing, setEditing] = useState<ConditionalQuota | null>();
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [writeDenied, setWriteDenied] = useState<{ api: LlmApi; path: string }>();
   const [error, setError] = useState<MessageKey>();
   const scopeRef = useRef<RequestScope>(null);
   const submitting = useRef(false);
+  const identity = useRef({ api, path });
 
   useEffect(() => {
+    if (identity.current.api !== api || identity.current.path !== path) {
+      identity.current = { api, path };
+      setError(undefined);
+    }
     const scope = createRequestScope(api);
     scopeRef.current = scope;
     setView(undefined);
@@ -59,7 +64,7 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers }
   }, [api, path, revision]);
 
   const currentView = view?.api === api && view.path === path ? view : undefined;
-  const canEdit = manage && currentView !== undefined && !(writeDenied?.api === api && writeDenied.path === path);
+  const canEdit = manage && currentView !== undefined;
 
   function reload() {
     setError(undefined);
@@ -98,9 +103,12 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers }
       if (cause instanceof ApiHttpError && [403, 404, 409].includes(cause.status)) {
         setEditing(undefined);
         setView(undefined);
-        if (cause.status === 403) setWriteDenied({ api, path });
-        setError(cause.status === 403 ? 'llmQuotaPolicyForbidden' : 'llmConflict');
-        setRevision((value) => value + 1);
+        if (cause.status === 403) {
+          refresh(t('llmQuotaPolicyForbidden'));
+        } else {
+          setError('llmConflict');
+          setRevision((value) => value + 1);
+        }
       } else {
         setError('llmWriteFailed');
       }
@@ -173,7 +181,7 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers }
           </Form.Item>
           <Form.Item name="enabled" label={t('llmEnabled')} valuePropName="checked"><Switch /></Form.Item>
           <Form.Item name={['match', 'caller_id']} label={t('llmCallerId')}>
-            <Input maxLength={255} />
+            <Input maxLength={64} />
           </Form.Item>
           <Form.Item name={['match', 'model_id']} label={t('llmModel')}>
             <Select allowClear showSearch optionFilterProp="label" options={models.map((m) => ({ value: m.id, label: m.name }))} />

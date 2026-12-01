@@ -1,7 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmRegistry;
-import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.StableKeyHash;
@@ -205,7 +204,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             throws SQLException {
         Price price;
         String team;
-        boolean imageGeneration;
+        boolean unsupportedPricing;
         try (var s = statement(
                         c,
                         """
@@ -220,12 +219,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             if (!r.next()) return;
             price = readPrice(r, 1);
             team = r.getString(6);
-            imageGeneration = LlmRoutingSignal.Kind.IMAGE_GENERATION.name().equals(r.getString(7));
+            unsupportedPricing = switch (r.getString(7)) {
+                case "IMAGE_GENERATION", "IMAGE_EDITING", "TRANSCRIPTION", "TRANSLATION" -> true;
+                case null, default -> false;
+            };
         }
         // Use the same per-team lock as admission. The usage row is already fenced in this transaction.
         budget(c, team, true);
-        // Image pricing needs modality-specific rates. Keep its budget hold without estimating a charge.
-        boolean known = !imageGeneration
+        // Media can have modality-specific prices. Keep the hold until there is a supported price basis.
+        boolean known = !unsupportedPricing
                 && counts != null
                 && counts.input() >= 0
                 && counts.output() >= 0

@@ -278,6 +278,35 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return streams.openSpeech(request, input.format(), abort, begin(key, credential, model, true), deadline);
     }
 
+    GatewayResponse uploadAudio(
+            OpenAiAudioUpload.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        remaining(deadline);
+        var request = input.upstream(endpoint(base, input.operation().path()), model.providerModel(), secret);
+        var usage = begin(key, credential, model, false);
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers());
+            var result = input.response(upstream);
+            if (result.response().body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                usage.content();
+                usage.finish(SUCCESS, result.counts(), null);
+            }
+            return result.response();
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     GatewayResponse generateImage(
             OpenAiImageGeneration.Request input,
             LlmRegistry.Model model,
@@ -294,13 +323,41 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 secret,
                 false,
                 deadline);
+        return imageResponse(
+                request, body -> OpenAiImageGeneration.response(body, input), model, abort, key, credential, deadline);
+    }
+
+    GatewayResponse editImage(
+            OpenAiImageEdit.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        remaining(deadline);
+        var request = input.upstream(endpoint(base, "images/edits"), model.providerModel(), secret);
+        return imageResponse(request, input::response, model, abort, key, credential, deadline);
+    }
+
+    private GatewayResponse imageResponse(
+            ApacheLlmTransport.Request request,
+            java.util.function.Function<byte[], OpenAiImageGeneration.Result> decode,
+            LlmRegistry.Model model,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
         var usage = begin(key, credential, model, false);
         try {
             var upstream = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(upstream.statusCode(), upstream.headers());
             var types = upstream.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var result = OpenAiImageGeneration.response(upstream.body(), input);
+            var result = decode.apply(upstream.body());
             var response = OpenAiApi.json(200, result.body());
             if (response.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {

@@ -512,6 +512,7 @@ final class ApplicationRoutes {
                             new LlmCallerAccess(auth, llm, targets, oidcCallers),
                             adapter,
                             requestLimit,
+                            config.maxRequestBytes(),
                             secretCipher,
                             telemetry)
                     .register(router);

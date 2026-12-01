@@ -11,6 +11,9 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
         RERANK,
         SPEECH,
         IMAGE_GENERATION,
+        IMAGE_EDITING,
+        TRANSCRIPTION,
+        TRANSLATION,
         COMPLETIONS
     }
 

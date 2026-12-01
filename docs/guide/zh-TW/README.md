@@ -285,6 +285,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 為 OpenAI 相容供應商的模型別名選擇**圖像生成**能力，並將別名授權給呼叫權杖。呼叫 `client.images.generate(model="illustrator", prompt="一輛藍色腳踏車")`，解碼 `data[0].b64_json` 即可取得圖像。每次呼叫緩衝傳回一張 PNG、JPEG 或 WebP 圖像。 [Image Generation API](../../llm-registry.md#image-generation)
 
+處理上傳檔案時，為相容別名選擇**圖像編輯**、**音訊轉錄**或**音訊翻譯**能力，並授權給呼叫權杖。OpenAI SDK 可透過 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 檔案。在**配額 → 條件配額策略**中，可以為符合條件的呼叫端、模型或供應商設定請求上限和暫停時段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
 為支援舊版補全的 OpenAI 相容供應商設定別名，將**模型能力**設為**文字補全**並授權給呼叫權杖。使用 `client.completions.create(model="text", prompt="寫一句話。")` 取得 JSON，或加入 `stream=True` 以使用 SSE。[舊版文字補全](../../llm-registry.md#legacy-text-completions)
