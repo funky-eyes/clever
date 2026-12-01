@@ -1,0 +1,399 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static org.assertj.core.api.Assertions.assertThat;
+
+class LlmChatExtensionsHttpTest {
+    private static final String CHAT = "/v1/chat/completions";
+    private static final String AUTHORIZATION = "Bearer inspector-only-fixture-token";
+    private static final int LIMIT = 65536;
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final LocalJwtService JWT =
+            new LocalJwtService(Optional.of("only-a-test-extensions-signing-key-123"));
+
+    @Test
+    @Timeout(30)
+    void guardsExactAndSemanticLookupsAndBoundsTheGovernedEmbeddingAttempt() throws Exception {
+        try (var fixture = new Provider();
+                var transport = new ApacheLlmTransport(2, TIMEOUT)) {
+            var config = new HikariConfig();
+            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+            config.setUsername("sa");
+            config.setMaximumPoolSize(4);
+            try (var db = new HikariDataSource(config)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var identities = new JdbcIdentityStore(db);
+                identities.ensureBuiltInRoles();
+                var owner = identities.createUser("chat-extension-owner", null, null, "hash", false, List.of());
+                var team = identities
+                        .createTeam("extension-team", "", owner.id(), List.of())
+                        .id();
+                var cipher =
+                        SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+                var registry = new JdbcLlmRegistry(db, cipher);
+                var provider = registerProvider(registry, team, fixture.endpoint(), "chat-wire");
+                var vectorProvider = registerProvider(registry, team, fixture.endpoint(), "embed-wire");
+                var chat = registerModel(registry, provider, "chat", LlmRegistry.Capability.CHAT);
+                var embedding = registerModel(registry, vectorProvider, "embedding", LlmRegistry.Capability.EMBEDDINGS);
+                String caller = token(registry, owner.id(), team, Set.of(chat.id(), embedding.id()));
+                String other = token(registry, owner.id(), team, Set.of(chat.id(), embedding.id()));
+                String chatOnly = token(registry, owner.id(), team, Set.of(chat.id()));
+                var external = LlmExternalChatInspector.Config.parse(JSON.readTree(
+                        """
+                    {"endpoint":"%s/analyze", "direction":"both", "mode":"enforce", "action":"block",
+                     "language":"en", "entities":["PERSON"], "timeout_ms":1800}
+                    """
+                                .formatted(fixture.origin())));
+                var semantic = new LlmSemanticChatCache.Settings(embedding.id(), 0.98);
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(0, null, 60, external, AUTHORIZATION.substring(7), semantic));
+
+                var auth = new AuthService(
+                        CleverConfig.fromSystem(),
+                        JWT,
+                        new JdbcApiTokenStore(db),
+                        identities,
+                        new SessionTokenService(new JdbcSessionTokenStore(db)));
+                var usage = new JdbcLlmUsageStore(db);
+                var target = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                var guardrails = new LlmChatGuardrails(new LlmExternalChatInspector(transport, target));
+                try (var adapter = new OpenAiChatAdapter(
+                        transport, TIMEOUT, LIMIT, LIMIT, PlatformRuntimeMetrics.disabled(), usage)) {
+                    var router = new Router();
+                    new OpenAiApi(
+                                    new LlmCallerAccess(auth, registry, target),
+                                    adapter,
+                                    LIMIT,
+                                    LIMIT,
+                                    null,
+                                    TelemetryTracer.disabled(),
+                                    guardrails)
+                            .register(router);
+                    try (var gateway = new NettyHttp1TestServer(router)) {
+                        exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void exercise(
+            NettyHttp1TestServer gateway,
+            Provider fixture,
+            JdbcLlmRegistry registry,
+            LlmRegistry.Provider vectorProvider,
+            JdbcLlmUsageStore usage,
+            String caller,
+            String other,
+            String chatOnly)
+            throws Exception {
+        var original = gateway.post(CHAT, caller, prompt("clear question"));
+        assertThat(answer(original)).isEqualTo("answer-1");
+        assertThat(fixture.chatCalls).hasValue(1);
+        assertThat(fixture.embeddingCalls).hasValue(1);
+        var exact = gateway.post(CHAT, caller, prompt("clear question"));
+        assertThat(exact.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(fixture.embeddingCalls).hasValue(1);
+        // Output inspection has a separate budget and must not exhaust the optional embedding work budget.
+        fixture.delayedInspection.set("answer-1");
+        var similar = gateway.post(CHAT, caller, prompt("similar question"));
+        assertThat(fixture.delayedInspection.get()).isNull();
+        assertThat(similar.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+        assertThat(answer(similar)).isEqualTo(answer(original));
+        assertThat(json(similar).path("id")).isNotEqualTo(json(original).path("id"));
+        assertThat(json(similar).path("usage")).isEqualTo(json(original).path("usage"));
+        assertThat(usage.diagnostics(
+                        vectorProvider.teamId(),
+                        similar.headers().firstValue("x-clever-request-id").orElseThrow()))
+                .extracting(LlmUsageStore.Attempt::operation)
+                .containsExactly(LlmRoutingSignal.Kind.EMBEDDINGS.name());
+        assertThat(fixture.chatCalls).hasValue(1);
+        assertThat(fixture.embeddingCalls).hasValue(2);
+        assertThat(fixture.inspectorAuth).hasValue(AUTHORIZATION);
+        assertThat(fixture.inspectionCount.get()).isGreaterThanOrEqualTo(6);
+
+        fixture.flagged.set("clear question");
+        var blocked = gateway.post(CHAT, caller, prompt("clear question"));
+        assertThat(blocked.statusCode()).isEqualTo(422);
+        assertThat(json(blocked).path("error").path("code").textValue()).isEqualTo("guardrail_blocked");
+        assertThat(fixture.chatCalls).hasValue(1);
+        assertThat(fixture.embeddingCalls).hasValue(2);
+        fixture.flagged.set("answer-1");
+        assertThat(gateway.post(CHAT, caller, prompt("another similar question"))
+                        .statusCode())
+                .isEqualTo(422);
+        assertThat(fixture.chatCalls).hasValue(1);
+        assertThat(fixture.embeddingCalls).hasValue(3);
+        fixture.flagged.set(null);
+
+        assertThat(answer(gateway.post(CHAT, other, prompt("similar question"))))
+                .isEqualTo("answer-2");
+        assertThat(answer(gateway.post(CHAT, chatOnly, prompt("similar question"))))
+                .isEqualTo("answer-3");
+        assertThat(fixture.embeddingCalls).hasValue(4);
+        assertThat(answer(gateway.post(CHAT, caller, prompt("unrelated topic"))))
+                .isEqualTo("answer-4");
+        var history =
+                """
+                {"model":"chat","messages":[{"role":"system","content":"Instructions"},
+                    {"role":"user","content":"clear question"}]}
+                """;
+        assertThat(answer(gateway.post(CHAT, caller, history))).isEqualTo("answer-5");
+        var media =
+                """
+                {"model":"chat","messages":[{"role":"user","content":[{"type":"text","text":"clear question"},
+                    {"type":"image_url","image_url":{"url":"https://example.test/image.png"}}]}]}
+                """;
+        assertThat(answer(gateway.post(CHAT, caller, media))).isEqualTo("answer-6");
+        var tools =
+                """
+                {"model":"chat","messages":[{"role":"user","content":"clear question"}],
+                    "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}
+                """;
+        assertThat(answer(gateway.post(CHAT, caller, tools))).isEqualTo("answer-7");
+        assertThat(fixture.embeddingCalls).hasValue(5);
+        registry.updateProvider(
+                new LlmRegistry.Provider(
+                        vectorProvider.id(),
+                        vectorProvider.teamId(),
+                        "new name",
+                        vectorProvider.baseUrl(),
+                        vectorProvider.adapter(),
+                        true,
+                        true,
+                        vectorProvider.version()),
+                false,
+                null);
+        assertThat(answer(gateway.post(CHAT, caller, prompt("post-revision similarity"))))
+                .isEqualTo("answer-8");
+        assertThat(fixture.embeddingCalls).hasValue(6);
+
+        var slow = gateway.post(CHAT, caller, prompt("slow embedding"));
+        assertThat(fixture.probeEntered.getCount()).isZero();
+        assertThat(fixture.probeWasPendingWhenChatRan).hasValue(true);
+        assertThat(answer(slow)).isEqualTo("answer-9");
+        assertThat(slow.headers().firstValue("x-clever-cache")).isEmpty();
+    }
+
+    private static LlmRegistry.Provider registerProvider(
+            JdbcLlmRegistry registry, String team, String endpoint, String name) throws Exception {
+        var result = new LlmRegistry.Provider(id(), team, name, endpoint, "openai", true, true, 0);
+        registry.createProvider(result, "fixture-" + name);
+        return result;
+    }
+
+    private static LlmRegistry.Model registerModel(
+            JdbcLlmRegistry registry, LlmRegistry.Provider provider, String name, LlmRegistry.Capability capability)
+            throws Exception {
+        var model = new LlmRegistry.Model(
+                id(), provider.teamId(), name, provider.id(), "native-" + name, true, 0, capability);
+        registry.createModel(model);
+        return model;
+    }
+
+    private static String token(JdbcLlmRegistry registry, String user, String team, Set<String> models)
+            throws Exception {
+        long now = Instant.now().getEpochSecond();
+        var record = new ApiTokenRecord(
+                id(), user, "fixture-" + id(), Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+        registry.issue(record, models);
+        return JWT.issueApiToken(record);
+    }
+
+    private static String id() {
+        return UUID.randomUUID().toString();
+    }
+
+    private static String prompt(String text) {
+        var body = JSON.createObjectNode().put("model", "chat");
+        body.putArray("messages").addObject().put("role", "user").put("content", text);
+        return body.toString();
+    }
+
+    private static JsonNode json(HttpResponse<String> reply) {
+        return JSON.readTree(reply.body());
+    }
+
+    private static String answer(HttpResponse<String> reply) {
+        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+        return json(reply)
+                .path("choices")
+                .get(0)
+                .path("message")
+                .path("content")
+                .textValue();
+    }
+
+    private static final class Provider implements AutoCloseable {
+        private final AtomicInteger chatCalls = new AtomicInteger();
+        private final AtomicInteger embeddingCalls = new AtomicInteger();
+        private final AtomicInteger inspectionCount = new AtomicInteger();
+        private final AtomicReference<String> flagged = new AtomicReference<>();
+        private final AtomicReference<String> delayedInspection = new AtomicReference<>();
+        private final AtomicReference<String> inspectorAuth = new AtomicReference<>();
+        private final AtomicReference<Boolean> probeWasPendingWhenChatRan = new AtomicReference<>(false);
+        private final CountDownLatch probeEntered = new CountDownLatch(1);
+        private final CountDownLatch releaseProbe = new CountDownLatch(1);
+        private final java.util.concurrent.ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+        private final HttpServer http;
+
+        private Provider() throws IOException {
+            http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            http.setExecutor(workers);
+            http.createContext(CHAT, this::chat);
+            http.createContext("/v1/embeddings", this::embed);
+            http.createContext("/analyze", this::inspect);
+            http.start();
+        }
+
+        String origin() {
+            return "http://127.0.0.1:" + http.getAddress().getPort();
+        }
+
+        String endpoint() {
+            return origin() + "/v1";
+        }
+
+        void chat(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                var received = read(exchange);
+                String text = received.path("messages").get(0).path("content").stringValue(null);
+                if ("slow embedding".equals(text)) {
+                    probeWasPendingWhenChatRan.set(probeEntered.getCount() == 0 && releaseProbe.getCount() == 1);
+                    releaseProbe.countDown();
+                }
+                int count = chatCalls.incrementAndGet();
+                var output = JSON.createObjectNode()
+                        .put("object", "chat.completion")
+                        .put("id", "provider-" + count)
+                        .put("created", 1)
+                        .put("model", "native-chat");
+                output.putArray("choices")
+                        .addObject()
+                        .put("index", 0)
+                        .put("finish_reason", "stop")
+                        .putObject("message")
+                        .put("role", "assistant")
+                        .put("content", "answer-" + count);
+                output.putObject("usage")
+                        .put("prompt_tokens", 2)
+                        .put("completion_tokens", 1)
+                        .put("total_tokens", 3);
+                send(exchange, output);
+            }
+        }
+
+        void embed(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                String text = read(exchange).path("input").textValue();
+                embeddingCalls.incrementAndGet();
+                if ("slow embedding".equals(text)) {
+                    probeEntered.countDown();
+                    try {
+                        if (!releaseProbe.await(4, TimeUnit.SECONDS)) return;
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                var response = JSON.createObjectNode().put("object", "list").put("model", "native-embedding");
+                var vector = response.putArray("data")
+                        .addObject()
+                        .put("index", 0)
+                        .put("object", "embedding")
+                        .putArray("embedding");
+                if ("unrelated topic".equals(text)) vector.add(0).add(1);
+                else vector.add(1).add("clear question".equals(text) ? 0 : 0.05);
+                response.putObject("usage").put("prompt_tokens", 2).put("total_tokens", 2);
+                send(exchange, response);
+            }
+        }
+
+        void inspect(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                String text = read(exchange).path("text").textValue();
+                inspectionCount.incrementAndGet();
+                if (text.equals(delayedInspection.getAndUpdate(current -> text.equals(current) ? null : current))) {
+                    try {
+                        Thread.sleep(1_100);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                var spans = JSON.createArrayNode();
+                if (text.equals(flagged.get()))
+                    spans.addObject()
+                            .put("entity_type", "PERSON")
+                            .put("start", 0)
+                            .put("end", text.codePointCount(0, text.length()))
+                            .put("score", 0.95);
+                send(exchange, spans);
+            }
+        }
+
+        private static JsonNode read(HttpExchange exchange) throws IOException {
+            return JSON.readTree(exchange.getRequestBody().readAllBytes());
+        }
+
+        private static void send(HttpExchange exchange, JsonNode response) throws IOException {
+            byte[] body = JSON.writeValueAsBytes(response);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+        }
+
+        @Override
+        public void close() {
+            releaseProbe.countDown();
+            http.stop(0);
+            workers.close();
+        }
+    }
+}

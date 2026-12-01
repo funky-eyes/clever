@@ -43,6 +43,8 @@ import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmChatGuardrails;
+import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
@@ -519,7 +521,8 @@ final class ApplicationRoutes {
                             requestLimit,
                             config.maxRequestBytes(),
                             secretCipher,
-                            telemetry)
+                            telemetry,
+                            new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)))
                     .register(router);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null

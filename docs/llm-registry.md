@@ -712,6 +712,43 @@ The cache fingerprints the full validated request, ignoring object-member order 
 
 A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and its own `x-clever-request-id`. Its Chat `usage` field still describes the original completion. Provider-attempt usage, spend and quota counters are unchanged on a hit because no provider attempt occurred. The reply itself remains HTTP `no-store`. Output guardrails still run before delivery on a hit.
 
+### External content safety with Presidio
+
+Open **Chat policy → External guardrails** and select the direction, mode and action for a Microsoft Presidio Analyzer service. Set the full HTTP(S) URL ending in `/analyze`, the Analyzer language, 1–32 entity names and a timeout from 50 to 2,000 milliseconds. The endpoint uses Clever's upstream target policy on configuration and dispatch. Configure TLS for off-host traffic and allow the specific host if it resolves to a private network. [Microsoft Presidio Analyzer](https://microsoft.github.io/presidio/analyzer/)
+
+Set `external_guardrails` on the existing Chat policy `PUT` to configure the inspector. The optional `credential` is a write-only bearer token for the Analyzer's authenticated proxy. Clever encrypts it in storage. Omit `credential` to retain it, send a new value to rotate it, or send `null` to clear it. Changing an authenticated endpoint requires an explicit token or `null`. Reads show `has_credential`. Set `external_guardrails` to `null` to disable the inspector and clear its token.
+
+```json
+{
+  "version": 0,
+  "guardrails": null,
+  "cache_ttl_seconds": 60,
+  "external_guardrails": {
+    "endpoint": "https://moderation.example.com/analyze",
+    "direction": "both",
+    "mode": "enforce",
+    "action": "redact",
+    "language": "en",
+    "entities": ["EMAIL_ADDRESS", "PHONE_NUMBER"],
+    "timeout_ms": 400
+  }
+}
+```
+
+The inspector receives only the projected Chat text, configured language and entity names, one text field per HTTP call. The local guardrail runs first. Enable external inspection only where those text fields may be sent to the configured service. The inspector receives no caller token, tenant metadata, media URL, tool argument or schema. Clever logs the decision and phase without recording submitted text, raw inspector responses or credentials. The external service controls its own handling and retention of the text it receives.
+
+An empty result allows the text. Valid spans trigger the configured block or redaction, with Unicode code-point offsets mapped to the original text. In monitor mode, matches and failures are recorded and traffic continues. In enforce mode, timeout, invalid response, or inspection limit violations return `guardrail_unavailable`. One phase deadline covers endpoint resolution, egress authorization and the full HTTP exchange within the Chat deadline. Each replica allows up to 16 in-flight phases. A phase accepts up to 16 text fields and 16,384 UTF-16 units in total, with up to 64 KiB per response and 128 spans per field. Enforced SSE holds content until inspection completes. Monitor SSE forwards content as it arrives and checks the collected text before its terminal marker. Cache lookups run after the input checks, and cached results pass through the output checks again.
+
+### Semantic Chat response caching
+
+Keep a positive exact cache TTL and enable **Semantic cache** in the same Chat policy. Set `semantic_cache` to `{"embedding_model_id":"<same-scope-embedding-alias-id>","threshold":0.98}`. The embedding alias must have the Embeddings capability. The caller needs a current grant for it in the same scope, in addition to the Chat alias. Clever uses that alias's primary OpenAI-compatible `openai` target for one optional lookup. Provider eligibility, credentials, quota and spend checks are the same as for a normal embedding attempt. Set `semantic_cache` to `null` to disable semantic reuse. Setting the exact TTL to zero also clears semantic settings.
+
+Exact reuse is checked first. The semantic path accepts a single nonblank plain-text user message of up to 1,024 UTF-16 units. Media, tool and multi-message histories bypass it. Matching also requires the same caller, team, alias, output options and current Chat policy, Chat target and embedding target revisions. Choose a cosine threshold from 0.95 to 1.0 and calibrate it using prompts representative of the application. The route sends the checked user text to the configured embedding target on eligible exact misses.
+
+The optional lookup and final embedding revision check share up to one second of work time and reserve the final 100 ms of the Chat request budget for normal inference. Output guardrails use their own budget within the same Chat deadline. A missing grant, rejected quota, timeout, invalid vector, unavailable provider or saturated lookup capacity falls through to Chat. Each replica keeps up to 256 normalized vectors of 1–3,072 dimensions, with at most 32 per caller and configuration partition. Entries share the exact cache TTL. Dimension changes remove older vectors in the partition. Only an eligible provider completion that passed output inspection can seed a vector. Only a Chat provider completion can create an exact entry for a new prompt.
+
+A semantic hit carries `x-clever-cache: semantic-hit` and a fresh completion ID and timestamp. Its response `usage` describes the reused completion. Diagnostics report any admitted embedding lookup as the first attempt, and a hit skips the Chat provider attempt. The returned content passes the current output guardrails before delivery. Both cache layers are in memory on the serving replica.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

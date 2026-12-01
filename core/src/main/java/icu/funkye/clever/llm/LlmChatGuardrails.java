@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
+import icu.funkye.clever.routing.RequestAbortSignal;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -20,7 +21,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/** Local literal inspection of normalized OpenAI Chat text. */
+/** Local and optional external inspection of normalized OpenAI Chat text. */
 public final class LlmChatGuardrails {
     private static final int MAX_RULES = 32;
     private static final int MAX_LITERAL_LENGTH = 256;
@@ -31,7 +32,15 @@ public final class LlmChatGuardrails {
     private static final byte[] HEARTBEAT = ": keep-alive\n\n".getBytes(StandardCharsets.US_ASCII);
     private static final List<String> OUTPUT_FIELDS = List.of("content", "refusal", "reasoning_content");
     private static final System.Logger LOGGER = System.getLogger(LlmChatGuardrails.class.getName());
+    private static final Consumer<Event> LOG_EVENTS = event -> LOGGER.log(
+            System.Logger.Level.INFO,
+            "LLM chat guardrail direction={0} mode={1} outcome={2}",
+            event.direction(),
+            event.mode(),
+            event.outcome());
+    private static final LlmExternalChatInspector.BeforeDispatch NO_CHECK = () -> {};
     private final Consumer<Event> events;
+    private final LlmExternalChatInspector inspector;
 
     public enum Direction {
         INPUT,
@@ -120,15 +129,19 @@ public final class LlmChatGuardrails {
     public record Output(GatewayResponse response, boolean reusable) {}
 
     public LlmChatGuardrails() {
-        this(event -> LOGGER.log(
-                System.Logger.Level.INFO,
-                "LLM chat guardrail direction={0} mode={1} outcome={2}",
-                event.direction(),
-                event.mode(),
-                event.outcome()));
+        this(null, LOG_EVENTS);
     }
 
     public LlmChatGuardrails(Consumer<Event> events) {
+        this(null, events);
+    }
+
+    public LlmChatGuardrails(LlmExternalChatInspector inspector) {
+        this(inspector, LOG_EVENTS);
+    }
+
+    public LlmChatGuardrails(LlmExternalChatInspector inspector, Consumer<Event> events) {
+        this.inspector = inspector;
         this.events = Objects.requireNonNull(events);
     }
 
@@ -143,19 +156,7 @@ public final class LlmChatGuardrails {
             if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
             for (var item : messages) {
                 if (!(item instanceof ObjectNode message)) throw new InspectionException();
-                var content = message.path("content");
-                var text = new Fragments();
-                if (content.isArray()) {
-                    for (var part : content) {
-                        if (OpenAiChatJson.textEquals(part.path("type"), "text")) {
-                            if (!(part instanceof ObjectNode object)) throw new InspectionException();
-                            text.add(object, "text");
-                        }
-                    }
-                } else {
-                    text.add(message, "content");
-                }
-                evaluation.inspect(text, false);
+                evaluation.inspect(messageContent(message), false);
                 evaluation.inspect(Fragments.single(message, "reasoning_content"), false);
             }
         } catch (InspectionException e) {
@@ -164,30 +165,116 @@ public final class LlmChatGuardrails {
         return verdict(Direction.INPUT, policy.mode(), evaluation);
     }
 
+    public boolean inspectInput(
+            Policy policy,
+            LlmExternalChatInspector.Config config,
+            String credential,
+            ObjectNode body,
+            long deadline,
+            RequestAbortSignal abort) {
+        return inspectInput(policy, config, credential, body, deadline, abort, NO_CHECK);
+    }
+
+    public boolean inspectInput(
+            Policy policy,
+            LlmExternalChatInspector.Config config,
+            String credential,
+            ObjectNode body,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch check) {
+        boolean localMatch = inspectInput(policy, body);
+        if (config == null || !config.applies(Direction.INPUT)) return localMatch;
+        var external = new ExternalInspection(config, credential, deadline, abort, check);
+        try {
+            var fields = new ArrayList<InspectedField>();
+            var messages = body.path("messages");
+            if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
+            for (var item : messages) {
+                if (!(item instanceof ObjectNode message)) throw new InspectionException();
+                addField(fields, messageContent(message), false);
+                addField(fields, Fragments.single(message, "reasoning_content"), false);
+            }
+            var match = inspectExternal(Direction.INPUT, external, fields);
+            return localMatch || match != Match.NONE;
+        } catch (InspectionException e) {
+            return inspectionError(Direction.INPUT, config.mode());
+        }
+    }
+
+    private static Fragments messageContent(ObjectNode message) {
+        var content = message.path("content");
+        if (!content.isArray()) return Fragments.single(message, "content");
+        var text = new Fragments();
+        for (var part : content) {
+            if (OpenAiChatJson.textEquals(part.path("type"), "text")) {
+                if (!(part instanceof ObjectNode object)) throw new InspectionException();
+                text.add(object, "text");
+            }
+        }
+        return text;
+    }
+
     public Output inspectOutput(Policy policy, GatewayResponse response) {
         return inspectOutput(policy, response, false);
     }
 
     public Output inspectOutput(Policy policy, GatewayResponse response, boolean structuredOutput) {
-        boolean bufferedSuccess = response.status() == 200 && !response.streaming();
-        if (policy == null || response.status() != 200) return new Output(response, bufferedSuccess);
-        var rules = policy.forDirection(Direction.OUTPUT);
-        if (rules.isEmpty()) return new Output(response, bufferedSuccess);
+        return inspectOutput(policy, null, response, structuredOutput);
+    }
+
+    public Output inspectOutput(
+            Policy policy,
+            LlmExternalChatInspector.Config config,
+            String credential,
+            GatewayResponse response,
+            boolean structuredOutput,
+            long deadline,
+            RequestAbortSignal abort) {
+        return inspectOutput(policy, config, credential, response, structuredOutput, deadline, abort, NO_CHECK);
+    }
+
+    public Output inspectOutput(
+            Policy policy,
+            LlmExternalChatInspector.Config config,
+            String credential,
+            GatewayResponse response,
+            boolean structuredOutput,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch check) {
+        var external = config == null || !config.applies(Direction.OUTPUT)
+                ? null
+                : new ExternalInspection(config, credential, deadline, abort, check);
+        return inspectOutput(policy, external, response, structuredOutput);
+    }
+
+    private Output inspectOutput(
+            Policy policy, ExternalInspection external, GatewayResponse response, boolean structuredOutput) {
+        if (response.status() != 200) return new Output(response, false);
+        var rules = policy == null ? List.<Rule>of() : policy.forDirection(Direction.OUTPUT);
+        if (rules.isEmpty() && external == null) return new Output(response, !response.streaming());
+        var localMode = rules.isEmpty() ? Mode.MONITOR : policy.mode();
+        var effectiveMode = localMode == Mode.ENFORCE
+                        || external != null && external.config().mode() == Mode.ENFORCE
+                ? Mode.ENFORCE
+                : Mode.MONITOR;
         if (response.streaming()) {
             return new Output(
                     GatewayResponse.stream(
                             response.status(),
                             response.headers(),
                             sink -> {
-                                if (policy.mode() == Mode.ENFORCE)
-                                    enforceStream(response, sink, rules, structuredOutput);
-                                else monitorStream(response, sink, rules);
+                                if (effectiveMode == Mode.ENFORCE) {
+                                    enforceStream(response, sink, rules, localMode, external, structuredOutput);
+                                } else {
+                                    monitorStream(response, sink, rules, external);
+                                }
                             },
                             response::abortStream),
                     false);
         }
         var body = OpenAiChatJson.object(response.body());
-        var evaluation = new Evaluation(policy.mode(), rules);
         try {
             if (body == null
                     || !OpenAiChatJson.textEquals(body.path("object"), "chat.completion")
@@ -195,44 +282,112 @@ public final class LlmChatGuardrails {
                     || body.path("choices").size() != 1
                     || !(body.get("choices").get(0).get("message") instanceof ObjectNode message))
                 throw new InspectionException();
-            for (var field : OUTPUT_FIELDS)
-                evaluation.inspect(Fragments.single(message, field), structuredOutput && "content".equals(field));
-        } catch (InspectionException e) {
-            inspectionError(Direction.OUTPUT, policy.mode());
-            return new Output(response, false);
-        }
-        boolean matched = verdict(Direction.OUTPUT, policy.mode(), evaluation);
-        if (!matched || policy.mode() == Mode.MONITOR) return new Output(response, !matched);
-        var headers = new HashMap<>(response.headers());
-        headers.keySet().removeIf("content-length"::equalsIgnoreCase);
-        try {
+            var fields = outputFields(message, structuredOutput);
+            var local = inspectLocalOutput(localMode, rules, fields);
+            if (local == Match.REDACTED && external != null) fields = outputFields(message, structuredOutput);
+            var remote = inspectExternal(Direction.OUTPUT, external, fields);
+            if (local != Match.REDACTED && remote != Match.REDACTED) {
+                return new Output(response, local == Match.NONE && remote == Match.NONE);
+            }
+            var headers = new HashMap<>(response.headers());
+            headers.keySet().removeIf("content-length"::equalsIgnoreCase);
             var encoded = OpenAiChatJson.JSON.writeValueAsBytes(body);
             return new Output(new GatewayResponse(response.status(), headers, encoded), false);
-        } catch (JacksonException e) {
-            inspectionError(Direction.OUTPUT, policy.mode());
+        } catch (InspectionException | JacksonException e) {
+            inspectionError(Direction.OUTPUT, effectiveMode);
             return new Output(response, false);
         }
     }
 
+    private Match inspectLocalOutput(Mode mode, List<Rule> rules, List<InspectedField> fields) {
+        if (rules.isEmpty()) return Match.NONE;
+        var evaluation = new Evaluation(mode, rules);
+        for (var field : fields) evaluation.inspect(field.fragments(), field.structured());
+        if (!verdict(Direction.OUTPUT, mode, evaluation)) return Match.NONE;
+        return mode == Mode.ENFORCE ? Match.REDACTED : Match.OBSERVED;
+    }
+
+    private Match inspectExternal(Direction direction, ExternalInspection external, List<InspectedField> fields) {
+        if (external == null || fields.isEmpty()) return Match.NONE;
+        var config = external.config();
+        List<BitSet> spans;
+        var texts = new ArrayList<String>(fields.size());
+        try {
+            int remaining = LlmExternalChatInspector.MAX_TEXT_UNITS;
+            for (var field : fields) {
+                var text = field.fragments().text;
+                if (text.length() > remaining) throw new LlmExternalChatInspector.Unavailable();
+                remaining -= text.length();
+                texts.add(text.toString());
+            }
+            spans = externalSpans(external, texts);
+        } catch (LlmExternalChatInspector.Unavailable e) {
+            inspectionError(direction, config.mode());
+            return Match.OBSERVED;
+        }
+        boolean blocked = false;
+        boolean redacted = false;
+        for (int i = 0; i < spans.size(); i++) {
+            if (spans.get(i).isEmpty()) continue;
+            if (config.action() == Action.BLOCK
+                    || config.mode() == Mode.ENFORCE && fields.get(i).structured()) {
+                blocked = true;
+                break;
+            }
+            redacted = true;
+        }
+        if (blocked) {
+            emit(direction, config.mode(), Outcome.BLOCK);
+            if (config.mode() == Mode.ENFORCE) throw blocked();
+            return Match.OBSERVED;
+        }
+        if (!redacted) return Match.NONE;
+        emit(direction, config.mode(), Outcome.REDACT);
+        if (config.mode() == Mode.MONITOR) return Match.OBSERVED;
+        for (int i = 0; i < spans.size(); i++) fields.get(i).fragments().mask(texts.get(i), spans.get(i));
+        return Match.REDACTED;
+    }
+
+    private List<BitSet> externalSpans(ExternalInspection external, List<String> texts) {
+        if (inspector == null) throw new LlmExternalChatInspector.Unavailable();
+        return inspector.inspect(
+                external.config(),
+                external.credential(),
+                texts,
+                external.deadline(),
+                external.abort(),
+                external.check());
+    }
+
+    private static List<InspectedField> outputFields(ObjectNode owner, boolean structuredOutput) {
+        var fields = new ArrayList<InspectedField>(OUTPUT_FIELDS.size());
+        for (var field : OUTPUT_FIELDS) {
+            addField(fields, Fragments.single(owner, field), structuredOutput && "content".equals(field));
+        }
+        return fields;
+    }
+
+    private static void addField(List<InspectedField> fields, Fragments fragments, boolean structured) {
+        if (fragments.text.isEmpty()) return;
+        if (fields.size() == LlmExternalChatInspector.MAX_TEXT_FIELDS) throw new InspectionException();
+        fields.add(new InspectedField(fragments, structured));
+    }
+
     private void enforceStream(
-            GatewayResponse response, GatewayStreamSink sink, List<Rule> rules, boolean structuredOutput)
+            GatewayResponse response,
+            GatewayStreamSink sink,
+            List<Rule> rules,
+            Mode localMode,
+            ExternalInspection external,
+            boolean structuredOutput)
             throws Exception {
         var held = new HeldStream(sink);
-        var evaluation = new Evaluation(Mode.ENFORCE, rules);
         List<byte[]> ready;
         try {
             response.stream().produce(held);
             if (!sink.isOpen()) return;
             if (!held.done) throw new InspectionException();
-            for (var field : OUTPUT_FIELDS) {
-                var fragments = held.fields.get(field);
-                if (fragments != null) evaluation.inspect(fragments, structuredOutput && "content".equals(field));
-            }
-            ready = evaluation.blocked
-                    ? List.of(streamError(blocked()))
-                    : evaluation.redacted
-                            ? held.encode()
-                            : held.frames.stream().map(Frame::bytes).toList();
+            ready = inspectHeldStream(held, rules, localMode, external, structuredOutput);
         } catch (InspectionException | IOException | JacksonException e) {
             response.abortStream();
             if (sink.isOpen()) {
@@ -241,20 +396,38 @@ public final class LlmChatGuardrails {
             }
             return;
         }
-        if (evaluation.blocked) emit(Direction.OUTPUT, Mode.ENFORCE, Outcome.BLOCK);
-        else if (evaluation.redacted) emit(Direction.OUTPUT, Mode.ENFORCE, Outcome.REDACT);
         for (var frame : ready) {
             if (!sink.isOpen()) return;
             sink.write(frame);
         }
     }
 
-    private void monitorStream(GatewayResponse response, GatewayStreamSink downstream, List<Rule> rules)
+    private List<byte[]> inspectHeldStream(
+            HeldStream held, List<Rule> rules, Mode localMode, ExternalInspection external, boolean structuredOutput) {
+        try {
+            var fields = held.fields(structuredOutput);
+            var local = inspectLocalOutput(localMode, rules, fields);
+            if (local == Match.REDACTED && external != null) {
+                held.rebuildFields();
+                fields = held.fields(structuredOutput);
+            }
+            var remote = inspectExternal(Direction.OUTPUT, external, fields);
+            return local == Match.REDACTED || remote == Match.REDACTED
+                    ? held.encode()
+                    : held.frames.stream().map(Frame::bytes).toList();
+        } catch (OpenAiApi.Failure failure) {
+            return List.of(streamError(failure));
+        }
+    }
+
+    private void monitorStream(
+            GatewayResponse response, GatewayStreamSink downstream, List<Rule> rules, ExternalInspection external)
             throws Exception {
         var seen = EnumSet.noneOf(Outcome.class);
         var tails = new HashMap<String, String>();
         int keep =
-                rules.stream().mapToInt(rule -> rule.literal().length()).max().orElseThrow() - 1;
+                rules.stream().mapToInt(rule -> rule.literal().length()).max().orElse(1) - 1;
+        var capture = external == null ? null : new MonitoredText();
         boolean[] done = {false};
         response.stream().produce(new GatewayStreamSink() {
             @Override
@@ -265,19 +438,19 @@ public final class LlmChatGuardrails {
                     done[0] = frame.done();
                     if (frame.delta() != null) {
                         for (var field : OUTPUT_FIELDS) {
-                            var text = text(frame.delta(), field);
-                            if (text == null || text.isEmpty()) continue;
-                            String joined = tails.getOrDefault(field, "") + text;
-                            for (var rule : rules) {
-                                if (joined.contains(rule.literal())) {
-                                    var outcome = rule.action() == Action.BLOCK ? Outcome.BLOCK : Outcome.REDACT;
-                                    if (seen.add(outcome)) emit(Direction.OUTPUT, Mode.MONITOR, outcome);
-                                }
-                            }
-                            tails.put(field, joined.substring(Math.max(0, joined.length() - keep)));
+                            var piece = text(frame.delta(), field);
+                            if (piece == null || piece.isEmpty()) continue;
+                            if (!rules.isEmpty()) monitorLiterals(rules, seen, tails, keep, field, piece);
+                            if (capture != null && !capture.append(field, piece) && seen.add(Outcome.ERROR))
+                                emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
                         }
+                        if (capture != null) capture.terminal |= frame.terminal();
+                    }
+                    if (capture != null && frame.done() && downstream.isOpen()) {
+                        inspectMonitoredOutput(external, capture);
                     }
                 } catch (InspectionException e) {
+                    if (capture != null) capture.invalidate();
                     if (seen.add(Outcome.ERROR)) emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
                 }
                 downstream.write(chunk);
@@ -290,6 +463,77 @@ public final class LlmChatGuardrails {
         });
         if (!done[0] && downstream.isOpen() && seen.add(Outcome.ERROR))
             emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
+    }
+
+    private void monitorLiterals(
+            List<Rule> rules, EnumSet<Outcome> seen, Map<String, String> tails, int keep, String field, String text) {
+        String joined = tails.getOrDefault(field, "") + text;
+        for (var rule : rules) {
+            if (joined.contains(rule.literal())) {
+                var outcome = rule.action() == Action.BLOCK ? Outcome.BLOCK : Outcome.REDACT;
+                if (seen.add(outcome)) emit(Direction.OUTPUT, Mode.MONITOR, outcome);
+            }
+        }
+        tails.put(field, joined.substring(Math.max(0, joined.length() - keep)));
+    }
+
+    private void inspectMonitoredOutput(ExternalInspection external, MonitoredText capture) {
+        if (!capture.valid) return;
+        if (!capture.terminal) throw new InspectionException();
+        var texts = OUTPUT_FIELDS.stream()
+                .map(capture.fields::get)
+                .filter(Objects::nonNull)
+                .map(StringBuilder::toString)
+                .toList();
+        if (texts.isEmpty()) return;
+        try {
+            if (externalSpans(external, texts).stream().anyMatch(mask -> !mask.isEmpty())) {
+                emit(
+                        Direction.OUTPUT,
+                        Mode.MONITOR,
+                        external.config().action() == Action.BLOCK ? Outcome.BLOCK : Outcome.REDACT);
+            }
+        } catch (LlmExternalChatInspector.Unavailable e) {
+            inspectionError(Direction.OUTPUT, Mode.MONITOR);
+        }
+    }
+
+    private enum Match {
+        NONE,
+        OBSERVED,
+        REDACTED
+    }
+
+    private record InspectedField(Fragments fragments, boolean structured) {}
+
+    private record ExternalInspection(
+            LlmExternalChatInspector.Config config,
+            String credential,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch check) {}
+
+    private static final class MonitoredText {
+        private final Map<String, StringBuilder> fields = new HashMap<>();
+        private int remaining = LlmExternalChatInspector.MAX_TEXT_UNITS;
+        private boolean terminal;
+        private boolean valid = true;
+
+        private boolean append(String field, String text) {
+            if (!valid) return true;
+            if (text.length() > remaining || terminal) {
+                invalidate();
+                return false;
+            }
+            remaining -= text.length();
+            fields.computeIfAbsent(field, ignored -> new StringBuilder()).append(text);
+            return true;
+        }
+
+        private void invalidate() {
+            valid = false;
+            fields.clear();
+        }
     }
 
     private boolean verdict(Direction direction, Mode mode, Evaluation evaluation) {
@@ -514,6 +758,25 @@ public final class LlmChatGuardrails {
         @Override
         public boolean isOpen() {
             return downstream.isOpen();
+        }
+
+        List<InspectedField> fields(boolean structuredOutput) {
+            var result = new ArrayList<InspectedField>(OUTPUT_FIELDS.size());
+            for (var field : OUTPUT_FIELDS) {
+                var fragments = fields.get(field);
+                if (fragments != null) addField(result, fragments, structuredOutput && "content".equals(field));
+            }
+            return result;
+        }
+
+        void rebuildFields() {
+            fields.clear();
+            for (var frame : frames) {
+                if (frame.delta() == null) continue;
+                for (var field : OUTPUT_FIELDS) {
+                    fields.computeIfAbsent(field, key -> new Fragments()).add(frame.delta(), field);
+                }
+            }
         }
 
         List<byte[]> encode() {

@@ -1,0 +1,250 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.llm.LlmExactChatCache.Key;
+import icu.funkye.clever.llm.LlmRegistry.Capability;
+import icu.funkye.clever.llm.LlmRegistry.Route;
+import icu.funkye.clever.llm.LlmSemanticChatCache.Query;
+import icu.funkye.clever.llm.LlmSemanticChatCache.Settings;
+import icu.funkye.clever.llm.LlmSemanticChatCache.Vector;
+import icu.funkye.clever.routing.GatewayResponse;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static icu.funkye.clever.llm.LlmSemanticChatCache.eligibleText;
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class LlmSemanticChatCacheTest {
+    private static final Route CHAT = route("team", "chat", 1, 2, Capability.CHAT);
+    private static final Route EMBED = route("team", "embed", 3, 4, Capability.EMBEDDINGS);
+
+    @Test
+    void validatesSettingsAndRoundTripsOnlyKnownFields() {
+        var settings = new Settings("embedding-model-id", 0.975);
+        assertThat(Settings.parse(settings.toJson())).isEqualTo(settings);
+        assertThat(new Settings("model", 0.95).threshold()).isEqualTo(0.95);
+        assertThat(new Settings("model", 1).threshold()).isEqualTo(1);
+        assertThatThrownBy(() -> new Settings("model", 0.949)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Settings("model", 1.001)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Settings("model", Double.NaN)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Settings("model\n", 0.99)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Settings.parse(settings.toJson().put("threshold", "0.99")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Settings.parse(settings.toJson().put("unknown", true)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void limitsEligibleTextBeforeResolutionAndDoesNotExposePromptInQueryToString() {
+        var textOnly = request("unit-test-private-prompt");
+        assertThat(eligibleText(textOnly)).isEqualTo("unit-test-private-prompt");
+        assertThat(query(textOnly)).hasToString("Semantic Chat cache query");
+        assertThat(textOnly.path("messages").get(0).path("content").textValue()).isEqualTo("unit-test-private-prompt");
+        assertThat(eligibleText(request("a".repeat(1024)))).hasSize(1024);
+        assertThat(eligibleText(request("a".repeat(1025)))).isNull();
+        assertThat(eligibleText(request(" \t"))).isNull();
+        assertThat(eligibleText(request("\ud800"))).isNull();
+        assertThat(eligibleText(request("something").put("stream", true))).isNull();
+        var toolRequest = request("tool call");
+        toolRequest.putArray("tools").addObject().put("type", "function");
+        assertThat(eligibleText(toolRequest)).isNull();
+        var multimodal = request("multimodal");
+        ((ObjectNode) multimodal.path("messages").get(0))
+                .putArray("content")
+                .addObject()
+                .put("type", "text")
+                .put("text", "typed part");
+        assertThat(eligibleText(multimodal)).isNull();
+        var history = request("history");
+        history.withArray("messages").addObject().put("role", "assistant").put("content", "response");
+        assertThat(eligibleText(history)).isNull();
+        var instruction = request("instruction");
+        ((ObjectNode) instruction.path("messages").get(0)).put("role", "system");
+        assertThat(eligibleText(instruction)).isNull();
+    }
+
+    @Test
+    void scopesByCallerTeamPolicyGenerationOptionsAndBothModelRevisions() {
+        var request = request("first").put("temperature", 0.4);
+        var similar = JSON.createObjectNode().put("temperature", 0.4);
+        similar.setAll(request("second"));
+        var expected = query(request).namespace();
+        assertThat(query(similar).namespace()).isEqualTo(expected);
+        assertThat(query(similar.deepCopy().put("temperature", 0.5)).namespace())
+                .isNotEqualTo(expected);
+        assertThat(query(similar.deepCopy().put("max_tokens", 10)).namespace()).isNotEqualTo(expected);
+        assertThat(LlmSemanticChatCache.query(similar, "other caller", List.of(CHAT), 5, EMBED)
+                        .namespace())
+                .isNotEqualTo(expected);
+        assertThat(LlmSemanticChatCache.query(similar, "caller", List.of(CHAT), 6, EMBED)
+                        .namespace())
+                .isNotEqualTo(expected);
+        assertThat(LlmSemanticChatCache.query(similar, "caller", List.of(CHAT), 5, CHAT))
+                .isNull();
+        assertThat(LlmSemanticChatCache.query(
+                        similar, "caller", List.of(CHAT), 5, route("other", "embed", 3, 4, Capability.EMBEDDINGS)))
+                .isNull();
+        assertThat(LlmSemanticChatCache.query(
+                                similar,
+                                "caller",
+                                List.of(CHAT),
+                                5,
+                                route("team", "embed", 3, 5, Capability.EMBEDDINGS))
+                        .namespace())
+                .isNotEqualTo(expected);
+        assertThat(LlmSemanticChatCache.query(
+                                similar,
+                                "caller",
+                                List.of(CHAT),
+                                5,
+                                route("team", "replacement", 3, 4, Capability.EMBEDDINGS))
+                        .namespace())
+                .isNotEqualTo(expected);
+        assertThat(LlmSemanticChatCache.query(
+                                similar, "caller", List.of(route("team", "chat", 2, 2, Capability.CHAT)), 5, EMBED)
+                        .namespace())
+                .isNotEqualTo(expected);
+        assertThat(LlmSemanticChatCache.query(similar, null, List.of(CHAT), 5, EMBED))
+                .isNull();
+    }
+
+    @Test
+    void selectsClosestCosineMatchAndReplaysARealExactEntryWithFreshId() {
+        var semantic = new LlmSemanticChatCache();
+        var exact = new LlmExactChatCache();
+        var primary = request("a prompt with a reusable response");
+        var primaryKey = LlmExactChatCache.key(primary, "caller", List.of(CHAT), 5);
+        var answer = GatewayResponse.json(
+                200,
+                """
+                {"id":"upstream","created":1,"object":"chat.completion","model":"chat",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"a reusable answer"},"finish_reason":"stop"}]}
+                """);
+        assertThat(exact.put(primaryKey, answer, 60)).isTrue();
+        assertThat(exact.put(new Key("errors are not cached"), GatewayResponse.empty(502), 60))
+                .isFalse();
+        var otherKey = new Key("less similar response");
+        semantic.put(query(primary), vector(1, 0), primaryKey, 60);
+        semantic.put(query(request("another prompt")), vector(0.96, 0.28), otherKey, 60);
+        var paraphrase = query(request("different wording for same prompt"));
+        var match = semantic.find(paraphrase, vector(0.99, 0.03), 0.95);
+        assertThat(match).isEqualTo(primaryKey);
+        var response = OpenAiChatJson.object(exact.get(match).body());
+        assertThat(response.path("id").textValue()).startsWith("chatcmpl-").isNotEqualTo("upstream");
+        assertThat(response.path("choices")
+                        .get(0)
+                        .path("message")
+                        .path("content")
+                        .textValue())
+                .isEqualTo("a reusable answer");
+        assertThat(semantic.find(paraphrase, vector(0, 1), 0.95)).isNull();
+        assertThat(semantic.find(paraphrase, vector(1, 0), 1)).isEqualTo(primaryKey);
+        semantic.remove(primaryKey);
+        assertThat(semantic.find(paraphrase, vector(1, 0), 1)).isNull();
+    }
+
+    @Test
+    void rejectsInvalidAndStaleVectorsAndDoesNotRenewTtlOnHit() {
+        var ticker = new AtomicLong(Long.MAX_VALUE - TimeUnit.SECONDS.toNanos(3));
+        var semantic = new LlmSemanticChatCache(ticker::get);
+        var query = query(request("a prompt"));
+        var key = new Key("valid exact key");
+        semantic.put(query, vector(0, 0), key, 60);
+        assertThat(semantic.find(query, vector(1, 0), 1)).isNull();
+        var normalized = vector(0.5, -0.25);
+        semantic.put(query, normalized, key, 4);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(2));
+        assertThat(semantic.find(query, vector(2, -1), 1)).isEqualTo(key);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(2));
+        assertThat(semantic.find(query, normalized, 1)).isNull();
+        semantic.put(query, normalized, key, 60);
+        assertThat(semantic.find(query, vector(1, 0, 0), 0.95)).isNull();
+        assertThat(semantic.find(query, normalized, 1)).isNull();
+        assertThat(vector(Double.MAX_VALUE)).isNull();
+        assertThat(vector(Double.NaN)).isNull();
+        assertThat(LlmSemanticChatCache.vector(GatewayResponse.json(200, "{}"))).isNull();
+        assertThat(
+                        LlmSemanticChatCache.vector(
+                                GatewayResponse.json(
+                                        200,
+                                        """
+                {"object":"list","data":[{"object":"embedding","index":1,"embedding":[1]}]}
+                """)))
+                .isNull();
+        var tooManyDimensions = new double[3073];
+        tooManyDimensions[0] = 1;
+        assertThat(vector(tooManyDimensions)).isNull();
+    }
+
+    @Test
+    void boundsPartitionsAndTotalEntriesByRecency() {
+        var cache = new LlmSemanticChatCache();
+        var query = query(request("one caller"));
+        var touched = new Key("touched");
+        var evicted = new Key("evicted");
+        cache.put(query, vector(1, 0), touched, 60);
+        cache.put(query, vector(0, 1), evicted, 60);
+        for (int i = 2; i < 32; i++) cache.put(query, vector(-1, 0), new Key("partition-" + i), 60);
+        assertThat(cache.find(query, vector(1, 0), 1)).isEqualTo(touched);
+        cache.put(query, vector(-1, 0), new Key("partition-32"), 60);
+        assertThat(cache.find(query, vector(0, 1), 1)).isNull();
+        assertThat(cache.find(query, vector(1, 0), 1)).isEqualTo(touched);
+
+        cache = new LlmSemanticChatCache();
+        var vector = vector(1, 0);
+        cache.put(query, vector, evicted, 60);
+        for (int i = 0; i < 256; i++) {
+            var namespace = LlmSemanticChatCache.query(request("text"), "caller-" + i, List.of(CHAT), 5, EMBED);
+            cache.put(namespace, vector, new Key("cache-" + i), 60);
+        }
+        assertThat(cache.find(query, vector, 1)).isNull();
+        var last = LlmSemanticChatCache.query(request("text"), "caller-255", List.of(CHAT), 5, EMBED);
+        assertThat(cache.find(last, vector, 1)).isEqualTo(new Key("cache-255"));
+    }
+
+    private static Vector vector(double... dimensions) {
+        var response = JSON.createObjectNode().put("object", "list");
+        var values = response.putArray("data")
+                .addObject()
+                .put("object", "embedding")
+                .put("index", 0)
+                .putArray("embedding");
+        for (double value : dimensions) values.add(value);
+        return LlmSemanticChatCache.vector(OpenAiApi.json(200, response));
+    }
+
+    private static ObjectNode request(String text) {
+        var request = JSON.createObjectNode().put("model", "chat");
+        request.putArray("messages").addObject().put("role", "user").put("content", text);
+        return request;
+    }
+
+    private static Query query(ObjectNode request) {
+        return LlmSemanticChatCache.query(request, "caller", List.of(CHAT), 5, EMBED);
+    }
+
+    private static Route route(
+            String team, String alias, long modelVersion, long providerVersion, Capability capability) {
+        return new Route(
+                team,
+                alias,
+                alias + "-id",
+                modelVersion,
+                "provider",
+                providerVersion,
+                "https://example.test/v1",
+                0,
+                "openai",
+                LlmRegistry.RoutingStrategy.FAILOVER,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                null,
+                "upstream",
+                capability);
+    }
+}

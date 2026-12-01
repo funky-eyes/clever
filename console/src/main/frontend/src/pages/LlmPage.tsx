@@ -625,6 +625,9 @@ function RegistryPanel({
           t={t}
           path={root + 'models/' + enc(chatPolicy.id) + '/chat-policy'}
           modelName={chatPolicy.name}
+          models={rows.filter((row): row is Model => 'capability' in row)}
+          moreModels={next ? more : undefined}
+          loadingModels={loading}
           close={closeChatPolicy}
           refresh={refresh}
         />

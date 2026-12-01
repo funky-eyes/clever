@@ -410,20 +410,77 @@ public final class LlmManagementApi {
 
     private GatewayResponse replaceChatPolicy(GatewayRequest request) throws SQLException {
         requireChatModel(request);
-        var input = body(request, "version", "guardrails", "cache_ttl_seconds");
+        var input =
+                body(request, "version", "guardrails", "cache_ttl_seconds", "external_guardrails", "semantic_cache");
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
             throw new BadInput("Expected guardrails and an integer cache TTL");
+        String team = team(request);
         long expected = version(input, false);
+        var current = registry.chatPolicy(team, id(request));
+        if (expected != current.version()) throw new LlmRegistry.Conflict();
         LlmRegistry.ChatPolicy policy;
         try {
+            var external = externalChatPolicy(input.get("external_guardrails"), current);
             policy = new LlmRegistry.ChatPolicy(
-                    expected, guardrails.isNull() ? null : LlmChatGuardrails.Policy.parse(guardrails), ttl.intValue());
+                    expected,
+                    guardrails.isNull() ? null : LlmChatGuardrails.Policy.parse(guardrails),
+                    ttl.intValue(),
+                    external.config(),
+                    external.credential(),
+                    semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()));
         } catch (IllegalArgumentException invalid) {
-            throw new BadInput("Invalid Chat guardrails or cache TTL");
+            throw new BadInput("Invalid Chat policy");
         }
-        return json(200, chatPolicyView(registry.replaceChatPolicy(team(request), id(request), policy)));
+        return json(200, chatPolicyView(registry.replaceChatPolicy(team, id(request), policy)));
+    }
+
+    private record ExternalChatPolicy(LlmExternalChatInspector.Config config, String credential) {
+        @Override
+        public String toString() {
+            return "ExternalChatPolicy[enabled=" + (config != null) + "]";
+        }
+    }
+
+    private ExternalChatPolicy externalChatPolicy(JsonNode input, LlmRegistry.ChatPolicy current) {
+        if (input == null) return new ExternalChatPolicy(current.externalGuardrails(), current.inspectorCredential());
+        if (input.isNull()) return new ExternalChatPolicy(null, null);
+        if (!(input instanceof ObjectNode object)) throw new BadInput("Invalid external guardrail configuration");
+        var configJson = object.deepCopy();
+        var credential = configJson.remove("credential");
+        var config = LlmExternalChatInspector.Config.parse(configJson);
+        boolean changedEndpoint = current.externalGuardrails() == null
+                || !current.externalGuardrails().endpoint().equals(config.endpoint());
+        if (changedEndpoint) {
+            if (current.inspectorCredential() != null && credential == null)
+                throw new BadInput(
+                        "Changing the external guardrail endpoint requires a replacement credential or explicit clear");
+            try {
+                targets.validate(config.endpoint());
+            } catch (RuntimeException invalid) {
+                throw new BadInput("Invalid or disallowed external guardrail endpoint");
+            }
+        }
+        if (credential != null && !credential.isNull() && !credential.isTextual())
+            throw new BadInput("Invalid external guardrail credential");
+        return new ExternalChatPolicy(
+                config, credential == null ? current.inspectorCredential() : credential.textValue());
+    }
+
+    private LlmSemanticChatCache.Settings semanticChatPolicy(
+            JsonNode input, LlmRegistry.ChatPolicy current, String team, int ttl) throws SQLException {
+        if (input == null) return ttl == 0 ? null : current.semanticCache();
+        if (input.isNull()) return null;
+        if (ttl == 0) throw new BadInput("Semantic caching requires a positive cache TTL");
+        var settings = LlmSemanticChatCache.Settings.parse(input);
+        if (settings.equals(current.semanticCache())) return settings;
+        var model = registry.model(team, settings.embeddingModelId())
+                .filter(entry -> team.equals(entry.teamId())
+                        && settings.embeddingModelId().equals(entry.id())
+                        && entry.capability() == LlmRegistry.Capability.EMBEDDINGS);
+        if (model.isEmpty()) throw new BadInput("Select an embedding model alias in this scope");
+        return settings;
     }
 
     private void requireChatModel(GatewayRequest request) throws SQLException {
@@ -441,9 +498,15 @@ public final class LlmManagementApi {
         var value = JSON.createObjectNode()
                 .put("version", policy.version())
                 .put("cache_ttl_seconds", policy.cacheTtlSeconds());
-        return policy.guardrails() == null
-                ? value.putNull("guardrails")
-                : value.set("guardrails", policy.guardrails().toJson());
+        if (policy.guardrails() == null) value.putNull("guardrails");
+        else value.set("guardrails", policy.guardrails().toJson());
+        if (policy.externalGuardrails() != null)
+            value.set(
+                    "external_guardrails",
+                    policy.externalGuardrails().toJson().put("has_credential", policy.inspectorCredential() != null));
+        if (policy.semanticCache() != null)
+            value.set("semantic_cache", policy.semanticCache().toJson());
+        return value;
     }
 
     private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {

@@ -5,11 +5,13 @@ import icu.funkye.clever.llm.AnthropicPromptCache;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmChatGuardrails;
+import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmRoutingSignal;
+import icu.funkye.clever.llm.LlmSemanticChatCache;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.core.StreamReadFeature;
@@ -282,19 +284,36 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     public ChatPolicy chatPolicy(String team, String modelId) throws SQLException {
         var policies = query(
                 """
-                SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds
+                SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds,
+                       chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache
                 FROM clever_llm_model WHERE team_id=? AND id=?
                 """,
                 row -> {
                     if (!team.equals(row.getString(1)) || !modelId.equals(row.getString(2))) throw new Conflict();
                     try {
                         String guardrails = row.getString(4);
+                        String externalJson = row.getString(6);
+                        var external = externalJson == null
+                                ? null
+                                : LlmExternalChatInspector.Config.parse(CHAT_GUARDRAILS.readValue(externalJson));
+                        String sealed = row.getString(7);
+                        String credential = sealed == null
+                                ? null
+                                : cipher.open(inspectorContext(team, modelId, external), sealed)
+                                        .orElseThrow(
+                                                () -> new SQLException("Invalid stored external guardrail credential"));
+                        String semanticJson = row.getString(8);
                         return new ChatPolicy(
                                 row.getLong(3),
                                 guardrails == null
                                         ? null
                                         : LlmChatGuardrails.Policy.parse(CHAT_GUARDRAILS.readValue(guardrails)),
-                                row.getInt(5));
+                                row.getInt(5),
+                                external,
+                                credential,
+                                semanticJson == null
+                                        ? null
+                                        : LlmSemanticChatCache.Settings.parse(CHAT_GUARDRAILS.readValue(semanticJson)));
                     } catch (RuntimeException invalid) {
                         throw new SQLException("Invalid stored Chat policy");
                     }
@@ -309,20 +328,42 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     public ChatPolicy replaceChatPolicy(String team, String modelId, ChatPolicy policy) throws SQLException {
         if (chatPolicy(team, modelId).version() != policy.version() || policy.version() == Long.MAX_VALUE)
             throw new Conflict();
-        var saved = new ChatPolicy(policy.version() + 1, policy.guardrails(), policy.cacheTtlSeconds());
+        var saved = new ChatPolicy(
+                policy.version() + 1,
+                policy.guardrails(),
+                policy.cacheTtlSeconds(),
+                policy.externalGuardrails(),
+                policy.inspectorCredential(),
+                policy.semanticCache());
+        String sealed = saved.inspectorCredential() == null
+                ? null
+                : cipher.seal(inspectorContext(team, modelId, saved.externalGuardrails()), saved.inspectorCredential());
         write(
                 """
                 UPDATE clever_llm_model
-                SET chat_policy_version=?,chat_guardrails=?,chat_cache_ttl_seconds=?
+                SET chat_policy_version=?,chat_guardrails=?,chat_cache_ttl_seconds=?,
+                    chat_external_guardrails=?,chat_inspector_secret_enc=?,chat_semantic_cache=?
                 WHERE team_id=? AND id=? AND chat_policy_version=?
                 """,
                 saved.version(),
                 saved.guardrails() == null ? null : saved.guardrails().toJson().toString(),
                 saved.cacheTtlSeconds(),
+                saved.externalGuardrails() == null
+                        ? null
+                        : saved.externalGuardrails().toJson().toString(),
+                sealed,
+                saved.semanticCache() == null
+                        ? null
+                        : saved.semanticCache().toJson().toString(),
                 team,
                 modelId,
                 policy.version());
         return saved;
+    }
+
+    private static String inspectorContext(String team, String modelId, LlmExternalChatInspector.Config external) {
+        if (external == null) throw new IllegalArgumentException("External guardrail configuration is required");
+        return "llm-chat-inspector:" + team + ":" + modelId + ":" + external.endpoint();
     }
 
     private static Model readModel(ResultSet row) throws SQLException {
