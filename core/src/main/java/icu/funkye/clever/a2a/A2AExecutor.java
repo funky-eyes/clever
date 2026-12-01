@@ -196,8 +196,8 @@ public final class A2AExecutor {
         applyConfiguredAuth(builder, agent);
 
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-        // Preparation validates the endpoint and configured headers before checking the durable registration.
-        // Keep rejection outside upstream timing and error accounting.
+        // After preparing the endpoint and headers, the route verifies either the
+        // durable registration or the current MCP snapshot before recording an upstream attempt.
         if (beforeDispatch != null) beforeDispatch.verify();
 
         long started = metrics.startTimer();

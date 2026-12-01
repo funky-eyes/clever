@@ -166,6 +166,9 @@ public final class GrpcMcpToolProvider {
         return invoker.invokeUnary(binding.service(), binding.snapshot(), binding.method(), arguments, beforeDispatch);
     }
 
+    // Legacy MCP and Tool Preview read the persisted reflection result here. The production
+    // MCP snapshot loads registrations and discovery results together in one background transaction.
+    // A matching version is necessary, but reflection can publish a new result for the same version.
     private Optional<GrpcDiscoverySnapshot> freshSnapshot(GrpcServiceRecord service) throws Exception {
         Optional<GrpcDiscoverySnapshot> snapshot = store.discovery(service.id());
         if (snapshot.isEmpty()) return Optional.empty();

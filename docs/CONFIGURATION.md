@@ -106,12 +106,37 @@ rejects requests. Each replica measures age independently, and database proxy or
 can affect when changes arrive.
 
 Supported Tool discovery and calls use a combined authentication and catalog generation. Resource and
-prompt list requests use a separate generation. MCP-projected A2A calls recheck that generation before
-each dispatch and retry. Revocations take effect when the refreshed generation is observed and
-cannot recall an already-sent request. Direct Proxy, external OIDC authentication, and
-paths with active Tool/Agent bindings or non-empty Gateway governance continue through their established
-handlers. Direct A2A APIs retain their existing durable checks. This does not make Task, audit, OAuth
-lease, or every data-plane path free of synchronous database access.
+prompt list requests use a separate generation. Snapshot-backed gRPC and A2A Tool calls recheck the
+current generation before each dispatch attempt. Revocations take effect when the refreshed generation is
+observed and cannot recall an already-sent request. Direct Proxy, external OIDC authentication,
+plugin bindings, and Gateway governance can affect whether a request qualifies for snapshot routing.
+Task persistence, audit, and OAuth leases have their own storage requirements.
+
+#### Database outage behavior by route
+
+| Route | Where the gateway reads state | During a database outage |
+| --- | --- | --- |
+| Snapshot-backed MCP gRPC Tools | A background transaction loads enabled registrations and the persisted Reflection results together. The gateway exposes unary methods with a reachable discovery result that matches the registration version. | The last successful generation is available within the configured outage window. An actual call still needs a reachable gRPC upstream. |
+| gRPC management, Tool Preview, and legacy MCP gRPC Tools | These paths read the registry or saved discovery results synchronously. `POST /grpc/{id}/reflect` probes the upstream and persists a new result. | These paths depend on the database and receive no outage extension from the production snapshot. |
+| Direct A2A `POST /a2a/{name}/invoke` and `POST /a2a/{name}/jsonrpc` | The gateway resolves the Agent, then rereads its authoritative registration after request preparation and before outbound HTTP. This catches changes to credentials, endpoint, enablement, scope and invocation access. Legacy MCP A2A Tool dispatch also uses the authoritative registration fence. | A failed read stops dispatch, and an observed registration change on the direct routes returns HTTP 409. The one-hour snapshot window applies to eligible MCP A2A Tools. |
+
+Reflection results can be replaced at the same registration version, including when a new probe
+marks the service unreachable. Any additional gRPC cache needs to track both the registration and
+the discovery result. For direct A2A, replacing the final store read with a time-based cache would
+allow dispatch with a registration that changed during preparation. Moving that route to memory
+would require publishing Agent configuration and authorization together and defining when changes
+become visible to dispatch.
+
+AISIX serves direct A2A from applied in-memory configuration. Authentication reads the caller key
+from a snapshot, and dispatch reads the Agent from the current snapshot and checks the authenticated
+key's Agent grant. A running gateway keeps the accepted configuration during a configuration-source
+outage and picks up changes after reconnecting. Recovery from disk across restart is optional.
+[AISIX caller authentication](https://github.com/api7/aisix/blob/6bc9f6d4d8f2f908b44a1a2042b6fc1ad845ab73/crates/aisix-proxy/src/auth.rs#L414-L449) · [AISIX A2A dispatch](https://github.com/api7/aisix/blob/6bc9f6d4d8f2f908b44a1a2042b6fc1ad845ab73/crates/aisix-proxy/src/a2a.rs#L294-L321) · [AISIX offline resilience](https://docs.api7.ai/ai-gateway/cloud/offline-resilience)
+
+ContextForge persists gRPC Reflection metadata and reuses stored descriptors, with a database
+lookup when invoking the service. Its Python A2A service caches some registry listings and still
+reads the Agent under a short row lock for invocation. The list cache and stored Agent Cards serve
+metadata reads separately from dispatch authorization. [ContextForge gRPC invocation source](https://github.com/IBM/mcp-context-forge/blob/ac9a7d039b13677741839570679e70e1f85e5b65/mcpgateway/services/grpc_service.py#L842-L919) · [ContextForge A2A list cache](https://github.com/IBM/mcp-context-forge/blob/ac9a7d039b13677741839570679e70e1f85e5b65/mcpgateway/services/a2a_service.py#L1739-L1753) · [ContextForge A2A invocation source](https://github.com/IBM/mcp-context-forge/blob/ac9a7d039b13677741839570679e70e1f85e5b65/mcpgateway/services/a2a_service.py#L3088-L3136) · [ContextForge Agent Cards](https://ibm.github.io/mcp-context-forge/latest/using/agents/a2a/#stored-agent-cards)
 
 ## Outbound target policy
 
