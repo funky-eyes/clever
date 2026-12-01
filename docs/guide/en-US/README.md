@@ -267,6 +267,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `GET /v1/models` | Enabled, routable aliases granted to this caller |
 | `POST /v1/chat/completions` | One buffered or SSE text completion; use the public alias |
 | `POST /v1/embeddings` | Batch or single embeddings from an alias with the Embeddings capability |
+| `POST /v1/rerank` | Rank text documents with an alias configured for Rerank |
 | `POST /v1/responses` | Stateless text and function-tool Responses with JSON or SSE |
 | `messages` | Nonempty array, string content, developer/system/user/assistant roles |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 0–2, 0–1, −2–2, −2–2 |
@@ -274,6 +275,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `stream`, `stream_options.include_usage` | Boolean. Final counts depend on the provider |
 
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
+
+Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)
 
 Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. For a native upstream that stores responses, choose **Stateful Responses API** and pass the returned ID as `previous_response_id` on the same alias to continue. [Responses API](../../llm-registry.md#responses-api)
 

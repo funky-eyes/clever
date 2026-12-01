@@ -1,0 +1,344 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.TokenApi;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class OpenAiRerankContractTest {
+    private static final String PATH = "/v1/rerank";
+    private static final String REQUEST =
+            """
+            {"model":"rank","query":"向量检索","documents":["keyword search","vector index"],"top_n":1}
+            """;
+    private static final String ONE_RESULT =
+            """
+            {"id":"provider-metadata","model":"private-model","results":[{"index":1,"relevance_score":0.94,
+              "document":{"text":"not in public response"}}],"usage":{"total_tokens":21}}
+            """;
+    private static final String ALL_RESULTS =
+            """
+            {"results":[{"index":1,"relevance_score":0.93},{"index":0,"relevance_score":-0.2}]}
+            """;
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final int LIMIT = 64 * 1024;
+
+    @Test
+    void validatesRealWireAndScopesBeforeUpstreamAndMetersEveryAdmittedAttempt() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setPassword("");
+        config.setMaximumPoolSize(4);
+        var observed = new ConcurrentLinkedQueue<Wire>();
+        var primaryReply = new AtomicReference<>(new Reply(200, ONE_RESULT));
+        var backupReply = new AtomicReference<>(new Reply(200, ONE_RESULT));
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/", exchange -> {
+            try (exchange) {
+                String path = exchange.getRequestURI().getPath();
+                observed.add(new Wire(
+                        path,
+                        exchange.getRequestMethod(),
+                        exchange.getRequestHeaders().get("Authorization"),
+                        OpenAiChatJson.object(exchange.getRequestBody().readAllBytes())));
+                var reply = path.startsWith("/backup/") ? backupReply.get() : primaryReply.get();
+                byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                exchange.sendResponseHeaders(reply.status(), bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        upstream.start();
+        try (var db = new HikariDataSource(config);
+                var transport = new ApacheLlmTransport(4, TIMEOUT)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            String team =
+                    identities.createTeam("search", "", owner.id(), List.of()).id();
+            String other = identities.createTeam("outside", "", null, List.of()).id();
+            var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var jwt = new LocalJwtService(Optional.of("test-only-rerank-signing-key-longer-than-thirty-two"));
+            var tokenStore = new JdbcApiTokenStore(db);
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, tokenStore, identities, sessions);
+            var audit = new AuditTrailService(new JdbcAuditTrailStore(db), identities);
+            var usage = new JdbcLlmUsageStore(db);
+            var router = new Router();
+            new LlmManagementApi(auth, registry, policy, audit).register(router, usage);
+            new TokenApi(auth, tokenStore, jwt, audit, registry).register(router);
+            long now = Instant.now().getEpochSecond();
+            String session = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
+            try (var adapter =
+                    new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, new PlatformRuntimeMetrics(), usage)) {
+                new OpenAiApi(new LlmCallerAccess(auth, registry, policy), adapter, LIMIT).register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    String base = "http://127.0.0.1:" + upstream.getAddress().getPort();
+                    var primary = provider(registry, team, "primary", base + "/v1");
+                    var backup = provider(registry, team, "backup", base + "/backup/v1");
+                    var foreign = provider(registry, other, "foreign", base + "/foreign/v1");
+                    String modelPath = "/teams/" + team + "/llm/models";
+                    var model = OpenAiChatJson.JSON
+                            .createObjectNode()
+                            .put("name", "rank")
+                            .put("provider_id", primary.id())
+                            .put("provider_model", "private-model")
+                            .put("capability", "rerank");
+                    var created = json(gateway.post(modelPath, session, model.toString()), 201);
+                    assertThat(created.path("capability").asText()).isEqualTo("rerank");
+                    String modelId = created.path("id").asText();
+                    var chat = new LlmRegistry.Model(id(), team, "chat", primary.id(), "private-chat", true, 0);
+                    registry.createModel(chat);
+                    var hidden = new LlmRegistry.Model(
+                            id(),
+                            team,
+                            "hidden",
+                            primary.id(),
+                            "private-hidden",
+                            true,
+                            0,
+                            LlmRegistry.Capability.RERANK);
+                    registry.createModel(hidden);
+                    var outside = new LlmRegistry.Model(
+                            id(),
+                            other,
+                            "foreign",
+                            foreign.id(),
+                            "private-foreign",
+                            true,
+                            0,
+                            LlmRegistry.Capability.RERANK);
+                    registry.createModel(outside);
+                    var tokenRequest = OpenAiChatJson.JSON
+                            .createObjectNode()
+                            .put("name", "caller")
+                            .put("team_id", team);
+                    tokenRequest.putArray("permissions").add("llm.invoke");
+                    tokenRequest.putArray("allowed_model_ids").add(modelId).add(chat.id());
+                    var issued = json(gateway.post("/tokens", session, tokenRequest.toString()), 201);
+                    String token = issued.path("access_token").asText();
+                    String tokenId = issued.path("token").path("id").asText();
+
+                    json(gateway.post(PATH, null, REQUEST), 401);
+                    for (String alias : List.of("chat", "hidden", "foreign", "absent"))
+                        json(gateway.post(PATH, token, REQUEST.replace("\"rank\"", "\"" + alias + "\"")), 403);
+                    json(
+                            gateway.post(
+                                    "/v1/chat/completions",
+                                    token,
+                                    """
+                            {"model":"rank","messages":[{"role":"user","content":"hello"}]}
+                            """),
+                            403);
+                    for (String malformed : List.of(
+                            REQUEST.replace("向量检索", " "),
+                            REQUEST.replace("向量检索", "q".repeat(4097)),
+                            REQUEST.replace("\"keyword search\",\"vector index\"", ""),
+                            REQUEST.replace("\"keyword search\"", "{\"text\":\"unsupported\"}"),
+                            REQUEST.replace("\"keyword search\"", "\"" + "d".repeat(32769) + "\""),
+                            REQUEST.replace("\"keyword search\"", "\"d\",".repeat(255) + "\"d\""),
+                            REQUEST.replace("top_n\":1", "top_n\":3"),
+                            REQUEST.replace("top_n\":1", "top_n\":1.0"),
+                            REQUEST.stripTrailing() + "{}",
+                            REQUEST.replace("top_n\":1", "top_n\":1,\"top_n\":1")))
+                        json(gateway.post(PATH, token, malformed), 400);
+                    json(gateway.post(PATH, token, REQUEST + " ".repeat(LIMIT)), 413);
+                    assertThat(observed).isEmpty();
+                    assertThat(usage.aggregate(team, tokenId, modelId).attempts())
+                            .isZero();
+
+                    var result = json(gateway.post(PATH, token, REQUEST), 200);
+                    assertThat(result.path("model").asText()).isEqualTo("rank");
+                    assertThat(result.path("results").toString()).isEqualTo("[{\"index\":1,\"relevance_score\":0.94}]");
+                    assertThat(result.path("usage").path("total_tokens").longValue())
+                            .isEqualTo(21);
+                    assertThat(result.toString()).doesNotContain("private-model", "provider-metadata", "document");
+                    assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+
+                    primaryReply.set(new Reply(200, ALL_RESULTS));
+                    var all = json(gateway.post(PATH, token, REQUEST.replace(",\"top_n\":1", "")), 200);
+                    assertThat(all.path("results").get(1).path("index").intValue())
+                            .isZero();
+                    assertThat(all.has("usage")).isFalse();
+                    assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 2);
+
+                    primaryReply.set(new Reply(200, ALL_RESULTS.replace("\"index\":0", "\"index\":1")));
+                    json(gateway.post(PATH, token, REQUEST.replace(",\"top_n\":1", "")), 502);
+                    assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 2);
+
+                    var targets = List.of(new LlmRegistry.Target(backup.id(), "backup-native"));
+                    registry.replaceFallbacks(team, modelId, new LlmRegistry.Fallbacks(0, targets));
+                    primaryReply.set(new Reply(429, "{}"));
+                    json(gateway.post(PATH, token, REQUEST), 200);
+                    assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                    assertWire(observed.remove(), "/backup/v1/rerank", "backup", "backup-native", 1);
+
+                    var totals = usage.aggregate(team, tokenId, modelId);
+                    assertThat(totals.requests()).isEqualTo(4);
+                    assertThat(totals.attempts()).isEqualTo(5);
+                    assertThat(totals.reported()).isEqualTo(2);
+                    assertThat(totals.succeeded()).isEqualTo(3);
+                    assertThat(totals.firstContentEvents()).isEqualTo(3);
+                    assertThat(totals.input()).isEqualByComparingTo("42");
+                    assertThat(totals.output()).isEqualByComparingTo("0");
+
+                    var spend = usage.spend();
+                    spend.replacePricing(primary.id(), "private-model", 0, price("1", "999"));
+                    spend.replacePricing(backup.id(), "backup-native", 0, price("10", "0"));
+                    registry.replaceFallbacks(
+                            team,
+                            modelId,
+                            new LlmRegistry.Fallbacks(1, targets, LlmRegistry.RoutingStrategy.LEAST_COST, 1));
+                    primaryReply.set(new Reply(200, ONE_RESULT));
+                    json(gateway.post(PATH, token, REQUEST), 200);
+                    assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                    assertThat(observed).isEmpty();
+                    assertRoutingSignals(
+                            registry,
+                            usage,
+                            new JdbcLlmQuotaStore(db),
+                            team,
+                            modelId,
+                            tokenId,
+                            primary.id(),
+                            targets,
+                            gateway,
+                            token,
+                            observed);
+                }
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private static void assertRoutingSignals(
+            JdbcLlmRegistry registry,
+            JdbcLlmUsageStore usage,
+            JdbcLlmQuotaStore quotas,
+            String team,
+            String modelId,
+            String tokenId,
+            String providerId,
+            List<LlmRegistry.Target> targets,
+            NettyHttp1TestServer gateway,
+            String token,
+            ConcurrentLinkedQueue<Wire> observed)
+            throws Exception {
+        registry.replaceFallbacks(
+                team, modelId, new LlmRegistry.Fallbacks(2, targets, LlmRegistry.RoutingStrategy.LEAST_LATENCY, 1));
+        var latencyRoutes = registry.candidates(tokenId, team, "rank");
+        assertThat(registry.routingSignals(latencyRoutes, LlmRoutingSignal.Kind.RERANK, false)
+                        .get(providerId)
+                        .latencyNanos())
+                .isPositive();
+        assertThat(registry.routingSignals(latencyRoutes, LlmRoutingSignal.Kind.EMBEDDINGS, false)
+                        .get(providerId)
+                        .latencyNanos())
+                .isNull();
+
+        registry.replaceFallbacks(
+                team, modelId, new LlmRegistry.Fallbacks(3, targets, LlmRegistry.RoutingStrategy.LEAST_BUSY, 1));
+        quotas.replace(team, LlmQuotaStore.Scope.CALLER, tokenId, 0, new LlmQuotaStore.Limits(null, 1L, null, null));
+        var loadRoutes = registry.candidates(tokenId, team, "rank");
+        var model = registry.model(team, modelId).orElseThrow();
+        var pending = new LlmUsageStore.Key(id(), 1);
+        var attempt = new LlmRoutingSignal.Attempt(
+                LlmRoutingSignal.Kind.RERANK, loadRoutes.getFirst().providerVersion(), 30_000, null);
+        assertThat(usage.beginRouted(
+                        pending, tokenId, model, false, System.currentTimeMillis(), 30_000, false, attempt))
+                .isTrue();
+        try {
+            assertThat(registry.routingSignals(loadRoutes, LlmRoutingSignal.Kind.RERANK, false)
+                            .get(providerId)
+                            .inFlight())
+                    .isOne();
+            assertThat(registry.routingSignals(loadRoutes, LlmRoutingSignal.Kind.EMBEDDINGS, false)
+                            .get(providerId)
+                            .inFlight())
+                    .isZero();
+            json(gateway.post(PATH, token, REQUEST), 429);
+            assertThat(observed).isEmpty();
+        } finally {
+            usage.finish(pending, PlatformRuntimeMetrics.LlmStreamOutcome.CLIENT_CLOSED, null, 1, null);
+        }
+    }
+
+    private static JsonNode json(HttpResponse<String> response, int status) {
+        assertThat(response.statusCode()).as("Response %s", response.body()).isEqualTo(status);
+        return OpenAiChatJson.JSON.readTree(response.body());
+    }
+
+    private static void assertWire(Wire wire, String path, String credential, String model, int topN) {
+        assertThat(wire.path()).isEqualTo(path);
+        assertThat(wire.method()).isEqualTo("POST");
+        assertThat(wire.authorization()).containsExactly("Bearer " + credential);
+        assertThat(wire.body().path("model").asText()).isEqualTo(model);
+        assertThat(wire.body().path("query").asText()).isEqualTo("向量检索");
+        assertThat(wire.body().path("documents").toString()).isEqualTo("[\"keyword search\",\"vector index\"]");
+        assertThat(wire.body().path("top_n").intValue()).isEqualTo(topN);
+    }
+
+    private static LlmSpendStore.Price price(String input, String output) {
+        return new LlmSpendStore.Price(
+                LlmSpendStore.Currency.USD, new BigDecimal(input), null, new BigDecimal(output), BigDecimal.ONE);
+    }
+
+    private static LlmRegistry.Provider provider(JdbcLlmRegistry registry, String team, String name, String url)
+            throws Exception {
+        var provider = new LlmRegistry.Provider(id(), team, name, url, "openai", true, true, 0);
+        registry.createProvider(provider, name);
+        return provider;
+    }
+
+    private static String id() {
+        return UUID.randomUUID().toString();
+    }
+
+    private record Wire(String path, String method, List<String> authorization, JsonNode body) {}
+
+    private record Reply(int status, String body) {}
+}

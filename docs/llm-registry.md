@@ -69,7 +69,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
 - Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
-- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting requests use configured order for this strategy.
+- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
@@ -316,6 +316,25 @@ Send one UTF-8 JSON object with `Content-Type: application/json`. The request li
 When supplied, provider usage contains nonnegative `prompt_tokens` and matching `total_tokens`; Clever records those counts with zero output tokens. Missing usage follows the existing provisional quota charge. Embeddings use the same caller, model and provider limits and fallback rules as buffered Chat Completions. For embeddings, first content is recorded once the vector response has been validated and serialized.
 
 Run `python3 scripts/smoke_llm_embeddings.py <first-installation> <second-installation>` with two separate unpacked JVM distributions, GraalVM 25 and the OpenAI Python SDK. Set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD` for a fresh disposable PostgreSQL database shared by both processes. The script starts and stops both installations through `bin/clever run` and creates test registrations in that database.
+
+### Rerank
+
+Set an alias's **Capability** to **Rerank** under **LLM gateway → Model aliases**, or set `"capability":"rerank"` in the management API. Upgrade all serving replicas before enabling this capability. Select an **OpenAI-compatible** provider whose configured API prefix serves bearer-authenticated `POST /rerank`, such as `https://provider.example/v1/rerank` for the prefix `https://provider.example/v1`. Use the upstream model ID as the provider model and grant the alias to the caller's API token with `llm.invoke`. Each configured fallback must support the same wire contract. [AISIX Rerank API](https://docs.api7.ai/ai-gateway/endpoints/rerank)
+
+```sh
+curl https://clever.example/v1/rerank \
+  -H "Authorization: Bearer $CLEVER_LLM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"search-rerank","query":"What stores embeddings?","documents":["Image encoder","Vector database"],"top_n":1}'
+```
+
+```json
+{"model":"search-rerank","results":[{"index":1,"relevance_score":0.98}],"usage":{"prompt_tokens":14,"total_tokens":14}}
+```
+
+Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text documents, each of up to 32,768 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Clever bounds the upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the shared request deadline. `top_n` is an integer between 1 and the number of documents and defaults to that number. Results contain unique zero-based document indices and finite relevance scores in descending order. The request supports plain text and buffered JSON responses. Native Cohere/Jina adapters, provider-specific request extensions and streaming are outside this compatibility contract.
+
+Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
 
 ### Responses API
 

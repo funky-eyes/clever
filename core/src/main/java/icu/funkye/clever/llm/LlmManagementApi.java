@@ -561,7 +561,7 @@ public final class LlmManagementApi {
                     b, "capability", 16, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
             throw new BadInput(
-                    "Expected chat, embeddings, responses, responses_bridge or responses_state model capability");
+                    "Expected chat, embeddings, responses, responses_bridge, responses_state or rerank model capability");
         }
         requireCompatible(team(r), provider, capability, upstream);
         if (!create && old.capability() != capability)
