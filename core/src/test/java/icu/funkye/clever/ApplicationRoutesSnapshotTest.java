@@ -1629,8 +1629,12 @@ class ApplicationRoutesSnapshotTest {
                                 driver.executions.set(0);
                                 driver.borrows.set(0);
                                 driver.measuring.set(true);
-                                var listed = post(netty, path, credential, method);
-                                driver.measuring.set(false);
+                                java.net.http.HttpResponse<String> listed;
+                                try {
+                                    listed = postReadAcrossSnapshotRefresh(netty, path, credential, method);
+                                } finally {
+                                    driver.measuring.set(false);
+                                }
                                 assertThat(listed.statusCode())
                                         .as(listed.body())
                                         .isEqualTo(200);
@@ -2093,6 +2097,24 @@ class ApplicationRoutesSnapshotTest {
     private static java.net.http.HttpResponse<String> post(
             NettyHttp1TestServer netty, String path, String credential, String method) throws Exception {
         return post(netty, path, credential, method, null);
+    }
+
+    private static java.net.http.HttpResponse<String> postReadAcrossSnapshotRefresh(
+            NettyHttp1TestServer netty, String path, String credential, String method) throws Exception {
+        var response = post(netty, path, credential, method);
+        // The binding writes can publish a new generation while a read-only probe is in flight.
+        for (int retry = 0; retry < 2 && response.statusCode() == 200; retry++) {
+            var error = JSON.readTree(response.body()).path("error");
+            var code = error.path("code");
+            if (!code.isInt()
+                    || code.intValue() != -32003
+                    || !"Caller snapshot changed during request"
+                            .equals(error.path("message").textValue())) {
+                break;
+            }
+            response = post(netty, path, credential, method);
+        }
+        return response;
     }
 
     private static java.net.http.HttpResponse<String> post(
