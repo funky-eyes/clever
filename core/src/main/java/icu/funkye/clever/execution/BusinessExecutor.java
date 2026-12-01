@@ -41,9 +41,16 @@ public final class BusinessExecutor implements AutoCloseable {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java:40", e);
             metrics.executorRejected();
-            future.completeExceptionally(e);
+            future.completeExceptionally(new SubmissionRejectedException(e));
         }
         return future;
+    }
+
+    /** The executor declined the submission before starting the task. */
+    public static final class SubmissionRejectedException extends RejectedExecutionException {
+        private SubmissionRejectedException(RejectedExecutionException cause) {
+            super("Business executor is not accepting requests", cause);
+        }
     }
 
     @Override

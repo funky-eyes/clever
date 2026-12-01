@@ -175,10 +175,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
                     // Also covers executor rejection, when adaptation never ran. On a
                     // disconnect, channelInactive releases only requests not yet submitted.
                     retained.release();
-                    GatewayResponse ready = error == null
-                            ? response
-                            : GatewayResponse.problem(
-                                    500, "internal_server_error", "Internal Server Error", "Request failed");
+                    GatewayResponse ready = error == null ? response : HttpRequestDispatch.failureResponse(error);
                     if (!executeOnEventLoop(ctx, () -> respond(ctx, pending, ready, keepAlive))) {
                         StreamAbort.submit(businessExecutor, ready);
                     }

@@ -243,10 +243,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                         value -> upstreamNanos = value,
                         forwardedFor)
                 .whenComplete((response, error) -> {
-                    GatewayResponse ready = error == null
-                            ? response
-                            : GatewayResponse.problem(
-                                    500, "internal_server_error", "Internal Server Error", "Request failed");
+                    GatewayResponse ready = error == null ? response : HttpRequestDispatch.failureResponse(error);
                     if (!executeOnEventLoop(ctx, () -> write(ctx, ready))) {
                         recordWrite(false);
                         StreamAbort.submit(businessExecutor, ready);

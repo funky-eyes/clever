@@ -6,12 +6,15 @@ import java.util.Objects;
 final class ApplicationLifecycle implements AutoCloseable {
     enum Resource {
         MCP_WARMUP,
+        SUBSCRIPTIONS,
+        LLM_STREAMS,
+        // Stop request admission and let admitted handlers finish before closing their dependencies.
+        SERVER,
         SHADOW_SNAPSHOT,
         PRODUCTION_SNAPSHOT,
         RESOURCE_LIST_SNAPSHOT,
         OUTBOX,
         JOURNAL_RETENTION,
-        SUBSCRIPTIONS,
         TASK_CLEANUP,
         OAUTH_EXCHANGE_CLEANUP,
         AUDIT_RETENTION,
@@ -23,8 +26,6 @@ final class ApplicationLifecycle implements AutoCloseable {
         PLUGINS,
         TOOL_CIRCUIT_CACHE,
         RATE_LIMIT_CACHE,
-        LLM_STREAMS,
-        SERVER,
         LLM_HTTP,
         DATA_PLANE_AUDIT,
         TELEMETRY,
