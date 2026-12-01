@@ -215,6 +215,7 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 
 - 本番では TLS と認証を必須にし、Bearer Token をリポジトリへ保存しないでください。
 - TCP の既定ポートは 6011 で、HTTP/3 の UDP ポートは TCP ポートに従います。証明書と鍵を設定すると TCP の TLS は既定で有効です。隔離テストで平文 h1/h2c と TLS HTTP/3 を同じポート番号で使う場合は、`CLEVER_TCP_TLS_ENABLED=false` を設定し、h2c と HTTP/3 を有効にします。
+- Linux 上の Clever は、既定で単発の `POLLIN` を使用して io_uring を起動します。JVM オプション `-Dio.netty.iouring.pollAddMultishotEnabled=true` でマルチショットポーリングを有効にできます。
 - DB パスワード、JWT 署名鍵、暗号鍵を保護してください。`conf/clever.env` は管理者管理の非公開ファイルとしてのみ使用してください。
 - SSRF 対策を維持するため、必要な内部ホストだけを許可してください。
 - JVM と Native の検証は独立して行い、正確な SHA、アーカイブのダイジェスト、実行結果を確認してください。

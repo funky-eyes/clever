@@ -215,6 +215,7 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 
 - 운영 환경에서는 TLS와 인증을 사용하고 토큰을 코드 저장소에 커밋하지 마세요.
 - 기본 TCP 포트는 6011이며 HTTP/3 UDP 포트는 TCP 포트를 따릅니다. 인증서와 키를 설정하면 TCP TLS가 기본적으로 활성화됩니다. 격리 테스트에서 평문 h1/h2c와 TLS HTTP/3을 같은 포트로 사용하려면 `CLEVER_TCP_TLS_ENABLED=false`로 설정하고 h2c와 HTTP/3을 활성화하세요.
+- Linux에서 Clever는 기본적으로 단발 `POLLIN`으로 io_uring을 시작합니다. JVM 옵션 `-Dio.netty.iouring.pollAddMultishotEnabled=true`로 멀티샷 폴링을 활성화할 수 있습니다.
 - DB 비밀번호, JWT 서명 키, 암호화 키를 보호하고 `conf/clever.env`는 관리자 전용 비공개 파일로 유지하세요.
 - SSRF 보호를 위해 필요한 내부 백엔드 호스트만 허용하세요.
 - JVM과 Native는 독립적으로 검증하며 배포 전에 정확한 SHA, 아카이브 해시, 실행 증거를 확인하세요.
