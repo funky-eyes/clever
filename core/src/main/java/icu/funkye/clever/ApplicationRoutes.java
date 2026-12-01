@@ -160,12 +160,6 @@ final class ApplicationRoutes {
         var warmup = lifecycle.own(
                 ApplicationLifecycle.Resource.MCP_WARMUP,
                 McpWarmup.fromSystem(config, upstream, taskStore, platformMetrics, core.apacheHttp()));
-        Router router = new Router(platformMetrics, telemetry, pluginPipeline, warmup::isInternalHttpRequest);
-        router.get("/health", request -> {
-            warmup.awaitCompletion();
-            return GatewayResponse.json(200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}");
-        });
-        router.post(McpWarmup.UPSTREAM_PATH, warmup::mockUpstream);
         if (directProxySettings.mrtrEnabled() && !secretCipher.configured()) {
             throw new IllegalStateException(
                     "CLEVER_DIRECT_PROXY_MRTR_ENABLED requires CLEVER_ENCRYPTION_KEY and durable JDBC storage");
@@ -183,10 +177,27 @@ final class ApplicationRoutes {
                 : lifecycle.own(
                         ApplicationLifecycle.Resource.DIRECT_PROXY_CLEANUP,
                         new DirectProxyMrtrCleanupService(directMrtrStore));
-        router.get("/", request -> GatewayResponse.redirect("/console/"));
-        router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         ProductionSnapshot productionSnapshot = openProductionSnapshot(core, auth, lifecycle);
         McpSnapshotAccess snapshotAccess = productionSnapshot == null ? null : productionSnapshot.access();
+        Router router = new Router(
+                platformMetrics,
+                telemetry,
+                pluginPipeline,
+                warmup::isInternalHttpRequest,
+                productionSnapshot == null || a2aAgents == null
+                        ? null
+                        : () -> productionSnapshot
+                                .snapshot()
+                                .get()
+                                .pluginPolicy()
+                                .runtime());
+        router.get("/health", request -> {
+            warmup.awaitCompletion();
+            return GatewayResponse.json(200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}");
+        });
+        router.post(McpWarmup.UPSTREAM_PATH, warmup::mockUpstream);
+        router.get("/", request -> GatewayResponse.redirect("/console/"));
+        router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         GatewayHandler rootLegacy = new McpGatewayHandler(
                 new AuditedMcpGatewayService(
                         new RegistryMcpGatewayService(

@@ -133,6 +133,11 @@ missing or expired snapshot cannot trigger that fallback. If the snapshot-backed
 observes a change on `/jsonrpc`, it returns JSON-RPC error `-32003` with the valid request ID
 when one was supplied. Direct A2A responses carry `Cache-Control: no-store`.
 
+When production snapshots are enabled, global HTTP hooks for the two direct A2A invocation routes
+read the plugin runtime state from the snapshot. If that state is unavailable, the hooks preserve
+the original headers. The invocation still has to pass its snapshot authentication and dispatch
+checks. A2A management routes continue to use the current plugin runtime store.
+
 The outage window applies to a process that has already loaded a valid generation. Clever requires
 a live database connection for JDBC initialization and schema verification before opening its
 listeners. The snapshots are kept in memory and a restarted process must load its own generation.

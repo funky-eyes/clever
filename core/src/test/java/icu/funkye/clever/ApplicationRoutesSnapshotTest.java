@@ -4,7 +4,15 @@ import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.HttpPostRequestContext;
+import icu.funkye.clever.plugins.HttpPreRequestContext;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.ToolRecord;
@@ -113,10 +121,59 @@ class ApplicationRoutesSnapshotTest {
             }
             var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
             var plugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+            var preHttpCalls = new AtomicInteger();
+            var httpPlugin = new CleverPlugin() {
+                @Override
+                public String name() {
+                    return "a2a-availability-http-probe";
+                }
+
+                @Override
+                public PluginMode mode() {
+                    return PluginMode.DISABLED;
+                }
+
+                @Override
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                }
+
+                @Override
+                public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                    preHttpCalls.incrementAndGet();
+                    return PluginDecision.allow(context.headers().put("authorization", "Bearer forged"));
+                }
+
+                @Override
+                public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                    return PluginDecision.allow(context.responseHeaders().put("x-a2a-test-hook", "ran"));
+                }
+            };
+            var runtimeStore = plugins.pluginRuntimeStore();
+            runtimeStore.setGloballyEnabled(true, "test");
+            runtimeStore.setPluginMode(httpPlugin.name(), PluginMode.ENFORCE, "test");
+            // Both configured defaults are disabled. The JDBC overrides must select the hooks.
+            var registry = new PluginRegistry(false, List.of(httpPlugin), runtimeStore);
+            var httpPipeline = new PluginPipeline(
+                    registry,
+                    PluginExecutionSettings.fromSystem(),
+                    plugins.toolPluginBindings(),
+                    plugins.a2aPluginBindings());
+            var httpPlugins = new ApplicationComponents.Plugins(
+                    runtimeStore,
+                    registry,
+                    plugins.toolPluginBindings(),
+                    plugins.a2aPluginBindings(),
+                    httpPipeline,
+                    plugins.mcpAppsPolicy(),
+                    plugins.appBridgeCleanup(),
+                    plugins.appBridgeSessionService());
             driver.pauseRefresh.set(true);
-            var routes = ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle);
-            assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS)).isTrue();
-            try (var netty = new NettyHttp1TestServer(routes.router())) {
+            try (httpPipeline;
+                    var netty = new NettyHttp1TestServer(
+                            ApplicationRoutes.create(core, identity, gateway, httpPlugins, lifecycle)
+                                    .router())) {
+                assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS)).isTrue();
                 String invokePath = "/a2a/planner/invoke";
                 String rpcPath = "/a2a/A2A-ID/jsonrpc";
                 var requests = Map.of(
@@ -149,6 +206,8 @@ class ApplicationRoutesSnapshotTest {
                                 .isEqualTo(200);
                         assertThat(response.headers().firstValue("Cache-Control"))
                                 .contains("no-store");
+                        assertThat(response.headers().firstValue("x-a2a-test-hook"))
+                                .contains("ran");
                         assertThat(JSON.readTree(response.body())
                                         .path("result")
                                         .path("ok")
@@ -157,14 +216,21 @@ class ApplicationRoutesSnapshotTest {
                     }
                     assertThat(upstreamCredential).hasValue("Bearer old");
                     assertThat(upstreamCalls).hasValue(2);
+                    int preHttpBeforeOutage = preHttpCalls.get();
                     driver.failDatabaseStatements.set(true);
                     Thread.sleep(6000);
                     for (var request : requests.entrySet()) {
-                        assertThat(netty.post(request.getKey(), bearer, request.getValue())
-                                        .statusCode())
+                        var response = netty.post(request.getKey(), bearer, request.getValue());
+                        assertThat(response.statusCode())
                                 .as("during the database outage, %s", request.getKey())
                                 .isEqualTo(200);
+                        assertThat(response.headers().firstValue("Cache-Control"))
+                                .contains("no-store");
+                        assertThat(response.headers().firstValue("x-a2a-test-hook"))
+                                .as("post-request override during outage, %s", request.getKey())
+                                .contains("ran");
                     }
+                    assertThat(preHttpCalls).hasValue(preHttpBeforeOutage + requests.size());
                     assertThat(upstreamCredential).hasValue("Bearer old");
                     assertThat(upstreamCalls).hasValue(4);
                 } finally {

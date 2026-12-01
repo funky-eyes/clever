@@ -695,11 +695,23 @@ public final class PluginPipeline implements AutoCloseable {
 
     /** ContextForge-compatible global pre-request hook: bounded but always fail-open. */
     public GatewayRequest beforeHttp(GatewayRequest request) {
+        return beforeHttp(request, null, false);
+    }
+
+    /** Read runtime overrides from a supplied snapshot. A null snapshot uses installed defaults. */
+    public GatewayRequest beforeHttp(GatewayRequest request, PluginRuntimeStore.Snapshot runtimeSnapshot) {
+        return beforeHttp(request, runtimeSnapshot, true);
+    }
+
+    private GatewayRequest beforeHttp(
+            GatewayRequest request, PluginRuntimeStore.Snapshot runtimeSnapshot, boolean snapshotBacked) {
         Objects.requireNonNull(request, "request");
         if (executor == null) return request;
         long stageDeadline = deadlineAfter(stageTimeout);
         try {
-            var selected = registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST);
+            var selected = snapshotBacked
+                    ? registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST, runtimeSnapshot)
+                    : registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST);
             if (selected.isEmpty()) return request;
             Map<String, List<String>> original = request.headers();
             ObjectNode current = headerNode(original, false);
@@ -727,12 +739,28 @@ public final class PluginPipeline implements AutoCloseable {
 
     /** ContextForge-compatible global post-request hook: response status/body are immutable and failures are fail-open. */
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
+        return afterHttp(request, response, null, false);
+    }
+
+    /** Read runtime overrides from a supplied snapshot. A null snapshot uses installed defaults. */
+    public GatewayResponse afterHttp(
+            GatewayRequest request, GatewayResponse response, PluginRuntimeStore.Snapshot runtimeSnapshot) {
+        return afterHttp(request, response, runtimeSnapshot, true);
+    }
+
+    private GatewayResponse afterHttp(
+            GatewayRequest request,
+            GatewayResponse response,
+            PluginRuntimeStore.Snapshot runtimeSnapshot,
+            boolean snapshotBacked) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(response, "response");
         if (executor == null) return response;
         long stageDeadline = deadlineAfter(stageTimeout);
         try {
-            var selected = registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST);
+            var selected = snapshotBacked
+                    ? registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST, runtimeSnapshot)
+                    : registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST);
             if (selected.isEmpty()) return response;
             Map<String, String> original = response.headers();
             ObjectNode current = responseHeaderNode(original, false);
