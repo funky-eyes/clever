@@ -22,7 +22,7 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 Use a compatible POSIX host and a Java 25 runtime. RC2 was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
 
-### Download and verify the JVM installer
+### 1. Download, verify, and extract the JVM installer
 
 Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
 
@@ -37,7 +37,9 @@ tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
 
-### Configure and run locally
+<a id="configure-and-run-locally"></a>
+
+### 2. Create the local configuration
 
 Create a private `conf/clever.properties` for a fresh installation. This example binds to loopback, uses an H2 file under `data/` and generates credentials with OpenSSL.
 
@@ -66,19 +68,23 @@ EOF
 )
 ```
 
-After the file is created, run the JVM in the foreground.
+### 3. Start Clever and check health
+
+After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-RC2-jvm/`).
 
 ```sh
-CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+./bin/clever run
 ```
 
-Check health from a second terminal.
+Clever runs in the foreground. Leave this terminal open and check health from a second terminal.
 
 ```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
 Open the [management console](http://127.0.0.1:6011/console/) and sign in as `admin` with the value of `clever.bootstrap.admin.password` in `conf/clever.properties`.
+
+For a smaller local heap, export `CLEVER_JVM_XMS=256m` and `CLEVER_JVM_XMX=768m` before starting Clever.
 
 The installer defaults to PostgreSQL. For deployment, copy `conf/clever.properties.example` to a private `conf/clever.properties` and configure your database, stable signing and encryption keys, bootstrap credentials and TLS. [Deployment configuration](docs/CONFIGURATION.md)
 

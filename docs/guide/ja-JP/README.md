@@ -47,7 +47,9 @@ JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には
 
 > RC2 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
-## 展開と起動
+<a id="展開と起動"></a>
+
+## ダウンロードと展開
 
 リリースページから `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
 
@@ -61,8 +63,6 @@ macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の
 tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
-
-次の節に従ってデータベース接続と秘密鍵を設定してから、`./bin/clever run` で Clever を起動します。macOS ではフォアグラウンドモードを使用し、必要に応じてスーパーバイザーで管理します。
 
 ## 安全な設定
 
@@ -87,6 +87,24 @@ clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
 インストーラーの既定データベースは PostgreSQL です。デプロイでは `clever.db.url`、`clever.db.user`、`clever.db.password`、継続して使う `clever.encryption.key`、TLS を設定します。`CLEVER_DB_URL` や `CLEVER_AUTH_REQUIRED` などの環境変数が対応するファイル設定より優先されます。[ローカル H2 の実行例](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/README.ja-JP.md#2-ローカルインスタンスの起動)
+
+## Clever の起動と準備状態の確認
+
+`conf/clever.properties` の保存後、展開したインストールディレクトリで次のコマンドを実行し、Clever をフォアグラウンドで起動します。macOS でバックグラウンド運用が必要な場合はプロセス監視ツールを使います。
+
+```sh
+./bin/clever run
+```
+
+ローカルのループバック環境で TLS を無効にしている場合は、別のターミナルで準備状態を確認します。
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+```
+
+[管理コンソール](http://127.0.0.1:6011/console/)を開き、設定した管理者の認証情報でログインします。TLS を有効にした場合は、設定済みの HTTPS ホストとポートで `/health` と `/console/` にアクセスします。プライベート CA を使う場合は curl の `--cacert` でその証明書を指定します。
+
+## その他の設定
 
 ### JVM / AOT のメモリ設定
 

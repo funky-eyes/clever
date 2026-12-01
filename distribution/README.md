@@ -31,6 +31,35 @@ cd clever-0.3.42-RC2-jvm
 
 The checksum manifest covers the installer and `jvm-build-provenance.json`. The build provenance records the tag, exact Git commit and tree, and the bundled JAR digest. See the [RC2 release notes](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/docs/releases/0.3.42-RC2.md) for compatibility and verification.
 
+### Configure and start Clever
+
+Stay in the extracted `clever-0.3.42-RC2-jvm` directory. For a fresh deployment, create a private configuration from the bundled template.
+
+```sh
+(
+  umask 077
+  test ! -e conf/clever.properties && test ! -L conf/clever.properties &&
+    cp conf/clever.properties.example conf/clever.properties &&
+    chmod 600 conf/clever.properties
+)
+```
+
+Edit `conf/clever.properties` and save it. Set `clever.auth.required=true`, a random `clever.jwt.secret`, `clever.bootstrap.admin.username=admin`, and a generated `clever.bootstrap.admin.password`. Set the database connection, a stable encryption key, and TLS for your deployment. The [release quick start](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2#download-and-install) provides a complete loopback H2 configuration for a first run.
+
+Run this command from the same directory after saving the configuration.
+
+```sh
+./bin/clever run
+```
+
+Keep this terminal open. In another terminal, check the local H2 example and open the console when it is ready.
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+```
+
+Use the [local console](http://127.0.0.1:6011/console/) and sign in with the administrator credentials in `conf/clever.properties`. If you configured TLS or changed the address or port, use that endpoint for both the health check and console.
+
 ## Archive layout
 
     clever-0.3.42-RC2-jvm/
