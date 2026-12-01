@@ -310,4 +310,6 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 使用 Chat 音频输入时，将别名设为**对话补全（音频输入）**，并选择支持音频的 OpenAI 兼容或 Azure OpenAI 目标。在用户消息的 `input_audio` 片段中传入 Base64 编码的 WAV 或 MP3。JSON 和 SSE 均返回原有的文本或工具调用结果。[音频输入格式](../../llm-registry.md#chat-audio-input)
 
+从 SDK 原始响应读取 `x-clever-request-id`，可在 24 小时内查询一次推理请求的各次上游尝试。团队读者可以查询本团队的尝试记录。[请求和尝试诊断](../../llm-registry.md#request-and-attempt-diagnostics)
+
 **401** 检查令牌过期或撤销；**403** 检查团队、会话权限、模型授权和启用状态；**409** 刷新版本；**429** 查看错误码并遵循返回的 `Retry-After`；**502/504** 检查供应商配置及超时；**503** 检查依赖服务或数据库。SSE 开始后如收到错误或未见 `[DONE]` 即结束，此次响应不完整。[API 与租约规则](../../llm-registry.md)

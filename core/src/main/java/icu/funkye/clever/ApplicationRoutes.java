@@ -508,7 +508,12 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             stores.require(LlmUsageStore.class)));
-            new OpenAiApi(new LlmCallerAccess(auth, llm, targets, oidcCallers), adapter, requestLimit, secretCipher)
+            new OpenAiApi(
+                            new LlmCallerAccess(auth, llm, targets, oidcCallers),
+                            adapter,
+                            requestLimit,
+                            secretCipher,
+                            telemetry)
                     .register(router);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null

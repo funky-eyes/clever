@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -17,16 +18,20 @@ import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** OpenAI-compatible LLM data plane. All public model names come from the caller's registry grants. */
 public final class OpenAiApi {
     private static final Map<String, String> JSON_HEADERS = Map.of(
             "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
+    private static final String REQUEST_ID_HEADER = "x-clever-request-id";
+    private static final ScopedValue<String> REQUEST_ID = ScopedValue.newInstance();
     private final LlmCallerAccess callers;
     private final OpenAiChatAdapter adapter;
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
     private final int maxRequestBytes;
     private final LlmResponsesAffinity affinity;
+    private final TelemetryTracer telemetry;
 
     private enum AnthropicAction {
         GENERATE,
@@ -39,22 +44,42 @@ public final class OpenAiApi {
 
     public OpenAiApi(
             LlmCallerAccess callers, OpenAiChatAdapter adapter, int maxRequestBytes, SecretCipher secretCipher) {
+        this(callers, adapter, maxRequestBytes, secretCipher, TelemetryTracer.disabled());
+    }
+
+    public OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry) {
         this.callers = callers;
         this.adapter = adapter;
         this.maxRequestBytes = maxRequestBytes;
+        this.telemetry = telemetry;
         this.affinity = secretCipher == null ? null : LlmResponsesAffinity.fromSystem(secretCipher);
     }
 
     public void register(Router router) {
         router.get("/v1/models", guarded(this::models));
-        router.post("/v1/chat/completions", guarded(this::chat));
-        router.post("/v1/completions", guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS)));
-        router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
-        router.post("/v1/audio/speech", guarded(r -> invoke(r, LlmRegistry.Capability.SPEECH)));
-        router.post("/v1/rerank", guarded(r -> invoke(r, LlmRegistry.Capability.RERANK)));
-        router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
-        router.post("/v1/messages", anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)));
-        router.post("/v1/messages/count_tokens", anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT)));
+        router.post("/v1/chat/completions", correlated(guarded(this::chat)));
+        router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
+        router.post("/v1/embeddings", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS))));
+        router.post("/v1/audio/speech", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.SPEECH))));
+        router.post("/v1/rerank", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RERANK))));
+        router.post("/v1/responses", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES))));
+        router.post("/v1/messages", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE))));
+        router.post("/v1/messages/count_tokens", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT))));
+    }
+
+    private static GatewayHandler correlated(GatewayHandler handler) {
+        return request -> {
+            String requestId = UUID.randomUUID().toString();
+            GatewayResponse response = ScopedValue.where(REQUEST_ID, requestId).call(() -> handler.handle(request));
+            var headers = new HashMap<>(response.headers());
+            headers.put(REQUEST_ID_HEADER, requestId);
+            return response.withHeaders(headers);
+        };
     }
 
     private static GatewayHandler anthropicRoute(GatewayHandler handler) {
@@ -225,7 +250,7 @@ public final class OpenAiApi {
             throw invalidSelection;
         }
         var policy = routes.getFirst().retryPolicy();
-        String requestId = java.util.UUID.randomUUID().toString();
+        String requestId = REQUEST_ID.get();
         int attempt = 1;
         int repeats = 0;
         int index = 0;
@@ -357,9 +382,15 @@ public final class OpenAiApi {
                 Long priceVersion =
                         costRanked ? signals.get(route.providerId()).price().version() : null;
                 var observation = new LlmRoutingSignal.Attempt(
-                        kind, route.providerVersion(), remaining.toMillis() + 1_000, priceVersion);
+                        kind,
+                        route.providerVersion(),
+                        remaining.toMillis() + 1_000,
+                        priceVersion,
+                        index > primaryIndex);
                 return LlmUsageAttempt.withRoute(
                         observation,
+                        telemetry,
+                        route.adapter(),
                         () -> healthAttempt == null
                                 ? callers.dispatch(caller, route, send)
                                 : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
