@@ -24,7 +24,7 @@ public final class TransportSelector {
     public static TransportSelection select() {
         String selected = preferred(isLinux(), IoUring::isAvailable, Epoll::isAvailable);
         if ("io_uring".equals(selected)) {
-            LOG.info("Selected Netty io_uring transport");
+            LOG.info("Selected Netty io_uring transport; multishot POLLIN={}", IoUring.isPollAddMultishotEnabled());
             return new TransportSelection(
                     "io_uring",
                     IoUringIoHandler.newFactory(),

@@ -215,6 +215,7 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 
 - 正式環境啟用 TLS 與身分驗證，不可將 Token 提交到程式庫。
 - 預設 TCP 連接埠為 6011，HTTP/3 的 UDP 連接埠預設跟隨 TCP 連接埠。設定憑證與金鑰後，TCP 預設啟用 TLS；隔離測試若需明文 h1/h2c 與 TLS HTTP/3 共用連接埠，可設定 `CLEVER_TCP_TLS_ENABLED=false` 並啟用 h2c 與 HTTP/3。
+- Linux 上 Clever 預設以單次 `POLLIN` 啟動 io_uring。透過 JVM 選項 `-Dio.netty.iouring.pollAddMultishotEnabled=true` 可以啟用多次輪詢。
 - 保護資料庫密碼、JWT 簽章密鑰及加密金鑰；只有在無法安全注入環境變數時才使用管理員控制的私有 `conf/clever.env`。
 - 僅在必要時開放特定內網後端主機，以維持 SSRF 防護。
 - JVM 與 Native 必須分別驗收，上線前確認精確 SHA、套件摘要與實際執行證據。

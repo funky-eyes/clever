@@ -16,7 +16,7 @@ TCP (HTTP/1.1, HTTP/2) or UDP (QUIC / HTTP/3)
 - `dependencies/` pins the Maven BOM.
 - `core/` owns Netty transport, auth, MCP, A2A, gRPC, REST/OpenAPI Tool execution, plugins, JDBC and telemetry.
 - `console/` owns the React/Vite UI; Maven builds and packages the generated assets. Do not check build output into `core/src`.
-- Transport preference on Linux is io_uring → epoll → NIO, with NIO fallback elsewhere. The same authorization and routing policy applies across supported HTTP transports.
+- Transport preference on Linux is io_uring → epoll → NIO. Other platforms use NIO. Clever starts io_uring with one-shot `POLLIN` by default to avoid HTTP/1.1 keep-alive read stalls. An explicit Netty JVM setting overrides the default. The same authorization and routing policy applies across supported HTTP transports.
 
 ## MCP and the unified catalog
 
