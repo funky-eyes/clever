@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registryPage, registryPayload, llmPath, policyBody, readPolicy, readUsage, conditionalQuotaBody, readConditionalQuotas } from '../src/llm-data.ts';
+import { registryPage, registryPayload, providerAdapters, supportsModelCapability, llmPath, policyBody, readPolicy, readUsage, conditionalQuotaBody, readConditionalQuotas } from '../src/llm-data.ts';
 import { wantsRawApiResponse } from '../src/raw-response.ts';
 
 test('registry pages check team scope and retain only display metadata', () => {
@@ -26,6 +26,43 @@ test('registry pages check team scope and retain only display metadata', () => {
   assert.equal(registryPayload('providers', { ...fields, secretMode: 'replace' }, p).secret, 'typed');
   assert.equal(registryPayload('providers', { ...fields, secretMode: 'clear' }, p).secret, null);
   assert.equal(registryPayload('providers', fields, p).version, 3);
+});
+
+test('native cloud providers limit alias and fallback selection to chat and embeddings', () => {
+  const supported = [
+    'chat', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
+    'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
+    'image_editing', 'transcription', 'translation', 'completions',
+  ];
+  for (const adapter of ['bedrock', 'vertex']) {
+    assert.ok(providerAdapters.includes(adapter));
+    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['chat', 'embeddings']);
+  }
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
+    ['chat', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
+});
+
+test('native cloud credentials are write-only and replaced or cleared explicitly', () => {
+  for (const [adapter, secret] of [
+    ['bedrock', '{"access_key_id":"fixture","secret_access_key":"test","region":"us-east-1"}'],
+    ['vertex', '{"client_email":"service@example.test","private_key":"line\\nline"}'],
+  ]) {
+    const row = {
+      id: adapter, team_id: null, name: adapter, adapter, base_url: 'https://example.test', enabled: true,
+      version: 1, has_secret: true,
+    };
+    const provider = registryPage('providers', null, { items: [{ ...row, secret }] }).rows[0];
+    assert.deepEqual(provider, row);
+    const fields = { ...row, secret };
+    const keep = registryPayload('providers', { ...fields, secretMode: 'keep' }, provider);
+    assert.deepEqual(keep, {
+      name: row.name, enabled: true, adapter, base_url: row.base_url, version: 1,
+    });
+    assert.deepEqual(registryPayload('providers', { ...fields, secretMode: 'replace' }, provider), { ...keep, secret });
+    assert.deepEqual(registryPayload('providers', { ...fields, secretMode: 'clear' }, provider), { ...keep, secret: null });
+    assert.throws(() => registryPage('providers', null, { items: [{ ...row, adapter: `${adapter}-unknown` }] }));
+  }
 });
 
 test('quota replacement preserves full database integers and clears empty limits', () => {

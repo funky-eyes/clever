@@ -21,6 +21,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
     private final AzureOpenAi azure;
+    private final BedrockLlm bedrock = new BedrockLlm();
+    private final VertexLlm vertex = new VertexLlm();
     private final ApacheLlmTransport http;
     private final Duration timeout;
     private final int maxRequestBytes;
@@ -231,24 +233,28 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiEmbeddings.response(upstreamResponse.body(), model.name(), input);
             var response = OpenAiApi.json(200, result);
-            if (usage != null) {
-                var counts = result.get("usage");
-                usage.content();
-                usage.finish(
-                        SUCCESS,
-                        counts == null
-                                ? null
-                                : new LlmUsageStore.Counts(
-                                        counts.path("prompt_tokens").longValue(),
-                                        0,
-                                        null,
-                                        counts.path("total_tokens").longValue()),
-                        null);
-            }
+            finishEmbedding(result, usage);
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e, deadline);
             throw e;
+        }
+    }
+
+    private static void finishEmbedding(ObjectNode result, LlmUsageAttempt usage) {
+        if (usage != null) {
+            var counts = result.get("usage");
+            usage.content();
+            usage.finish(
+                    SUCCESS,
+                    counts == null
+                            ? null
+                            : new LlmUsageStore.Counts(
+                                    counts.path("prompt_tokens").longValue(),
+                                    0,
+                                    null,
+                                    counts.path("total_tokens").longValue()),
+                    null);
         }
     }
 
@@ -662,6 +668,88 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
+    }
+
+    NativeLlmProvider nativeProvider(String adapter) {
+        return switch (adapter) {
+            case "bedrock" -> bedrock;
+            case "vertex" -> vertex;
+            default -> null;
+        };
+    }
+
+    GatewayResponse invokeNative(
+            NativeLlmProvider provider,
+            ObjectNode body,
+            OpenAiEmbeddings.Request embeddings,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        boolean streaming = embeddings == null && body.path("stream").asBoolean(false);
+        if (!provider.supportsRequest(body, embeddings, model.providerModel()))
+            throw Failure.invalid("model", "The configured provider does not support this request.");
+        remaining(deadline);
+        var usage = begin(key, credential, model, streaming);
+        ApacheLlmTransport.Request request;
+        try {
+            request = provider.prepare(body, embeddings, model, base, secret, http, deadline, abort, recheck);
+            if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+            recheck.run();
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+        } catch (Exception e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+        if (streaming) {
+            var tools = OpenAiTools.selection(body);
+            boolean includeUsage =
+                    body.path("stream_options").path("include_usage").asBoolean(false);
+            return streams.openNative(
+                    request,
+                    model.name(),
+                    includeUsage,
+                    abort,
+                    usage,
+                    deadline,
+                    tools,
+                    provider,
+                    model.providerModel());
+        }
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers());
+            var types = upstream.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            if (embeddings != null) {
+                var result = OpenAiEmbeddings.response(
+                        provider.embeddingsResponse(upstream.body(), embeddings, model.providerModel()),
+                        model.name(),
+                        embeddings);
+                var response = OpenAiApi.json(200, result);
+                if (response.body().length > maxResponseBytes) throw Failure.provider();
+                finishEmbedding(result, usage);
+                return response;
+            }
+            var result = OpenAiChatJson.response(
+                    provider.chatResponse(upstream.body()), model.name(), OpenAiTools.selection(body));
+            var response = OpenAiApi.json(200, result);
+            if (response.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                if (OpenAiChatJson.hasContent(result.path("choices").path(0).path("message"))) usage.content();
+                usage.finish(SUCCESS, OpenAiChatJson.reported(result.get("usage")), null);
+            }
+            return response;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
     }
 
     GatewayResponse invokeAzure(

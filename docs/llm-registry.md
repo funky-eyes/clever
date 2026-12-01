@@ -562,6 +562,28 @@ For an API key, Clever sends the stored credential as `api-key`. For Entra, Clev
 
 Run `python3 scripts/smoke_llm_azure.py core/target/clever-core-<version>.jar` with the OpenAI Python SDK and GraalVM JDK 25 for the inference, fallback and key lifecycle checks. `AzureOpenAiTest` verifies the Entra exchange with a loopback authority.
 
+
+### AWS Bedrock provider
+
+Select **AWS Bedrock** (`bedrock`). Use the HTTPS Runtime origin for the signing region, such as `https://bedrock-runtime.us-east-1.amazonaws.com`. Provide an encrypted provider credential in the usual `secret` string. Enter a JSON object with `region`, `access_key_id`, `secret_access_key`, and `session_token` when using temporary credentials. The signing region and Runtime origin must match. Use an IAM identity scoped to the models and operations required by the alias.
+
+For **Chat Completions**, use the native Bedrock model ID or inference profile ID supported by Converse. The gateway translates buffered responses and AWS event-stream messages, including function calls and usage where supported. Supported inputs include text and inline JPEG, PNG, GIF or WebP. Choose only Converse-capable models for the primary and fallbacks.
+
+For **Embeddings**, use `amazon.titan-embed-text-v1`, `amazon.titan-embed-text-v2:0`, `cohere.embed-english-v3`, or `cohere.embed-multilingual-v3`. Titan accepts one text input. Titan V2 accepts dimensions 256, 512 or 1024. Cohere Embed v3 accepts up to 96 text inputs with fixed dimensions and uses `search_document` without truncation. Both OpenAI float and Base64 vector outputs are supported. [Amazon Bedrock Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) · [Titan embeddings](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-titan-embed-text.html) · [Cohere Embed v3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v3.html)
+
+### Google Vertex AI provider
+
+Select **Google Vertex AI** (`vertex`). Set the base URL to `https://us-central1-aiplatform.googleapis.com/v1/projects/example-project/locations/us-central1` for a regional endpoint, or `https://aiplatform.googleapis.com/v1/projects/example-project/locations/global` for a global endpoint. Keep the project and location in the URL and set the upstream model ID to the bare Google publisher model name.
+
+In the encrypted `secret` string, provide a service-account JSON key with `client_email` and a PKCS#8 RSA `private_key`. The standard `private_key_id` is optional. The gateway exchanges a signed assertion at `https://oauth2.googleapis.com/token`, refreshes short-lived access tokens, and rechecks the current authorization and provider configuration before inference.
+
+| Capability | Supported upstream models and options |
+| --- | --- |
+| Chat Completions | Text Chat and SSE for selected Gemini Flash and Pro models. Current Gemini 3.x text coverage includes 3.1 Flash-Lite, 3.5 Flash and Flash-Lite, and 3.8 Flash. These aliases accept text-only calls. The native function-call contract is verified against Gemini 2.0 and 2.5 family fixtures. Check the provider lifecycle for availability of those model versions. |
+| Embeddings | `text-embedding-005` and `text-multilingual-embedding-002` take up to five text inputs. `gemini-embedding-001` takes one text input. The gateway requests untruncated input and returns float or Base64 vectors. |
+
+Both adapters expose the granted gateway alias to callers and use the ordinary inference limits, usage reports, and retry policy. Native streams retain the selected provider after the response starts. Choose an available model and location from the provider’s model lifecycle. [Vertex inference API](https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/inference) · [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) · [Google service-account OAuth](https://developers.google.com/identity/protocols/oauth2/service-account)
+
 ### Anthropic Messages provider
 
 Choose **Provider protocol → Anthropic Messages** when creating a provider. Use `https://api.anthropic.com/v1` (or a permitted Messages-compatible API prefix), `"adapter":"anthropic"`, and the Anthropic API key as `secret`. The adapter appends `/messages` and sends the managed key through `x-api-key` with `anthropic-version: 2023-06-01`. An existing provider retains its adapter during rotation. Create a separate provider registration to use a different protocol. [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages) · [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)

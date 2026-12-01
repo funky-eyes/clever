@@ -1,6 +1,8 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'bedrock', 'vertex'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
+const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
+  providerAdapters.some(adapter => value === adapter);
 export type Provider = {
   id: string;
   team_id: string | null;
@@ -16,6 +18,7 @@ export type ModelCapability = 'chat' | 'chat_audio_input' | 'chat_audio_output' 
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability) =>
   adapter === 'openai' || capability === 'chat' ||
   (adapter === 'anthropic' && capability === 'responses_bridge') ||
+  ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
   (adapter === 'azure-openai' && (capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output'));
 export type AnthropicPromptCache = { ttl: "5m" | "1h"; max_breakpoints: 1 | 2 };
 export type Model = {
@@ -90,7 +93,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       kind === 'providers' &&
       typeof v.base_url === 'string' &&
       typeof v.has_secret === 'boolean' &&
-      (v.adapter === undefined || v.adapter === 'openai' || v.adapter === 'anthropic' || v.adapter === 'azure-openai')
+      (v.adapter === undefined || isProviderAdapter(v.adapter))
     )
       return {
         ...common, base_url: v.base_url, has_secret: v.has_secret, adapter: v.adapter ?? 'openai',

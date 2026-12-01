@@ -129,8 +129,18 @@ public interface LlmRegistry {
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
-                || (AzureOpenAi.ADAPTER.equals(adapter)
+                || (("bedrock".equals(adapter) || "vertex".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter))
                         && (capability == Capability.CHAT || capability == Capability.EMBEDDINGS));
+    }
+
+    static boolean supportsModel(String adapter, Capability capability, String providerModel) {
+        if (!supports(adapter, capability)) return false;
+        return switch (adapter) {
+            case "bedrock" -> BedrockLlm.supportsModel(capability, providerModel);
+            case "vertex" -> VertexLlm.supportsModel(capability, providerModel);
+            case AzureOpenAi.ADAPTER -> AzureOpenAi.deployment(providerModel);
+            default -> true;
+        };
     }
 
     static boolean openAiChatWire(String adapter) {

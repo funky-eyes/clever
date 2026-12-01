@@ -18,7 +18,7 @@ public final class JsonContentType {
         return matches(value, "text/event-stream");
     }
 
-    private static boolean matches(String value, String mediaType) {
+    public static boolean matches(String value, String mediaType) {
         if (value == null) return false;
         int delimiter = value.indexOf(';');
         if (delimiter < 0) delimiter = value.length();

@@ -57,6 +57,10 @@ final class OpenAiSseDecoder {
         return null;
     }
 
+    boolean hasIncompleteEvent() {
+        return hasData || count > lineStart;
+    }
+
     private void finishLine() {
         int n = count - lineStart;
         if (n >= 4
