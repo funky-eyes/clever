@@ -319,6 +319,8 @@ Chat で音声を入力するには、エイリアスの機能を **Chat Complet
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
+Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)
+
 SDK の生レスポンスから `x-clever-request-id` を取得すると、推論リクエストを上流へ送信した各試行を 24 時間以内に照会できます。チームの読み取り権限で、そのチームの試行を照会できます。[リクエストと試行の診断](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)

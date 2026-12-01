@@ -140,12 +140,32 @@ public interface LlmRegistry {
             int cacheTtlSeconds,
             LlmExternalChatInspector.Config externalGuardrails,
             String inspectorCredential,
-            LlmSemanticChatCache.Settings semanticCache) {
+            LlmSemanticChatCache.Settings semanticCache,
+            LlmSemanticRouting.Settings semanticRouting,
+            LlmChatEnsemble.Settings ensemble) {
         public static final int MAX_CACHE_TTL_SECONDS = 3600;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
         public ChatPolicy(long version, LlmChatGuardrails.Policy guardrails, int cacheTtlSeconds) {
-            this(version, guardrails, cacheTtlSeconds, null, null, null);
+            this(version, guardrails, cacheTtlSeconds, null, null, null, null, null);
+        }
+
+        public ChatPolicy(
+                long version,
+                LlmChatGuardrails.Policy guardrails,
+                int cacheTtlSeconds,
+                LlmExternalChatInspector.Config externalGuardrails,
+                String inspectorCredential,
+                LlmSemanticChatCache.Settings semanticCache) {
+            this(
+                    version,
+                    guardrails,
+                    cacheTtlSeconds,
+                    externalGuardrails,
+                    inspectorCredential,
+                    semanticCache,
+                    null,
+                    null);
         }
 
         public ChatPolicy {
@@ -156,6 +176,8 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("Invalid Chat policy version or cache TTL");
             if (inspectorCredential != null && externalGuardrails == null)
                 throw new IllegalArgumentException("External guardrail configuration is required");
+            if (semanticRouting != null && ensemble != null)
+                throw new IllegalArgumentException("Select a single Chat routing mode");
             LlmExternalChatInspector.validateCredential(inspectorCredential);
         }
 
@@ -171,6 +193,11 @@ public interface LlmRegistry {
 
     default ChatPolicy replaceChatPolicy(String team, String modelId, ChatPolicy policy) throws SQLException {
         throw new UnsupportedOperationException("Chat policy changes require an LLM registry");
+    }
+
+    /** Persist a Chat routing change against the alias version used to validate its registered targets. */
+    default ChatPolicy replaceChatPolicy(Model model, ChatPolicy policy) throws SQLException {
+        return replaceChatPolicy(model.teamId(), model.id(), policy);
     }
 
     List<Provider> providers(String team, String after, int limit) throws SQLException;

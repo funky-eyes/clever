@@ -4,6 +4,7 @@ import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.llm.AnthropicPromptCache;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmChatEnsemble;
 import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmHealthPolicy;
@@ -12,6 +13,7 @@ import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSemanticChatCache;
+import icu.funkye.clever.llm.LlmSemanticRouting;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.core.StreamReadFeature;
@@ -30,6 +32,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -285,7 +288,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         var policies = query(
                 """
                 SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds,
-                       chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache
+                       chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache,
+                       chat_semantic_routing,chat_ensemble
                 FROM clever_llm_model WHERE team_id=? AND id=?
                 """,
                 row -> {
@@ -303,6 +307,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                         .orElseThrow(
                                                 () -> new SQLException("Invalid stored external guardrail credential"));
                         String semanticJson = row.getString(8);
+                        String routingJson = row.getString(9);
+                        String ensembleJson = row.getString(10);
                         return new ChatPolicy(
                                 row.getLong(3),
                                 guardrails == null
@@ -313,7 +319,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 credential,
                                 semanticJson == null
                                         ? null
-                                        : LlmSemanticChatCache.Settings.parse(CHAT_GUARDRAILS.readValue(semanticJson)));
+                                        : LlmSemanticChatCache.Settings.parse(CHAT_GUARDRAILS.readValue(semanticJson)),
+                                routingJson == null
+                                        ? null
+                                        : LlmSemanticRouting.Settings.parse(CHAT_GUARDRAILS.readValue(routingJson)),
+                                ensembleJson == null
+                                        ? null
+                                        : LlmChatEnsemble.Settings.parse(CHAT_GUARDRAILS.readValue(ensembleJson)));
                     } catch (RuntimeException invalid) {
                         throw new SQLException("Invalid stored Chat policy");
                     }
@@ -326,6 +338,16 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public ChatPolicy replaceChatPolicy(String team, String modelId, ChatPolicy policy) throws SQLException {
+        return replaceChatPolicy(team, modelId, policy, null);
+    }
+
+    @Override
+    public ChatPolicy replaceChatPolicy(Model expectedModel, ChatPolicy policy) throws SQLException {
+        return replaceChatPolicy(expectedModel.teamId(), expectedModel.id(), policy, expectedModel);
+    }
+
+    private ChatPolicy replaceChatPolicy(String team, String modelId, ChatPolicy policy, Model expectedModel)
+            throws SQLException {
         if (chatPolicy(team, modelId).version() != policy.version() || policy.version() == Long.MAX_VALUE)
             throw new Conflict();
         var saved = new ChatPolicy(
@@ -334,15 +356,64 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 policy.cacheTtlSeconds(),
                 policy.externalGuardrails(),
                 policy.inspectorCredential(),
-                policy.semanticCache());
+                policy.semanticCache(),
+                policy.semanticRouting(),
+                policy.ensemble());
         String sealed = saved.inspectorCredential() == null
                 ? null
                 : cipher.seal(inspectorContext(team, modelId, saved.externalGuardrails()), saved.inspectorCredential());
-        write(
+        try (var connection = db.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                if (expectedModel != null) lockChatRoutingVersion(connection, expectedModel);
+                updateChatPolicy(connection, team, modelId, policy.version(), saved, sealed);
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                connection.rollback();
+                if (failure instanceof SQLException sql && constraintViolation(sql)) throw new Conflict();
+                throw failure;
+            }
+        }
+        return saved;
+    }
+
+    private static void lockChatRoutingVersion(Connection connection, Model expected) throws SQLException {
+        String sourceId = expected.catalogModelId();
+        // Lock the catalog source before its grant, following the same order as a cascading source update.
+        if (sourceId != null) lockChatModel(connection, PLATFORM, sourceId, null, expected.version());
+        lockChatModel(
+                connection, expected.teamId(), expected.id(), sourceId, sourceId == null ? expected.version() : null);
+    }
+
+    private static void lockChatModel(Connection connection, String team, String id, String sourceId, Long version)
+            throws SQLException {
+        try (var select = prepare(
+                        connection,
+                        """
+                        SELECT team_id,id,catalog_model_id,version
+                        FROM clever_llm_model WHERE team_id=? AND id=? FOR UPDATE
+                        """,
+                        team,
+                        id);
+                var row = select.executeQuery()) {
+            if (!row.next()
+                    || !team.equals(row.getString(1))
+                    || !id.equals(row.getString(2))
+                    || !Objects.equals(sourceId, row.getString(3))
+                    || (version != null && version != row.getLong(4))) throw new Conflict();
+        }
+    }
+
+    private static void updateChatPolicy(
+            Connection connection, String team, String modelId, long expectedVersion, ChatPolicy saved, String sealed)
+            throws SQLException {
+        try (var update = prepare(
+                connection,
                 """
                 UPDATE clever_llm_model
                 SET chat_policy_version=?,chat_guardrails=?,chat_cache_ttl_seconds=?,
-                    chat_external_guardrails=?,chat_inspector_secret_enc=?,chat_semantic_cache=?
+                    chat_external_guardrails=?,chat_inspector_secret_enc=?,chat_semantic_cache=?,
+                    chat_semantic_routing=?,chat_ensemble=?
                 WHERE team_id=? AND id=? AND chat_policy_version=?
                 """,
                 saved.version(),
@@ -355,10 +426,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 saved.semanticCache() == null
                         ? null
                         : saved.semanticCache().toJson().toString(),
+                saved.semanticRouting() == null
+                        ? null
+                        : saved.semanticRouting().toJson().toString(),
+                saved.ensemble() == null ? null : saved.ensemble().toJson().toString(),
                 team,
                 modelId,
-                policy.version());
-        return saved;
+                expectedVersion)) {
+            if (update.executeUpdate() != 1) throw new Conflict();
+        }
     }
 
     private static String inspectorContext(String team, String modelId, LlmExternalChatInspector.Config external) {
