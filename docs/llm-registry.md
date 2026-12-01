@@ -69,7 +69,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
 - Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
-- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting and Speech requests use configured order for this strategy.
+- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting, Speech and Image Generation requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
@@ -397,6 +397,24 @@ Send one UTF-8 JSON object with `Content-Type: application/json`. Use a nonblank
 The response sends the original audio bytes incrementally with the media type for the requested format. Supported values are `mp3` (default, `audio/mpeg`), `opus` (`audio/ogg`), `aac` (`audio/aac`), `flac` (`audio/flac`), `wav` (`audio/wav`) and `pcm` (`audio/pcm`). The request uses the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. The body is limited by `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, the shared upstream request deadline and the gateway's first-content and idle timeouts. A disconnect cancels upstream work. Once delivery starts, an upstream failure ends the download and the gateway does not replay it.
 
 Clever records quota admission and usage per provider attempt and attributes it to the caller and alias. A raw audio response provides no authoritative token counts, so its usage remains unavailable and follows the provisional quota charge. Lowest-cost routing uses the configured provider order for Speech. Latency and in-flight load use Speech observations.
+
+### Image Generation
+
+Set **Capability → Image Generation** on a model alias using an OpenAI-compatible provider that serves bearer-authenticated `POST /images/generations` under its API prefix. Upgrade all serving replicas before enabling the capability. Use `"capability":"image_generation"` in the management API and grant the alias to a caller token with `llm.invoke`. Each fallback model must accept the same options. [AISIX Image Generation](https://docs.api7.ai/ai-gateway/endpoints/image-generation) · [OpenAI Image Generation](https://developers.openai.com/api/reference/resources/images/methods/generate)
+
+```python
+from base64 import b64decode
+from pathlib import Path
+
+reply = client.images.generate(model="illustrator", prompt="A blue bicycle", output_format="png")
+Path("bicycle.png").write_bytes(b64decode(reply.data[0].b64_json, validate=True))
+```
+
+Send a single UTF-8 JSON object with `Content-Type: application/json` and a nonblank `prompt` of at most 32,000 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Omit `n` or set it to 1. The optional `size` is `auto`, `1024x1024`, `1536x1024` or `1024x1536`. Choose `auto`, `low`, `medium`, `high`, `xhigh` or `max` for `quality` and `auto`, `opaque` or `transparent` for `background`, subject to the upstream model's capabilities. The `output_format` is `png` by default and also supports `jpeg` and `webp`. JPEG and WebP accept integer `output_compression` from 0 to 100. Transparent backgrounds require PNG or WebP.
+
+The gateway returns one buffered image as `data[0].b64_json`. `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` limits the complete response, including base64 overhead, and the shared upstream deadline applies. Omit `stream` or set it to false. Partial images, URL output, legacy `response_format`, GIF, SVG and multipart edits are outside this route.
+
+Clever records each admitted attempt and settles token quotas with valid upstream usage. Missing token counts remain unavailable and retain the provisional token charge. Configured team budgets still require pricing and reserve the configured hold per attempt. Image charges remain uncertain because gateway rates do not distinguish image and text token prices. Lowest-cost routing uses the configured provider order. [OpenAI Pricing](https://developers.openai.com/api/docs/pricing)
 
 ### Legacy text completions
 

@@ -66,6 +66,8 @@ public final class OpenAiApi {
         router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
         router.post("/v1/embeddings", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS))));
         router.post("/v1/audio/speech", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.SPEECH))));
+        router.post(
+                "/v1/images/generations", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.IMAGE_GENERATION))));
         router.post("/v1/rerank", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RERANK))));
         router.post("/v1/responses", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES))));
         router.post("/v1/messages", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE))));
@@ -139,6 +141,9 @@ public final class OpenAiApi {
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
         var speech = capability == LlmRegistry.Capability.SPEECH ? OpenAiSpeech.request(request.body()) : null;
+        var image = capability == LlmRegistry.Capability.IMAGE_GENERATION
+                ? OpenAiImageGeneration.request(request.body())
+                : null;
         var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
         var responses =
                 capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.readRequest(request.body()) : null;
@@ -151,6 +156,7 @@ public final class OpenAiApi {
                     case EMBEDDINGS -> embeddings.body();
                     case RERANK -> rerank.body();
                     case SPEECH -> speech.body();
+                    case IMAGE_GENERATION -> image.body();
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
                 };
@@ -158,7 +164,8 @@ public final class OpenAiApi {
         var routes = callers.candidates(caller, alias);
         var aliasCapability = routes.getFirst().capability();
         if ((aliasCapability == LlmRegistry.Capability.RERANK) != (rerank != null)
-                || (aliasCapability == LlmRegistry.Capability.SPEECH) != (speech != null)) {
+                || (aliasCapability == LlmRegistry.Capability.SPEECH) != (speech != null)
+                || (aliasCapability == LlmRegistry.Capability.IMAGE_GENERATION) != (image != null)) {
             caller.current();
             throw new LlmCallerAccess.Denied();
         }
@@ -223,7 +230,9 @@ public final class OpenAiApi {
         var kind = observationKind(capability, anthropic);
         boolean streaming = speech != null || body.path("stream").asBoolean(false);
         var strategy = routes.getFirst().strategy();
-        boolean tokenPriced = kind != LlmRoutingSignal.Kind.COUNT && kind != LlmRoutingSignal.Kind.SPEECH;
+        boolean tokenPriced = kind != LlmRoutingSignal.Kind.COUNT
+                && kind != LlmRoutingSignal.Kind.SPEECH
+                && kind != LlmRoutingSignal.Kind.IMAGE_GENERATION;
         boolean costRanked = binding == null && strategy == LlmRegistry.RoutingStrategy.LEAST_COST && tokenPriced;
         Map<String, LlmRoutingSignal> signals = binding == null
                         && strategy.usesSignals()
@@ -338,6 +347,9 @@ public final class OpenAiApi {
                 if (speech != null)
                     return adapter.speech(
                             speech, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                if (image != null)
+                    return adapter.generateImage(
+                            image, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 if (rerank != null)
                     return adapter.rerank(
                             rerank, model, base, secret, request.requestAborted(), key, credentialId, deadline);
@@ -426,6 +438,7 @@ public final class OpenAiApi {
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case SPEECH -> LlmRoutingSignal.Kind.SPEECH;
+            case IMAGE_GENERATION -> LlmRoutingSignal.Kind.IMAGE_GENERATION;
             case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> LlmRoutingSignal.Kind.RESPONSES;
         };
     }

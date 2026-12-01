@@ -270,6 +270,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `POST /v1/embeddings` | 使用支持向量嵌入的别名，返回单条或批量向量 |
 | `POST /v1/rerank` | 使用重排序别名给文本列表排序 |
 | `POST /v1/audio/speech` | 通过文本转语音别名生成音频 |
+| `POST /v1/images/generations` | 通过图像生成别名生成栅格图像 |
 | `POST /v1/responses` | 使用支持 Responses 的别名调用无状态文本或函数工具，支持 JSON 和 SSE |
 | `messages` | 非空数组；角色为 developer、system、user 或 assistant，内容为字符串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依次为 0–2、0–1、−2–2、−2–2 |
@@ -281,6 +282,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)
 
 为提供 Speech 端点的 OpenAI 兼容供应商选择**文本转语音**能力，并向调用令牌授权该别名。调用 `client.audio.speech.create(model="speaker", voice="alloy", input="你好")` 生成二进制音频。SDK 也支持流式下载。 [Speech API](../../llm-registry.md#speech)
+
+为 OpenAI 兼容供应商的模型别名选择**图像生成**能力，并向调用令牌授权。调用 `client.images.generate(model="illustrator", prompt="一辆蓝色自行车")`，解码 `data[0].b64_json` 即可得到图像。每次调用缓冲返回一张 PNG、JPEG 或 WebP 图像。 [Image Generation API](../../llm-registry.md#image-generation)
 
 将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 如果原生上游支持保存 Responses，请选择 **有状态 Responses API**，并在同一别名的下一次请求中将返回的 ID 作为 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 

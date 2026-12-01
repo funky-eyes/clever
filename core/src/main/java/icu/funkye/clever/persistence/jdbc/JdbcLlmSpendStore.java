@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.StableKeyHash;
@@ -204,10 +205,11 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             throws SQLException {
         Price price;
         String team;
+        boolean imageGeneration;
         try (var s = statement(
                         c,
                         """
-                SELECT s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,u.team_id
+                SELECT s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,u.team_id,u.route_kind
                 FROM clever_llm_spend s JOIN clever_llm_usage u
                   ON s.request_id=u.request_id AND s.attempt_no=u.attempt_no
                 WHERE s.request_id=? AND s.attempt_no=? AND s.quote_state='pending'
@@ -218,10 +220,13 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             if (!r.next()) return;
             price = readPrice(r, 1);
             team = r.getString(6);
+            imageGeneration = LlmRoutingSignal.Kind.IMAGE_GENERATION.name().equals(r.getString(7));
         }
         // Use the same per-team lock as admission. The usage row is already fenced in this transaction.
         budget(c, team, true);
-        boolean known = counts != null
+        // Image pricing needs modality-specific rates. Keep its budget hold without estimating a charge.
+        boolean known = !imageGeneration
+                && counts != null
                 && counts.input() >= 0
                 && counts.output() >= 0
                 && (counts.cached() == null || counts.cached() >= 0 && counts.cached() <= counts.input());

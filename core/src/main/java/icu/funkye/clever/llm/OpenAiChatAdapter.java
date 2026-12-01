@@ -278,6 +278,42 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return streams.openSpeech(request, input.format(), abort, begin(key, credential, model, true), deadline);
     }
 
+    GatewayResponse generateImage(
+            OpenAiImageGeneration.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = upstreamRequest(
+                endpoint(base, "images/generations"),
+                payload(modelPayload(input.body(), model)),
+                secret,
+                false,
+                deadline);
+        var usage = begin(key, credential, model, false);
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers());
+            var types = upstream.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var result = OpenAiImageGeneration.response(upstream.body(), input);
+            var response = OpenAiApi.json(200, result.body());
+            if (response.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                usage.content();
+                usage.finish(SUCCESS, result.counts(), null);
+            }
+            return response;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     GatewayResponse rerank(
             OpenAiRerank.Request input,
             LlmRegistry.Model model,
