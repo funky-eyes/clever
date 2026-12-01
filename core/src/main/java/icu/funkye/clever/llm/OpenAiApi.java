@@ -50,6 +50,7 @@ public final class OpenAiApi {
         router.post("/v1/chat/completions", guarded(this::chat));
         router.post("/v1/completions", guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS)));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
+        router.post("/v1/audio/speech", guarded(r -> invoke(r, LlmRegistry.Capability.SPEECH)));
         router.post("/v1/rerank", guarded(r -> invoke(r, LlmRegistry.Capability.RERANK)));
         router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
         router.post("/v1/messages", anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)));
@@ -112,6 +113,7 @@ public final class OpenAiApi {
         var nativeInput = anthropic == null ? null : anthropicBody(request, anthropic);
         var embeddings =
                 capability == LlmRegistry.Capability.EMBEDDINGS ? OpenAiEmbeddings.request(request.body()) : null;
+        var speech = capability == LlmRegistry.Capability.SPEECH ? OpenAiSpeech.request(request.body()) : null;
         var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
         var responses =
                 capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.readRequest(request.body()) : null;
@@ -123,13 +125,15 @@ public final class OpenAiApi {
                         nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RERANK -> rerank.body();
+                    case SPEECH -> speech.body();
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
-        boolean rerankAlias = routes.getFirst().capability() == LlmRegistry.Capability.RERANK;
-        if (rerankAlias != (rerank != null)) {
+        var aliasCapability = routes.getFirst().capability();
+        if ((aliasCapability == LlmRegistry.Capability.RERANK) != (rerank != null)
+                || (aliasCapability == LlmRegistry.Capability.SPEECH) != (speech != null)) {
             caller.current();
             throw new LlmCallerAccess.Denied();
         }
@@ -192,19 +196,17 @@ public final class OpenAiApi {
             throw upstreamUnavailable();
         }
         var kind = observationKind(capability, anthropic);
-        boolean streaming = body.path("stream").asBoolean(false);
+        boolean streaming = speech != null || body.path("stream").asBoolean(false);
         var strategy = routes.getFirst().strategy();
-        boolean costRanked = binding == null
-                && strategy == LlmRegistry.RoutingStrategy.LEAST_COST
-                && kind != LlmRoutingSignal.Kind.COUNT;
+        boolean tokenPriced = kind != LlmRoutingSignal.Kind.COUNT && kind != LlmRoutingSignal.Kind.SPEECH;
+        boolean costRanked = binding == null && strategy == LlmRegistry.RoutingStrategy.LEAST_COST && tokenPriced;
         Map<String, LlmRoutingSignal> signals = binding == null
                         && strategy.usesSignals()
                         && (costRanked || strategy != LlmRegistry.RoutingStrategy.LEAST_COST && routes.size() > 1)
                 ? callers.routingSignals(routes, kind, streaming)
                 : Map.of();
         try {
-            if (binding == null
-                    && (kind != LlmRoutingSignal.Kind.COUNT || strategy != LlmRegistry.RoutingStrategy.LEAST_COST)) {
+            if (binding == null && (tokenPriced || strategy != LlmRegistry.RoutingStrategy.LEAST_COST)) {
                 long estimatedInput = costRanked ? (request.body().length + 3L) / 4 : 0;
                 long estimatedOutput =
                         costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS && kind != LlmRoutingSignal.Kind.RERANK
@@ -308,6 +310,9 @@ public final class OpenAiApi {
                 if (embeddings != null)
                     return adapter.embed(
                             embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                if (speech != null)
+                    return adapter.speech(
+                            speech, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 if (rerank != null)
                     return adapter.rerank(
                             rerank, model, base, secret, request.requestAborted(), key, credentialId, deadline);
@@ -389,6 +394,7 @@ public final class OpenAiApi {
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
+            case SPEECH -> LlmRoutingSignal.Kind.SPEECH;
             case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> LlmRoutingSignal.Kind.RESPONSES;
         };
     }

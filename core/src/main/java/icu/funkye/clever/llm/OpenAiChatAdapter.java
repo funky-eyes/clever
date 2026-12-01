@@ -252,6 +252,32 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    GatewayResponse speech(
+            OpenAiSpeech.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        URI target = endpoint(base, "audio/speech");
+        byte[] body = payload(modelPayload(input.body(), model));
+        remaining(deadline);
+        var request = new ApacheLlmTransport.Request(
+                target,
+                Map.of(
+                        "Authorization",
+                        "Bearer " + secret,
+                        "Accept",
+                        input.format().mediaType() + ", application/octet-stream",
+                        "Accept-Encoding",
+                        "identity"),
+                body);
+        return streams.openSpeech(request, input.format(), abort, begin(key, credential, model, true), deadline);
+    }
+
     GatewayResponse rerank(
             OpenAiRerank.Request input,
             LlmRegistry.Model model,

@@ -88,9 +88,12 @@ final class JdbcLlmRoutingSignals {
 
     private static long inFlight(Connection c, LlmRegistry.Route route, LlmRoutingSignal.Kind kind, long now)
             throws SQLException {
-        String operation = kind == LlmRoutingSignal.Kind.RERANK
-                ? " AND route_kind='RERANK'"
-                : " AND (route_kind IS NULL OR route_kind<>'RERANK')";
+        String operation =
+                switch (kind) {
+                    case RERANK -> " AND route_kind='RERANK'";
+                    case SPEECH -> " AND route_kind='SPEECH'";
+                    default -> " AND (route_kind IS NULL OR route_kind NOT IN ('RERANK','SPEECH'))";
+                };
         try (var s = c.prepareStatement(
                 "SELECT COUNT(*) " + TARGET + " AND outcome='pending' AND route_expires_at_ms>?" + operation)) {
             bind(s, route);
