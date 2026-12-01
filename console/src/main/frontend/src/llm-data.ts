@@ -12,7 +12,7 @@ export type Provider = {
   version: number;
   shared?: boolean;
 };
-export type ModelCapability = 'chat' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'rerank';
+export type ModelCapability = 'chat' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'rerank' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability) =>
   adapter === 'openai' || capability === 'chat' ||
   (adapter === 'anthropic' && capability === 'responses_bridge') ||
@@ -102,7 +102,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       typeof v.provider_id === 'string' &&
       (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' ||
         v.capability === 'responses' || v.capability === 'responses_bridge' ||
-        v.capability === 'responses_state' || v.capability === 'rerank') &&
+        v.capability === 'responses_state' || v.capability === 'rerank' || v.capability === 'completions') &&
       (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0)) &&
       (v.anthropic_prompt_cache === undefined || promptCache(v.anthropic_prompt_cache))
     )

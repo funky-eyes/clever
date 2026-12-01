@@ -280,6 +280,8 @@ Create a **Rerank** alias using a provider that serves the compatible `/rerank` 
 
 Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. For a native upstream that stores responses, choose **Stateful Responses API** and pass the returned ID as `previous_response_id` on the same alias to continue. [Responses API](../../llm-registry.md#responses-api)
 
+Set the alias capability to **Text Completions** on an OpenAI-compatible provider that supports the legacy endpoint, and grant the alias to the caller token. Use `client.completions.create(model="text", prompt="Write a sentence.")` for JSON or add `stream=True` for SSE. [Legacy text completions](../../llm-registry.md#legacy-text-completions)
+
 Set the provider protocol to **Anthropic Messages** and provide the Anthropic API prefix and key. Use a Chat alias for Claude through `client.chat.completions`. JSON, SSE, function tools and usage are translated for the SDK. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
 For a native Claude alias, enable **Anthropic prompt caching** in **Model aliases** and choose a five-minute or one-hour lifetime and one or two breakpoints. Usage reports separate cache reads and writes. [Anthropic prompt caching](../../llm-registry.md#anthropic-prompt-caching)

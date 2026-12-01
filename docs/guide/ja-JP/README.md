@@ -280,6 +280,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 応答を保存できるネイティブ上流では、ステートフル Responses API を選択し、同じエイリアスの次のリクエストで返された ID を `previous_response_id` に指定します。 [Responses API](../../llm-registry.md#responses-api)
 
+旧式のエンドポイントに対応する OpenAI 互換プロバイダーで、エイリアスの機能を **Text Completions** に設定し、呼び出しトークンに許可します。`client.completions.create(model="text", prompt="一文を書いてください。")` で JSON を取得し、`stream=True` を追加すると SSE を使用できます。[旧式のテキスト補完](../../llm-registry.md#legacy-text-completions)
+
 プロバイダーのプロトコルに **Anthropic Messages** を選び、Anthropic API のプレフィックスとキーを入力します。Claude 用の Chat エイリアスを `client.chat.completions` で呼び出せます。JSON、SSE、関数ツール、使用量が変換されます。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
 ネイティブ Claude のエイリアスでは、モデルエイリアスで Anthropic プロンプトキャッシュを有効にし、有効期間を 5 分または 1 時間、ブレークポイントの上限を 1 または 2 に設定できます。使用量レポートではキャッシュの読み取りと書き込みを分けて表示します。 [Anthropic プロンプトキャッシュ](../../llm-registry.md#anthropic-prompt-caching)

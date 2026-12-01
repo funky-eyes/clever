@@ -59,6 +59,10 @@ final class OpenAiChatJson {
         return object(bytes, READER);
     }
 
+    static ObjectNode requestObject(byte[] bytes) {
+        return object(bytes, REQUEST_READER);
+    }
+
     private static ObjectNode object(byte[] bytes, ObjectReader parser) {
         try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder())) {
             JsonNode node = parser.readValue(reader);
@@ -69,7 +73,7 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode request(byte[] bytes) {
-        ObjectNode body = object(bytes, REQUEST_READER);
+        ObjectNode body = requestObject(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames())) throw Failure.invalid(null, "Unsupported chat request field.");
         JsonNode model = body.path("model");
@@ -111,12 +115,7 @@ final class OpenAiChatJson {
         range(body, "top_p", 0, 1);
         range(body, "frequency_penalty", -2, 2);
         range(body, "presence_penalty", -2, 2);
-        if (body.has("stop")) {
-            JsonNode stop = body.get("stop");
-            if (stop.isArray() && !stop.isEmpty() && stop.size() <= 4) {
-                for (var text : stop) checkStop(text);
-            } else checkStop(stop);
-        }
+        if (body.has("stop")) validateStop(body.get("stop"));
         return body;
     }
 
@@ -180,6 +179,12 @@ final class OpenAiChatJson {
         };
     }
 
+    static void validateStop(JsonNode value) {
+        if (value.isArray() && !value.isEmpty() && value.size() <= 4) {
+            for (var stop : value) checkStop(stop);
+        } else checkStop(value);
+    }
+
     private static void checkStop(JsonNode text) {
         if (!text.isTextual() || text.textValue().isEmpty())
             throw Failure.invalid("stop", "Expected one to four nonempty stop strings.");
@@ -195,7 +200,7 @@ final class OpenAiChatJson {
             throw Failure.invalid(key, "Expected a positive token limit.");
     }
 
-    private static void range(ObjectNode body, String key, long min, long max) {
+    static void range(ObjectNode body, String key, long min, long max) {
         var n = body.get(key);
         if (n == null) return;
         if (!n.isNumber()) throw Failure.invalid(key, "Expected a numeric generation parameter.");

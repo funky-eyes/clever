@@ -27,7 +27,8 @@ public interface LlmRegistry {
         RESPONSES("responses"),
         RESPONSES_BRIDGE("responses_bridge"),
         RESPONSES_STATE("responses_state"),
-        RERANK("rerank");
+        RERANK("rerank"),
+        COMPLETIONS("completions");
 
         private final String wireName;
 
@@ -47,6 +48,7 @@ public interface LlmRegistry {
                 case "responses_bridge" -> RESPONSES_BRIDGE;
                 case "responses_state" -> RESPONSES_STATE;
                 case "rerank" -> RERANK;
+                case "completions" -> COMPLETIONS;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
         }

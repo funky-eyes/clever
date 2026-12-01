@@ -48,6 +48,7 @@ public final class OpenAiApi {
     public void register(Router router) {
         router.get("/v1/models", guarded(this::models));
         router.post("/v1/chat/completions", guarded(this::chat));
+        router.post("/v1/completions", guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS)));
         router.post("/v1/embeddings", guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS)));
         router.post("/v1/rerank", guarded(r -> invoke(r, LlmRegistry.Capability.RERANK)));
         router.post("/v1/responses", guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES)));
@@ -114,12 +115,15 @@ public final class OpenAiApi {
         var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
         var responses =
                 capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.readRequest(request.body()) : null;
+        var completions =
+                capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
                     case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RERANK -> rerank.body();
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
+                    case COMPLETIONS -> completions.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
@@ -315,6 +319,9 @@ public final class OpenAiApi {
                     return adapter.respond(
                             responses, model, base, secret, request.requestAborted(), key, credentialId, deadline, ids);
                 }
+                if (completions != null)
+                    return adapter.completeText(
+                            completions, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 return adapter.complete(
                         body,
                         model,
@@ -366,6 +373,7 @@ public final class OpenAiApi {
         return switch (capability) {
             case CHAT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
+            case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> LlmRoutingSignal.Kind.RESPONSES;
         };

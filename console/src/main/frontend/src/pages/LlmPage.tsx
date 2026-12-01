@@ -429,6 +429,7 @@ const capabilityLabels = {
   responses: 'llmCapabilityResponses',
   responses_bridge: 'llmCapabilityResponsesBridge',
   responses_state: 'llmCapabilityResponsesStateful',
+  completions: 'llmCapabilityCompletions',
 } as const;
 
 function RegistryPanel({
@@ -687,6 +688,7 @@ function RegistryPanel({
                     { value: 'responses', label: t('llmCapabilityResponses') },
                     { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
                     { value: 'responses_state', label: t('llmCapabilityResponsesStateful') },
+                    { value: 'completions', label: t('llmCapabilityCompletions') },
                   ]}
                 />
               </Form.Item>

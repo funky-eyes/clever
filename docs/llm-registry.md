@@ -336,6 +336,21 @@ Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text 
 
 Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
 
+### Legacy text completions
+
+Set **Capability → Text Completions** on an alias backed by an OpenAI-compatible provider that implements the legacy endpoint. Upgrade all serving replicas before enabling the capability. In the management API, set `"capability":"completions"`. Grant the alias to the caller token. Clever appends `/completions` to the configured provider API prefix, sends the registered upstream model ID with the managed credential, and returns the public alias in success responses. [AISIX Text Completions](https://docs.api7.ai/ai-gateway/endpoints/text-completions) · [OpenAI Completions API](https://developers.openai.com/api/reference/resources/completions/methods/create)
+
+```python
+reply = client.completions.create(model="text", prompt="Write a sentence about gateways.", max_tokens=40)
+print(reply.choices[0].text)
+```
+
+`POST /v1/completions` accepts a single string prompt or a flat array of 1–8192 nonnegative 32-bit token IDs. `n` accepts 1–4 and defaults to one. The optional generation fields are `max_tokens`, `temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `echo`, `suffix`, `seed`, and `user`. `stop` takes one nonempty string or an array of up to four. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Batched prompts, `best_of` and log-probability requests are outside this subset. An alias grant must match the endpoint capability. Provider selection supports the OpenAI-compatible adapter.
+
+Buffered results use object `text_completion` and return choices in index order. Set `stream=True` for an SSE sequence of `text_completion` chunks. Each choice has a stable zero-based index and its own finish reason. A successful stream ends with `[DONE]` after all choices finish. Use `stream_options={"include_usage": True}` to request provider usage in the stream. Clever records reported usage and applies its ordinary quota rules when the provider omits usage. It validates the first chunk before sending HTTP 200. Later provider errors produce an SSE error without `[DONE]` or replay on another target.
+
+Run `python3 scripts/smoke_llm_completions.py core/target/clever-core-<version>.jar` with GraalVM JDK 25 and the OpenAI Python SDK.
+
 ### Responses API
 
 For stateless native calls, set **Capability → Responses API** on an alias whose provider and fallback models support the OpenAI-compatible `/responses` endpoint. In the management API use `"capability":"responses"`. Use that alias with a Clever caller token that has its model grant. The adapter appends `/responses` to the provider URL and uses the managed key and native model ID. Responses delivered to the caller use the public alias. [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility) · [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
@@ -431,7 +446,7 @@ Run `python3 scripts/smoke_llm_azure.py core/target/clever-core-<version>.jar` w
 
 Choose **Provider protocol → Anthropic Messages** when creating a provider. Use `https://api.anthropic.com/v1` (or a permitted Messages-compatible API prefix), `"adapter":"anthropic"`, and the Anthropic API key as `secret`. The adapter appends `/messages` and sends the managed key through `x-api-key` with `anthropic-version: 2023-06-01`. An existing provider retains its adapter during rotation. Create a separate provider registration to use a different protocol. [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages) · [AISIX provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility)
 
-This adapter supports aliases with `capability: "chat"` on `POST /v1/chat/completions`, in JSON and SSE. Choose a Claude model ID as `provider_model`. Embeddings and Responses require an eligible OpenAI-compatible provider. Both primary and fallback selections check capability. A Chat alias can use an Anthropic primary and an OpenAI-compatible fallback under the existing retry rules.
+This adapter supports aliases with `capability: "chat"` on `POST /v1/chat/completions`, in JSON and SSE. Choose a Claude model ID as `provider_model`. Embeddings, Responses and legacy text completions require an eligible adapter. Both primary and fallback selections check capability. A Chat alias can use an Anthropic primary and an OpenAI-compatible fallback under the existing retry rules.
 
 | OpenAI Chat input | Anthropic Messages conversion |
 | --- | --- |
@@ -483,7 +498,7 @@ JSON responses use the native Message envelope and SSE ends with `message_stop`.
 | --- | --- |
 | Anthropic with a Chat alias | Native JSON and SSE |
 | OpenAI-compatible Chat alias | Translated JSON and SSE for the supported request subset |
-| Embeddings or Responses alias | Ineligible |
+| Embeddings, Responses or Text Completions alias | Ineligible |
 
 The OpenAI-compatible target receives `POST /chat/completions` with the configured model, `max_completion_tokens`, system instructions, text and image parts, custom tools and correlated tool history. It must accept the Chat options in use, including `stream_options.include_usage` for streaming. Explicit cache markers, `top_k`, `metadata.user_id`, more than four stop sequences, image or error-marked tool results, and assistant history with text after a tool call require a native Anthropic target. Clever skips incompatible targets and returns an Anthropic permission error when no eligible target remains.
 
