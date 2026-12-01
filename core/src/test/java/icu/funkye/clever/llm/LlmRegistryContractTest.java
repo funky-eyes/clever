@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import javax.sql.DataSource;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -246,6 +247,16 @@ public class LlmRegistryContractTest {
                         .isEqualTo("embeddings");
                 assertThatThrownBy(() -> replica.dispatchCurrent(beforeCapabilityUpdate, POLICY, send))
                         .isInstanceOf(LlmRegistry.Conflict.class);
+                exerciseExtendedChatPolicy(
+                        router,
+                        replica,
+                        db,
+                        team,
+                        other,
+                        token,
+                        modelId,
+                        secondAlias.path("id").asText(),
+                        base);
                 var beforeRotation = replica.resolve(team, "chat");
                 assertThatThrownBy(() -> replica.resolve(team, "CHAT")).isInstanceOf(LlmRegistry.Conflict.class);
                 String before = ciphertext(db, providerId);
@@ -284,7 +295,8 @@ public class LlmRegistryContractTest {
                 assertThat(records).anyMatch(r -> modelId.equals(r.resourceId()));
                 assertThat(records)
                         .anyMatch(r -> modelId.equals(r.resourceId()) && "llm_chat_policy".equals(r.resourceType()));
-                assertThat(records.toString()).doesNotContain(first, next, token, "私密内容");
+                assertThat(records.toString())
+                        .doesNotContain(first, next, token, "私密内容", "external-inspector-key", "rotated-inspector-key");
                 var platformAdmin = identities.createUser("platform-" + suffix, null, null, "hash", true, List.of());
                 String platformSession = sessions.issue(
                                 jwt, platformAdmin.id(), null, platformAdmin.version(), now, now + 3600)
@@ -392,6 +404,135 @@ public class LlmRegistryContractTest {
         assertThat(winner.version()).isEqualTo(3);
         assertThat(winner.cacheTtlSeconds()).isIn(31, 32);
         call(router, "PUT", item, session, "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+    }
+
+    private static void exerciseExtendedChatPolicy(
+            Router router,
+            LlmRegistry store,
+            DataSource db,
+            String team,
+            String other,
+            String session,
+            String modelId,
+            String embeddingId,
+            String providerBase)
+            throws Exception {
+        String item = "/teams/" + team + "/llm/models/" + modelId + "/chat-policy";
+        String endpoint = providerBase + "/analyze";
+        String secret = "external-inspector-key";
+        String rotated = "rotated-inspector-key";
+        String foreignProvider = UUID.randomUUID().toString();
+        String foreignModel = UUID.randomUUID().toString();
+        store.createProvider(
+                new LlmRegistry.Provider(
+                        foreignProvider, other, "foreign-encoder", providerBase, "openai", true, true, 0),
+                "foreign-fixture-secret");
+        store.createModel(new LlmRegistry.Model(
+                foreignModel,
+                other,
+                "foreign-encoder",
+                foreignProvider,
+                "encoder",
+                true,
+                0,
+                LlmRegistry.Capability.EMBEDDINGS));
+        var change = JSON.createObjectNode()
+                .put("version", 4)
+                .put("cache_ttl_seconds", 30)
+                .putNull("guardrails");
+        var ext = change.putObject("external_guardrails")
+                .put("endpoint", endpoint)
+                .put("direction", "both")
+                .put("mode", "enforce")
+                .put("action", "redact")
+                .put("language", "en")
+                .put("timeout_ms", 250)
+                .put("credential", secret);
+        ext.putArray("entities").add("EMAIL_ADDRESS");
+        var semantic = change.putObject("semantic_cache")
+                .put("embedding_model_id", embeddingId)
+                .put("threshold", .98);
+        call(router, "PUT", item.replace(team, other), session, change.toString(), 403);
+        semantic.put("embedding_model_id", foreignModel);
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("embedding_model_id", modelId);
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("embedding_model_id", embeddingId);
+        change.put("cache_ttl_seconds", 0);
+        call(router, "PUT", item, session, change.toString(), 400);
+        change.put("cache_ttl_seconds", 30);
+        ext.put("endpoint", endpoint.replace("127.0.0.1", "127.0.0.2"));
+        assertThat(call(router, "PUT", item, session, change.toString(), 400).toString())
+                .doesNotContain(secret);
+        ext.put("endpoint", endpoint).put("credential", "unsafe secret with spaces");
+        assertThat(call(router, "PUT", item, session, change.toString(), 400).toString())
+                .doesNotContain("unsafe secret with spaces");
+        ext.put("credential", secret);
+        var saved = call(router, "PUT", item, session, change.toString(), 200);
+        assertThat(saved.path("version").asLong()).isEqualTo(5);
+        assertThat(saved.at("/external_guardrails/has_credential").asBoolean()).isTrue();
+        assertThat(saved.at("/external_guardrails/credential").isMissingNode()).isTrue();
+        assertThat(saved.toString()).doesNotContain(secret);
+        assertThat(saved.path("semantic_cache")).isEqualTo(semantic);
+        assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(saved);
+        assertThat(store.chatPolicy(team, modelId).inspectorCredential()).isEqualTo(secret);
+        assertThat(store.chatPolicy(team, modelId).toString()).doesNotContain(secret);
+        assertInspectorStorage(db, modelId, secret);
+
+        // The #265 client payload may still update the local policy without clearing either extension.
+        var retained =
+                call(router, "PUT", item, session, "{\"version\":5,\"guardrails\":null,\"cache_ttl_seconds\":60}", 200);
+        assertThat(retained.path("external_guardrails")).isEqualTo(saved.path("external_guardrails"));
+        assertThat(retained.path("semantic_cache")).isEqualTo(saved.path("semantic_cache"));
+        assertThat(store.chatPolicy(team, modelId).inspectorCredential()).isEqualTo(secret);
+
+        change.put("version", 6);
+        ext.put("endpoint", providerBase + "/new/analyze").remove("credential");
+        call(router, "PUT", item, session, change.toString(), 400);
+        ext.put("credential", rotated);
+        change.put("version", 5);
+        call(router, "PUT", item, session, change.toString(), 409);
+        change.put("version", 6);
+        assertThat(call(router, "PUT", item, session, change.toString(), 200).toString())
+                .doesNotContain(rotated);
+        assertThat(store.chatPolicy(team, modelId).inspectorCredential()).isEqualTo(rotated);
+        assertInspectorStorage(db, modelId, rotated);
+
+        change.put("version", 7);
+        ext.put("endpoint", endpoint).putNull("credential");
+        var cleared = call(router, "PUT", item, session, change.toString(), 200);
+        assertThat(cleared.at("/external_guardrails/has_credential").asBoolean())
+                .isFalse();
+        assertThat(store.chatPolicy(team, modelId).inspectorCredential()).isNull();
+        assertInspectorStorage(db, modelId, null);
+        var disabled = call(
+                router,
+                "PUT",
+                item,
+                session,
+                "{\"version\":8,\"guardrails\":null,\"cache_ttl_seconds\":0,\"external_guardrails\":null}",
+                200);
+        assertThat(disabled.has("external_guardrails")).isFalse();
+        assertThat(disabled.has("semantic_cache")).isFalse();
+        assertThat(store.chatPolicy(team, modelId)).isEqualTo(new LlmRegistry.ChatPolicy(9, null, 0));
+    }
+
+    private static void assertInspectorStorage(DataSource db, String modelId, String secret) throws Exception {
+        try (var connection = db.getConnection();
+                var query = connection.prepareStatement(
+                        """
+                    SELECT chat_external_guardrails,chat_inspector_secret_enc FROM clever_llm_model WHERE id=?
+                    """)) {
+            query.setString(1, modelId);
+            try (var rows = query.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                if (secret == null) assertThat(rows.getString(2)).isNull();
+                else {
+                    assertThat(rows.getString(1)).doesNotContain(secret, "credential");
+                    assertThat(rows.getString(2)).startsWith("v2:").doesNotContain(secret);
+                }
+            }
+        }
     }
 
     private static boolean competingChatPolicyWrite(

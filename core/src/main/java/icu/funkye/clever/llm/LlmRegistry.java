@@ -134,13 +134,34 @@ public interface LlmRegistry {
         return "openai".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter);
     }
 
-    record ChatPolicy(long version, LlmChatGuardrails.Policy guardrails, int cacheTtlSeconds) {
+    record ChatPolicy(
+            long version,
+            LlmChatGuardrails.Policy guardrails,
+            int cacheTtlSeconds,
+            LlmExternalChatInspector.Config externalGuardrails,
+            String inspectorCredential,
+            LlmSemanticChatCache.Settings semanticCache) {
         public static final int MAX_CACHE_TTL_SECONDS = 3600;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
+        public ChatPolicy(long version, LlmChatGuardrails.Policy guardrails, int cacheTtlSeconds) {
+            this(version, guardrails, cacheTtlSeconds, null, null, null);
+        }
+
         public ChatPolicy {
-            if (version < 0 || cacheTtlSeconds < 0 || cacheTtlSeconds > MAX_CACHE_TTL_SECONDS)
+            if (version < 0
+                    || cacheTtlSeconds < 0
+                    || cacheTtlSeconds > MAX_CACHE_TTL_SECONDS
+                    || (cacheTtlSeconds == 0 && semanticCache != null))
                 throw new IllegalArgumentException("Invalid Chat policy version or cache TTL");
+            if (inspectorCredential != null && externalGuardrails == null)
+                throw new IllegalArgumentException("External guardrail configuration is required");
+            LlmExternalChatInspector.validateCredential(inspectorCredential);
+        }
+
+        @Override
+        public String toString() {
+            return "ChatPolicy[version=" + version + ", cacheTtlSeconds=" + cacheTtlSeconds + "]";
         }
     }
 

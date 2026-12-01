@@ -317,6 +317,8 @@ For Chat audio input, choose **Chat Completions with audio input** on an alias w
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
+
 Read `x-clever-request-id` from the SDK raw response to look up an inference request’s provider attempts within 24 hours. Team readers can look up attempts in their own team. [Request and attempt diagnostics](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)

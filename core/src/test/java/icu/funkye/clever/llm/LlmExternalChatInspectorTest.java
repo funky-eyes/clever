@@ -1,0 +1,502 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.routing.GatewayBodyStream;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.GatewayStreamSink;
+import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static icu.funkye.clever.llm.LlmChatGuardrails.Action.BLOCK;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Action.REDACT;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.BOTH;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.INPUT;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.OUTPUT;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Mode.ENFORCE;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Mode.MONITOR;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Outcome.ERROR;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class LlmExternalChatInspectorTest {
+    private static final String CREDENTIAL = "presidio-private-key";
+    private static final RequestAbortSignal ABORT = RequestAbortSignal.NONE;
+    private static final String DETECTED =
+            """
+            [{"entity_type":"EMAIL_ADDRESS","score":1.0,"start":2,"end":8}]
+            """;
+
+    @Test
+    void validAnalyzerAllowsBlocksAndRedactsAfterLocalRules() throws Exception {
+        try (var fixture = new Fixture((exchange, request) ->
+                respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {
+            var redact = fixture.config(BOTH, ENFORCE, REDACT);
+            assertThat(LlmExternalChatInspector.Config.parse(redact.toJson())).isEqualTo(redact);
+            var local = new LlmChatGuardrails.Policy(
+                    ENFORCE, List.of(new LlmChatGuardrails.Rule(INPUT, REDACT, "private-local")));
+            var body = prompt("private-local");
+            assertThat(fixture.engine.inspectInput(local, redact, CREDENTIAL, body, deadline(), ABORT))
+                    .isTrue();
+            assertThat(message(body)).isEqualTo("[REDACTED]");
+            var sent = fixture.requests.getFirst();
+            assertThat(sent.authorization()).isEqualTo("Bearer " + CREDENTIAL);
+            assertThat(sent.method()).isEqualTo("POST");
+            assertThat(sent.body().propertyNames()).containsExactlyInAnyOrder("text", "language", "entities");
+            assertThat(sent.body().path("text").stringValue()).isEqualTo("[REDACTED]");
+            assertThat(sent.body().path("language").stringValue()).isEqualTo("en");
+            assertThat(sent.body().path("entities").path(0).stringValue()).isEqualTo("EMAIL_ADDRESS");
+
+            var allow = prompt("plain text");
+            assertThat(fixture.engine.inspectInput(null, redact, null, allow, deadline(), ABORT))
+                    .isFalse();
+            assertThat(message(allow)).isEqualTo("plain text");
+            assertThat(fixture.requests.getLast().authorization()).isNull();
+
+            var blocked = prompt("😀 secret");
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, fixture.config(INPUT, ENFORCE, BLOCK), CREDENTIAL, blocked, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+            assertThat(message(blocked)).isEqualTo("😀 secret");
+
+            var redactInput = prompt("😀 secret detail");
+            assertThat(fixture.engine.inspectInput(null, redact, null, redactInput, deadline(), ABORT))
+                    .isTrue();
+            assertThat(message(redactInput)).isEqualTo("😀 [REDACTED] detail");
+            var protectedOutput = fixture.engine.inspectOutput(
+                    null, redact, null, completion("😀 secret detail"), false, deadline(), ABORT);
+            assertThat(protectedOutput.reusable()).isFalse();
+            assertThat(OpenAiChatJson.object(protectedOutput.response().body())
+                            .at("/choices/0/message/content")
+                            .stringValue())
+                    .isEqualTo("😀 [REDACTED] detail");
+            assertFailure(
+                    () -> fixture.engine.inspectOutput(
+                            null, redact, null, completion("😀 secret detail"), true, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+        }
+    }
+
+    @Test
+    void onlyProjectedTextPartsReachTheAnalyzer() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var input = OpenAiChatJson.request(
+                    """
+                    {"model":"private-alias","messages":[{"role":"user","content":[
+                        {"type":"text","text":"split "},
+                        {"type":"image_url","image_url":{"url":"https://private-media.test/image"}},
+                        {"type":"text","text":"together"}
+                    ]}]}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThat(fixture.engine.inspectInput(
+                            null, fixture.config(INPUT, ENFORCE, BLOCK), null, input, deadline(), ABORT))
+                    .isFalse();
+            assertThat(fixture.requests).singleElement().satisfies(request -> assertThat(
+                            request.body().path("text").stringValue())
+                    .isEqualTo("split together"));
+        }
+    }
+
+    @Test
+    void analyzerHttpFailureIsSanitizedAndMonitorRemainsFailOpen() throws Exception {
+        try (var fixture = new Fixture(
+                (exchange, request) -> respond(exchange, 502, "{\"sensitive\":\"raw-prompt " + CREDENTIAL + "\"}"))) {
+            var enforce = fixture.config(BOTH, ENFORCE, BLOCK);
+            var monitor = fixture.config(BOTH, MONITOR, BLOCK);
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, enforce, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT),
+                    503,
+                    "guardrail_unavailable");
+            assertFailure(
+                    () -> fixture.engine.inspectOutput(
+                            null, enforce, CREDENTIAL, completion("raw-prompt"), false, deadline(), ABORT),
+                    502,
+                    "guardrail_unavailable");
+
+            var input = prompt("raw-prompt");
+            assertThat(fixture.engine.inspectInput(null, monitor, CREDENTIAL, input, deadline(), ABORT))
+                    .isTrue();
+            assertThat(message(input)).isEqualTo("raw-prompt");
+            var output = completion("raw-prompt");
+            var inspected = fixture.engine.inspectOutput(null, monitor, CREDENTIAL, output, false, deadline(), ABORT);
+            assertThat(inspected.response()).isSameAs(output);
+            assertThat(inspected.reusable()).isFalse();
+            assertThat(fixture.events)
+                    .containsExactly(
+                            new LlmChatGuardrails.Event(INPUT, ENFORCE, ERROR),
+                            new LlmChatGuardrails.Event(OUTPUT, ENFORCE, ERROR),
+                            new LlmChatGuardrails.Event(INPUT, MONITOR, ERROR),
+                            new LlmChatGuardrails.Event(OUTPUT, MONITOR, ERROR));
+        }
+    }
+
+    @Test
+    void malformedResultsFailClosedIncludingUtf8OffsetsAndDuplicateMembers() throws Exception {
+        var invalid = List.of(
+                "[{\"entity_type\":\"EMAIL_ADDRESS\",\"score\":1,\"start\":1,\"start\":2,\"end\":3}]",
+                "[{\"entity_type\":\"EMAIL_ADDRESS\",\"score\":-1e-10000,\"start\":0,\"end\":1}]",
+                "[{\"entity_type\":\"EMAIL_ADDRESS\",\"score\":1,\"start\":0,\"end\":3}]",
+                "[{\"entity_type\":\"USER_NAME\",\"score\":1,\"start\":0,\"end\":1}]",
+                "[] []",
+                " ".repeat(65_536) + "[]");
+        for (var body : invalid) {
+            try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, body))) {
+                assertFailure(
+                        () -> fixture.engine.inspectInput(
+                                null, fixture.config(INPUT, ENFORCE, REDACT), null, prompt("😀x"), deadline(), ABORT),
+                        503,
+                        "guardrail_unavailable");
+            }
+        }
+        try (var fixture = new Fixture(
+                (exchange, request) -> send(exchange, 200, new byte[] {'[', '"', (byte) 0xc3, '(', '"', ']'}))) {
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, fixture.config(INPUT, ENFORCE, REDACT), null, prompt("😀x"), deadline(), ABORT),
+                    503,
+                    "guardrail_unavailable");
+        }
+    }
+
+    @Test
+    void timeoutAfterHeadersUsesTheFullBodyDeadline() throws Exception {
+        var release = new CountDownLatch(1);
+        try (var fixture = new Fixture((exchange, request) -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write('[');
+            exchange.getResponseBody().flush();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        })) {
+            var config = new LlmExternalChatInspector.Config(
+                    fixture.url(), INPUT, ENFORCE, BLOCK, "en", List.of("EMAIL_ADDRESS"), 500);
+            long started = System.nanoTime();
+            try {
+                assertFailure(
+                        () -> fixture.engine.inspectInput(
+                                null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT),
+                        503,
+                        "guardrail_unavailable");
+                assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
+                assertThat(fixture.requests).hasSize(1);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void rejectsExcessTextInvalidCredentialsAndChangedAuthorizationBeforeDispatch() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var config = fixture.config(INPUT, ENFORCE, BLOCK);
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, config, null, prompt("x".repeat(16_385)), deadline(), ABORT),
+                    503,
+                    "guardrail_unavailable");
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, config, null, prompt(String.valueOf((char) 0xd800)), deadline(), ABORT),
+                    503,
+                    "guardrail_unavailable");
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, config, "unsafe\r\n" + CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT),
+                    503,
+                    "guardrail_unavailable");
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                throw new IOException("raw-prompt " + CREDENTIAL);
+                            }),
+                    503,
+                    "guardrail_unavailable");
+
+            var unapproved = new LlmChatGuardrails(
+                    new LlmExternalChatInspector(fixture.transport, new UpstreamTargetPolicy(Set.of(), false)));
+            assertFailure(
+                    () -> unapproved.inspectInput(null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT),
+                    503,
+                    "guardrail_unavailable");
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
+    void rejectsRedirectsWithoutForwardingPromptOrCredentialToAnotherPath() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> {
+            exchange.getResponseHeaders().set("Location", "/elsewhere");
+            respond(exchange, 307, "[]");
+        })) {
+            var redirected = new AtomicInteger();
+            fixture.server.createContext("/elsewhere", exchange -> {
+                redirected.incrementAndGet();
+                try (exchange) {
+                    respond(exchange, 200, "[]");
+                }
+            });
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null,
+                            fixture.config(INPUT, ENFORCE, BLOCK),
+                            CREDENTIAL,
+                            prompt("raw-prompt"),
+                            deadline(),
+                            ABORT),
+                    503,
+                    "guardrail_unavailable");
+            assertThat(fixture.requests).hasSize(1);
+            assertThat(redirected).hasValue(0);
+        }
+    }
+
+    @Test
+    void rejectsUnsafeConfigAndKeepsBearerMaterialOutOfErrors() {
+        for (var endpoint : List.of(
+                "file:///analyze",
+                "https://example.test/other",
+                "https://example.test/analyze?",
+                "https://private-secret@example.test/analyze",
+                "https://example.test/analyze#fragment",
+                "https://example.test/config/../analyze",
+                "https://example.test:0/analyze")) {
+            assertThatThrownBy(() -> new LlmExternalChatInspector.Config(
+                            endpoint, INPUT, ENFORCE, BLOCK, "en", List.of("EMAIL_ADDRESS"), 500))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Invalid external Chat inspector configuration.");
+        }
+        assertThatThrownBy(() -> LlmExternalChatInspector.validateCredential(CREDENTIAL + "\n"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining(CREDENTIAL);
+    }
+
+    @Test
+    void externalSseEnforcementMasksFragmentedTextBeforeAnyDownstreamEvent() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, DETECTED))) {
+            var downstream = new Sink();
+            var provider = stream(sink -> {
+                sink.write(chunk("😀 sec", false));
+                assertThat(downstream.frames).isEmpty();
+                sink.write(chunk("ret tail", true));
+                sink.write(OpenAiStreamChunks.DONE);
+                assertThat(downstream.frames).isEmpty();
+            });
+            var result = fixture.engine.inspectOutput(
+                    null, fixture.config(OUTPUT, ENFORCE, REDACT), CREDENTIAL, provider, false, deadline(), ABORT);
+            result.response().stream().produce(downstream);
+            assertThat(result.reusable()).isFalse();
+            assertThat(downstream.frames).hasSize(3);
+            assertThat(delta(downstream.frames.getFirst())).isEqualTo("😀 [REDACTED]");
+            assertThat(delta(downstream.frames.get(1))).isEqualTo(" tail");
+            assertThat(downstream.frames.getLast()).isEqualTo("data: [DONE]\n\n");
+            assertThat(fixture.requests).singleElement().satisfies(request -> assertThat(
+                            request.body().path("text").stringValue())
+                    .isEqualTo("😀 secret tail"));
+        }
+    }
+
+    @Test
+    void externalSseWithholdsOutputWhenAuthorizationChangesDuringInspection() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var downstream = new Sink();
+            var provider = stream(sink -> {
+                sink.write(chunk("raw-prompt", true));
+                sink.write(OpenAiStreamChunks.DONE);
+            });
+            var checks = new AtomicInteger();
+            var protectedOutput = fixture.engine.inspectOutput(
+                    null,
+                    fixture.config(OUTPUT, ENFORCE, BLOCK),
+                    CREDENTIAL,
+                    provider,
+                    false,
+                    deadline(),
+                    ABORT,
+                    () -> {
+                        if (checks.incrementAndGet() > 1) throw new IOException("raw-prompt " + CREDENTIAL);
+                    });
+            protectedOutput.response().stream().produce(downstream);
+            assertThat(fixture.requests).hasSize(1);
+            assertThat(checks).hasValue(2);
+            assertThat(downstream.frames)
+                    .singleElement()
+                    .asString()
+                    .contains("guardrail_unavailable")
+                    .doesNotContain("raw-prompt", CREDENTIAL, "[DONE]");
+        }
+    }
+
+    @Test
+    void externalSseMonitorKeepsContentProgressiveAndRecordsTerminalVerdict() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, DETECTED))) {
+            var downstream = new Sink();
+            var provider = stream(sink -> {
+                sink.write(chunk("😀 sec", false));
+                assertThat(downstream.frames).hasSize(1);
+                assertThat(fixture.requests).isEmpty();
+                sink.write(chunk("ret tail", true));
+                assertThat(downstream.frames).hasSize(2);
+                assertThat(fixture.requests).isEmpty();
+                sink.write(OpenAiStreamChunks.DONE);
+            });
+            var result = fixture.engine.inspectOutput(
+                    null, fixture.config(OUTPUT, MONITOR, BLOCK), null, provider, false, deadline(), ABORT);
+            result.response().stream().produce(downstream);
+            assertThat(downstream.frames).hasSize(3);
+            assertThat(delta(downstream.frames.getFirst())).isEqualTo("😀 sec");
+            assertThat(delta(downstream.frames.get(1))).isEqualTo("ret tail");
+            assertThat(downstream.frames.getLast()).isEqualTo("data: [DONE]\n\n");
+            assertThat(fixture.events)
+                    .containsExactly(new LlmChatGuardrails.Event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.BLOCK));
+        }
+    }
+
+    private static void assertFailure(
+            org.assertj.core.api.ThrowableAssert.ThrowingCallable action, int status, String code) {
+        assertThatThrownBy(action).isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+            assertThat(failure.status).isEqualTo(status);
+            assertThat(failure.code).isEqualTo(code);
+            assertThat(failure)
+                    .hasNoCause()
+                    .hasMessageNotContaining("raw-prompt")
+                    .hasMessageNotContaining(CREDENTIAL);
+        });
+    }
+
+    private static long deadline() {
+        return System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    }
+
+    private static ObjectNode prompt(String content) {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("model", "chat");
+        node.putArray("messages").addObject().put("role", "user").put("content", content);
+        return node;
+    }
+
+    private static String message(ObjectNode request) {
+        return request.at("/messages/0/content").stringValue();
+    }
+
+    private static GatewayResponse completion(String content) {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("object", "chat.completion");
+        node.putArray("choices").addObject().putObject("message").put("content", content);
+        return OpenAiApi.json(200, node);
+    }
+
+    private static GatewayResponse stream(GatewayBodyStream producer) {
+        return GatewayResponse.stream(200, Map.of("content-type", "text/event-stream"), producer);
+    }
+
+    private static byte[] chunk(String content, boolean terminal) {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("object", "chat.completion.chunk");
+        var choice = node.putArray("choices").addObject().put("index", 0);
+        if (terminal) choice.put("finish_reason", "stop");
+        else choice.putNull("finish_reason");
+        choice.putObject("delta").put("content", content);
+        return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(node));
+    }
+
+    private static String delta(String frame) {
+        return OpenAiChatJson.object(frame.substring("data: ".length()).strip().getBytes(StandardCharsets.UTF_8))
+                .at("/choices/0/delta/content")
+                .stringValue();
+    }
+
+    private static void respond(HttpExchange exchange, int status, String body) throws IOException {
+        send(exchange, status, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void send(HttpExchange exchange, int status, byte[] body) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, body.length);
+        exchange.getResponseBody().write(body);
+    }
+
+    @FunctionalInterface
+    private interface AnalyzerResponse {
+        void respond(HttpExchange exchange, JsonNode request) throws IOException;
+    }
+
+    private record Request(String method, String authorization, JsonNode body) {}
+
+    private static final class Fixture implements AutoCloseable {
+        private final HttpServer server;
+        private final ApacheLlmTransport transport = new ApacheLlmTransport(2, Duration.ofSeconds(2));
+        private final List<Request> requests = new CopyOnWriteArrayList<>();
+        private final List<LlmChatGuardrails.Event> events = new ArrayList<>();
+        private final LlmChatGuardrails engine = new LlmChatGuardrails(
+                new LlmExternalChatInspector(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false)),
+                events::add);
+
+        private Fixture(AnalyzerResponse response) throws IOException {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/analyze", exchange -> {
+                try (exchange) {
+                    var node = OpenAiChatJson.object(exchange.getRequestBody().readAllBytes());
+                    requests.add(new Request(
+                            exchange.getRequestMethod(),
+                            exchange.getRequestHeaders().getFirst("Authorization"),
+                            node));
+                    response.respond(exchange, node);
+                }
+            });
+            server.start();
+        }
+
+        private String url() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/analyze";
+        }
+
+        private LlmExternalChatInspector.Config config(
+                LlmChatGuardrails.Direction direction, LlmChatGuardrails.Mode mode, LlmChatGuardrails.Action action) {
+            return new LlmExternalChatInspector.Config(
+                    url(), direction, mode, action, "en", List.of("EMAIL_ADDRESS"), 2000);
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+            transport.close();
+        }
+    }
+
+    private static final class Sink implements GatewayStreamSink {
+        private final List<String> frames = new ArrayList<>();
+
+        @Override
+        public void write(byte[] frame) {
+            frames.add(new String(frame, StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+    }
+}

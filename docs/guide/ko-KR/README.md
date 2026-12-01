@@ -317,6 +317,8 @@ Chat에서 오디오를 입력하려면 별칭 기능을 **Chat Completions with
 
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
+
 SDK 원시 응답의 `x-clever-request-id`로 24시간 이내의 추론 요청에 대한 공급자 시도를 조회할 수 있습니다. 팀 읽기 권한으로 해당 팀의 시도를 조회할 수 있습니다. [요청 및 시도 진단](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

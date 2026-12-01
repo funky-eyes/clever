@@ -106,7 +106,7 @@ final class LlmExactChatCache {
         }
     }
 
-    private static boolean eligible(ObjectNode request) {
+    static boolean eligible(ObjectNode request) {
         if (!REQUEST_FIELDS.containsAll(request.propertyNames())
                 || request.path("stream").asBoolean(false)) return false;
         var format = request.get("response_format");
@@ -154,19 +154,22 @@ final class LlmExactChatCache {
         return null;
     }
 
-    void put(Key key, GatewayResponse response, int ttlSeconds) {
+    boolean put(Key key, GatewayResponse response, int ttlSeconds) {
         if (key == null
                 || ttlSeconds < 1
                 || ttlSeconds > MAX_TTL_SECONDS
                 || response.streaming()
                 || response.status() != 200
-                || !JsonContentType.matches(response.headers().get("content-type"))) return;
+                || !JsonContentType.matches(response.headers().get("content-type"))) return false;
         byte[] body = response.body();
-        if (body.length > MAX_ENTRY_BYTES || body.length > maxBytes) return;
+        if (body.length > MAX_ENTRY_BYTES || body.length > maxBytes) return false;
         var replay = reusable(body);
-        if (replay == null) return;
+        if (replay == null) return false;
         replay.remove(List.of("id", "created"));
-        save(key, JSON.writeValueAsBytes(replay), ttlSeconds);
+        byte[] encoded = JSON.writeValueAsBytes(replay);
+        if (maxEntries < 1 || encoded.length > maxBytes) return false;
+        save(key, encoded, ttlSeconds);
+        return true;
     }
 
     private synchronized void save(Key key, byte[] replay, int ttlSeconds) {

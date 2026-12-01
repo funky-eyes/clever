@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Skeleton, Space, Switch } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
-import type { LlmApi } from '../llm-data';
+import type { LlmApi, Model } from '../llm-data';
 
 const MAX_RULES = 32;
 const MAX_LITERAL_LENGTH = 256;
@@ -12,23 +12,51 @@ const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', b
 const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;
 const defaultRule = { direction: 'input', action: 'block', literal: '' } as const;
 
+const credentialModes = { keep: 'llmKeep', replace: 'llmReplace', clear: 'llmClear' } as const;
+const defaultExternal = {
+  endpoint: '', direction: 'input', mode: 'monitor', action: 'redact', language: 'en', entities: [], timeout_ms: 500,
+} as const;
+const entityPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
+const minThreshold = 0.95;
+
+type External = {
+  endpoint: string;
+  direction: keyof typeof directions;
+  mode: keyof typeof modes;
+  action: keyof typeof actions;
+  language: string;
+  entities: string[];
+  timeout_ms: number;
+};
+type Semantic = { embedding_model_id: string; threshold: number };
 type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string };
 type Policy = {
   version: number;
   guardrails: { mode: keyof typeof modes; rules: GuardrailRule[] } | null;
   cache_ttl_seconds: number;
+  external_guardrails?: (External & { has_credential: boolean }) | null;
+  semantic_cache?: Semantic | null;
 };
 type Fields = {
   guardrails_enabled: boolean;
   mode: keyof typeof modes;
   rules?: GuardrailRule[];
   cache_ttl_seconds: number;
+  externalEnabled: boolean;
+  external: External;
+  inspectorCredentialMode: keyof typeof credentialModes;
+  inspectorCredential?: string;
+  semanticEnabled: boolean;
+  semantic: Semantic;
 };
 type Props = {
   api: LlmApi;
   t: (key: MessageKey) => string;
   path: string;
   modelName: string;
+  models: readonly Model[];
+  moreModels?: () => void;
+  loadingModels: boolean;
   close: () => void;
   refresh: (message?: string) => void;
 };
@@ -45,19 +73,40 @@ function policyView(raw: unknown, invalid: string): Policy {
         && Object.hasOwn(actions, rule.action) && typeof rule.literal === 'string'
         && rule.literal.length > 0 && rule.literal.length <= MAX_LITERAL_LENGTH))))
     throw new Error(invalid);
+  const external = value.external_guardrails;
+  if (external != null && (typeof external.endpoint !== 'string' || external.endpoint.length > 2048
+    || !Object.hasOwn(directions, external.direction) || !Object.hasOwn(modes, external.mode)
+    || !Object.hasOwn(actions, external.action) || !/^[a-z]{2}$/.test(external.language)
+    || !Array.isArray(external.entities) || !validEntities(external.entities)
+    || !Number.isInteger(external.timeout_ms) || external.timeout_ms < 50 || external.timeout_ms > 2000
+    || typeof external.has_credential !== 'boolean')) throw new Error(invalid);
+  const semantic = value.semantic_cache;
+  if (semantic != null && (typeof semantic.embedding_model_id !== 'string' || !semantic.embedding_model_id
+    || !Number.isFinite(semantic.threshold) || semantic.threshold < minThreshold || semantic.threshold > 1
+    || value.cache_ttl_seconds === 0)) throw new Error(invalid);
   return value;
+}
+
+function validEntities(entities: unknown[]): boolean {
+  return entities.length >= 1 && entities.length <= 32 && new Set(entities).size === entities.length
+    && entities.every((entity) => typeof entity === 'string' && entityPattern.test(entity));
 }
 
 function requiresRefresh(error: unknown): error is ApiHttpError {
   return error instanceof ApiHttpError && [403, 404, 409].includes(error.status);
 }
 
-export function LlmChatPolicy({ api, t, path, modelName, close, refresh }: Props) {
+export function LlmChatPolicy({ api, t, path, modelName, models, moreModels, loadingModels, close, refresh }: Props) {
   const [form] = Form.useForm<Fields>();
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
+  const externalEnabled = Form.useWatch('externalEnabled', form);
+  const credentialMode = Form.useWatch('inspectorCredentialMode', form);
+  const semanticEnabled = Form.useWatch('semanticEnabled', form);
+  const ttl = Form.useWatch('cache_ttl_seconds', form);
   const active = useRef<AbortController | null>(null);
   const saving = useRef(false);
   const [version, setVersion] = useState<number>();
+  const [externalEndpointWithCredential, setExternalEndpointWithCredential] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const options = (labels: Record<string, MessageKey>) =>
@@ -68,16 +117,28 @@ export function LlmChatPolicy({ api, t, path, modelName, close, refresh }: Props
     active.current = controller;
     saving.current = false;
     setVersion(undefined);
+    setExternalEndpointWithCredential(undefined);
     setBusy(false);
     setError('');
     void api(path, { signal: controller.signal, cache: 'no-store' }).then((raw) => {
       if (controller.signal.aborted) return;
       const value = policyView(raw, t('llmInvalidResponse'));
+      const external = value.external_guardrails;
+      setExternalEndpointWithCredential(external?.has_credential ? external.endpoint : undefined);
       form.setFieldsValue({
         guardrails_enabled: value.guardrails !== null,
         mode: value.guardrails?.mode ?? 'monitor',
         rules: value.guardrails?.rules ?? [],
         cache_ttl_seconds: value.cache_ttl_seconds,
+        externalEnabled: !!external,
+        external: external ? {
+          endpoint: external.endpoint, direction: external.direction, mode: external.mode, action: external.action,
+          language: external.language, entities: external.entities, timeout_ms: external.timeout_ms,
+        } : { ...defaultExternal, entities: [] },
+        inspectorCredentialMode: 'keep',
+        inspectorCredential: undefined,
+        semanticEnabled: !!value.semantic_cache,
+        semantic: value.semantic_cache ?? { embedding_model_id: '', threshold: 0.98 },
       });
       setVersion(value.version);
     }).catch((cause) => {
@@ -92,6 +153,10 @@ export function LlmChatPolicy({ api, t, path, modelName, close, refresh }: Props
     return () => controller.abort();
   }, [api, close, form, path, refresh, t]);
 
+  useEffect(() => {
+    if (ttl === 0) form.setFieldValue('semanticEnabled', false);
+  }, [form, ttl]);
+
   async function save(values: Fields) {
     const controller = active.current;
     if (version === undefined || !controller || controller.signal.aborted || saving.current) return;
@@ -100,13 +165,25 @@ export function LlmChatPolicy({ api, t, path, modelName, close, refresh }: Props
       setError(t('llmGuardrailRequireRule'));
       return;
     }
+    if (values.externalEnabled && externalEndpointWithCredential
+      && values.external.endpoint !== externalEndpointWithCredential && values.inspectorCredentialMode === 'keep') {
+      setError(t('llmExternalEndpointCredential'));
+      return;
+    }
     saving.current = true;
     setBusy(true);
     setError('');
-    const payload: Policy = {
+    const external = !values.externalEnabled ? null : {
+      ...values.external,
+      ...(values.inspectorCredentialMode === 'replace' ? { credential: values.inspectorCredential } : {}),
+      ...(values.inspectorCredentialMode === 'clear' ? { credential: null } : {}),
+    };
+    const payload = {
       version,
       guardrails: values.guardrails_enabled ? { mode: values.mode, rules } : null,
       cache_ttl_seconds: values.cache_ttl_seconds,
+      external_guardrails: external,
+      semantic_cache: values.cache_ttl_seconds > 0 && values.semanticEnabled ? values.semantic : null,
     };
     try {
       await api(path, { method: 'PUT', signal: controller.signal, body: JSON.stringify(payload) });
@@ -181,6 +258,66 @@ export function LlmChatPolicy({ api, t, path, modelName, close, refresh }: Props
             </Button>
           </Space>}
         </Form.List>
+      </>}
+      <Form.Item name="externalEnabled" label={t('llmExternalGuardrailsEnable')} valuePropName="checked"
+        extra={t('llmExternalGuardrailsEgress')}>
+        <Switch />
+      </Form.Item>
+      {externalEnabled && <>
+        <Form.Item name={['external', 'endpoint']} label={t('llmPresidioEndpoint')}
+          rules={[{ required: true, whitespace: true }]}>
+          <Input maxLength={2048} placeholder="https://presidio.example/analyze" />
+        </Form.Item>
+        <Form.Item name={['external', 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
+          <Select options={options(directions)} />
+        </Form.Item>
+        <Form.Item name={['external', 'mode']} label={t('llmGuardrailMode')} rules={[{ required: true }]}>
+          <Select options={options(modes)} />
+        </Form.Item>
+        <Form.Item name={['external', 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
+          <Select options={options(actions)} />
+        </Form.Item>
+        <Form.Item name={['external', 'language']} label={t('llmPresidioLanguage')}
+          rules={[{ required: true, pattern: /^[a-z]{2}$/, message: t('llmPresidioLanguageInvalid') }]}>
+          <Input maxLength={2} />
+        </Form.Item>
+        <Form.Item name={['external', 'entities']} label={t('llmPresidioEntities')}
+          rules={[{ validator: async (_, value: unknown[]) => {
+            if (!Array.isArray(value) || !validEntities(value)) throw new Error(t('llmPresidioEntitiesInvalid'));
+          } }]}>
+          <Select mode="tags" placeholder="EMAIL_ADDRESS" tokenSeparators={[',']} maxCount={32} open={false} />
+        </Form.Item>
+        <Form.Item name={['external', 'timeout_ms']} label={t('llmPresidioTimeout')}
+          rules={[{ required: true, type: 'integer', min: 50, max: 2000 }]}>
+          <InputNumber min={50} max={2000} precision={0} />
+        </Form.Item>
+        <Form.Item name="inspectorCredentialMode" label={t('llmPresidioCredential')}
+          extra={externalEndpointWithCredential ? t('llmStored') : t('llmEmpty')}>
+          <Select options={options(credentialModes)} />
+        </Form.Item>
+        {credentialMode === 'replace' &&
+          <Form.Item name="inspectorCredential" label={t('llmPresidioReplacementCredential')} preserve={false}
+            rules={[{ required: true, whitespace: true }]}>
+            <Input.Password maxLength={8192} autoComplete="new-password" />
+          </Form.Item>}
+      </>}
+      <Form.Item name="semanticEnabled" label={t('llmSemanticCacheEnable')} valuePropName="checked"
+        extra={t('llmSemanticCacheEgress')}>
+        <Switch disabled={!ttl} />
+      </Form.Item>
+      {semanticEnabled && !!ttl && <>
+        <Form.Item name={['semantic', 'embedding_model_id']} label={t('llmSemanticCacheModel')}
+          rules={[{ required: true }]}>
+          <Select showSearch={{ optionFilterProp: 'label' }} loading={loadingModels}
+            options={models.filter((model) => model.capability === 'embeddings').map((model) => ({
+              value: model.id, label: model.name,
+            }))} />
+        </Form.Item>
+        {moreModels && <Button loading={loadingModels} onClick={moreModels}>{t('llmMore')}</Button>}
+        <Form.Item name={['semantic', 'threshold']} label={t('llmSemanticCacheThreshold')}
+          rules={[{ required: true, type: 'number', min: minThreshold, max: 1 }]}>
+          <InputNumber min={minThreshold} max={1} step={0.005} precision={3} />
+        </Form.Item>
       </>}
     </Form>
   </Modal>;

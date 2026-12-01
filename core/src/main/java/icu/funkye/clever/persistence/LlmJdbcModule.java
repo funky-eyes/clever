@@ -95,6 +95,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_guardrails", "TEXT");
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_model", "chat_cache_ttl_seconds", "INTEGER NOT NULL DEFAULT 0");
+                }),
+                new JdbcMigration(18, "LLM external Chat guardrails and semantic response cache policy", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_external_guardrails", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_model", "chat_inspector_secret_enc", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_semantic_cache", "TEXT");
                 }));
     }
 

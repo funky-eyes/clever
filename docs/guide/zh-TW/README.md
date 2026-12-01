@@ -317,6 +317,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
+
 從 SDK 原始回應讀取 `x-clever-request-id`，可在 24 小時內查詢一次推論請求的各次上游嘗試。團隊讀者可查詢所屬團隊的嘗試紀錄。[請求和嘗試診斷](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)

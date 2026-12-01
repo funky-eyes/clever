@@ -74,6 +74,25 @@ public final class LlmCallerAccess {
                 : registry.chatPolicy(route.teamId(), route.modelId());
     }
 
+    LlmRegistry.Route semanticEmbeddingRoute(AuthService.ApiCaller caller, String team, String modelId)
+            throws Exception {
+        if (registry == null || !team.equals(singleTeam(caller.teams()))) return null;
+        var embedding = registry.model(team, modelId).orElse(null);
+        if (embedding == null
+                || !team.equals(embedding.teamId())
+                || !modelId.equals(embedding.id())
+                || !embedding.enabled()
+                || embedding.capability() != LlmRegistry.Capability.EMBEDDINGS) return null;
+        return candidates(caller, embedding.name()).stream()
+                .filter(route -> modelId.equals(route.modelId())
+                        && route.capability() == LlmRegistry.Capability.EMBEDDINGS
+                        && route.priority() == 0
+                        && "openai".equals(route.adapter())
+                        && (route.health() == null || !route.health().phase().blocked()))
+                .findFirst()
+                .orElse(null);
+    }
+
     Map<String, LlmRoutingSignal> routingSignals(
             List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming) throws SQLException {
         return store.routingSignals(routes, kind, streaming);
