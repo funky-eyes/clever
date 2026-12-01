@@ -45,7 +45,9 @@ JVM 套件包含 PostgreSQL 與供開發使用的 H2；使用 MySQL 時，需自
 
 > RC2 的 GitHub Release 提供 JVM 安裝套件，內含 `lib/clever-core.jar`。安裝套件隨附專案的 `LICENSE` 與 `NOTICE`。Native Image 採獨立發行驗證。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
-## 解壓縮與啟動
+<a id="解壓縮與啟動"></a>
+
+## 下載與解壓縮
 
 從發行頁將 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 與 `jvm-build-provenance.json` 下載至同一目錄，先驗證再解壓縮。
 
@@ -59,8 +61,6 @@ sha256sum -c jvm-checksums.sha256
 tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
-
-依下一節設定資料庫連線及私密金鑰後，執行 `./bin/clever run` 啟動 Clever。在 macOS 上使用前景模式，並按需要由程序監督工具管理。
 
 ## 安全設定
 
@@ -84,6 +84,24 @@ clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
 安裝套件預設使用 PostgreSQL。正式部署時設定 `clever.db.url`、`clever.db.user`、`clever.db.password`、固定的 `clever.encryption.key` 及 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等環境變數優先於對應的檔案設定。[可執行的本機 H2 範例](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.md#configure-and-run-locally)
+
+## 啟動並檢查就緒狀態
+
+儲存 `conf/clever.properties` 後，在解壓縮後的安裝目錄執行下列指令，在前景啟動 Clever。在 macOS 上如需在背景執行，請使用程序監督工具。
+
+```sh
+./bin/clever run
+```
+
+使用本機回環位址且未啟用 TLS 時，請在另一個終端機檢查服務是否就緒。
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+```
+
+開啟[管理主控台](http://127.0.0.1:6011/console/)，使用設定的管理員帳號登入。若已啟用 TLS，請使用設定的 HTTPS 主機與連接埠存取 `/health` 與 `/console/`。使用私人 CA 時，請透過 curl 的 `--cacert` 參數指定其憑證。
+
+## 其他設定
 
 ### JVM / AOT 記憶體設定
 

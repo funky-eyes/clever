@@ -22,7 +22,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 准备受支持的 POSIX 主机和 Java 25 运行环境。RC2 使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
 
-### 下载并校验 JVM 安装包
+### 1. 下载、校验并解压 JVM 安装包
 
 从 [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) 下载 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
 
@@ -37,7 +37,9 @@ tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
 
-### 配置并在本机运行
+<a id="配置并在本机运行"></a>
+
+### 2. 创建本机配置
 
 为全新安装生成私有的 `conf/clever.properties`。本例仅监听回环地址，使用 `data/` 下的 H2 文件数据库，并用 OpenSSL 生成凭据。
 
@@ -66,19 +68,23 @@ EOF
 )
 ```
 
-确认配置文件生成后，在前台启动 JVM。
+### 3. 启动 Clever 并检查健康状态
+
+保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-RC2-jvm/` 下运行以下命令。
 
 ```sh
-CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+./bin/clever run
 ```
 
-在另一个终端检查服务健康状态。
+Clever 会在前台运行。保持当前终端打开，再用另一个终端检查健康状态。
 
 ```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
 打开[管理控制台](http://127.0.0.1:6011/console/)，使用 `admin` 和 `conf/clever.properties` 中的 `clever.bootstrap.admin.password` 登录。
+
+如需为本机运行分配更小的堆，可在启动前导出环境变量 `CLEVER_JVM_XMS=256m` 和 `CLEVER_JVM_XMX=768m`。
 
 安装包默认使用 PostgreSQL。部署时将 `conf/clever.properties.example` 复制为私有的 `conf/clever.properties`，配置数据库、固定的签名和加密密钥、初始管理员凭据及 TLS。[部署配置](docs/CONFIGURATION.md)
 

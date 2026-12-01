@@ -45,7 +45,9 @@ JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行
 
 > RC2 的 GitHub Release 提供 JVM 安装包，包内包含 `lib/clever-core.jar`。安装包随附项目的 `LICENSE` 和 `NOTICE`。Native Image 有独立发布门槛。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
-## 解压与启动
+<a id="解压与启动"></a>
+
+## 下载与解压
 
 从发布页将 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json` 下载到同一目录，校验后解压。
 
@@ -59,8 +61,6 @@ sha256sum -c jvm-checksums.sha256
 tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
-
-按下一节配置数据库连接和私密密钥后，运行 `./bin/clever run` 启动 Clever。在 macOS 上使用前台模式，按需由守护程序管理。
 
 ## 安全配置
 
@@ -84,6 +84,24 @@ clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
 安装包默认使用 PostgreSQL。正式部署时配置 `clever.db.url`、`clever.db.user`、`clever.db.password`、稳定的 `clever.encryption.key` 和 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等环境变量优先于对应的文件设置。[可运行的本机 H2 示例](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.zh-CN.md#配置并在本机运行)
+
+## 启动并检查就绪状态
+
+保存 `conf/clever.properties` 后，在解压得到的安装目录执行以下命令，在前台启动 Clever。在 macOS 上如需后台运行，请使用进程管理工具。
+
+```sh
+./bin/clever run
+```
+
+使用本机回环地址且未开启 TLS 时，在另一个终端检查服务是否已就绪。
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+```
+
+打开[管理控制台](http://127.0.0.1:6011/console/)，使用配置的管理员账号登录。若已开启 TLS，请使用配置的 HTTPS 主机和端口访问 `/health` 与 `/console/`。使用私有 CA 时，通过 curl 的 `--cacert` 参数指定其证书。
+
+## 其他配置
 
 ### JVM / AOT 内存设置
 

@@ -27,7 +27,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. RC2는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
 
-### 1. JVM 설치 패키지 다운로드 및 확인
+### 1. JVM 설치 패키지 다운로드, 검증 및 압축 해제
 
 [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
 
@@ -42,7 +42,9 @@ tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
 
-### 2. 로컬 인스턴스 실행
+<a id="2-로컬-인스턴스-실행"></a>
+
+### 2. 로컬 설정 파일 만들기
 
 새 설치에 사용할 비공개 `conf/clever.properties`를 만듭니다. 이 예제는 루프백 주소에서 수신하고 `data/`의 H2 파일을 사용하며 OpenSSL로 자격 증명을 생성합니다.
 
@@ -71,19 +73,23 @@ EOF
 )
 ```
 
-설정 파일을 만들었으면 포그라운드에서 JVM을 실행합니다.
+### 3. Clever 시작 및 상태 확인
+
+`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.3.42-RC2-jvm/`)에서 다음 명령을 실행합니다.
 
 ```sh
-CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+./bin/clever run
 ```
 
-다른 터미널에서 서비스 상태를 확인합니다.
+Clever는 포그라운드에서 실행됩니다. 현재 터미널을 열어 둔 상태로 다른 터미널에서 서비스 상태를 확인합니다.
 
 ```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
 [관리 콘솔](http://127.0.0.1:6011/console/)을 열고 `admin`과 `conf/clever.properties`의 `clever.bootstrap.admin.password`로 로그인합니다.
+
+로컬에서 더 작은 힙을 사용하려면 Clever를 시작하기 전에 환경 변수 `CLEVER_JVM_XMS=256m`과 `CLEVER_JVM_XMX=768m`을 내보냅니다.
 
 설치 패키지의 기본 데이터베이스는 PostgreSQL입니다. 배포하려면 `conf/clever.properties.example`을 비공개 `conf/clever.properties`로 복사하고 데이터베이스, 지속해서 사용할 서명·암호화 키, 초기 관리자 자격 증명 및 TLS를 설정합니다. [배포 설정](docs/CONFIGURATION.md)
 

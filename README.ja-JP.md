@@ -27,7 +27,7 @@ Clever は Java 25 / Netty ベースの AI ゲートウェイです。MCP のツ
 
 互換性のある POSIX ホストと Java 25 を用意します。RC2 のビルドと検証には GraalVM JDK 25.4 系列を使用しました。下のローカル構成例では初回ログイン用の認証情報を OpenSSL で生成します。
 
-### 1. JVM パッケージのダウンロードと検証
+### 1. JVM パッケージのダウンロード・検証・展開
 
 [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) から `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードします。パッケージには `lib/clever-core.jar` が含まれます。ソースからのビルドは[配布ガイド](distribution/README.md)を参照してください。
 
@@ -42,7 +42,9 @@ tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
 
-### 2. ローカルインスタンスの起動
+<a id="2-ローカルインスタンスの起動"></a>
+
+### 2. ローカル設定ファイルの作成
 
 新規インストール用に非公開の `conf/clever.properties` を作成します。この例はループバックで待ち受け、`data/` に H2 のデータを保存し、OpenSSL で認証情報を生成します。
 
@@ -71,19 +73,23 @@ EOF
 )
 ```
 
-設定ファイルの作成後、JVM をフォアグラウンドで起動します。
+### 3. Clever の起動とヘルスチェック
+
+`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.3.42-RC2-jvm/`）で次のコマンドを実行します。
 
 ```sh
-CLEVER_JVM_XMS=256m CLEVER_JVM_XMX=768m ./bin/clever run
+./bin/clever run
 ```
 
-別の端末でサービスのヘルスチェックを実行します。
+Clever はフォアグラウンドで動作します。この端末は開いたままにし、別の端末でヘルスチェックを実行します。
 
 ```sh
 curl -fsS http://127.0.0.1:6011/health
 ```
 
 [管理コンソール](http://127.0.0.1:6011/console/) を開き、ユーザー名 `admin` と `conf/clever.properties` の `clever.bootstrap.admin.password` でログインします。
+
+ローカルで使うヒープを小さくする場合は、起動前に環境変数 `CLEVER_JVM_XMS=256m` と `CLEVER_JVM_XMX=768m` をエクスポートします。
 
 インストーラーの既定データベースは PostgreSQL です。デプロイ時は `conf/clever.properties.example` を非公開の `conf/clever.properties` にコピーし、データベース、継続して使う署名鍵と暗号化鍵、初期管理者の認証情報、TLS を設定します。[デプロイ設定](docs/CONFIGURATION.md)
 

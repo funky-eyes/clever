@@ -29,6 +29,20 @@ Direct IDE, JAR and Native launches select exactly one file: `CLEVER_CONFIG_FILE
 
 For installed distributions, copy `conf/clever.properties.example` to `conf/clever.properties`. The installed profile defaults to PostgreSQL. Set the database connection, stable signing and encryption keys, bootstrap administrator credentials and TLS. See the [local H2 quick start](../README.md#configure-and-run-locally) for a runnable loopback example. Existing `application.properties` users must rename it to `clever.properties`, move it to `conf/clever.properties`, or explicitly set `CLEVER_CONFIG_FILE`. If it is the only automatically discoverable file, startup fails with a migration message. Never commit credentials to the example.
 
+### Start an installed distribution
+
+After saving `conf/clever.properties`, start Clever in the foreground from the
+extracted installation directory.
+
+```sh
+./bin/clever run
+```
+
+For the loopback example with TLS disabled, open the
+[management console](http://127.0.0.1:6011/console/) after
+`curl -fsS http://127.0.0.1:6011/health` succeeds. If you enabled TLS, use the
+configured HTTPS address for both endpoints.
+
 ## IDE run with local properties
 
 From the repository root, create a private settings file if it does not already exist.

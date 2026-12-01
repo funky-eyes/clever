@@ -45,7 +45,9 @@ The JVM package includes PostgreSQL and development H2; MySQL requires an indepe
 
 > The RC2 GitHub Release contains the JVM installer, which bundles `lib/clever-core.jar`. The installer includes the project `LICENSE` and `NOTICE`. Native Image follows its own release gate. [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
 
-## Extract and start
+<a id="extract-and-start"></a>
+
+## Download and extract
 
 Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` from the release page into one directory. Verify the download before extracting.
 
@@ -59,8 +61,6 @@ On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify
 tar -xzf clever-0.3.42-RC2-jvm.tar.gz
 cd clever-0.3.42-RC2-jvm
 ```
-
-Configure the database connection and private keys as described in the next section. Then start Clever with `./bin/clever run`. On macOS, use foreground mode under a supervisor when needed.
 
 ## Configure securely
 
@@ -84,6 +84,24 @@ clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
 PostgreSQL is the installer default. For actual deployment configure `clever.db.url`, `clever.db.user`, `clever.db.password`, a stable `clever.encryption.key` and TLS. Application environment variables such as `CLEVER_DB_URL` and `CLEVER_AUTH_REQUIRED` override corresponding properties. [Runnable loopback H2 example](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.md#configure-and-run-locally)
+
+## Start Clever and check readiness
+
+After saving `conf/clever.properties`, run the following from the extracted installation directory. This starts Clever in the foreground. On macOS, use a process supervisor if you need background operation.
+
+```sh
+./bin/clever run
+```
+
+For the local loopback setup with TLS disabled, check readiness from a second terminal.
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+```
+
+Open [the management console](http://127.0.0.1:6011/console/) and sign in with the administrator credentials you configured. If you enabled TLS, use the configured HTTPS host and port for both `/health` and `/console/`. For a private CA, pass its certificate to curl with `--cacert`.
+
+## Additional configuration
 
 ### JVM / AOT memory settings
 
