@@ -148,7 +148,10 @@ final class OpenAiResponsesChatBridge {
             normalized.set("total_tokens", usage.get("total_tokens"));
             var cached = usage.path("prompt_tokens_details").path("cached_tokens");
             if (cached.isIntegralNumber())
-                normalized.putObject("input_tokens_details").set("cached_tokens", cached);
+                normalized.withObjectProperty("input_tokens_details").set("cached_tokens", cached);
+            var written = usage.path("prompt_tokens_details").path("cache_write_tokens");
+            if (written.isIntegralNumber())
+                normalized.withObjectProperty("input_tokens_details").set("cache_write_tokens", written);
             var reasoning = usage.path("completion_tokens_details").path("reasoning_tokens");
             if (reasoning.isIntegralNumber())
                 normalized.putObject("output_tokens_details").set("reasoning_tokens", reasoning);

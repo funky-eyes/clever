@@ -282,6 +282,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 공급자 프로토콜을 **Anthropic Messages**로 설정하고 Anthropic API 접두사와 키를 입력합니다. Claude의 Chat 별칭을 `client.chat.completions`로 호출합니다. 게이트웨이가 JSON, SSE, 함수 도구 및 사용량을 변환합니다. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+네이티브 Claude 별칭은 모델 별칭 설정에서 Anthropic 프롬프트 캐싱을 켜고 5분 또는 1시간의 유지 시간과 1개 또는 2개의 중단점을 선택할 수 있습니다. 사용량 보고서에 캐시 읽기와 쓰기가 별도로 표시됩니다. [Anthropic 프롬프트 캐싱](../../llm-registry.md#anthropic-prompt-caching)
+
 Azure OpenAI를 사용하려면 공급자 프로토콜로 **Azure OpenAI**를 선택하고 리소스 주소를 입력합니다. 업스트림 모델 ID에는 Azure 배포 이름을 지정합니다. API 키 또는 Entra 서비스 주체 자격 증명을 사용할 수 있습니다. [Azure 설정 및 API 버전](../../llm-registry.md#azure-openai-provider)
 
 Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 별칭으로 `/v1/messages`를 호출할 수 있습니다. Anthropic 또는 요청한 필드를 지원하는 OpenAI 호환 Chat 공급자를 대상으로 사용할 수 있습니다. SSE는 `message_stop`으로 종료됩니다. `/v1/messages/count_tokens`는 네이티브 Anthropic 대상이 필요합니다. 요청 빈도와 동시 요청 제한이 적용되며 추정값은 추론 사용량에 포함되지 않습니다. [Anthropic 클라이언트 설정](../../llm-registry.md#anthropic-messages-clients)

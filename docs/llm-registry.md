@@ -448,6 +448,16 @@ LLM upstream I/O uses the lifecycle-owned Apache HttpClient 5 async NIO transpor
 
 Run `python3 scripts/smoke_llm_anthropic.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured through `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`.
 
+### Anthropic prompt caching
+
+In **LLM gateway → Model aliases**, select a native **Anthropic Messages** provider with a Claude model ID beginning with `claude-`. Turn on **Anthropic prompt caching**, then choose a lifetime of **5 minutes** or **1 hour** and a limit of **one** or **two** automatic breakpoints. The option is off by default. Its defaults when enabled are five minutes and two breakpoints.
+
+The model create or versioned update body accepts `"anthropic_prompt_cache":{"ttl":"5m","max_breakpoints":2}`. An omitted field preserves the stored setting and `null` turns it off. Platform model grants inherit the setting. Clever evaluates each verified attempt and only inserts markers for a native Claude target. Other compatible fallback targets receive their normal payload. Automatic markers apply to inference requests. Token counting keeps the request shape sent by the caller.
+
+With two automatic breakpoints, Clever can mark an eligible last system block and last block of the final conversation message. A one-breakpoint policy prefers the final message. Eligible blocks contain nonblank text. Scalar system or message text becomes one native text block when marked. Caller-supplied markers and their lifetimes take precedence, including a native top-level `cache_control`. The gateway preserves tool and message order and validates the provider's four-breakpoint request limit. Anthropic applies minimum prefix lengths and decides whether a marked prefix is written or read. [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) · [AISIX automatic prompt caching](https://docs.api7.ai/ai-gateway/traffic-controls/prompt-caching)
+
+Native Messages retains the provider's `cache_read_input_tokens` and `cache_creation_input_tokens`. The translated Chat and Responses APIs expose reported cache writes as `cache_write_tokens` in their input token details. In the **Usage** report, `tokens.cached` counts reads and `tokens.cache_creation` counts writes when reported. Input and total tokens already include both. Existing spend estimates use the configured base input rate for writes and the configured cached input rate for reads.
+
 ### Anthropic Messages clients
 
 Use `POST /v1/messages` with a granted Chat alias backed by Anthropic or a compatible Chat Completions provider. Set a Clever-issued caller Token as `x-api-key` or `Authorization: Bearer …`. Send one of those headers. The stable `anthropic-version: 2023-06-01` header is optional. Clever uses the registered provider key and the provider’s authentication scheme upstream. Client credentials and other caller headers stay at the gateway.

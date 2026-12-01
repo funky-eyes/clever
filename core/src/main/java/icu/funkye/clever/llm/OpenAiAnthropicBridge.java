@@ -18,7 +18,10 @@ final class OpenAiAnthropicBridge {
     static ObjectNode request(AnthropicMessages.Request input) {
         var source = input.body();
         var stops = source.path("stop_sequences");
-        if (source.has("top_k") || source.path("metadata").has("user_id") || stops.size() > 4) return null;
+        if (source.has("cache_control")
+                || source.has("top_k")
+                || source.path("metadata").has("user_id")
+                || stops.size() > 4) return null;
         var result = JSON.createObjectNode();
         result.set("model", source.get("model"));
         result.set("max_completion_tokens", source.get("max_tokens"));
@@ -178,9 +181,11 @@ final class OpenAiAnthropicBridge {
     static ObjectNode usage(LlmUsageStore.Counts counts) {
         var usage = JSON.createObjectNode();
         long cached = counts == null || counts.cached() == null ? 0 : counts.cached();
-        usage.put("input_tokens", counts == null ? 0 : counts.input() - cached);
+        long written = counts == null || counts.cacheCreation() == null ? 0 : counts.cacheCreation();
+        usage.put("input_tokens", counts == null ? 0 : counts.input() - cached - written);
         usage.put("output_tokens", counts == null ? 0 : counts.output());
         if (counts != null && counts.cached() != null) usage.put("cache_read_input_tokens", cached);
+        if (counts != null && counts.cacheCreation() != null) usage.put("cache_creation_input_tokens", written);
         return usage;
     }
 

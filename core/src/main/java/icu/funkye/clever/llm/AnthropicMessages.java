@@ -28,7 +28,8 @@ final class AnthropicMessages {
             "top_p",
             "top_k",
             "stop_sequences",
-            "metadata");
+            "metadata",
+            "cache_control");
     private static final Set<String> COUNT_FIELDS = Set.of("model", "messages", "system", "tools", "tool_choice");
     private static final Set<String> STOP_REASONS = Set.of(
             "end_turn",
@@ -59,7 +60,12 @@ final class AnthropicMessages {
             throw Failure.invalid(null, "Unsupported Messages field.");
         if (!nonempty(body.path("model")) || body.path("model").textValue().length() > 128)
             throw Failure.invalid("model", "Expected a model alias.");
-        if (!countOnly) validateGeneration(body);
+        if (!countOnly) {
+            validateGeneration(body);
+            if (!cacheControl(body)
+                    || AnthropicPromptCache.explicitBreakpoints(body) > AnthropicPromptCache.PROVIDER_MAX_BREAKPOINTS)
+                throw Failure.invalid("cache_control", "Expected at most four valid prompt cache breakpoints.");
+        }
         if (body.has("system") && !textContent(body.path("system")))
             throw Failure.invalid("system", "Expected system text or text blocks.");
         if (!conversation(body.path("messages"))) throw Failure.invalid("messages", "Invalid message or tool history.");

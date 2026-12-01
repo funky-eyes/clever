@@ -282,6 +282,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 プロバイダーのプロトコルに **Anthropic Messages** を選び、Anthropic API のプレフィックスとキーを入力します。Claude 用の Chat エイリアスを `client.chat.completions` で呼び出せます。JSON、SSE、関数ツール、使用量が変換されます。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+ネイティブ Claude のエイリアスでは、モデルエイリアスで Anthropic プロンプトキャッシュを有効にし、有効期間を 5 分または 1 時間、ブレークポイントの上限を 1 または 2 に設定できます。使用量レポートではキャッシュの読み取りと書き込みを分けて表示します。 [Anthropic プロンプトキャッシュ](../../llm-registry.md#anthropic-prompt-caching)
+
 Azure OpenAI を使用する場合は、プロバイダーのプロトコルで **Azure OpenAI** を選び、リソースのオリジンを入力します。上流モデル ID には Azure のデプロイ名を指定し、API キーまたは Entra サービス プリンシパルの資格情報を使用します。[Azure の設定と API バージョン](../../llm-registry.md#azure-openai-provider)
 
 Anthropic SDK は Clever の呼び出しトークンを API キーに使い、許可済みの Chat エイリアスで `/v1/messages` を呼び出せます。Anthropic または指定したフィールドに対応する OpenAI 互換 Chat プロバイダーを利用できます。SSE は `message_stop` で終了します。`/v1/messages/count_tokens` にはネイティブの Anthropic ターゲットが必要です。リクエスト数と同時実行数の制限が適用され、見積もりは推論使用量に含まれません。 [Anthropic クライアント設定](../../llm-registry.md#anthropic-messages-clients)

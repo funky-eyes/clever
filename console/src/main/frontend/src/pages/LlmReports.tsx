@@ -40,6 +40,7 @@ const usageLabels = {
   input: 'llmInput',
   output: 'llmOutput',
   cached: 'llmCached',
+  cache_creation: 'llmCacheCreation',
   total: 'llmTotal',
 } as const;
 const modelOptions = (models: Model[]) => models.map((m) => ({ label: m.name, value: m.id }));

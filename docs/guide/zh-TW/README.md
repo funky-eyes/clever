@@ -282,6 +282,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 將**供應商協定**選為 **Anthropic Messages**，填入 Anthropic API 前綴和金鑰。為 Claude 設定 Chat 別名後，可用 `client.chat.completions` 呼叫。閘道轉換 JSON、SSE、函式工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+原生 Claude 別名可在**模型別名**中啟用 **Anthropic 提示詞快取**，選擇 5 分鐘或 1 小時的有效期，以及 1 或 2 個自動中斷點。用量報告會分別顯示快取讀取及寫入。 [Anthropic 提示詞快取](../../llm-registry.md#anthropic-prompt-caching)
+
 接入 Azure OpenAI 時，將**供應商協定**選為 **Azure OpenAI**，填寫資源位址，並將上游模型 ID 設為 Azure 部署名稱。可使用 API Key 或 Entra 服務主體認證。[Azure 設定及 API 版本](../../llm-registry.md#azure-openai-provider)
 
 Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat 別名呼叫 `/v1/messages`。上游可為 Anthropic 或支援所用欄位的 OpenAI 相容 Chat 服務，SSE 以 `message_stop` 結束。`/v1/messages/count_tokens` 需要原生 Anthropic 目標。計數請求受頻率和並行限制，估算值不計入推論用量。 [Anthropic 用戶端用法](../../llm-registry.md#anthropic-messages-clients)

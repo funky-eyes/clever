@@ -17,6 +17,7 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
   adapter === 'openai' || capability === 'chat' ||
   (adapter === 'anthropic' && capability === 'responses_bridge') ||
   (adapter === 'azure-openai' && capability === 'embeddings');
+export type AnthropicPromptCache = { ttl: "5m" | "1h"; max_breakpoints: 1 | 2 };
 export type Model = {
   id: string;
   team_id: string | null;
@@ -27,6 +28,7 @@ export type Model = {
   enabled: boolean;
   version: number;
   catalog_model_id?: string;
+  anthropic_prompt_cache?: AnthropicPromptCache;
 };
 export type RegistryRow = Provider | Model;
 export type Collection = 'providers' | 'models';
@@ -40,6 +42,9 @@ export type RegistryFields = {
   enabled: boolean;
   secretMode?: 'keep' | 'replace' | 'clear';
   secret?: string;
+  promptCacheEnabled?: boolean;
+  promptCacheTtl?: AnthropicPromptCache['ttl'];
+  promptCacheBreakpoints?: AnthropicPromptCache['max_breakpoints'];
 };
 export const quotaFields = ['rpm', 'concurrency', 'tpm', 'daily_tokens'] as const;
 export type Limits = Record<(typeof quotaFields)[number], string | null>;
@@ -52,6 +57,11 @@ export function llmPath(team: string) {
 
 function record(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function promptCache(value: unknown): value is AnthropicPromptCache {
+  return record(value) && (value.ttl === '5m' || value.ttl === '1h') &&
+    (value.max_breakpoints === 1 || value.max_breakpoints === 2);
 }
 
 export function registryPage(kind: Collection, team: string | null, raw: unknown) {
@@ -91,13 +101,15 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       typeof v.provider_model === 'string' &&
       typeof v.provider_id === 'string' &&
       (v.capability === undefined || v.capability === 'chat' || v.capability === 'embeddings' ||
-       v.capability === 'responses' || v.capability === 'responses_bridge' ||
+        v.capability === 'responses' || v.capability === 'responses_bridge' ||
         v.capability === 'responses_state' || v.capability === 'rerank') &&
-      (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0))
+      (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0)) &&
+      (v.anthropic_prompt_cache === undefined || promptCache(v.anthropic_prompt_cache))
     )
       return {
         ...common, provider_id: v.provider_id, provider_model: v.provider_model, capability: v.capability ?? 'chat',
         ...(v.catalog_model_id ? { catalog_model_id: v.catalog_model_id } : {}),
+        ...(v.anthropic_prompt_cache ? { anthropic_prompt_cache: v.anthropic_prompt_cache } : {}),
       };
     throw new Error('invalid_registry_row');
   });
@@ -118,8 +130,16 @@ export function modelTeamPage(raw: unknown) {
 
 export function registryPayload(kind: Collection, values: RegistryFields, old?: RegistryRow) {
   const common = { name: values.name, enabled: values.enabled, ...(old ? { version: old.version } : {}) };
-  if (kind === 'models')
-    return { ...common, provider_model: values.provider_model, provider_id: values.provider_id, capability: values.capability };
+  if (kind === 'models') {
+    const cache = values.promptCacheEnabled
+      ? { anthropic_prompt_cache: { ttl: values.promptCacheTtl ?? '5m', max_breakpoints: values.promptCacheBreakpoints ?? 2 } }
+      : values.promptCacheEnabled === false && old && 'anthropic_prompt_cache' in old
+        ? { anthropic_prompt_cache: null }
+        : {};
+    return {
+      ...common, provider_model: values.provider_model, provider_id: values.provider_id, capability: values.capability, ...cache,
+    };
+  }
   const secret =
     values.secretMode === 'replace'
       ? { secret: values.secret }
@@ -164,7 +184,7 @@ export const usageGroups = {
   counts: ['requests', 'attempts', 'first_content_events'],
   usage_states: ['pending', 'provider_reported', 'unavailable', 'incomplete'],
   outcomes: ['success', 'client_closed', 'timeout', 'upstream_error', 'shutdown'],
-  tokens: ['input', 'output', 'cached', 'total'],
+  tokens: ['input', 'output', 'cached', 'cache_creation', 'total'],
 } as const;
 export function readUsage(raw: unknown): NumericReport {
   const parsed = numbers(raw);
@@ -173,7 +193,7 @@ export function readUsage(raw: unknown): NumericReport {
     const group = name === 'counts' ? parsed : parsed[name];
     if (!record(group)) throw new Error('invalid_llm_usage');
     for (const key of fields) {
-      const value = group[key];
+      const value = key === 'cache_creation' && group[key] === undefined ? null : group[key];
       if (!decimal(value) && !(name === 'tokens' && value === null)) throw new Error('invalid_llm_usage');
       result[key] = value;
     }

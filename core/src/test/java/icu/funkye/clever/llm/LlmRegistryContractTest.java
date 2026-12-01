@@ -288,12 +288,63 @@ public class LlmRegistryContractTest {
                         suffix,
                         first,
                         next);
+                exercisePromptCache(router, replica, team, token, providers, models, base, suffix);
             } finally {
                 upstream.stop(0);
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exercisePromptCache(
+            Router router,
+            LlmRegistry reader,
+            String team,
+            String session,
+            String providers,
+            String models,
+            String base,
+            String suffix)
+            throws Exception {
+        var providerPayload = JSON.createObjectNode()
+                .put("name", "claude-" + suffix)
+                .put("base_url", base)
+                .put("secret", "fixture-anthropic")
+                .put("adapter", "anthropic");
+        String provider = call(router, "POST", providers, session, providerPayload.toString(), 201)
+                .path("id")
+                .asText();
+        var payload = JSON.createObjectNode()
+                .put("name", "claude-cache")
+                .put("provider_id", provider)
+                .put("provider_model", "claude-fixture");
+        var cache = payload.putObject("anthropic_prompt_cache").put("ttl", "1h").put("max_breakpoints", 3);
+        call(router, "POST", models, session, payload.toString(), 400);
+        cache.put("max_breakpoints", 1);
+        payload.put("provider_model", "other");
+        call(router, "POST", models, session, payload.toString(), 400);
+        payload.put("provider_model", "claude-fixture");
+        var created = call(router, "POST", models, session, payload.toString(), 201);
+        String model = created.path("id").asText();
+        assertThat(created.path("anthropic_prompt_cache")).isEqualTo(cache);
+        assertThat(reader.model(team, model).orElseThrow().anthropicPromptCache())
+                .isEqualTo(new AnthropicPromptCache("1h", 1));
+        AnthropicPromptCache active = reader.dispatchCurrent(
+                reader.resolve(team, "claude-cache"),
+                POLICY,
+                (entry, adapter, endpoint, secret) -> entry.anthropicPromptCache());
+        assertThat(active).isEqualTo(new AnthropicPromptCache("1h", 1));
+        String item = models + "/" + model;
+        call(router, "PUT", item, session, "{\"version\":0}", 200);
+        call(router, "PUT", item, session, "{\"version\":0,\"anthropic_prompt_cache\":null}", 409);
+        assertThat(reader.model(team, model).orElseThrow().anthropicPromptCache())
+                .isNotNull();
+        assertThat(call(router, "PUT", item, session, "{\"version\":1,\"anthropic_prompt_cache\":null}", 200)
+                        .has("anthropic_prompt_cache"))
+                .isFalse();
+        assertThat(reader.model(team, model).orElseThrow().anthropicPromptCache())
+                .isNull();
     }
 
     private static void exerciseCatalog(

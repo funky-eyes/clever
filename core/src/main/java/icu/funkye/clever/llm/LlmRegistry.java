@@ -61,7 +61,21 @@ public interface LlmRegistry {
             boolean enabled,
             long version,
             Capability capability,
-            String catalogModelId) {
+            String catalogModelId,
+            AnthropicPromptCache anthropicPromptCache) {
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId) {
+            this(id, teamId, name, providerId, providerModel, enabled, version, capability, catalogModelId, null);
+        }
+
         public Model(
                 String id,
                 String teamId,
