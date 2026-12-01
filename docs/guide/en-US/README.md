@@ -287,6 +287,8 @@ Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tok
 
 In **Model aliases → Routing policy**, add up to two other team providers, enter their native model IDs and save them in priority order. Ordered failover starts with the primary. Set a shared provider budget in **Quotas** and filter **Usage** by provider to see actual attempts. An interrupted stream ends without switching providers. Choose ordered failover, weighted round robin or session affinity. Assign weights from 1 to 100 and send `X-Clever-Session-ID` when using session affinity. In the same editor, set the maximum fallback targets, retries per target, retry delay, retryable upstream statuses and Retry-After limit. Enable target health checks in the same editor to set the failure threshold and cooldown and see each target's status. A normal inference request verifies recovery.
 
+In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily limit. Estimated spend, live holds and uncertain holds are shown separately by currency.
+
 For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools)
 
 For JSON output on `/v1/chat/completions`, choose an OpenAI-compatible model that supports `response_format`. Use `json_object` for JSON mode or `json_schema` for structured output. The same option works with SSE. [Structured output](../../llm-registry.md#structured-output)

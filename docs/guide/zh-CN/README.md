@@ -287,6 +287,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**模型别名 → 路由策略**中，最多添加两个同团队的其他供应商，填写各自的上游模型 ID，按优先级保存。顺序故障切换先尝试主供应商。在**配额**中可设置供应商共享限额，在**用量**中按供应商查看实际尝试次数。流式输出开始后若中断，本次请求即结束。可选顺序故障切换、加权轮询或会话粘性。权重范围为 1–100，使用粘性路由时发送 `X-Clever-Session-ID`。 在同一面板可设置最多切换目标数、单目标重试次数、重试间隔、可重试上游状态码和 Retry-After 上限。 在同一面板启用目标健康检查后，可设置连续失败阈值和冷却时间并查看各目标状态。冷却后由正常推理请求验证恢复。
 
+在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日限额，并按币种查看估算费用、进行中的预留和未确认的预留。
+
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools)
 
 需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output)

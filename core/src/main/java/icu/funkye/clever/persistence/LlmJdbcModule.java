@@ -75,7 +75,46 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         "LLM retry policy",
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_model", "retry_policy", "VARCHAR(256)")),
-                new JdbcMigration(11, "LLM target health and cooldown", LlmJdbcModule::createHealth));
+                new JdbcMigration(11, "LLM target health and cooldown", LlmJdbcModule::createHealth),
+                new JdbcMigration(12, "LLM prices, spend estimates and team budgets", LlmJdbcModule::createSpend));
+    }
+
+    private static void createSpend(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_price (
+                      provider_id VARCHAR(36) NOT NULL, model_key VARCHAR(64) NOT NULL, version BIGINT NOT NULL,
+                      currency VARCHAR(3), input_rate DECIMAL(38,12), cached_rate DECIMAL(38,12),
+                      output_rate DECIMAL(38,12), hold_amount DECIMAL(38,12),
+                      PRIMARY KEY(provider_id,model_key),
+                      FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE
+                    )
+                    """);
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_team_budget (
+                      team_id VARCHAR(36) PRIMARY KEY, version BIGINT NOT NULL, currency VARCHAR(3) NOT NULL,
+                      daily_limit DECIMAL(38,12),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_spend (
+                      request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL, team_id VARCHAR(36) NOT NULL,
+                      price_version BIGINT NOT NULL, currency VARCHAR(3) NOT NULL,
+                      input_rate DECIMAL(38,12) NOT NULL, cached_rate DECIMAL(38,12) NOT NULL,
+                      output_rate DECIMAL(38,12) NOT NULL, hold_amount DECIMAL(38,12) NOT NULL,
+                      admitted_ms BIGINT NOT NULL, hold_until BIGINT NOT NULL, quote_state VARCHAR(12) NOT NULL,
+                      estimated_amount DECIMAL(38,12),
+                      PRIMARY KEY(request_id,attempt_no),
+                      FOREIGN KEY(request_id,attempt_no) REFERENCES clever_llm_usage(request_id,attempt_no) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                c, "idx_llm_spend_team_day", "clever_llm_spend", false, "team_id", "currency", "admitted_ms");
     }
 
     private static void createHealth(Connection c) throws SQLException {

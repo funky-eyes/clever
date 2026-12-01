@@ -39,6 +39,21 @@ public interface LlmUsageStore {
     boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
             throws SQLException;
 
+    default boolean finish(
+            Key key,
+            LlmStreamOutcome outcome,
+            Counts counts,
+            long durationNanos,
+            Long firstContentNanos,
+            boolean refundable)
+            throws SQLException {
+        return finish(key, outcome, counts, durationNanos, firstContentNanos);
+    }
+
+    default LlmSpendStore spend() {
+        return null;
+    }
+
     record Aggregate(
             long requests,
             long attempts,

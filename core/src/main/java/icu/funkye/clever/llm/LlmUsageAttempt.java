@@ -14,6 +14,7 @@ final class LlmUsageAttempt {
     private final PlatformRuntimeMetrics metrics;
     private final long started = System.nanoTime();
     private volatile Long firstContent;
+    private volatile boolean dispatched;
 
     private LlmUsageAttempt(LlmUsageStore store, LlmUsageStore.Key key, PlatformRuntimeMetrics metrics) {
         this.store = store;
@@ -69,6 +70,10 @@ final class LlmUsageAttempt {
                 503, "server_error", "usage_unavailable", null, "Usage accounting is temporarily unavailable.");
     }
 
+    void dispatched() {
+        dispatched = true;
+    }
+
     void content() {
         if (firstContent == null) firstContent = System.nanoTime() - started;
     }
@@ -76,17 +81,20 @@ final class LlmUsageAttempt {
     void finish(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, Executor executor) {
         long duration = System.nanoTime() - started;
         Long first = firstContent;
-        if (executor == null) persist(outcome, counts, duration, first);
-        else executor.execute(() -> persist(outcome, counts, duration, first));
+        boolean refundable = !dispatched;
+        if (executor == null) persist(outcome, counts, duration, first, refundable);
+        else executor.execute(() -> persist(outcome, counts, duration, first, refundable));
     }
 
-    void finishBeforeRetry(LlmStreamOutcome outcome) {
-        if (!persist(outcome, null, System.nanoTime() - started, firstContent)) throw unavailable();
+    void finishBeforeRetry(LlmStreamOutcome outcome, boolean refundable) {
+        if (!persist(outcome, null, System.nanoTime() - started, firstContent, refundable || !dispatched))
+            throw unavailable();
     }
 
-    private boolean persist(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, long duration, Long first) {
+    private boolean persist(
+            LlmStreamOutcome outcome, LlmUsageStore.Counts counts, long duration, Long first, boolean refundable) {
         try {
-            if (store.finish(key, outcome, counts, duration, first)) {
+            if (store.finish(key, outcome, counts, duration, first, refundable)) {
                 metrics.llmAttemptFinished(outcome, duration, first);
                 if (counts != null)
                     metrics.llmKnownTokens(counts.input(), counts.output(), counts.cached(), counts.total());
