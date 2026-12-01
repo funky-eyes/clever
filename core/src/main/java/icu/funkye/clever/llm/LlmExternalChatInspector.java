@@ -24,6 +24,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -33,6 +37,7 @@ import static icu.funkye.clever.llm.LlmChatGuardrails.Mode;
 
 /** Bounded Presidio Analyzer HTTP client for already-projected Chat text. */
 public final class LlmExternalChatInspector {
+    static final int MAX_IN_FLIGHT = 16;
     static final int MAX_TEXT_FIELDS = 16;
     static final int MAX_TEXT_UNITS = 16 * 1024;
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
@@ -124,6 +129,7 @@ public final class LlmExternalChatInspector {
         void run() throws Exception;
     }
 
+    private final Semaphore inFlight = new Semaphore(MAX_IN_FLIGHT);
     private final ApacheLlmTransport http;
     private final UpstreamTargetPolicy targets;
 
@@ -146,43 +152,95 @@ public final class LlmExternalChatInspector {
             RequestAbortSignal abort,
             BeforeDispatch check) {
         if (texts.isEmpty()) return List.of();
+        long now = System.nanoTime();
+        long budget = Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(config.timeoutMs()));
+        if (budget <= 0 || abort.isAborted() || !inFlight.tryAcquire()) throw new Unavailable();
+        var phase = new InspectionPhase(now + budget, abort, new CompletableFuture<>());
+        var task = new FutureTask<>(() -> inspectFields(config, credential, texts, phase, check));
         try {
-            validateCredential(credential);
-            validateTexts(texts);
-            long now = System.nanoTime();
-            long budget = Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(config.timeoutMs()));
-            if (budget <= 0) throw new Unavailable();
-            long phaseDeadline = now + budget;
-            var results = new ArrayList<BitSet>(texts.size());
-            for (var text : texts) {
-                remaining(phaseDeadline, abort);
-                var target = targets.validate(config.endpoint());
-                var headers = credential == null
-                        ? Map.of("Accept", "application/json")
-                        : Map.of("Accept", "application/json", "Authorization", "Bearer " + credential);
-                var payload =
-                        OpenAiChatJson.JSON.createObjectNode().put("text", text).put("language", config.language());
-                var entities = payload.putArray("entities");
-                config.entities().forEach(entities::add);
-                var request =
-                        new ApacheLlmTransport.Request(target, headers, OpenAiChatJson.JSON.writeValueAsBytes(payload));
-                remaining(phaseDeadline, abort);
-                check.run();
-                var response = http.send(request, remaining(phaseDeadline, abort), MAX_RESPONSE_BYTES, abort);
-                results.add(spans(response, config, text));
-            }
-            remaining(phaseDeadline, abort);
-            check.run();
-            remaining(phaseDeadline, abort);
-            return results;
-        } catch (Unavailable e) {
-            throw e;
+            Thread.startVirtualThread(() -> {
+                try {
+                    task.run();
+                } finally {
+                    // A timed-out resolver or authorization call can remain blocked despite interruption.
+                    inFlight.release();
+                }
+            });
+        } catch (RuntimeException failure) {
+            inFlight.release();
+            throw new Unavailable();
+        } catch (Error failure) {
+            inFlight.release();
+            throw failure;
+        }
+
+        Runnable cancel = () -> {
+            phase.cancelled().complete(null);
+            task.cancel(true);
+        };
+        try {
+            if (abort != RequestAbortSignal.NONE) abort.whenAborted().thenRun(cancel);
+            var result = task.get(phase.remaining().toNanos(), TimeUnit.NANOSECONDS);
+            phase.remaining();
+            return result;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new Unavailable();
-        } catch (Exception e) {
+        } catch (Exception failure) {
             // Policy, DNS, authorization and transport errors may contain operator values.
             throw new Unavailable();
+        } finally {
+            cancel.run();
+        }
+    }
+
+    private List<BitSet> inspectFields(
+            Config config, String credential, List<String> texts, InspectionPhase phase, BeforeDispatch check)
+            throws Exception {
+        phase.remaining();
+        validateCredential(credential);
+        validateTexts(texts);
+        var results = new ArrayList<BitSet>(texts.size());
+        for (var text : texts) {
+            phase.remaining();
+            var target = targets.validate(config.endpoint());
+            var headers = credential == null
+                    ? Map.of("Accept", "application/json")
+                    : Map.of("Accept", "application/json", "Authorization", "Bearer " + credential);
+            var payload =
+                    OpenAiChatJson.JSON.createObjectNode().put("text", text).put("language", config.language());
+            var entities = payload.putArray("entities");
+            config.entities().forEach(entities::add);
+            var request =
+                    new ApacheLlmTransport.Request(target, headers, OpenAiChatJson.JSON.writeValueAsBytes(payload));
+            phase.remaining();
+            check.run();
+            var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
+            phase.remaining();
+            results.add(spans(response, config, text));
+        }
+        phase.remaining();
+        check.run();
+        phase.remaining();
+        return results;
+    }
+
+    private record InspectionPhase(long deadline, RequestAbortSignal request, CompletableFuture<Void> cancelled)
+            implements RequestAbortSignal {
+        @Override
+        public boolean isAborted() {
+            return cancelled.isDone() || request.isAborted() || deadline - System.nanoTime() <= 0;
+        }
+
+        @Override
+        public CompletionStage<Void> whenAborted() {
+            return cancelled.minimalCompletionStage();
+        }
+
+        Duration remaining() {
+            long nanos = deadline - System.nanoTime();
+            if (nanos <= 0 || isAborted() || Thread.currentThread().isInterrupted()) throw new Unavailable();
+            return Duration.ofNanos(nanos);
         }
     }
 
@@ -194,12 +252,6 @@ public final class LlmExternalChatInspector {
             if (text.isEmpty() || text.length() > remaining || !encoder.canEncode(text)) throw new Unavailable();
             remaining -= text.length();
         }
-    }
-
-    private static Duration remaining(long deadline, RequestAbortSignal abort) {
-        long nanos = deadline - System.nanoTime();
-        if (nanos <= 0 || abort.isAborted()) throw new Unavailable();
-        return Duration.ofNanos(nanos);
     }
 
     private static BitSet spans(ApacheLlmTransport.Response response, Config config, String text) throws Exception {

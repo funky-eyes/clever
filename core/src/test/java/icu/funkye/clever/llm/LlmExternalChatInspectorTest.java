@@ -20,8 +20,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -208,6 +211,121 @@ class LlmExternalChatInspectorTest {
             } finally {
                 release.countDown();
             }
+        }
+    }
+
+    @Test
+    void stalledAuthorizationRespectsThePhaseDeadlineInBothModes() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            for (var mode : List.of(ENFORCE, MONITOR)) {
+                var blocked = new BlockingAuthorization(1);
+                var config = new LlmExternalChatInspector.Config(
+                        fixture.url(), INPUT, mode, BLOCK, "en", List.of("EMAIL_ADDRESS"), 500);
+                var input = prompt("raw-prompt");
+                var call = new FutureTask<>(() -> {
+                    if (mode == ENFORCE) {
+                        assertFailure(
+                                () -> fixture.engine.inspectInput(
+                                        null, config, CREDENTIAL, input, deadline(), ABORT, blocked),
+                                503,
+                                "guardrail_unavailable");
+                        return true;
+                    }
+                    return fixture.engine.inspectInput(null, config, CREDENTIAL, input, deadline(), ABORT, blocked);
+                });
+                Thread.startVirtualThread(call);
+                try {
+                    assertThat(blocked.entered.await(2, TimeUnit.SECONDS)).isTrue();
+                    assertThat(call.get(2, TimeUnit.SECONDS)).isTrue();
+                    assertThat(message(input)).isEqualTo("raw-prompt");
+                    assertThat(fixture.requests).isEmpty();
+                } finally {
+                    blocked.finish();
+                }
+                assertThat(fixture.requests).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void aClientAbortReturnsWhileAuthorizationIsStillBlocked() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var blocked = new BlockingAuthorization(1);
+            var disconnected = new CompletableFuture<Void>();
+            var abort = new RequestAbortSignal() {
+                @Override
+                public boolean isAborted() {
+                    return disconnected.isDone();
+                }
+
+                @Override
+                public CompletionStage<Void> whenAborted() {
+                    return disconnected.minimalCompletionStage();
+                }
+            };
+            var config = fixture.config(INPUT, MONITOR, BLOCK);
+            var call = new FutureTask<>(() -> fixture.engine.inspectInput(
+                    null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), abort, blocked));
+            Thread.startVirtualThread(call);
+            try {
+                assertThat(blocked.entered.await(2, TimeUnit.SECONDS)).isTrue();
+                disconnected.complete(null);
+                assertThat(call.get(1, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                blocked.finish();
+            }
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
+    void timedOutWorkersKeepTheirPermitsUntilTheyActuallyExit() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            int slots = LlmExternalChatInspector.MAX_IN_FLIGHT;
+            var blocked = new BlockingAuthorization(slots);
+            var config = fixture.config(INPUT, MONITOR, BLOCK);
+            var calls = new ArrayList<FutureTask<Boolean>>();
+            try {
+                for (int i = 0; i < slots; i++) {
+                    var call = new FutureTask<>(() -> fixture.engine.inspectInput(
+                            null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, blocked));
+                    calls.add(call);
+                    Thread.startVirtualThread(call);
+                }
+                assertThat(blocked.entered.await(2, TimeUnit.SECONDS)).isTrue();
+                for (var call : calls) assertThat(call.get(3, TimeUnit.SECONDS)).isTrue();
+                assertThat(fixture.requests).isEmpty();
+
+                var extra = new AtomicInteger();
+                assertThat(fixture.engine.inspectInput(
+                                null,
+                                config,
+                                CREDENTIAL,
+                                prompt("raw-prompt"),
+                                deadline(),
+                                ABORT,
+                                extra::incrementAndGet))
+                        .isTrue();
+                assertFailure(
+                        () -> fixture.engine.inspectInput(
+                                null,
+                                fixture.config(INPUT, ENFORCE, BLOCK),
+                                CREDENTIAL,
+                                prompt("raw-prompt"),
+                                deadline(),
+                                ABORT,
+                                extra::incrementAndGet),
+                        503,
+                        "guardrail_unavailable");
+                assertThat(extra).hasValue(0);
+            } finally {
+                blocked.finish();
+            }
+
+            assertThat(fixture.requests).isEmpty();
+            assertThat(fixture.engine.inspectInput(null, config, CREDENTIAL, prompt("allowed"), deadline(), ABORT))
+                    .isFalse();
+            assertThat(fixture.requests).hasSize(1);
         }
     }
 
@@ -445,11 +563,41 @@ class LlmExternalChatInspectorTest {
 
     private record Request(String method, String authorization, JsonNode body) {}
 
+    private static final class BlockingAuthorization implements LlmExternalChatInspector.BeforeDispatch {
+        private final CountDownLatch entered;
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final List<Thread> workers = new CopyOnWriteArrayList<>();
+
+        private BlockingAuthorization(int expected) {
+            entered = new CountDownLatch(expected);
+        }
+
+        @Override
+        public void run() {
+            workers.add(Thread.currentThread());
+            entered.countDown();
+            while (true) {
+                try {
+                    release.await();
+                    return;
+                } catch (InterruptedException e) {
+                    // A synchronous resolver or callback can swallow interruption and return later.
+                }
+            }
+        }
+
+        private void finish() throws InterruptedException {
+            release.countDown();
+            for (var worker : workers)
+                assertThat(worker.join(Duration.ofSeconds(2))).isTrue();
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         private final HttpServer server;
         private final ApacheLlmTransport transport = new ApacheLlmTransport(2, Duration.ofSeconds(2));
         private final List<Request> requests = new CopyOnWriteArrayList<>();
-        private final List<LlmChatGuardrails.Event> events = new ArrayList<>();
+        private final List<LlmChatGuardrails.Event> events = new CopyOnWriteArrayList<>();
         private final LlmChatGuardrails engine = new LlmChatGuardrails(
                 new LlmExternalChatInspector(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false)),
                 events::add);

@@ -333,7 +333,8 @@ public final class OpenAiApi {
                             deadline,
                             abort,
                             guardRevision);
-                    if (hit != null && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, embedding))
+                    if (hit != null
+                            && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort))
                         return hit;
                 }
             }

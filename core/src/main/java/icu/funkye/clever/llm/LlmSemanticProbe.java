@@ -9,6 +9,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -24,7 +25,7 @@ final class LlmSemanticProbe {
     record Result(LlmSemanticChatCache.Query query, LlmSemanticChatCache.Vector vector) {}
 
     /** An offered probe reserves request attempt ordinal one even if it fails before admission. */
-    record Attempt(Result result) {}
+    record Attempt(Result result, long deadline) {}
 
     private final Semaphore inFlight = new Semaphore(16);
     private final LlmCallerAccess callers;
@@ -51,10 +52,29 @@ final class LlmSemanticProbe {
             return null;
         long now = System.nanoTime();
         long budget = Math.min(LOOKUP_NANOS, deadline - now - CHAT_RESERVE_NANOS);
-        if (budget <= 0 || !inFlight.tryAcquire()) return null;
+        if (budget <= 0) return null;
         long probeDeadline = now + budget;
-        var task = new FutureTask<>(
-                () -> embed(caller, chatRoutes, policy, body, requestId, abort, probeDeadline, guardRevision));
+        var task = start(
+                () -> embed(caller, chatRoutes, policy, body, requestId, abort, probeDeadline, guardRevision), abort);
+        return task == null ? null : new Attempt(await(task, probeDeadline), probeDeadline);
+    }
+
+    boolean current(
+            AuthService.ApiCaller caller,
+            List<LlmRegistry.Route> chatRoutes,
+            LlmRegistry.ChatPolicy policy,
+            ObjectNode body,
+            Attempt attempt,
+            RequestAbortSignal abort)
+            throws InterruptedException {
+        if (attempt.deadline() - System.nanoTime() <= 0 || abort.isAborted()) return false;
+        var task = start(() -> current(caller, chatRoutes, policy, body, attempt.result()), abort);
+        return task != null && Boolean.TRUE.equals(await(task, attempt.deadline()));
+    }
+
+    private <T> FutureTask<T> start(Callable<T> operation, RequestAbortSignal abort) {
+        if (!inFlight.tryAcquire()) return null;
+        var task = new FutureTask<>(operation);
         // The permit follows the worker, including a resolver that takes longer to honor cancellation.
         Thread.startVirtualThread(() -> {
             try {
@@ -64,10 +84,14 @@ final class LlmSemanticProbe {
             }
         });
         if (abort != RequestAbortSignal.NONE) abort.whenAborted().thenRun(() -> task.cancel(true));
+        return task;
+    }
+
+    private static <T> T await(FutureTask<T> task, long deadline) throws InterruptedException {
         try {
-            return new Attempt(task.get(probeDeadline - System.nanoTime(), TimeUnit.NANOSECONDS));
-        } catch (TimeoutException | CancellationException | ExecutionException failure) {
-            return new Attempt(null);
+            return task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | CancellationException | ExecutionException unavailable) {
+            return null;
         } finally {
             task.cancel(true);
         }
@@ -125,7 +149,7 @@ final class LlmSemanticProbe {
         return current(caller, chatRoutes, policy, body, result) ? result : null;
     }
 
-    boolean current(
+    private boolean current(
             AuthService.ApiCaller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
