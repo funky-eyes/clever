@@ -463,6 +463,36 @@ smoke_response "$MCP_TOOLS" 200 \
   "$BASE_URL/mcp"
 python3 scripts/verify_native_smoke_response.py --file "$MCP_TOOLS" --kind mcp-list --id 2 --http-status 200
 
+smoke_wait_for_tool() {
+  list_file=$1
+  list_id=$2
+  tool_name=$3
+  # Management writes commit before the serving MCP snapshot refreshes.
+  # Allow the read-only probe to retry if the serving generation changes mid-list.
+  list_deadline=$(($(date +%s) + 5))
+  while :; do
+    smoke_response "$list_file" 200 --max-time 2 \
+      -H "authorization: Bearer $SMOKE_TOKEN" \
+      -H 'content-type: application/json; charset=utf-8' \
+      -H 'accept: application/json, text/event-stream' \
+      -H 'mcp-protocol-version: 2026-07-28' \
+      -H 'mcp-method: tools/list' \
+      --data "{\"jsonrpc\":\"2.0\",\"id\":$list_id,\"method\":\"tools/list\",\"params\":{${MCP_META}}}" \
+      "$BASE_URL/mcp" || return 1
+    if python3 scripts/verify_native_smoke_response.py --file "$list_file" --kind mcp-list \
+      --id "$list_id" --http-status 200 --expected-name "$tool_name" --wait-for-tool; then
+      return 0
+    else
+      [ "$?" -eq 3 ] || return 1
+    fi
+    if [ "$(date +%s)" -ge "$list_deadline" ]; then
+      echo "Native response smoke FAILED: tools/list did not surface $tool_name within the snapshot window" >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+}
+
 if [ "${CLEVER_SMOKE_LOCAL_TOOL:-false}" = "true" ]; then
   if ! command -v python3 >/dev/null 2>&1; then
     echo "python3 is required for the Local Tool native smoke" >&2
@@ -588,15 +618,7 @@ PY
     "$BASE_URL/tools"
   python3 scripts/verify_native_smoke_response.py --file "$TOOL_CREATE" --kind tool-create --http-status 201 --expected-name native_smoke_local
 
-  smoke_response "$TOOL_LIST" 200 \
-    -H "authorization: Bearer $SMOKE_TOKEN" \
-    -H 'content-type: application/json; charset=utf-8' \
-    -H 'accept: application/json, text/event-stream' \
-    -H 'mcp-protocol-version: 2026-07-28' \
-    -H 'mcp-method: tools/list' \
-    --data "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{${MCP_META}}}" \
-    "$BASE_URL/mcp"
-  python3 scripts/verify_native_smoke_response.py --file "$TOOL_LIST" --kind mcp-list --id 3 --http-status 200 --expected-name native_smoke_local
+  smoke_wait_for_tool "$TOOL_LIST" 3 native_smoke_local
 
   smoke_response "$TOOL_CALL" 200 \
     -H "authorization: Bearer $SMOKE_TOKEN" \
@@ -630,15 +652,7 @@ PY
     "$BASE_URL/gateways"
   python3 scripts/verify_native_smoke_response.py --file "$GATEWAY_CREATE" --kind gateway-create --http-status 200 --expected-name native_smoke_gateway
 
-  smoke_response "$FEDERATED_LIST" 200 \
-    -H "authorization: Bearer $SMOKE_TOKEN" \
-    -H 'content-type: application/json; charset=utf-8' \
-    -H 'accept: application/json, text/event-stream' \
-    -H 'mcp-protocol-version: 2026-07-28' \
-    -H 'mcp-method: tools/list' \
-    --data "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\",\"params\":{${MCP_META}}}" \
-    "$BASE_URL/mcp"
-  python3 scripts/verify_native_smoke_response.py --file "$FEDERATED_LIST" --kind mcp-list --id 5 --http-status 200 --expected-name remote_smoke
+  smoke_wait_for_tool "$FEDERATED_LIST" 5 remote_smoke
 
   smoke_response "$FEDERATED_CALL" 200 \
     -H "authorization: Bearer $SMOKE_TOKEN" \
@@ -652,6 +666,7 @@ PY
   python3 scripts/verify_native_smoke_response.py --file "$FEDERATED_CALL" --kind mcp-call --id 6 --http-status 200 --expected-source federated-native-smoke
 
   OPENAPI_IMPORT=/tmp/clever-native-openapi-import.json
+  OPENAPI_LIST=/tmp/clever-native-openapi-list.json
   OPENAPI_CALL=/tmp/clever-native-openapi-call.json
   smoke_response "$OPENAPI_IMPORT" 201 \
     -H "authorization: Bearer $SMOKE_TOKEN" \
@@ -659,6 +674,8 @@ PY
     --data "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"Native Smoke\",\"version\":\"1\"},\"servers\":[{\"url\":\"http://127.0.0.1:$MOCK_PORT\"}],\"paths\":{\"/openapi-payload.json\":{\"get\":{\"operationId\":\"openapi_smoke\",\"responses\":{\"200\":{\"description\":\"ok\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"}},\"required\":[\"source\",\"ok\"]}}}}}}}}}" \
     "$BASE_URL/tools/import-openapi"
   python3 scripts/verify_native_smoke_response.py --file "$OPENAPI_IMPORT" --kind openapi-import --http-status 201 --expected-name openapi_smoke
+
+  smoke_wait_for_tool "$OPENAPI_LIST" 8 openapi_smoke
 
   smoke_response "$OPENAPI_CALL" 200 \
     -H "authorization: Bearer $SMOKE_TOKEN" \
