@@ -24,7 +24,7 @@ from urllib import error
 
 from smoke_jvm_multi_replica import (
     DB_URL, PORTS, Fixture, HaFailure, assert_configuration, base,
-    inspect, launch, mcp_call, ready, session, shutdown,
+    inspect, launch, mcp_call, ready, session, shutdown, wait_for_mcp_fixture,
 )
 from smoke_session_auth import SessionHttpsClient
 
@@ -150,6 +150,7 @@ def run(jar: Path, container_id: str) -> None:
             check_response(body, "tool-create", status, expected_name=name)
             for client, port in ((a, PORTS[0]), (b, PORTS[1])):
                 inspect(client, token, name)
+                wait_for_mcp_fixture(client, token, name)
                 mcp_call(base(port), token, ca, name)
                 must_be_unauthorized(client, None)
                 must_be_unauthorized(client, "invalid-test-token")
