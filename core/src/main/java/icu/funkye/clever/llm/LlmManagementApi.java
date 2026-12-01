@@ -186,9 +186,17 @@ public final class LlmManagementApi {
         router.get(fallbacks, secure("llm_model", AuditAction.READ, r -> {
             var current = registry.fallbacks(team(r), id(r));
             var result = JSON.createObjectNode().put("version", current.version());
+            boolean weighted = current.strategy() != LlmRegistry.RoutingStrategy.FAILOVER
+                    || current.primaryWeight() != 1
+                    || current.targets().stream().anyMatch(target -> target.weight() != 1);
+            if (weighted)
+                result.put("strategy", current.strategy().wireName()).put("primary_weight", current.primaryWeight());
             var items = result.putArray("targets");
-            for (var t : current.targets())
-                items.addObject().put("provider_id", t.providerId()).put("provider_model", t.providerModel());
+            for (var t : current.targets()) {
+                var item =
+                        items.addObject().put("provider_id", t.providerId()).put("provider_model", t.providerModel());
+                if (weighted) item.put("weight", t.weight());
+            }
             return json(200, result);
         }));
         router.put(fallbacks, secure("llm_model", AuditAction.UPDATE, this::replaceFallbacks));
@@ -201,18 +209,28 @@ public final class LlmManagementApi {
     }
 
     private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {
-        var b = body(r, "version", "targets");
+        var b = body(r, "version", "targets", "strategy", "primary_weight");
         long version = version(b, false);
         var input = b.path("targets");
         if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
             throw new BadInput("Expected at most two ordered fallback targets");
         var model = registry.model(team(r), id(r)).orElseThrow();
         if (model.catalogModelId() != null || model.version() != version) throw new LlmRegistry.Conflict();
+        var current = registry.fallbacks(team(r), id(r));
+        if (current.version() != version) throw new LlmRegistry.Conflict();
+        LlmRegistry.RoutingStrategy strategy;
+        try {
+            strategy = LlmRegistry.RoutingStrategy.fromWireName(
+                    field(b, "strategy", 24, current.strategy().wireName()));
+        } catch (IllegalArgumentException e) {
+            throw new BadInput("Invalid LLM routing strategy");
+        }
+        int primaryWeight = routingWeight(b, "primary_weight", current.primaryWeight());
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         for (var item : input) {
             if (!(item instanceof ObjectNode o)
-                    || !Set.of("provider_id", "provider_model").containsAll(o.propertyNames()))
+                    || !Set.of("provider_id", "provider_model", "weight").containsAll(o.propertyNames()))
                 throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -220,10 +238,26 @@ public final class LlmManagementApi {
             if (!candidate.teamId().equals(team(r))) throw new LlmRegistry.Conflict();
             String deployment = field(o, "provider_model", 255, null);
             requireCompatible(candidate, model.capability(), deployment);
-            targets.add(new LlmRegistry.Target(provider, deployment));
+            int previousWeight = current.targets().stream()
+                    .filter(target -> provider.equals(target.providerId()))
+                    .mapToInt(LlmRegistry.Target::weight)
+                    .findFirst()
+                    .orElse(1);
+            targets.add(new LlmRegistry.Target(provider, deployment, routingWeight(o, "weight", previousWeight)));
         }
-        registry.replaceFallbacks(team(r), id(r), version, targets);
+        registry.replaceFallbacks(team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static int routingWeight(ObjectNode body, String field, int fallback) {
+        var value = body.get(field);
+        if (value == null) return fallback;
+        if (!value.isIntegralNumber()
+                || !value.canConvertToInt()
+                || value.intValue() < 1
+                || value.intValue() > LlmRegistry.MAX_ROUTING_WEIGHT)
+            throw new BadInput(field + " must be an integer between 1 and 100");
+        return value.intValue();
     }
 
     private GatewayHandler secure(String resource, AuditAction action, GatewayHandler handler) {

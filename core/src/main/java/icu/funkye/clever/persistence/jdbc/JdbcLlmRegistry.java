@@ -64,10 +64,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                          WHERE g.team_id=m.team_id AND g.model_id=m.id AND g.token_id=?
                            AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?)
             """;
+    private static final String ROUTING_STRATEGY = "COALESCE(s.routing_strategy,m.routing_strategy)";
+    private static final String PRIMARY_WEIGHT = "COALESCE(s.primary_weight,m.primary_weight)";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
-    private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority" + PRIMARY + BY_ALIAS;
-    private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority" + BACKUP + BY_ALIAS;
+    private static final String ROUTE_PRIMARY =
+            ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + PRIMARY + BY_ALIAS;
+    private static final String ROUTE_BACKUP =
+            ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight" + BACKUP + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
@@ -418,7 +422,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getLong(4),
                                 rows.getString(5),
                                 rows.getInt(9),
-                                rows.getString(8)));
+                                rows.getString(8),
+                                RoutingStrategy.fromWireName(rows.getString(10)),
+                                rows.getInt(11)));
                 }
                 return result;
             }
@@ -602,7 +608,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 var s = prepare(
                         c,
                         """
-                SELECT COALESCE(s.version,m.version),f.provider_id,f.provider_model FROM clever_llm_model m
+                SELECT COALESCE(s.version,m.version),f.provider_id,f.provider_model,f.target_weight,
+                       COALESCE(s.routing_strategy,m.routing_strategy),COALESCE(s.primary_weight,m.primary_weight)
+                FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
                   AND COALESCE(s.id,m.id)=f.model_id WHERE m.team_id=? AND m.id=? ORDER BY f.priority
@@ -612,16 +620,19 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 var r = s.executeQuery()) {
             if (!r.next()) throw new java.util.NoSuchElementException();
             long version = r.getLong(1);
+            var strategy = RoutingStrategy.fromWireName(r.getString(5));
+            int primaryWeight = r.getInt(6);
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
-                if (r.getString(2) != null) targets.add(new Target(r.getString(2), r.getString(3)));
+                if (r.getString(2) != null) targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4)));
             } while (r.next());
-            return new Fallbacks(version, targets);
+            return new Fallbacks(version, targets, strategy, primaryWeight);
         }
     }
 
     @Override
-    public void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {
+    public void replaceFallbacks(String team, String modelId, Fallbacks policy) throws SQLException {
+        var targets = policy.targets();
         if (targets.size() > MAX_FALLBACKS) throw new IllegalArgumentException("Too many fallback targets");
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
@@ -632,7 +643,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                         + " AND catalog_model_id IS NULL FOR UPDATE",
                                 team,
                                 modelId,
-                                version);
+                                policy.version());
                         var r = s.executeQuery()) {
                     if (!r.next()) throw new Conflict();
                     String primary = r.getString(1);
@@ -646,17 +657,26 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 for (var t : targets) {
                     try (var s = prepare(
                             c,
-                            "INSERT INTO clever_llm_fallback(team_id,model_id,priority,provider_id,provider_model) VALUES(?,?,?,?,?)",
+                            "INSERT INTO clever_llm_fallback(team_id,model_id,priority,provider_id,provider_model,target_weight) VALUES(?,?,?,?,?,?)",
                             team,
                             modelId,
                             ++priority,
                             t.providerId(),
-                            t.providerModel())) {
+                            t.providerModel(),
+                            t.weight())) {
                         s.executeUpdate();
                     }
                 }
                 try (var s = prepare(
-                        c, "UPDATE clever_llm_model SET version=version+1 WHERE team_id=? AND id=?", team, modelId)) {
+                        c,
+                        """
+                        UPDATE clever_llm_model SET version=version+1,routing_strategy=?,primary_weight=?
+                        WHERE team_id=? AND id=?
+                        """,
+                        policy.strategy().wireName(),
+                        policy.primaryWeight(),
+                        team,
+                        modelId)) {
                     s.executeUpdate();
                 }
                 c.commit();

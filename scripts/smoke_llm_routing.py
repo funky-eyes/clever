@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise ordered dispatch against real HTTP providers and two packaged JVMs sharing PostgreSQL."""
+"""Exercise LLM routing against real HTTP providers and two packaged JVMs sharing PostgreSQL."""
 
 import argparse
 import base64
@@ -26,6 +26,7 @@ class Target(BaseHTTPRequestHandler):
         with self.connection:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             target = self.server
+            assert self.headers.get("X-Clever-Session-ID") is None
             target.hits.append(
                 (
                     payload["model"],
@@ -275,19 +276,22 @@ def verify(jar):
         expect(chat, 504, "upstream_timeout")
         assert time.monotonic() - started < 3 and hits() == [12, 6, 1]
         backup.mode = "ok"
+        # A bound, non-listening socket can time out on macOS. Use a closed
+        # loopback port so the probe exercises connection refusal on both platforms.
         with socket.socket() as refused:
             refused.bind(("127.0.0.1", 0))
-            current = manage("GET", root + "providers/" + providers[0])
-            manage(
-                "PUT",
-                root + "providers/" + providers[0],
-                {
-                    "version": current["version"],
-                    "base_url": f"http://127.0.0.1:{refused.getsockname()[1]}/v1",
-                    "secret": primary.key,
-                },
-            )
-            assert chat().model == "chat" and hits() == [12, 7, 1]
+            refused_port = refused.getsockname()[1]
+        current = manage("GET", root + "providers/" + providers[0])
+        manage(
+            "PUT",
+            root + "providers/" + providers[0],
+            {
+                "version": current["version"],
+                "base_url": f"http://127.0.0.1:{refused_port}/v1",
+                "secret": primary.key,
+            },
+        )
+        assert chat().model == "chat" and hits() == [12, 7, 1]
         for i, p in enumerate(providers):
             current = manage("GET", root + "providers/" + p)
             manage(
@@ -311,6 +315,104 @@ def verify(jar):
             "stable alias and target accounting, rotation/removal fences, no replay after ambiguous or committed "
             "responses, shared deadline, all targets disabled; refused connection and disabled primary; upstream counts 12/8/1"
         )
+
+        # Restore the original two healthy providers. Leave the third disabled.
+        def enable(index, enabled):
+            provider = root + "providers/" + providers[index]
+            entry = manage("GET", provider)
+            payload = {"version": entry["version"], "enabled": enabled}
+            if index == 0 and enabled:
+                payload.update(base_url=f"http://127.0.0.1:{primary.server_port}/v1", secret=primary.key)
+            manage("PUT", provider, payload)
+
+        enable(0, True)
+        enable(1, True)
+        primary.mode = backup.mode = "ok"
+        caller_token = issued["access_token"]
+        clients = [
+            stack.enter_context(OpenAI(base_url=url + "/v1", api_key=caller_token, max_retries=0))
+            for url in (first, second)
+        ]
+
+        def configure(strategy, first_weight, second_weight):
+            version = manage("GET", path)["version"]
+            manage("PUT", path, {"version": version, "strategy": strategy, "primary_weight": first_weight,
+                                  "targets": [dict(rows[1], weight=second_weight)]})
+            policy = manage("GET", path)
+            assert policy == {"version": version + 1, "strategy": strategy, "primary_weight": first_weight,
+                              "targets": [dict(rows[1], weight=second_weight)]}, policy
+            return version + 1
+
+        def routed(replica, key=None):
+            previous = hits()
+            headers = None if key is None else {"X-Clever-Session-ID": key}
+            reply = clients[replica].chat.completions.create(**args, extra_headers=headers)
+            delta = [now - before for now, before in zip(hits(), previous)]
+            assert reply.model == "chat" and sum(delta) == 1, (reply.model, delta)
+            return delta.index(1)
+
+        version = configure("round_robin", 1, 3)
+        manage("PUT", path, {"version": version, "targets": rows[1:2], "primary_weight": True}, 400)
+        manage("PUT", path, {"version": version, "targets": [dict(rows[1], weight=1.5)]}, 400)
+        manage("PUT", path, {"version": version, "targets": rows[1:2], "strategy": "unsupported"}, 400)
+        manage("PUT", path, {"version": version - 1, "targets": rows[1:2]}, 409)
+        for replica in range(2):
+            selected = [routed(replica) for _ in range(24)]
+            assert (selected.count(0), selected.count(1)) == (6, 18), selected
+        configure("round_robin", 3, 1)
+        for replica in range(2):
+            selected = [routed(replica) for _ in range(16)]
+            assert (selected.count(0), selected.count(1)) == (12, 4), selected
+
+        configure("consistent_hash", 1, 1)
+        keys = [f"session-{n}" for n in range(32)]
+        pinned = {key: routed(0, key) for key in keys}
+        assert set(pinned.values()) == {0, 1}
+        assert all(routed(1, key) == target for key, target in pinned.items())
+        for replica in range(2):
+            selected = [routed(replica) for _ in range(8)]
+            assert (selected.count(0), selected.count(1)) == (4, 4), selected
+
+        import http.client
+        from urllib.parse import urlsplit
+        connection = http.client.HTTPConnection(urlsplit(first).netloc, timeout=5)
+        try:
+            before = hits()
+            payload = json.dumps(args).encode()
+            connection.putrequest("POST", "/v1/chat/completions")
+            connection.putheader("authorization", f"Bearer {caller_token}")
+            connection.putheader("content-type", "application/json")
+            connection.putheader("content-length", str(len(payload)))
+            connection.putheader("X-Clever-Session-ID", "one")
+            connection.putheader("x-clever-session-id", "two")
+            connection.endheaders(payload)
+            with connection.getresponse() as response:
+                assert response.status == 400 and hits() == before
+                response.read()
+        finally:
+            connection.close()
+
+        enable(0, False)
+        assert all(routed(i % 2, key) == 1 for i, key in enumerate(keys))
+        enable(0, True)
+        assert all(routed(i % 2, key) == target for i, (key, target) in enumerate(pinned.items()))
+
+        # The selected target can return a retryable status, but the next dispatch rechecks the caller.
+        key = next(key for key, target in pinned.items() if target == 0)
+        token_path = "/tokens/" + issued["token"]["id"]
+        token_version = manage("GET", token_path)["version"]
+        primary.mode = "rate"
+        primary.before_reply = lambda: manage(
+            "PATCH", token_path, {"version": token_version, "allowed_model_ids": []}, 204)
+        before = hits()
+        try:
+            expect(lambda: clients[1].chat.completions.create(
+                **args, extra_headers={"X-Clever-Session-ID": key}), 403, "model_access_denied")
+        finally:
+            primary.before_reply = None
+        assert hits() == [before[0] + 1, before[1], before[2]]
+        print("PASS weighted 6/18 and 12/4 on each replica; 32 sticky keys agreed across replicas; "
+              "missing/duplicate key, disable/restore, and grant removal before failover verified")
 
 
 if __name__ == "__main__":

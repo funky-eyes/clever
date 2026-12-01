@@ -58,6 +58,17 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                             dropForeignKey(connection, sql, mysql, table, "team_id", "clever_team");
                         }
                     }
+                }),
+                new JdbcMigration(9, "Weighted LLM routing policies", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection,
+                            "clever_llm_model",
+                            "routing_strategy",
+                            "VARCHAR(24) NOT NULL DEFAULT 'failover'");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_model", "primary_weight", "INTEGER NOT NULL DEFAULT 1");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_fallback", "target_weight", "INTEGER NOT NULL DEFAULT 1");
                 }));
     }
 

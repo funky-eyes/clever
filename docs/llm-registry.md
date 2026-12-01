@@ -48,17 +48,30 @@ Provider names and public aliases are unique within each team. An alias starts w
 
 Delete a registration with `DELETE /teams/{team}/llm/{models|providers}/{id}?version={version}`. Move or remove a provider's aliases before deleting it.
 
-## Configure ordered fallback targets
+## Configure routing and fallback targets
 
 In **LLM gateway → Model aliases**, open **Fallback targets** on the alias. The primary always comes first. Add up to two different same-team providers, enter each provider’s native model ID, then order them and save. A caller continues using its existing alias and grant. To release a provider for deletion, remove every primary and fallback reference to it.
 
-For automation, read `GET /teams/{team}/llm/models/{id}/fallbacks` and send its current version with a `PUT` to the same URL. The following replacement configures one fallback. An empty array removes all fallbacks. Alias edits and target-list changes share a version. HTTP 409 requires reloading the alias and its policy.
+For automation, read `GET /teams/{team}/llm/models/{id}/fallbacks` and send its current version with a `PUT` to the same URL. The following replacement configures weighted round robin across the primary and one alternate target. An empty array removes all fallbacks. Alias edits and target-list changes share a version. HTTP 409 requires reloading the alias and its policy.
 
 ```json
-{"version":0,"targets":[{"provider_id":"<standby-provider-id>","provider_model":"vendor-chat"}]}
+{
+  "version": 0,
+  "strategy": "round_robin",
+  "primary_weight": 3,
+  "targets": [{"provider_id":"<standby-provider-id>","provider_model":"vendor-chat","weight":1}]
+}
 ```
 
-Clever uses the priority/failover design from AISIX. It selects enabled, credentialed targets with the supported adapter, in order. An exhausted target quota skips that provider before dispatch. An exhausted caller or model quota stops the request. A refused connection, connection-establishment timeout or explicit upstream HTTP 429 permits the next target. A lost response, read timeout, HTTP 5xx or invalid response ends the request because the provider may already have generated output. Once streaming starts, an interruption ends that stream. Each HTTP attempt receives the remainder of the same request deadline. The gateway checks that budget again after dispatch preparation. Database and DNS operations have their own timeout behavior. [AISIX routing](https://docs.api7.ai/ai-gateway/routing/routing-and-failover) · [AISIX retry behavior](https://docs.api7.ai/ai-gateway/routing/proxy-errors-and-retries)
+In **Model aliases → Routing policy**, choose ordered failover, weighted round robin or session affinity. Use an integer from 1 to 100 for each target weight. The primary and up to two alternate targets share the public alias. Team grants inherit the platform model's routing policy.
+
+- Ordered failover starts with the primary and then follows the configured target order. This is the default for existing models.
+- Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
+- Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
+
+The versioned `PUT .../models/{id}/fallbacks` body accepts `strategy` with values `failover`, `round_robin` or `consistent_hash`, `primary_weight`, and `weight` on each target. Omitted weights retain the current value for existing providers and default to 1 for new ones. Omitting the strategy preserves its current value. A GET for the default configuration may omit these fields. The routing policy and target list change atomically with the model version.
+
+Before selection, Clever filters for enabled, credentialed targets that support the requested protocol. An exhausted target quota skips that provider before dispatch. An exhausted caller or model quota stops the request. A refused connection, connection-establishment timeout or explicit upstream HTTP 429 permits the next target. A lost response, read timeout, HTTP 5xx or invalid response ends the request because the provider may already have generated output. Once streaming starts, an interruption ends that stream. Each HTTP attempt receives the remainder of the same request deadline. The gateway checks that budget again after dispatch preparation. Database and DNS operations have their own timeout behavior. [AISIX routing](https://docs.api7.ai/ai-gateway/routing/routing-and-failover) · [AISIX retry behavior](https://docs.api7.ai/ai-gateway/routing/proxy-errors-and-retries)
 
 A retry rechecks caller authorization, alias version and the chosen provider’s version and secret. A changed selection returns HTTP 403. A fresh request resolves the new configuration. With all providers disabled or cleared, discovery omits the alias and chat returns HTTP 403. After all eligible targets return HTTP 429 the client receives `upstream_rate_limit`. Disable SDK retries when measuring gateway attempts.
 
@@ -406,4 +419,4 @@ python3 scripts/smoke_llm_console.py core/target/clever-core-*.jar
 
 The script starts two gateways and a local provider. It uses real browser sessions for two distinct team administrators, issues a one-time caller token, checks JSON and SSE with the SDK, verifies cross-team denials and revokes the caller. `CLEVER_PLAYWRIGHT_MODULE` may point to an installed Playwright module and `CLEVER_CHROMIUM_EXECUTABLE` to its Chromium binary. The fixture leaves its test teams and accounting rows in the disposable database. Destroy that database after the run.
 
-Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise priority, rotation, removal, quotas, shared deadlines, accounting and interruptions after the first SSE event.
+Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise ordered failover, weighted distribution, cross-replica session affinity, provider changes and caller revocation. The smoke also checks quotas, shared deadlines, accounting and interruptions after the first SSE event.
