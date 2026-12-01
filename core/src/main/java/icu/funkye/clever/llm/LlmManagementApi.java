@@ -29,6 +29,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
@@ -409,31 +410,77 @@ public final class LlmManagementApi {
     }
 
     private GatewayResponse replaceChatPolicy(GatewayRequest request) throws SQLException {
-        requireChatModel(request);
-        var input =
-                body(request, "version", "guardrails", "cache_ttl_seconds", "external_guardrails", "semantic_cache");
+        var model = requireChatModel(request);
+        var input = body(
+                request,
+                "version",
+                "guardrails",
+                "cache_ttl_seconds",
+                "external_guardrails",
+                "semantic_cache",
+                "semantic_routing",
+                "ensemble");
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
             throw new BadInput("Expected guardrails and an integer cache TTL");
-        String team = team(request);
+        String team = model.teamId();
         long expected = version(input, false);
-        var current = registry.chatPolicy(team, id(request));
+        var current = registry.chatPolicy(team, model.id());
         if (expected != current.version()) throw new LlmRegistry.Conflict();
+        var semanticInput = input.get("semantic_routing");
+        var ensembleInput = input.get("ensemble");
         LlmRegistry.ChatPolicy policy;
         try {
             var external = externalChatPolicy(input.get("external_guardrails"), current);
+            var semanticRouting = semanticInput == null
+                    ? current.semanticRouting()
+                    : semanticInput.isNull() ? null : LlmSemanticRouting.Settings.parse(semanticInput);
+            var ensemble = ensembleInput == null
+                    ? current.ensemble()
+                    : ensembleInput.isNull() ? null : LlmChatEnsemble.Settings.parse(ensembleInput);
             policy = new LlmRegistry.ChatPolicy(
                     expected,
                     guardrails.isNull() ? null : LlmChatGuardrails.Policy.parse(guardrails),
                     ttl.intValue(),
                     external.config(),
                     external.credential(),
-                    semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()));
+                    semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()),
+                    semanticRouting,
+                    ensemble);
         } catch (IllegalArgumentException invalid) {
             throw new BadInput("Invalid Chat policy");
         }
-        return json(200, chatPolicyView(registry.replaceChatPolicy(team, id(request), policy)));
+        var routing = semanticInput == null ? null : policy.semanticRouting();
+        var ensemble = ensembleInput == null ? null : policy.ensemble();
+        if (routing == null && ensemble == null)
+            return json(200, chatPolicyView(registry.replaceChatPolicy(team, model.id(), policy)));
+        validateChatRouting(model, routing, ensemble);
+        return json(200, chatPolicyView(registry.replaceChatPolicy(model, policy)));
+    }
+
+    private void validateChatRouting(
+            LlmRegistry.Model model, LlmSemanticRouting.Settings routing, LlmChatEnsemble.Settings ensemble)
+            throws SQLException {
+        var selectedProviders = new HashSet<String>();
+        if (routing != null) {
+            var embedding = requireEmbeddingModel(model.teamId(), routing.embeddingModelId());
+            if (registry.provider(model.teamId(), embedding.providerId())
+                    .filter(provider ->
+                            embedding.providerId().equals(provider.id()) && ADAPTER.equals(provider.adapter()))
+                    .isEmpty()) throw new BadInput("Select an OpenAI embedding model alias in this scope");
+            selectedProviders.add(routing.defaultProviderId());
+            for (var example : routing.examples()) selectedProviders.add(example.providerId());
+        }
+        if (ensemble != null) {
+            selectedProviders.addAll(ensemble.panelProviderIds());
+            selectedProviders.add(ensemble.judgeProviderId());
+        }
+        var registered = registry.fallbacks(model.teamId(), model.id());
+        if (registered.version() != model.version()) throw new LlmRegistry.Conflict();
+        selectedProviders.remove(model.providerId());
+        for (var target : registered.targets()) selectedProviders.remove(target.providerId());
+        if (!selectedProviders.isEmpty()) throw new BadInput("Select providers registered to this Chat model alias");
     }
 
     private record ExternalChatPolicy(LlmExternalChatInspector.Config config, String credential) {
@@ -475,15 +522,19 @@ public final class LlmManagementApi {
         if (ttl == 0) throw new BadInput("Semantic caching requires a positive cache TTL");
         var settings = LlmSemanticChatCache.Settings.parse(input);
         if (settings.equals(current.semanticCache())) return settings;
-        var model = registry.model(team, settings.embeddingModelId())
-                .filter(entry -> team.equals(entry.teamId())
-                        && settings.embeddingModelId().equals(entry.id())
-                        && entry.capability() == LlmRegistry.Capability.EMBEDDINGS);
-        if (model.isEmpty()) throw new BadInput("Select an embedding model alias in this scope");
+        requireEmbeddingModel(team, settings.embeddingModelId());
         return settings;
     }
 
-    private void requireChatModel(GatewayRequest request) throws SQLException {
+    private LlmRegistry.Model requireEmbeddingModel(String team, String modelId) throws SQLException {
+        return registry.model(team, modelId)
+                .filter(entry -> team.equals(entry.teamId())
+                        && modelId.equals(entry.id())
+                        && entry.capability() == LlmRegistry.Capability.EMBEDDINGS)
+                .orElseThrow(() -> new BadInput("Select an embedding model alias in this scope"));
+    }
+
+    private LlmRegistry.Model requireChatModel(GatewayRequest request) throws SQLException {
         String team = team(request);
         String id = id(request);
         var model = registry.model(team, id)
@@ -492,6 +543,7 @@ public final class LlmManagementApi {
         if (model.capability() != LlmRegistry.Capability.CHAT
                 && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT)
             throw new BadInput("This policy requires a Chat model alias");
+        return model;
     }
 
     private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {
@@ -506,6 +558,9 @@ public final class LlmManagementApi {
                     policy.externalGuardrails().toJson().put("has_credential", policy.inspectorCredential() != null));
         if (policy.semanticCache() != null)
             value.set("semantic_cache", policy.semanticCache().toJson());
+        if (policy.semanticRouting() != null)
+            value.set("semantic_routing", policy.semanticRouting().toJson());
+        if (policy.ensemble() != null) value.set("ensemble", policy.ensemble().toJson());
         return value;
     }
 

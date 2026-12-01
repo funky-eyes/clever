@@ -101,6 +101,10 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_model", "chat_inspector_secret_enc", "TEXT");
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_semantic_cache", "TEXT");
+                }),
+                new JdbcMigration(19, "LLM semantic Chat routing and ensemble policy", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_semantic_routing", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_ensemble", "TEXT");
                 }));
     }
 

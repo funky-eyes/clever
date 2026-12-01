@@ -16,6 +16,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 /** Bounds the share of the Chat request deadline used by one optional, governed embedding attempt. */
 final class LlmSemanticProbe {
@@ -26,6 +27,9 @@ final class LlmSemanticProbe {
 
     /** An offered probe reserves request attempt ordinal one even if it fails before admission. */
     record Attempt(Result result, long remainingNanos, long requestDeadline) {}
+
+    /** A non-null wrapper reserves ordinal one, even if the work was denied or timed out. */
+    record BatchAttempt<T>(T result) {}
 
     private final Semaphore inFlight = new Semaphore(16);
     private final LlmCallerAccess callers;
@@ -59,6 +63,52 @@ final class LlmSemanticProbe {
         if (task == null) return null;
         var result = await(task, probeDeadline);
         return new Attempt(result, Math.max(0, probeDeadline - System.nanoTime()), deadline);
+    }
+
+    <T> BatchAttempt<T> lookupBatch(
+            AuthService.ApiCaller caller,
+            String team,
+            String embeddingModelId,
+            List<String> inputs,
+            String requestId,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmCallerStore.Recheck guardRevision,
+            Function<GatewayResponse, T> decode)
+            throws InterruptedException {
+        long now = System.nanoTime();
+        long budget = Math.min(LOOKUP_NANOS, deadline - now - CHAT_RESERVE_NANOS);
+        if (budget <= 0 || abort.isAborted()) return null;
+        long probeDeadline = now + budget;
+        var task = start(
+                () -> {
+                    var route = callers.semanticEmbeddingRoute(caller, team, embeddingModelId);
+                    if (route == null) return null;
+                    var payload = OpenAiChatJson.JSON.createObjectNode().put("model", route.alias());
+                    var text = payload.putArray("input");
+                    inputs.forEach(text::add);
+                    var response =
+                            sendEmbedding(caller, route, payload, requestId, abort, probeDeadline, guardRevision);
+                    if (response == null) return null;
+                    var result = decode.apply(response);
+                    adapter.remaining(probeDeadline);
+                    callers.recheck(caller, route);
+                    var current = callers.semanticEmbeddingRoute(caller, team, embeddingModelId);
+                    adapter.remaining(probeDeadline);
+                    return sameEmbeddingRevision(route, current) ? result : null;
+                },
+                abort);
+        return task == null ? null : new BatchAttempt<>(await(task, probeDeadline));
+    }
+
+    private static boolean sameEmbeddingRevision(LlmRegistry.Route route, LlmRegistry.Route current) {
+        return current != null
+                && route.modelId().equals(current.modelId())
+                && route.modelVersion() == current.modelVersion()
+                && route.providerId().equals(current.providerId())
+                && route.providerVersion() == current.providerVersion()
+                && route.baseUrl().equals(current.baseUrl())
+                && java.util.Objects.equals(route.providerModel(), current.providerModel());
     }
 
     boolean current(
@@ -122,6 +172,20 @@ final class LlmSemanticProbe {
                 .createObjectNode()
                 .put("model", route.alias())
                 .put("input", query.text());
+        var response = sendEmbedding(caller, route, payload, requestId, abort, deadline, guardRevision);
+        var vector = LlmSemanticChatCache.vector(response);
+        return vector == null ? null : new Result(query, vector);
+    }
+
+    private GatewayResponse sendEmbedding(
+            AuthService.ApiCaller caller,
+            LlmRegistry.Route route,
+            ObjectNode payload,
+            String requestId,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmCallerStore.Recheck guardRevision)
+            throws Exception {
         var input = OpenAiEmbeddings.request(OpenAiChatJson.JSON.writeValueAsBytes(payload));
         var key = new LlmUsageStore.Key(requestId, 1);
         var lease = adapter.remaining(deadline).toMillis() + 1_000;
@@ -142,15 +206,13 @@ final class LlmSemanticProbe {
             health = new LlmHealthAttempt(healthStore, permit, abort);
         }
         var healthAttempt = health;
-        var response = LlmUsageAttempt.withRoute(
+        return LlmUsageAttempt.withRoute(
                 observation,
                 telemetry,
                 route.adapter(),
                 () -> healthAttempt == null
                         ? callers.dispatch(caller, route, send)
                         : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
-        var vector = LlmSemanticChatCache.vector(response);
-        return vector == null ? null : new Result(query, vector);
     }
 
     private boolean current(

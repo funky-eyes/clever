@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.ServiceLoader;
@@ -256,6 +257,7 @@ public class LlmRegistryContractTest {
                         token,
                         modelId,
                         secondAlias.path("id").asText(),
+                        providerId,
                         base);
                 var beforeRotation = replica.resolve(team, "chat");
                 assertThatThrownBy(() -> replica.resolve(team, "CHAT")).isInstanceOf(LlmRegistry.Conflict.class);
@@ -415,6 +417,7 @@ public class LlmRegistryContractTest {
             String session,
             String modelId,
             String embeddingId,
+            String primaryId,
             String providerBase)
             throws Exception {
         String item = "/teams/" + team + "/llm/models/" + modelId + "/chat-policy";
@@ -515,6 +518,119 @@ public class LlmRegistryContractTest {
         assertThat(disabled.has("external_guardrails")).isFalse();
         assertThat(disabled.has("semantic_cache")).isFalse();
         assertThat(store.chatPolicy(team, modelId)).isEqualTo(new LlmRegistry.ChatPolicy(9, null, 0));
+        exerciseRoutingChatPolicy(
+                router, store, team, other, session, embeddingId, foreignModel, primaryId, providerBase);
+    }
+
+    private static void exerciseRoutingChatPolicy(
+            Router router,
+            LlmRegistry replica,
+            String team,
+            String other,
+            String session,
+            String embeddingId,
+            String foreignEmbeddingId,
+            String primaryId,
+            String providerBase)
+            throws Exception {
+        String modelId = UUID.randomUUID().toString();
+        String panelId = UUID.randomUUID().toString();
+        String judgeId = UUID.randomUUID().toString();
+        for (var providerId : List.of(panelId, judgeId)) {
+            replica.createProvider(
+                    new LlmRegistry.Provider(providerId, team, providerId, providerBase, "openai", true, true, 0),
+                    "routing-fixture-secret");
+        }
+        replica.createModel(new LlmRegistry.Model(modelId, team, "routed-chat", primaryId, "primary", true, 0));
+        String alias = "/teams/" + team + "/llm/models/" + modelId;
+        String item = alias + "/chat-policy";
+        var semantic = JSON.createObjectNode()
+                .put("embedding_model_id", embeddingId)
+                .put("threshold", .8)
+                .put("default_provider_id", primaryId)
+                .put("failure_mode", "default");
+        var example =
+                semantic.putArray("examples").addObject().put("text", "问一个测试问题").put("provider_id", panelId);
+        var change = JSON.createObjectNode()
+                .put("version", 0)
+                .put("cache_ttl_seconds", 60)
+                .putNull("guardrails");
+        change.set("semantic_routing", semantic);
+        var baseline = call(router, "GET", item, session, "", 200);
+        assertThat(baseline.has("semantic_routing")).isFalse();
+        assertThat(baseline.has("ensemble")).isFalse();
+        call(router, "PUT", item.replace(team, other), session, change.toString(), 403);
+        call(router, "PUT", item, session, change.toString(), 400);
+
+        replica.replaceFallbacks(
+                team,
+                modelId,
+                new LlmRegistry.Fallbacks(
+                        0,
+                        List.of(new LlmRegistry.Target(panelId, "panel"), new LlmRegistry.Target(judgeId, "judge"))));
+        semantic.put("embedding_model_id", foreignEmbeddingId);
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("embedding_model_id", modelId);
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("embedding_model_id", embeddingId.toUpperCase(Locale.ROOT));
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("embedding_model_id", embeddingId);
+        semantic.put("default_provider_id", primaryId.toUpperCase(Locale.ROOT));
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("default_provider_id", primaryId);
+        example.put("provider_id", UUID.randomUUID().toString());
+        call(router, "PUT", item, session, change.toString(), 400);
+        example.put("provider_id", panelId);
+
+        var ensemble = JSON.createObjectNode().put("judge_provider_id", judgeId).put("min_successful", 2);
+        ensemble.putArray("panel_provider_ids").add(primaryId).add(panelId);
+        change.set("ensemble", ensemble);
+        call(router, "PUT", item, session, change.toString(), 400);
+        assertThat(replica.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
+        change.remove("ensemble");
+        var routed = call(router, "PUT", item, session, change.toString(), 200);
+        assertThat(routed.path("semantic_routing")).isEqualTo(semantic);
+        assertThat(replica.chatPolicy(team, modelId).semanticRouting())
+                .isEqualTo(LlmSemanticRouting.Settings.parse(semantic));
+        assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(routed);
+
+        var legacy = JSON.createObjectNode()
+                .put("version", 1)
+                .put("cache_ttl_seconds", 30)
+                .putNull("guardrails");
+        var retained = call(router, "PUT", item, session, legacy.toString(), 200);
+        assertThat(retained.path("semantic_routing")).isEqualTo(semantic);
+        call(router, "PUT", item, session, legacy.toString(), 409);
+        legacy.put("version", 2).putNull("semantic_routing");
+        legacy.set("ensemble", ensemble);
+        ensemble.put("judge_provider_id", UUID.randomUUID().toString());
+        call(router, "PUT", item, session, legacy.toString(), 400);
+        ensemble.put("judge_provider_id", judgeId).put("min_successful", 3);
+        call(router, "PUT", item, session, legacy.toString(), 400);
+        ensemble.put("min_successful", 2);
+        var combined = call(router, "PUT", item, session, legacy.toString(), 200);
+        assertThat(combined.has("semantic_routing")).isFalse();
+        assertThat(combined.path("ensemble")).isEqualTo(ensemble);
+        var settings = LlmChatEnsemble.Settings.parse(ensemble);
+        assertThat(replica.chatPolicy(team, modelId).ensemble()).isEqualTo(settings);
+
+        var validatedAlias = replica.model(team, modelId).orElseThrow();
+        replica.replaceFallbacks(
+                team, modelId, new LlmRegistry.Fallbacks(1, List.of(new LlmRegistry.Target(panelId, "panel"))));
+        assertThatThrownBy(() -> replica.replaceChatPolicy(
+                        validatedAlias, new LlmRegistry.ChatPolicy(3, null, 30, null, null, null, null, settings)))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        legacy.put("version", 3);
+        call(router, "PUT", item, session, legacy.toString(), 400);
+        legacy.remove(List.of("semantic_routing", "ensemble"));
+        assertThat(call(router, "PUT", item, session, legacy.toString(), 200).path("ensemble"))
+                .isEqualTo(ensemble);
+        legacy.put("version", 4).putNull("ensemble");
+        var cleared = call(router, "PUT", item, session, legacy.toString(), 200);
+        assertThat(cleared.has("ensemble")).isFalse();
+        assertThat(replica.chatPolicy(team, modelId)).isEqualTo(new LlmRegistry.ChatPolicy(5, null, 30));
+        replica.deleteModel(team, modelId, 2);
+        for (var providerId : List.of(panelId, judgeId)) replica.deleteProvider(team, providerId, 0);
     }
 
     private static void assertInspectorStorage(DataSource db, String modelId, String secret) throws Exception {
@@ -899,6 +1015,19 @@ public class LlmRegistryContractTest {
         assertThat(replica.chatPolicy(other, otherAlias)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
         assertThat(replica.fallbacks(team, grant.id()).retryPolicy()).isEqualTo(retry);
         assertThat(replica.fallbacks(team, grant.id()).healthPolicy()).isEqualTo(LlmHealthPolicy.DEFAULT);
+        var teamEnsemble = new LlmChatEnsemble.Settings(List.of(providerId), backupId, 1);
+        var teamRouting = JSON.createObjectNode()
+                .put("version", 1)
+                .put("cache_ttl_seconds", 25)
+                .putNull("guardrails");
+        teamRouting.set("ensemble", teamEnsemble.toJson());
+        call(router, "PUT", teamPolicy, teamSession, teamRouting.toString(), 200);
+        assertThat(replica.chatPolicy(team, grant.id()).ensemble()).isEqualTo(teamEnsemble);
+        assertThat(replica.chatPolicy(LlmRegistry.PLATFORM, catalogId).ensemble())
+                .isNull();
+        assertThat(replica.chatPolicy(other, otherAlias).ensemble()).isNull();
+        teamRouting.put("version", 2).putNull("ensemble");
+        call(router, "PUT", teamPolicy, teamSession, teamRouting.toString(), 200);
         var shared = call(router, "GET", "/teams/" + team + "/llm/providers/" + providerId, teamSession, "", 200);
         assertThat(shared.get("shared").asBoolean()).isTrue();
         assertThat(shared.toString()).doesNotContain(base, first);

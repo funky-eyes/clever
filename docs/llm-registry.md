@@ -749,6 +749,52 @@ The optional lookup and final embedding revision check share up to one second of
 
 A semantic hit carries `x-clever-cache: semantic-hit` and a fresh completion ID and timestamp. Its response `usage` describes the reused completion. Diagnostics report any admitted embedding lookup as the first attempt, and a hit skips the Chat provider attempt. The returned content passes the current output guardrails before delivery. Both cache layers are in memory on the serving replica.
 
+### Semantic model routing
+
+Use **Chat policy → Semantic routing** to select one target for `/v1/chat/completions` by comparing the latest user text with examples. Add one to eight examples of at most 512 UTF-16 units, choose a cosine threshold from 0 to 1, and set a default provider. The example and default providers must already belong to this alias's primary or fallback registrations. Configure the stable ID of an OpenAI-compatible Embeddings alias in the same scope. The embedding lookup requires a current caller grant for the Embeddings alias. A missing grant follows the configured lookup failure mode. [AISIX semantic routing](https://docs.api7.ai/ai-gateway/routing/semantic-routing)
+
+Set `semantic_routing` on the versioned Chat policy `PUT`. Omit it to retain the configuration or send `null` to clear it.
+
+```json
+{
+  "version": 0,
+  "guardrails": null,
+  "cache_ttl_seconds": 0,
+  "semantic_routing": {
+    "embedding_model_id": "<embedding-alias-id>",
+    "threshold": 0.85,
+    "default_provider_id": "<general-provider-id>",
+    "failure_mode": "default",
+    "examples": [{"text": "Explain a database query plan", "provider_id": "<expert-provider-id>"}]
+  }
+}
+```
+
+The gateway checks Chat input first and sends one batched embedding request with the latest user text and the configured examples. The lookup uses up to one second and leaves a 100 ms reserve within the request deadline. The best eligible example at or above the threshold wins, with ties resolved by example order. A below-threshold comparison uses the default. Missing, oversized or media-bearing latest user content also uses the default. The `default` failure mode uses the configured default when the embedding route or result is unavailable. The `error` mode returns HTTP 503 with `semantic_routing_unavailable`. A required but unavailable default returns `semantic_routing_target_unavailable`.
+
+The selected Chat provider is the only candidate for this request. Its existing safe same-target retry policy still applies. The embedding and Chat attempts have independent authorization, quotas, and usage entries under the same request ID. Chat response caches are bypassed while semantic routing is active.
+
+### Multi-model ensemble and judge
+
+Use **Chat policy → Ensemble** to choose one or two panel providers and a distinct judge from the same alias's registered primary and fallback providers. Set how many panel replies must succeed. The Chat policy can enable either semantic routing or ensemble. Both modes take precedence over the alias’s standard target ordering and session affinity. Set `ensemble` to `null` when switching away from the panel. [AISIX ensemble models](https://docs.api7.ai/ai-gateway/routing/ensemble-models)
+
+```json
+{
+  "version": 0,
+  "guardrails": null,
+  "cache_ttl_seconds": 0,
+  "ensemble": {
+    "panel_provider_ids": ["<first-provider-id>", "<second-provider-id>"],
+    "judge_provider_id": "<judge-provider-id>",
+    "min_successful": 1
+  }
+}
+```
+
+This mode accepts one nonblank plain-text user message of up to 1,024 UTF-16 units and a buffered plain assistant response. Streaming, tools, media and multi-message histories fail before panel dispatch. Eligible generation options match the plain-text exact-cache subset. Each panel receives the guarded request. Panel replies pass output inspection before the judge sees them. The bounded judge input separates the question and panel texts as structured data, then passes the input policy before dispatch. The judge response passes the output policy before delivery. Panel text is limited to 2,048 UTF-16 units per successful reply. The normalized ensemble request and the serialized judge payload each have a 24 KiB limit.
+
+Panel targets run in parallel within a limited portion of the shared deadline. The judge uses the remaining deadline when enough panel replies succeed. A panel that is unavailable, denied by quota, times out, or returns an unusable reply contributes no answer. Each provider dispatch has its own grant and configuration check, quota and spend admission, and usage record. Diagnostics list panel attempts in their configured ordinal slots and the judge at the next ordinal. The gateway returns the judge's completion with the public Chat alias. Cached responses and retries are bypassed in ensemble mode.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.
