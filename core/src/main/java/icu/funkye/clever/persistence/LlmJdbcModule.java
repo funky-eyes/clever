@@ -69,7 +69,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                             connection, "clever_llm_model", "primary_weight", "INTEGER NOT NULL DEFAULT 1");
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_fallback", "target_weight", "INTEGER NOT NULL DEFAULT 1");
-                }));
+                }),
+                new JdbcMigration(
+                        10,
+                        "LLM retry policy",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "retry_policy", "VARCHAR(256)")));
     }
 
     private static void createPlatformCatalog(Connection c, boolean mysql) throws SQLException {

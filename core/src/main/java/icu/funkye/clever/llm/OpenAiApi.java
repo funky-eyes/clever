@@ -138,9 +138,14 @@ public final class OpenAiApi {
             caller.current();
             throw invalidSessionKey;
         }
+        if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
+        var policy = routes.getFirst().retryPolicy();
         String requestId = java.util.UUID.randomUUID().toString();
         int attempt = 1;
-        for (int index = 0; index < routes.size(); index++) {
+        int repeats = 0;
+        int index = 0;
+        int fallbacksTried = 0;
+        while (index < routes.size()) {
             var route = routes.get(index);
             boolean last = index + 1 == routes.size();
             var key = new LlmUsageStore.Key(requestId, attempt);
@@ -227,11 +232,22 @@ public final class OpenAiApi {
                             "anthropic".equals(wire));
                 });
             } catch (LlmQuotaStore.Exceeded e) {
-                if (!e.targetOnly() || last) throw e;
+                if (!e.targetOnly() || last || fallbacksTried >= policy.maxFallbacks()) throw e;
                 // No admission row or provider attempt was committed.
+                index++;
+                repeats = 0;
             } catch (IOException | Failure e) {
-                if (last || !safeToRetry(e)) throw e;
+                if (!policy.permits(e)) throw e;
+                if (index > 0 && repeats == 0) fallbacksTried++;
+                boolean sameTarget = repeats < policy.sameTargetRetries();
+                if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) throw e;
+                if (!policy.pause(e, adapter.remaining(deadline), request.requestAborted())) throw e;
                 attempt++;
+                if (sameTarget) repeats++;
+                else {
+                    index++;
+                    repeats = 0;
+                }
             }
         }
         throw new LlmCallerAccess.Denied();
@@ -258,10 +274,10 @@ public final class OpenAiApi {
                 : AnthropicMessages.request(request.body());
     }
 
+    // These failures can lead to another admission, so the current lease must settle synchronously.
     static boolean safeToRetry(Throwable e) {
-        return e instanceof java.net.ConnectException
-                || e instanceof java.net.http.HttpConnectTimeoutException
-                || (e instanceof Failure failure && "upstream_rate_limit".equals(failure.code));
+        return LlmRetryPolicy.preDispatchFailure(e)
+                || (e instanceof Failure failure && LlmRetryPolicy.providerRejection(failure.upstreamStatus));
     }
 
     private static GatewayHandler guarded(GatewayHandler handler) {
@@ -330,13 +346,48 @@ public final class OpenAiApi {
     static final class Failure extends RuntimeException {
         final int status;
         final String type, code, param;
+        final int upstreamStatus;
+        final long retryAfterMs;
 
         Failure(int status, String type, String code, String param, String message) {
+            this(status, type, code, param, message, 0, 0);
+        }
+
+        private Failure(
+                int status,
+                String type,
+                String code,
+                String param,
+                String message,
+                int upstreamStatus,
+                long retryAfterMs) {
             super(message);
             this.status = status;
             this.type = type;
             this.code = code;
             this.param = param;
+            this.upstreamStatus = upstreamStatus;
+            this.retryAfterMs = retryAfterMs;
+        }
+
+        static Failure rejectedByProvider(int status, long retryAfterMs) {
+            if (status == 429)
+                return new Failure(
+                        429,
+                        "rate_limit_error",
+                        "upstream_rate_limit",
+                        null,
+                        "The model provider rate limit was reached.",
+                        status,
+                        retryAfterMs);
+            return new Failure(
+                    502,
+                    "server_error",
+                    "upstream_error",
+                    null,
+                    "The model provider returned an invalid response.",
+                    status,
+                    retryAfterMs);
         }
 
         static Failure invalid(String param, String message) {

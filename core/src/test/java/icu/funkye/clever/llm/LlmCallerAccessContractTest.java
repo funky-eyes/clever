@@ -372,14 +372,16 @@ class LlmCallerAccessContractTest {
                         .isInstanceOf(LlmRegistry.Conflict.class);
                 var weightedTarget = new LlmRegistry.Target(standby.id(), "backup-native", 3);
                 var strategy = LlmRegistry.RoutingStrategy.CONSISTENT_HASH;
+                var retry = new LlmRetryPolicy(1, 1, 25, Set.of(429, 503), 1500);
                 registry.replaceFallbacks(
-                        team, model.id(), new LlmRegistry.Fallbacks(3, List.of(weightedTarget), strategy, 2));
+                        team, model.id(), new LlmRegistry.Fallbacks(3, List.of(weightedTarget), strategy, 2, retry));
                 var replicaRegistry = reader.require(LlmRegistry.class);
                 assertThat(replicaRegistry.fallbacks(team, model.id()))
-                        .isEqualTo(new LlmRegistry.Fallbacks(4, List.of(weightedTarget), strategy, 2));
+                        .isEqualTo(new LlmRegistry.Fallbacks(4, List.of(weightedTarget), strategy, 2, retry));
                 var weighted = grantReader.candidates(replacement.id(), team, "chat");
                 assertThat(weighted).extracting(LlmRegistry.Route::weight).containsExactly(2, 3);
                 assertThat(weighted).extracting(LlmRegistry.Route::strategy).containsOnly(strategy);
+                assertThat(weighted).extracting(LlmRegistry.Route::retryPolicy).containsOnly(retry);
                 registry.deleteModel(team, model.id(), 4);
                 registry.deleteProvider(team, standby.id(), 0);
                 registry.createModel(model(team, enabled.id(), "chat"));

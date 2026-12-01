@@ -71,7 +71,27 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 
 The versioned `PUT .../models/{id}/fallbacks` body accepts `strategy` with values `failover`, `round_robin` or `consistent_hash`, `primary_weight`, and `weight` on each target. Omitted weights retain the current value for existing providers and default to 1 for new ones. Omitting the strategy preserves its current value. A GET for the default configuration may omit these fields. The routing policy and target list change atomically with the model version.
 
-Before selection, Clever filters for enabled, credentialed targets that support the requested protocol. An exhausted target quota skips that provider before dispatch. An exhausted caller or model quota stops the request. A refused connection, connection-establishment timeout or explicit upstream HTTP 429 permits the next target. A lost response, read timeout, HTTP 5xx or invalid response ends the request because the provider may already have generated output. Once streaming starts, an interruption ends that stream. Each HTTP attempt receives the remainder of the same request deadline. The gateway checks that budget again after dispatch preparation. Database and DNS operations have their own timeout behavior. [AISIX routing](https://docs.api7.ai/ai-gateway/routing/routing-and-failover) · [AISIX retry behavior](https://docs.api7.ai/ai-gateway/routing/proxy-errors-and-retries)
+Before selection, Clever filters for enabled, credentialed targets that support the requested protocol. An exhausted target quota skips that provider before dispatch. An exhausted caller or model quota stops the request. By default a refused connection, connection-establishment timeout or explicit upstream HTTP 429 permits the next target. [AISIX routing](https://docs.api7.ai/ai-gateway/routing/routing-and-failover) · [AISIX retry behavior](https://docs.api7.ai/ai-gateway/routing/proxy-errors-and-retries)
+
+Set **Retry policy** in the same routing editor or send a `retry_policy` object in the versioned `PUT` request. Omitted fields keep their current values. Use `null` to restore defaults.
+
+```json
+{
+  "retry_policy": {
+    "max_fallbacks": 1,
+    "same_target_retries": 1,
+    "delay_ms": 100,
+    "retryable_statuses": [429, 503],
+    "max_retry_after_ms": 3000
+  }
+}
+```
+
+- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together the maximum is nine admitted attempts.
+- `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 429, 503 and 529. An empty array limits retries to connection-establishment failures.
+- `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. A hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
+
+Each attempt rechecks current access and credentials and receives the remainder of one request deadline. Database and DNS operations have their own timeout behavior. A lost response, read timeout or malformed response ends the request. After streaming starts, an interruption ends that stream.
 
 A retry rechecks caller authorization, alias version and the chosen provider’s version and secret. A changed selection returns HTTP 403. A fresh request resolves the new configuration. With all providers disabled or cleared, discovery omits the alias and chat returns HTTP 403. After all eligible targets return HTTP 429 the client receives `upstream_rate_limit`. Disable SDK retries when measuring gateway attempts.
 
@@ -419,4 +439,4 @@ python3 scripts/smoke_llm_console.py core/target/clever-core-*.jar
 
 The script starts two gateways and a local provider. It uses real browser sessions for two distinct team administrators, issues a one-time caller token, checks JSON and SSE with the SDK, verifies cross-team denials and revokes the caller. `CLEVER_PLAYWRIGHT_MODULE` may point to an installed Playwright module and `CLEVER_CHROMIUM_EXECUTABLE` to its Chromium binary. The fixture leaves its test teams and accounting rows in the disposable database. Destroy that database after the run.
 
-Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise ordered failover, weighted distribution, cross-replica session affinity, provider changes and caller revocation. The smoke also checks quotas, shared deadlines, accounting and interruptions after the first SSE event.
+Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise ordered failover, weighted distribution, cross-replica session affinity, provider changes and caller revocation. The smoke also checks quotas, configurable retries, Retry-After, shared deadlines, accounting and interruptions after the first SSE event.

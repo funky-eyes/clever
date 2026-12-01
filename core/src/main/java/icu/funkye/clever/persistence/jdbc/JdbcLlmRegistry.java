@@ -4,6 +4,7 @@ import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
@@ -66,12 +67,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             """;
     private static final String ROUTING_STRATEGY = "COALESCE(s.routing_strategy,m.routing_strategy)";
     private static final String PRIMARY_WEIGHT = "COALESCE(s.primary_weight,m.primary_weight)";
+    private static final String RETRY_POLICY = "CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
-    private static final String ROUTE_PRIMARY =
-            ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + PRIMARY + BY_ALIAS;
-    private static final String ROUTE_BACKUP =
-            ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight" + BACKUP + BY_ALIAS;
+    private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + ","
+            + PRIMARY_WEIGHT + "," + RETRY_POLICY + PRIMARY + BY_ALIAS;
+    private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
+            + ",f.target_weight," + RETRY_POLICY + BACKUP + BY_ALIAS;
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
@@ -424,7 +426,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getInt(9),
                                 rows.getString(8),
                                 RoutingStrategy.fromWireName(rows.getString(10)),
-                                rows.getInt(11)));
+                                rows.getInt(11),
+                                retryPolicy(rows.getString(12))));
                 }
                 return result;
             }
@@ -609,7 +612,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         c,
                         """
                 SELECT COALESCE(s.version,m.version),f.provider_id,f.provider_model,f.target_weight,
-                       COALESCE(s.routing_strategy,m.routing_strategy),COALESCE(s.primary_weight,m.primary_weight)
+                       COALESCE(s.routing_strategy,m.routing_strategy),COALESCE(s.primary_weight,m.primary_weight),
+                       CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -622,11 +626,20 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             long version = r.getLong(1);
             var strategy = RoutingStrategy.fromWireName(r.getString(5));
             int primaryWeight = r.getInt(6);
+            var retry = retryPolicy(r.getString(7));
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null) targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4)));
             } while (r.next());
-            return new Fallbacks(version, targets, strategy, primaryWeight);
+            return new Fallbacks(version, targets, strategy, primaryWeight, retry);
+        }
+    }
+
+    private static LlmRetryPolicy retryPolicy(String value) throws SQLException {
+        try {
+            return LlmRetryPolicy.fromStorage(value);
+        } catch (RuntimeException e) {
+            throw new SQLException("Invalid persisted LLM retry policy", e);
         }
     }
 
@@ -670,11 +683,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 try (var s = prepare(
                         c,
                         """
-                        UPDATE clever_llm_model SET version=version+1,routing_strategy=?,primary_weight=?
+                        UPDATE clever_llm_model SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
                         policy.primaryWeight(),
+                        LlmRetryPolicy.DEFAULT.equals(policy.retryPolicy())
+                                ? null
+                                : policy.retryPolicy().toJson().toString(),
                         team,
                         modelId)) {
                     s.executeUpdate();

@@ -164,6 +164,10 @@ def verify(jar):
             "targets": [
                 {"provider_id": standby["id"], "provider_model": "standby-native"}
             ],
+            "retry_policy": {
+                "max_fallbacks": 1, "same_target_retries": 2, "delay_ms": 125,
+                "retryable_statuses": [429, 503], "max_retry_after_ms": 1500,
+            },
         }
         status, tokens = api(
             second, "GET", "/tokens?team_id=" + actor["team"], bearer=session
@@ -312,7 +316,7 @@ def verify(jar):
             for _, headers, body in server.calls
         )
         print(
-            "PASS Chromium console setup, ordered fallback editor, key rotation, caller grants and revocation, model quota and usage; "
+            "PASS Chromium console setup, fallback and retry policy editor, key rotation, caller grants and revocation, model quota and usage; "
             "two team admins, two PostgreSQL-backed JVMs, SDK discovery/JSON/SSE, two upstream calls, 10 tokens"
         )
 

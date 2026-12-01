@@ -92,7 +92,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline);
         try {
             var response = boundedResponse(request, abort, remaining(deadline));
-            checkStatus(response.statusCode());
+            checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiResponses.response(response.body(), model.name(), input);
@@ -134,7 +134,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         try {
             var upstreamResponse = boundedResponse(request, abort, remaining(deadline));
-            checkStatus(upstreamResponse.statusCode());
+            checkStatus(upstreamResponse.statusCode(), upstreamResponse.headers());
             var types = upstreamResponse.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiEmbeddings.response(upstreamResponse.body(), model.name(), input);
@@ -182,7 +182,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             return streams.openMessages(request, model.name(), input.outputTools(), abort, usage, deadline);
         try {
             var response = boundedResponse(request, abort, remaining(deadline));
-            checkStatus(response.statusCode());
+            checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var body = AnthropicMessages.message(OpenAiChatJson.object(response.body()), model.name());
@@ -228,7 +228,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 : LlmUsageAttempt.beginCount(usageStore, key, credential, model, timeout.toMillis() + 1000L, metrics);
         try {
             var response = boundedResponse(request, abort, remaining(deadline));
-            checkStatus(response.statusCode());
+            checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body()));
@@ -500,7 +500,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             boolean anthropic)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget);
-        checkStatus(response.statusCode());
+        checkStatus(response.statusCode(), response.headers());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
         return anthropic
@@ -513,10 +513,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         streams.close();
     }
 
-    static void checkStatus(int status) throws HttpTimeoutException {
-        if (status == 429)
-            throw new Failure(
-                    429, "rate_limit_error", "upstream_rate_limit", null, "The model provider rate limit was reached.");
+    static void checkStatus(int status, java.net.http.HttpHeaders headers) throws HttpTimeoutException {
+        if (LlmRetryPolicy.providerRejection(status))
+            throw Failure.rejectedByProvider(status, LlmRetryPolicy.retryAfterMillis(headers, java.time.Instant.now()));
         if (status == 408 || status == 504) throw new HttpTimeoutException("Provider timed out");
         if (status != 200) throw Failure.provider();
     }

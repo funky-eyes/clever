@@ -233,7 +233,7 @@ final class OpenAiStreams implements AutoCloseable {
             if (budget <= 0) throw new HttpTimeoutException("Provider stream timed out");
             http.open(request, Duration.ofNanos(budget), input);
             var response = input.headers(firstDeadline);
-            OpenAiChatAdapter.checkStatus(response.statusCode());
+            OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matchesEventStream(types.getFirst()))
                 throw OpenAiApi.Failure.provider();
