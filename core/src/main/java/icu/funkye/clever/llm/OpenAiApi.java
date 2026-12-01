@@ -23,6 +23,7 @@ public final class OpenAiApi {
             "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
     private final LlmCallerAccess callers;
     private final OpenAiChatAdapter adapter;
+    private final LlmTargetSelection targetSelection = new LlmTargetSelection();
     private final int maxRequestBytes;
 
     private enum AnthropicAction {
@@ -129,6 +130,13 @@ public final class OpenAiApi {
                 String option = "response_format".equals(openAiParameter) ? "structured output" : "reasoning controls";
                 throw Failure.invalid(openAiParameter, "The model alias has no target for " + option + ".");
             }
+        }
+        try {
+            routes = targetSelection.order(
+                    routes, caller.credentialId(), request.headerValues(LlmTargetSelection.SESSION_HEADER));
+        } catch (Failure invalidSessionKey) {
+            caller.current();
+            throw invalidSessionKey;
         }
         String requestId = java.util.UUID.randomUUID().toString();
         int attempt = 1;

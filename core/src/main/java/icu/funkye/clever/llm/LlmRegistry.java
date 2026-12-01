@@ -118,6 +118,31 @@ public interface LlmRegistry {
 
     List<String> modelTeams(String modelId, String after, int limit) throws SQLException;
 
+    enum RoutingStrategy {
+        FAILOVER("failover"),
+        ROUND_ROBIN("round_robin"),
+        CONSISTENT_HASH("consistent_hash");
+
+        private final String wireName;
+
+        RoutingStrategy(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static RoutingStrategy fromWireName(String value) {
+            return switch (value) {
+                case "failover" -> FAILOVER;
+                case "round_robin" -> ROUND_ROBIN;
+                case "consistent_hash" -> CONSISTENT_HASH;
+                default -> throw new IllegalArgumentException("Invalid LLM routing strategy");
+            };
+        }
+    }
+
     /** A secret-free selection that can be authorized by stable model ID before dispatch. */
     record Route(
             String teamId,
@@ -128,7 +153,38 @@ public interface LlmRegistry {
             long providerVersion,
             String baseUrl,
             int priority,
-            String adapter) {
+            String adapter,
+            RoutingStrategy strategy,
+            int weight) {
+        public Route {
+            java.util.Objects.requireNonNull(strategy);
+            requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    RoutingStrategy.FAILOVER,
+                    1);
+        }
+
         public Route(
                 String teamId,
                 String alias,
@@ -153,19 +209,44 @@ public interface LlmRegistry {
         }
     }
 
-    record Target(String providerId, String providerModel) {}
-
     int MAX_FALLBACKS = 2;
+    int MAX_ROUTING_WEIGHT = 100;
 
-    record Fallbacks(long version, List<Target> targets) {
+    private static void requireWeight(int weight) {
+        if (weight < 1 || weight > MAX_ROUTING_WEIGHT)
+            throw new IllegalArgumentException("Routing weight must be between 1 and 100");
+    }
+
+    record Target(String providerId, String providerModel, int weight) {
+        public Target {
+            requireWeight(weight);
+        }
+
+        public Target(String providerId, String providerModel) {
+            this(providerId, providerModel, 1);
+        }
+    }
+
+    record Fallbacks(long version, List<Target> targets, RoutingStrategy strategy, int primaryWeight) {
         public Fallbacks {
             targets = List.copyOf(targets);
+            java.util.Objects.requireNonNull(strategy);
+            requireWeight(primaryWeight);
+        }
+
+        public Fallbacks(long version, List<Target> targets) {
+            this(version, targets, RoutingStrategy.FAILOVER, 1);
         }
     }
 
     Fallbacks fallbacks(String team, String modelId) throws SQLException;
 
-    void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException;
+    void replaceFallbacks(String team, String modelId, Fallbacks policy) throws SQLException;
+
+    default void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {
+        var current = fallbacks(team, modelId);
+        replaceFallbacks(team, modelId, new Fallbacks(version, targets, current.strategy(), current.primaryWeight()));
+    }
 
     Route resolve(String team, String alias) throws SQLException;
 

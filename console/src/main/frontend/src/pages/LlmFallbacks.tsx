@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Form, Input, Modal, Select, Space, Typography } from 'antd';
+import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
 
-type Target = { provider_id: string; provider_model: string };
+const strategies = ['failover', 'round_robin', 'consistent_hash'] as const;
+type Strategy = typeof strategies[number];
+type Target = { provider_id: string; provider_model: string; weight?: number };
+type RoutingFields = { strategy: Strategy; primary_weight?: number; targets: Target[] };
+const validWeight = (weight: unknown): weight is number =>
+  typeof weight === 'number' && Number.isInteger(weight) && weight >= 1 && weight <= 100;
 type Props = {
   api: LlmApi;
   t: (key: MessageKey) => string;
@@ -17,7 +22,9 @@ type Props = {
 };
 
 export function LlmFallbacks({ api, t, path, model, providers, manage, close, refresh }: Props) {
-  const [form] = Form.useForm<{ targets: Target[] }>();
+  const [form] = Form.useForm<RoutingFields>();
+  const strategy = Form.useWatch('strategy', form);
+  const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash';
   const [version, setVersion] = useState<number>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -30,18 +37,25 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     void api(path, { signal: c.signal, cache: 'no-store' })
       .then((raw) => {
         if (c.signal.aborted) return;
-        const policy = raw as { version: number; targets: Target[] };
+        const policy = raw as Partial<RoutingFields> & { version: number };
         if (
           !Number.isSafeInteger(policy?.version) ||
           policy.version < 0 ||
           !Array.isArray(policy.targets) ||
           policy.targets.length > 2 ||
-          !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string')
+          (policy.strategy !== undefined && !strategies.includes(policy.strategy)) ||
+          (policy.primary_weight !== undefined && !validWeight(policy.primary_weight)) ||
+          !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
+            && (v.weight === undefined || validWeight(v.weight)))
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
         setVersion(policy.version);
-        form.setFieldsValue({ targets: policy.targets });
+        form.setFieldsValue({
+          strategy: policy.strategy ?? 'failover',
+          primary_weight: policy.primary_weight ?? 1,
+          targets: policy.targets.map(target => ({ ...target, weight: target.weight ?? 1 })),
+        });
       })
       .catch((e) => {
         if (!c.signal.aborted) setError(e instanceof Error ? e.message : t('llmInvalidResponse'));
@@ -49,12 +63,12 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     return () => c.abort();
   }, [api, path, model.version, form, t]);
 
-  async function save({ targets }: { targets: Target[] }) {
+  async function save(values: RoutingFields) {
     const c = active.current;
     if (!c || c.signal.aborted || saving || !manage || version === undefined) return;
     setSaving(true);
     try {
-      await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({ version, targets: targets ?? [] }) });
+      await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({ ...values, version, targets: values.targets ?? [] }) });
       if (!c.signal.aborted) {
         close();
         refresh();
@@ -80,10 +94,23 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
       okButtonProps={{ disabled: version === undefined }}
     >
       <Typography.Paragraph>
-        {model.name} · {t('llmFallbackHint')}
+        {model.name}
       </Typography.Paragraph>
       {error && <Alert title={error} type="error" />}
       <Form form={form} layout="vertical" onFinish={save} disabled={!manage || version === undefined || saving}>
+        <Form.Item name="strategy" label={t('llmRoutingStrategy')} rules={[{ required: true }]}>
+          <Select options={[
+            { value: 'failover', label: t('llmRouteFailover') },
+            { value: 'round_robin', label: t('llmRouteRoundRobin') },
+            { value: 'consistent_hash', label: t('llmRouteConsistentHash') },
+          ]} />
+        </Form.Item>
+        {strategy === 'consistent_hash' && <Typography.Paragraph>{t('llmAffinityHeader')}</Typography.Paragraph>}
+        {showWeights && (
+          <Form.Item name="primary_weight" label={t('llmPrimaryWeight')} rules={[{ required: true }]}>
+            <InputNumber min={1} max={100} precision={0} />
+          </Form.Item>
+        )}
         <Form.List name="targets">
           {(fields, { add, remove, move }) => (
             <>
@@ -101,6 +128,11 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                   <Form.Item label={t('llmUpstreamModel')} name={[name, 'provider_model']} rules={[{ required: true }]}>
                     <Input maxLength={255} />
                   </Form.Item>
+                  {showWeights && (
+                    <Form.Item label={t('llmTargetWeight')} name={[name, 'weight']} rules={[{ required: true }]}>
+                      <InputNumber min={1} max={100} precision={0} />
+                    </Form.Item>
+                  )}
                   {manage && (
                     <Space>
                       {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}
@@ -109,7 +141,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                   )}
                 </div>
               ))}
-              {manage && fields.length < 2 && <Button onClick={() => add()}>{t('llmAddTarget')}</Button>}
+              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1 })}>{t('llmAddTarget')}</Button>}
             </>
           )}
         </Form.List>

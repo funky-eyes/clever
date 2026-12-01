@@ -285,7 +285,7 @@ Anthropic SDK clients can call `/v1/messages` with a Clever caller token as the 
 
 Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tokens reset at UTC midnight. Each admission reserves one token. Reported usage settles once against the original window, so in-flight requests can overrun. Missing usage retains one unit. Cached tokens count within input. Unknown usage is displayed separately from zero. Concurrency is released on completion, disconnect or timeout. A crashed replica’s lease expires after the upstream request timeout plus one second.
 
-For In **Model aliases → Fallback targets**, add up to two other team providers, enter their native model IDs and save them in priority order. The primary runs first. Set a shared provider budget in **Quotas** and filter **Usage** by provider to see actual attempts. An interrupted stream ends without switching providers.
+In **Model aliases → Routing policy**, add up to two other team providers, enter their native model IDs and save them in priority order. Ordered failover starts with the primary. Set a shared provider budget in **Quotas** and filter **Usage** by provider to see actual attempts. An interrupted stream ends without switching providers. Choose ordered failover, weighted round robin or session affinity. Assign weights from 1 to 100 and send `X-Clever-Session-ID` when using session affinity.
 
 For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools)
 
