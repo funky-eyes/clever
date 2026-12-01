@@ -12,6 +12,9 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 
@@ -29,15 +32,19 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         return spend;
     }
 
+    private static final long DIAGNOSTICS_WINDOW_MILLIS = Duration.ofHours(24).toMillis();
+    // The primary and two fallback targets can each run one attempt and two same-target retries.
+    private static final int MAX_DIAGNOSTIC_ATTEMPTS = 9;
+
     private static final String INSERT =
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
             provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
-            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms)
+            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback)
             """;
     private static final String UNMETERED = INSERT
             + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+? WHERE NOT EXISTS (
+            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,? WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
             AND (?=0 OR (
@@ -45,7 +52,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
     private static final String METERED =
-            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?)";
+            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?)";
     private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
     private static final String FINISH =
             """
@@ -232,6 +239,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setObject(index++, attempt == null ? null : attempt.providerVersion(), Types.BIGINT);
             s.setString(index++, attempt == null ? null : modelKey);
             s.setLong(index++, attempt == null ? 0 : attempt.leaseMillis());
+            s.setObject(index++, attempt == null ? null : attempt.fallback(), Types.BOOLEAN);
             if (unmetered) {
                 s.setString(index++, model.teamId());
                 s.setString(index++, credential);
@@ -322,6 +330,50 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     private static boolean estimated(Counts counts) {
         return counts != null && counts.estimated();
+    }
+
+    @Override
+    public List<Attempt> diagnostics(String scope, String requestId) throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        SELECT attempt_no,route_kind,alias_name,provider_id,provider_model,route_fallback,streaming,
+                        COALESCE(route_started_ms,started_ms),outcome,usage_state,duration_ns,first_content_ns,
+                        input_tokens,output_tokens,total_tokens
+                        FROM clever_llm_usage
+                        WHERE request_id=? AND team_id=?
+                          AND COALESCE(route_started_ms,started_ms) >= (%s)-%d
+                        ORDER BY attempt_no LIMIT %d
+                        """
+                                .formatted(
+                                        JdbcLlmQuotaStore.clockMillis(c),
+                                        DIAGNOSTICS_WINDOW_MILLIS,
+                                        MAX_DIAGNOSTIC_ATTEMPTS))) {
+            s.setString(1, requestId);
+            s.setString(2, scope);
+            try (var r = s.executeQuery()) {
+                var items = new ArrayList<Attempt>();
+                while (r.next()) {
+                    items.add(new Attempt(
+                            r.getInt(1),
+                            r.getString(2),
+                            r.getString(3),
+                            r.getString(4),
+                            r.getString(5),
+                            r.getObject(6, Boolean.class),
+                            r.getBoolean(7),
+                            r.getLong(8),
+                            r.getString(9),
+                            r.getString(10),
+                            r.getObject(11, Long.class),
+                            r.getObject(12, Long.class),
+                            r.getObject(13, Long.class),
+                            r.getObject(14, Long.class),
+                            r.getObject(15, Long.class)));
+                }
+                return List.copyOf(items);
+            }
+        }
     }
 
     @Override

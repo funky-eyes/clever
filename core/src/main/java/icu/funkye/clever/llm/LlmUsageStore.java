@@ -4,6 +4,7 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.util.List;
 
 public interface LlmUsageStore {
     record Key(String requestId, int attempt) {
@@ -71,6 +72,27 @@ public interface LlmUsageStore {
             boolean refundable)
             throws SQLException {
         return finish(key, outcome, counts, durationNanos, firstContentNanos);
+    }
+
+    record Attempt(
+            int ordinal,
+            String operation,
+            String alias,
+            String providerId,
+            String providerModel,
+            Boolean fallback,
+            boolean streaming,
+            long startedMillis,
+            String outcome,
+            String usageState,
+            Long durationNanos,
+            Long firstContentNanos,
+            Long inputTokens,
+            Long outputTokens,
+            Long totalTokens) {}
+
+    default List<Attempt> diagnostics(String scope, String requestId) throws SQLException {
+        return List.of();
     }
 
     default LlmSpendStore spend() {

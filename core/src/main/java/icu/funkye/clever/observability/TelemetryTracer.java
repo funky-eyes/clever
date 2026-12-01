@@ -74,16 +74,25 @@ public final class TelemetryTracer implements AutoCloseable {
     }
 
     public SpanScope startClientSpan(String name, Map<String, ?> attributes) {
+        return clientSpan(name, attributes, true);
+    }
+
+    /** Capture the current parent without installing the child on this thread. */
+    public SpanScope startDetachedClientSpan(String name, Map<String, ?> attributes) {
+        return clientSpan(name, attributes, false);
+    }
+
+    private SpanScope clientSpan(String name, Map<String, ?> attributes, boolean activate) {
         if (!enabled) return SpanScope.noop();
         TraceContext parent = current.get();
         if (parent == null) {
             String traceId = randomHex(16);
             boolean sampled = shouldSample(traceId);
             TraceContext context = new TraceContext(traceId, randomHex(8), (byte) (sampled ? 1 : 0), null);
-            return start(context, null, name, SPAN_KIND_CLIENT, attributes);
+            return start(context, null, name, SPAN_KIND_CLIENT, attributes, activate);
         }
         TraceContext context = parent.withSpan(randomHex(8), parent.sampled());
-        return start(context, parent.spanId(), name, SPAN_KIND_CLIENT, attributes);
+        return start(context, parent.spanId(), name, SPAN_KIND_CLIENT, attributes, activate);
     }
 
     public SpanScope startInternalSpan(String name, Map<String, ?> attributes) {
@@ -115,8 +124,18 @@ public final class TelemetryTracer implements AutoCloseable {
 
     private SpanScope start(
             TraceContext context, String parentSpanId, String name, int kind, Map<String, ?> attributes) {
-        TraceContext previous = current.get();
-        current.set(context);
+        return start(context, parentSpanId, name, kind, attributes, true);
+    }
+
+    private SpanScope start(
+            TraceContext context,
+            String parentSpanId,
+            String name,
+            int kind,
+            Map<String, ?> attributes,
+            boolean activate) {
+        TraceContext previous = activate ? current.get() : null;
+        if (activate) current.set(context);
         return new SpanScope(
                 this,
                 context,

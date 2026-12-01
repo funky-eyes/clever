@@ -547,6 +547,24 @@ When valid provider usage is absent, Clever can estimate eligible text and funct
 
 The process-local `clever_llm_*` metrics count admitted requests, provider attempts, terminal outcomes and known tokens. Duration starts at dispatch preparation after accounting admission. First content is the first validated function-call delta, nonempty assistant text or refusal (the complete response for buffered JSON). Role-only events, heartbeats and usage frames do not count. Metrics use fixed dimensions. The usage table contains identifiers, timing, outcome and counts, with no message text or credential values.
 
+### Request and attempt diagnostics
+
+Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.
+
+```python
+response = client.chat.completions.with_raw_response.create(
+    model="assist", messages=[{"role": "user", "content": "Hello"}]
+)
+request_id = response.headers["x-clever-request-id"]
+answer = response.parse()
+```
+
+Look up the ID with `GET /teams/{team}/llm/usage/attempts?request_id=<id>` using `llm.read` on that team, or `GET /llm/usage/attempts?request_id=<id>` for platform traffic using global `llm.manage`. The routes return at most nine admitted attempts in attempt order with `Cache-Control: no-store`. An unknown ID, a request with no admitted attempts, or an ID outside the authorized scope returns an empty `attempts` array. Each attempt is visible for 24 hours from its recorded start time, compared against the database clock. This lookup window leaves the stored accounting rows and aggregate usage intact.
+
+Each row shows the public alias, configured model sent to the selected provider, provider ID, fallback flag, operation, streaming flag, start in epoch milliseconds, outcome, usage state and available token counts. Duration and time to first accepted content are in nanoseconds. A same-target retry keeps its target's fallback flag. A legacy row can have an unknown operation or fallback flag, represented by JSON `null`. A pending attempt or an attempt that ended before content has no first-content time.
+
+When OTLP/HTTP tracing is enabled, admitted attempts export GenAI client spans under the HTTP request span, subject to existing sampling and exporter limits. The span includes `gen_ai.operation.name`, `gen_ai.provider.name` (provider protocol), `gen_ai.request.model`, `gen_ai.request.stream`, provider-reported input/output token counts when present, and `clever.llm.*` attributes for the request ID, ordinal, alias, fallback, outcome and first-content timing. An available local estimate is marked without sending estimated counts as provider usage. Model identifiers in spans are limited to simple configured labels. Diagnostics and GenAI spans carry no prompt, response or tool content, credentials, provider endpoint or query. Export failure is independent of the inference response and the JDBC attempt record. Configure trace retention at the collector. [OpenTelemetry GenAI span conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)
+
 ## Shared caller, model and provider quotas
 
 Use `GET` or `PUT` on `/llm/quotas/{callers|models|targets}/{id}` for platform resources, or `/teams/{team}/llm/quotas/{callers|models|targets}/{id}` for team resources. Platform access requires global `llm.manage`. Team reads require `llm.read`, and team writes require `llm.manage` in that team. A caller token must belong to that platform or team scope. Read the current version first. An unconfigured target returns version zero. PUT replaces all four limits and increments the version. Omitted or null limits are unlimited. A stale version returns HTTP 409.

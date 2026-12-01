@@ -126,12 +126,17 @@ class TelemetryTracerTest {
                         "rpc.system", "mcp",
                         "authorization", "Bearer secret",
                         "gateway.id", "private-id",
-                        "http.request.method", "POST"))) {}
+                        "gen_ai.usage.input_tokens", "private-token",
+                        "gen_ai.usage.output_tokens", -1L,
+                        "http.request.method", "POST"))) {
+            span.setAttribute("gen_ai.usage.output_tokens", 0L);
+        }
 
         assertThat(exporter.spans.getFirst().attributes())
                 .containsEntry("rpc.system", "mcp")
                 .containsEntry("http.request.method", "POST")
-                .doesNotContainKeys("authorization", "gateway.id");
+                .containsEntry("gen_ai.usage.output_tokens", 0L)
+                .doesNotContainKeys("authorization", "gateway.id", "gen_ai.usage.input_tokens");
     }
 
     private static GatewayRequest request(Map<String, List<String>> headers) {

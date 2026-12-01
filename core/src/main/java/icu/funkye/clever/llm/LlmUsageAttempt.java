@@ -2,15 +2,24 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.observability.TelemetryTracer;
 import tools.jackson.databind.JsonNode;
 
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.regex.Pattern;
 
 /** Only the gateway key and numeric measurements survive transport completion. */
 final class LlmUsageAttempt {
     private static final System.Logger LOG = System.getLogger(LlmUsageAttempt.class.getName());
-    private static final ScopedValue<LlmRoutingSignal.Attempt> ROUTE = ScopedValue.newInstance();
+    private static final ScopedValue<RoutedAttempt> ROUTE = ScopedValue.newInstance();
+    private static final Pattern TRACE_MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,254}");
+
+    private record RoutedAttempt(LlmRoutingSignal.Attempt observation, TelemetryTracer telemetry, String adapter) {}
+
     private final LlmUsageStore store;
     private final LlmUsageStore.Key key;
     private final PlatformRuntimeMetrics metrics;
@@ -18,16 +27,27 @@ final class LlmUsageAttempt {
     private volatile Long firstContent;
     private volatile boolean dispatched;
     private LlmUsageEstimator estimator;
+    private TelemetryTracer.SpanScope span;
 
-    private LlmUsageAttempt(LlmUsageStore store, LlmUsageStore.Key key, PlatformRuntimeMetrics metrics) {
+    private LlmUsageAttempt(
+            LlmUsageStore store,
+            LlmUsageStore.Key key,
+            PlatformRuntimeMetrics metrics,
+            TelemetryTracer.SpanScope span) {
         this.store = store;
         this.key = key;
         this.metrics = metrics;
+        this.span = span;
     }
 
-    static <T> T withRoute(LlmRoutingSignal.Attempt attempt, ScopedValue.CallableOp<T, Exception> dispatch)
+    static <T> T withRoute(
+            LlmRoutingSignal.Attempt attempt,
+            TelemetryTracer telemetry,
+            String adapter,
+            ScopedValue.CallableOp<T, Exception> dispatch)
             throws Exception {
-        return ScopedValue.where(ROUTE, attempt).call(dispatch);
+        return ScopedValue.where(ROUTE, new RoutedAttempt(attempt, telemetry, adapter))
+                .call(dispatch);
     }
 
     static LlmUsageAttempt begin(
@@ -60,10 +80,12 @@ final class LlmUsageAttempt {
             long leaseMillis,
             PlatformRuntimeMetrics metrics,
             boolean countOnly) {
+        var route = ROUTE.isBound() ? ROUTE.get() : null;
         try {
             long started = System.currentTimeMillis();
-            boolean admitted = ROUTE.isBound()
-                    ? store.beginRouted(key, credential, model, stream, started, leaseMillis, countOnly, ROUTE.get())
+            boolean admitted = route != null
+                    ? store.beginRouted(
+                            key, credential, model, stream, started, leaseMillis, countOnly, route.observation())
                     : countOnly
                             ? store.beginCount(key, credential, model, started, leaseMillis)
                             : store.begin(key, credential, model, stream, started, leaseMillis);
@@ -72,7 +94,41 @@ final class LlmUsageAttempt {
             throw unavailable();
         }
         metrics.llmAttemptStarted(key.attempt());
-        return new LlmUsageAttempt(store, key, metrics);
+        return new LlmUsageAttempt(store, key, metrics, startSpan(route, key, model, stream));
+    }
+
+    private static TelemetryTracer.SpanScope startSpan(
+            RoutedAttempt route, LlmUsageStore.Key key, LlmRegistry.Model model, boolean stream) {
+        if (route == null || !route.telemetry().enabled()) return null;
+        var observation = route.observation();
+        String operation =
+                switch (observation.kind()) {
+                    case CHAT, MESSAGES -> "chat";
+                    case COMPLETIONS -> "text_completion";
+                    default -> observation.kind().name().toLowerCase(Locale.ROOT);
+                };
+        String provider =
+                switch (route.adapter()) {
+                    case "anthropic" -> "anthropic";
+                    case "azure-openai" -> "azure.ai.openai";
+                    case null, default -> "openai";
+                };
+        Map<String, Object> dimensions = new LinkedHashMap<>();
+        dimensions.put("gen_ai.operation.name", operation);
+        dimensions.put("gen_ai.provider.name", provider);
+        dimensions.put("clever.llm.request.id", key.requestId());
+        dimensions.put("clever.llm.attempt", key.attempt());
+        dimensions.put("gen_ai.request.stream", stream);
+        if (observation.fallback() != null) dimensions.put("clever.llm.fallback", observation.fallback());
+        if (traceModel(model.name())) dimensions.put("clever.llm.model.alias", model.name());
+        if (traceModel(model.providerModel())) dimensions.put("gen_ai.request.model", model.providerModel());
+        return route.telemetry().startDetachedClientSpan(operation, dimensions);
+    }
+
+    private static boolean traceModel(String value) {
+        return value != null
+                && !value.contains("://")
+                && TRACE_MODEL.matcher(value).matches();
     }
 
     private static OpenAiApi.Failure unavailable() {
@@ -105,13 +161,39 @@ final class LlmUsageAttempt {
         Long first = firstContent;
         boolean refundable = !dispatched;
         var measured = finalCounts(counts);
+        finishSpan(outcome, measured, first);
         if (executor == null) persist(outcome, measured, duration, first, refundable);
         else executor.execute(() -> persist(outcome, measured, duration, first, refundable));
     }
 
     void finishBeforeRetry(LlmStreamOutcome outcome, boolean refundable) {
-        if (!persist(outcome, null, System.nanoTime() - started, firstContent, refundable || !dispatched))
-            throw unavailable();
+        Long first = firstContent;
+        finishSpan(outcome, null, first);
+        if (!persist(outcome, null, System.nanoTime() - started, first, refundable || !dispatched)) throw unavailable();
+    }
+
+    private void finishSpan(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, Long first) {
+        TelemetryTracer.SpanScope active;
+        synchronized (this) {
+            active = span;
+            span = null;
+        }
+        if (active == null) return;
+        try (active) {
+            active.setAttribute("clever.llm.outcome", outcome.name().toLowerCase(Locale.ROOT));
+            if (first != null) active.setAttribute("clever.llm.first_content_ns", first);
+            if (outcome != LlmStreamOutcome.SUCCESS) {
+                active.markError();
+                active.setAttribute("error.type", outcome.name().toLowerCase(Locale.ROOT));
+            }
+            if (counts != null) {
+                active.setAttribute("clever.llm.usage.estimated", counts.estimated());
+                if (!counts.estimated()) {
+                    active.setAttribute("gen_ai.usage.input_tokens", counts.input());
+                    active.setAttribute("gen_ai.usage.output_tokens", counts.output());
+                }
+            }
+        }
     }
 
     private boolean persist(

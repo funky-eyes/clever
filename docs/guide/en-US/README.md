@@ -307,4 +307,6 @@ Use typed `text` and `image_url` parts in a user message when calling a vision-c
 
 For Chat audio input, choose **Chat Completions with audio input** on an alias with an audio-capable OpenAI-compatible or Azure OpenAI target. Send Base64 WAV or MP3 as an `input_audio` part of the user message. Buffered and SSE calls return the usual text or tool output. [Audio input formats](../../llm-registry.md#chat-audio-input)
 
+Read `x-clever-request-id` from the SDK raw response to look up an inference request’s provider attempts within 24 hours. Team readers can look up attempts in their own team. [Request and attempt diagnostics](../../llm-registry.md#request-and-attempt-diagnostics)
+
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)
