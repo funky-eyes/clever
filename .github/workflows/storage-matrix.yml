@@ -79,7 +79,7 @@ jobs:
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 
@@ -195,6 +195,14 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_vision_acceptance
           trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_vision_acceptance' EXIT
           "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_multimodal.py core/target/clever-core-*.jar
+
+      - name: Exercise LLM image edits and audio uploads with the OpenAI SDK
+        run: |
+          set -euo pipefail
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_image_edit.py "${jars[0]}"
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_audio_upload.py "${jars[0]}"
 
       # Explicit CI-only local Maven driver; NEVER copy this GPLv2 binary into
       # the shaded JAR, the JVM archive, or release assets. Operators provision

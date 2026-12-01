@@ -69,7 +69,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights. Each replica starts its own rotation per model version and eligible target set. After the selected target, the existing failover order applies.
 - Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
-- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting and Speech requests use configured order for this strategy.
+- Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting, Speech, image generation and editing, and audio upload requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
@@ -398,6 +398,32 @@ The response sends the original audio bytes incrementally with the media type fo
 
 Clever records quota admission and usage per provider attempt and attributes it to the caller and alias. A raw audio response provides no authoritative token counts, so its usage remains unavailable and follows the provisional quota charge. Lowest-cost routing uses the configured provider order for Speech. Latency and in-flight load use Speech observations.
 
+### Audio transcription and translation
+
+Use an OpenAI-compatible alias with the Audio Transcription or Audio Translation capability. Both routes send a bounded multipart upload to the provider and return the selected buffered response format. [Audio upload API](llm-audio-upload.md)
+
+### Image Generation
+
+Set **Capability → Image Generation** on a model alias using an OpenAI-compatible provider that serves bearer-authenticated `POST /images/generations` under its API prefix. Upgrade all serving replicas before enabling the capability. Use `"capability":"image_generation"` in the management API and grant the alias to a caller token with `llm.invoke`. Each fallback model must accept the same options. [AISIX Image Generation](https://docs.api7.ai/ai-gateway/endpoints/image-generation) · [OpenAI Image Generation](https://developers.openai.com/api/reference/resources/images/methods/generate)
+
+```python
+from base64 import b64decode
+from pathlib import Path
+
+reply = client.images.generate(model="illustrator", prompt="A blue bicycle", output_format="png")
+Path("bicycle.png").write_bytes(b64decode(reply.data[0].b64_json, validate=True))
+```
+
+Send a single UTF-8 JSON object with `Content-Type: application/json` and a nonblank `prompt` of at most 32,000 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Omit `n` or set it to 1. The optional `size` is `auto`, `1024x1024`, `1536x1024` or `1024x1536`. Choose `auto`, `low`, `medium`, `high`, `xhigh` or `max` for `quality` and `auto`, `opaque` or `transparent` for `background`, subject to the upstream model's capabilities. The `output_format` is `png` by default and also supports `jpeg` and `webp`. JPEG and WebP accept integer `output_compression` from 0 to 100. Transparent backgrounds require PNG or WebP.
+
+The gateway returns one buffered image as `data[0].b64_json`. `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` limits the complete response, including base64 overhead, and the shared upstream deadline applies. Omit `stream` or set it to false. Partial images, URL output, legacy `response_format`, GIF, SVG and multipart edits are outside this route.
+
+Clever records each admitted attempt and settles token quotas with valid upstream usage. Missing token counts remain unavailable and retain the provisional token charge. Configured team budgets still require pricing and reserve the configured hold per attempt. Image charges remain uncertain because gateway rates do not distinguish image and text token prices. Lowest-cost routing uses the configured provider order. [OpenAI Pricing](https://developers.openai.com/api/docs/pricing)
+
+### Image Editing
+
+Use an OpenAI-compatible alias with the Image Editing capability. The multipart API accepts ordered source images and an optional PNG mask, and returns a single buffered base64 image. [Image Editing API](llm-image-editing.md)
+
 ### Legacy text completions
 
 Set **Capability → Text Completions** on an alias backed by an OpenAI-compatible provider that implements the legacy endpoint. Upgrade all serving replicas before enabling the capability. In the management API, set `"capability":"completions"`. Grant the alias to the caller token. Clever appends `/completions` to the configured provider API prefix, sends the registered upstream model ID with the managed credential, and returns the public alias in success responses. [AISIX Text Completions](https://docs.api7.ai/ai-gateway/endpoints/text-completions) · [OpenAI Completions API](https://developers.openai.com/api/reference/resources/completions/methods/create)
@@ -619,6 +645,38 @@ RPM and TPM use fixed UTC minutes. Daily tokens reset at UTC midnight. Window at
 Buffered and streaming requests hold a concurrency slot until the terminal database write on success, disconnect, upstream failure or timeout. The lease expires after the configured upstream request timeout plus one second. A dead replica needs no connection or cleanup job to release capacity. Lease expiry bounds time spent waiting for a crashed replica. An unusually long process pause can outlive a lease. A failed terminal write leaves the usage attempt pending for inspection.
 
 A quota refusal returns HTTP 429 with OpenAI error code `quota_exceeded`. The `Retry-After` header contains seconds to the latest known exhausted window reset. A concurrency-only refusal omits the header because another stream can finish earlier. An admission-store failure returns HTTP 503 before upstream dispatch. Usage aggregates retain the provider's actual or unknown counts independently of quota reservations.
+
+## Conditional request quotas
+
+Use **LLM gateway → Quotas → Conditional policies** or the management API to add fixed request windows and scheduled suspensions. Team policies use `/teams/{team}/llm/quota-policies`. The platform catalog uses `/llm/quota-policies` and matches the platform scope. Team reads require `llm.read` and writes require `llm.manage` in the exact team. Platform policy administration requires global `llm.manage`. Upgrade all serving replicas before enabling a policy.
+
+Send `POST` to the collection to create a policy, or `GET` to list its `items`. Read an individual policy at `/{id}`; `PUT` replaces the definition and requires its current integer `version`. A policy starts at version zero. Delete with `DELETE /{id}?version=<version>`. An outdated version returns HTTP 409.
+
+```json
+{
+  "name": "Reporting requests",
+  "match": {"model_id": "<team-model-id>"},
+  "group_by": "caller",
+  "window": "hour",
+  "max_requests": 20,
+  "schedules": [
+    {
+      "timezone": "Asia/Shanghai",
+      "days_of_week": ["sat", "sun"],
+      "start_time": "00:00",
+      "end_time": "24:00"
+    }
+  ]
+}
+```
+
+`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. Caller IDs are the stable Clever caller IDs, including callers authenticated through OIDC bindings. With `group_by` set to `team` (the default), callers share one bucket per policy. Use `caller` to give each caller an independent bucket. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
+
+Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries on the database clock. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration starts fresh counters.
+
+Each schedule suspends its own policy during a half-open interval in the named IANA timezone. Supply either weekly `days_of_week` or explicit `dates` in `YYYY-MM-DD` format. An overnight interval belongs to its start day. `24:00` is valid for the end time. Repeated local hours on daylight-saving transitions follow the selected wall time in both offsets. Overlapping schedules suspend the policy whenever any window applies. The existing count carries across suspension and resumption.
+
+Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. The increments and usage admission commit together. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token, and concurrency gates also apply. A refusal confined to one provider can fall back; a team, caller or model refusal ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
 
 ## Console acceptance
 

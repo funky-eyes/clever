@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registryPage, registryPayload, llmPath, policyBody, readPolicy, readUsage } from '../src/llm-data.ts';
+import { registryPage, registryPayload, llmPath, policyBody, readPolicy, readUsage, conditionalQuotaBody, readConditionalQuotas } from '../src/llm-data.ts';
 import { wantsRawApiResponse } from '../src/raw-response.ts';
 
 test('registry pages check team scope and retain only display metadata', () => {
@@ -75,4 +75,22 @@ test('usage reads estimated subtotals separately and still accepts older reports
   assert.equal(estimate.estimated_attempts, '2');
   assert.equal(estimate.estimated_total, '11');
   assert.throws(() => readUsage(JSON.stringify({ ...base, estimated_tokens: { attempts: 2, total: 'unknown' } })));
+});
+
+test('conditional quota policy reads and sends exact 64-bit limits and versions', () => {
+  const raw = '{"items":[{"id":"p","name":"Scheduled","enabled":true,"match":{"model_id":"m"},'
+    + '"group_by":"caller","window":"second","max_requests":9223372036854775807,"version":9007199254740993,'
+    + '"schedules":[{"timezone":"UTC","days_of_week":["mon"],"start_time":"09:00","end_time":"24:00"}]}]}';
+  assert.ok(wantsRawApiResponse('/teams/a/llm/quota-policies', 'GET'));
+  assert.ok(wantsRawApiResponse('/llm/quota-policies', 'GET'));
+  assert.ok(!wantsRawApiResponse('/teams/a/llm/quota-policies/p', 'PUT'));
+  const [row] = readConditionalQuotas(raw);
+  assert.equal(row.max_requests, '9223372036854775807');
+  assert.equal(row.version, '9007199254740993');
+  const outbound = conditionalQuotaBody(row, row.version);
+  assert.match(outbound, /"max_requests":9223372036854775807,"version":9007199254740993/);
+  assert.deepEqual(JSON.parse(outbound).schedules, row.schedules);
+  assert.throws(() => conditionalQuotaBody({ ...row, max_requests: '9223372036854775808' }));
+  assert.throws(() => conditionalQuotaBody({ ...row, schedules: [{ ...row.schedules[0], dates: ['2026-12-01'] }] }));
+  assert.throws(() => readConditionalQuotas(raw.replace('"mon"', '1')));
 });

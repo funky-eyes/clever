@@ -270,6 +270,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `POST /v1/embeddings` | Batch or single embeddings from an alias with the Embeddings capability |
 | `POST /v1/rerank` | Rank text documents with an alias configured for Rerank |
 | `POST /v1/audio/speech` | Synthesize audio with a Text to Speech alias |
+| `POST /v1/images/generations` | Generate a raster image using an Image Generation alias |
 | `POST /v1/responses` | Stateless text and function-tool Responses with JSON or SSE |
 | `messages` | Nonempty array, string content, developer/system/user/assistant roles |
 | `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | 0–2, 0–1, −2–2, −2–2 |
@@ -281,6 +282,10 @@ Set **Capability → Embeddings** when configuring an embedding alias and grant 
 Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)
 
 Choose **Capability → Text to Speech** for an OpenAI-compatible provider with a Speech endpoint and grant the alias to the caller token. Call `client.audio.speech.create(model="speaker", voice="alloy", input="Hello")` to generate binary audio. The SDK also supports incremental downloads. [Speech API](../../llm-registry.md#speech)
+
+Choose **Capability → Image Generation** on an OpenAI-compatible provider and grant the alias to the caller token. Use `client.images.generate(model="illustrator", prompt="A blue bicycle")` and decode `data[0].b64_json` to get the image. The route returns one buffered PNG, JPEG or WebP per call. [Image Generation API](../../llm-registry.md#image-generation)
+
+For uploaded media, choose **Image Editing**, **Audio Transcription** or **Audio Translation** on a compatible alias and grant it to the caller token. The OpenAI SDK sends multipart uploads through `client.images.edit`, `client.audio.transcriptions.create` and `client.audio.translations.create`. In **Quotas → Conditional quota policies**, configure request limits for matching callers, models and providers, and schedule pauses for each policy. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. For a native upstream that stores responses, choose **Stateful Responses API** and pass the returned ID as `previous_response_id` on the same alias to continue. [Responses API](../../llm-registry.md#responses-api)
 

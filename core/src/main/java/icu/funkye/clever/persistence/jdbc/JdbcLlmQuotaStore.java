@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import tools.jackson.databind.json.JsonMapper;
@@ -11,6 +12,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.List;
 import java.util.NoSuchElementException;
 
 public final class JdbcLlmQuotaStore implements LlmQuotaStore {
@@ -22,9 +24,11 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     private static final long MINUTE = 60_000, DAY = 86_400_000;
     private static final Policy UNSET = new Policy(0, new Limits(null, null, null, null));
     private final DataSource db;
+    private final JdbcLlmQuotaPolicies policies;
 
     public JdbcLlmQuotaStore(DataSource db) {
         this.db = db;
+        this.policies = new JdbcLlmQuotaPolicies(db);
     }
 
     @Override
@@ -77,14 +81,39 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         }
     }
 
-    private static void checkTarget(Connection c, String team, Scope scope, String id, boolean lock)
+    @Override
+    public List<LlmQuotaPolicy> policies(String team) throws SQLException {
+        return policies.list(team);
+    }
+
+    @Override
+    public LlmQuotaPolicy policy(String team, String id) throws SQLException {
+        return policies.get(team, id);
+    }
+
+    @Override
+    public LlmQuotaPolicy createPolicy(String team, LlmQuotaPolicy.Definition definition) throws SQLException {
+        return policies.create(team, definition);
+    }
+
+    @Override
+    public LlmQuotaPolicy replacePolicy(String team, String id, long expected, LlmQuotaPolicy.Definition definition)
             throws SQLException {
+        return policies.replace(team, id, expected, definition);
+    }
+
+    @Override
+    public void deletePolicy(String team, String id, long expected) throws SQLException {
+        policies.delete(team, id, expected);
+    }
+
+    static String checkTarget(Connection c, String team, Scope scope, String id, boolean lock) throws SQLException {
         String sql =
                 switch (scope) {
-                    case MODEL -> "SELECT team_id FROM clever_llm_model WHERE id=? AND team_id=?";
+                    case MODEL -> "SELECT id FROM clever_llm_model WHERE id=? AND team_id=?";
                     case TARGET ->
-                        "SELECT p.team_id FROM clever_llm_provider p WHERE p.id=? AND " + JdbcLlmRegistry.TEAM_PROVIDER;
-                    case CALLER -> "SELECT teams_json FROM clever_api_token WHERE jti=?";
+                        "SELECT p.id FROM clever_llm_provider p WHERE p.id=? AND " + JdbcLlmRegistry.TEAM_PROVIDER;
+                    case CALLER -> "SELECT jti,teams_json FROM clever_api_token WHERE jti=?";
                 };
         try (var s = c.prepareStatement(sql + (lock ? " FOR UPDATE" : ""))) {
             s.setString(1, id);
@@ -93,7 +122,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NoSuchElementException();
                 if (scope == Scope.CALLER) {
-                    String raw = r.getString(1);
+                    String raw = r.getString(2);
                     var teams = raw == null ? null : JSON.readTree(raw);
                     if (teams == null || !teams.isArray()) throw new NoSuchElementException();
                     if (LlmRegistry.PLATFORM.equals(team)
@@ -101,6 +130,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
                             : teams.size() != 1 || !team.equals(teams.get(0).textValue()))
                         throw new NoSuchElementException();
                 }
+                return r.getString(1);
             }
         }
     }

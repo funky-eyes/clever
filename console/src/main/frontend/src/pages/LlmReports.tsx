@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Descriptions, Form, Input, Select, Space, Typography } from 'antd';
 import type { MessageKey } from '../i18n';
 import { ApiHttpError } from '../api-error';
+import { LlmConditionalQuotas } from './LlmConditionalQuotas';
 import {
   estimatedTokenFields,
   llmPath,
@@ -47,7 +48,9 @@ const usageLabels = {
 } as const;
 const modelOptions = (models: Model[]) => models.map((m) => ({ label: m.name, value: m.id }));
 
-export function LlmQuotaPanel({ api, t, team, models, providers, manage }: Props & { manage: boolean }) {
+export function LlmQuotaPanel(
+  { api, t, team, models, providers, manage, refresh }: Props & { manage: boolean; refresh: (reason?: string) => void },
+) {
   const [scope, setScope] = useState<'models' | 'callers' | 'targets'>('models');
   const [id, setId] = useState('');
   const [caller, setCaller] = useState('');
@@ -102,6 +105,15 @@ export function LlmQuotaPanel({ api, t, team, models, providers, manage }: Props
           path={(team === null ? '/llm/' : llmPath(team)) + 'quotas/' + scope + '/' + encodeURIComponent(id)}
         />
       )}
+      <LlmConditionalQuotas
+        api={api}
+        t={t}
+        manage={manage}
+        models={models}
+        providers={providers}
+        refresh={refresh}
+        path={(team === null ? '/llm/' : llmPath(team)) + 'quota-policies'}
+      />
     </Space>
   );
 }

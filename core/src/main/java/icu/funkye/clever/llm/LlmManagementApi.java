@@ -266,6 +266,7 @@ public final class LlmManagementApi {
 
     public void register(Router router, LlmUsageStore usage, LlmQuotaStore quotas) {
         register(router, usage);
+        new LlmQuotaManagementApi(quotas).register(router, this::secure, LlmManagementApi::body);
         for (String base : List.of(BASE, CATALOG)) {
             for (var scope : LlmQuotaStore.Scope.values()) {
                 String path = base + "quotas/"
@@ -615,7 +616,7 @@ public final class LlmManagementApi {
                     b, "capability", 16, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
             throw new BadInput(
-                    "Expected chat, chat_audio_input, embeddings, responses, responses_bridge, responses_state, rerank, speech or completions model capability");
+                    "Expected chat, chat_audio_input, embeddings, responses, responses_bridge, responses_state, rerank, speech, image_generation, image_editing, transcription, translation or completions model capability");
         }
         var selected = requireCompatible(team(r), provider, capability, upstream);
         var cache = b.has("anthropic_prompt_cache")

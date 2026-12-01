@@ -278,7 +278,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
               key: 'quotas',
               label: t('llmQuotas'),
               children: (
-                <LlmQuotaPanel api={api} t={t} team={team} models={models} providers={providers} manage={manage} />
+                <LlmQuotaPanel api={api} t={t} team={team} models={models} providers={providers} manage={manage} refresh={refresh} />
               ),
             },
             {
@@ -428,6 +428,10 @@ const capabilityLabels = {
   embeddings: 'llmCapabilityEmbeddings',
   rerank: 'llmCapabilityRerank',
   speech: 'llmCapabilitySpeech',
+  image_generation: 'llmCapabilityImageGeneration',
+  image_editing: 'llmCapabilityImageEditing',
+  transcription: 'llmCapabilityAudioTranscription',
+  translation: 'llmCapabilityAudioTranslation',
   responses: 'llmCapabilityResponses',
   responses_bridge: 'llmCapabilityResponsesBridge',
   responses_state: 'llmCapabilityResponsesStateful',
@@ -689,6 +693,10 @@ function RegistryPanel({
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
                     { value: 'rerank', label: t('llmCapabilityRerank') },
                     { value: 'speech', label: t('llmCapabilitySpeech') },
+                    { value: 'image_generation', label: t('llmCapabilityImageGeneration') },
+                    { value: 'image_editing', label: t('llmCapabilityImageEditing') },
+                    { value: 'transcription', label: t('llmCapabilityAudioTranscription') },
+                    { value: 'translation', label: t('llmCapabilityAudioTranslation') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
                     { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
                     { value: 'responses_state', label: t('llmCapabilityResponsesStateful') },

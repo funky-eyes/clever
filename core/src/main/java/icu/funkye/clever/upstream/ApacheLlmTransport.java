@@ -1,11 +1,13 @@
 package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.routing.RequestAbortSignal;
+import org.apache.hc.client5.http.async.AsyncExecChain;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
 import org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
+import org.apache.hc.core5.concurrent.ComplexCancellable;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.EntityDetails;
@@ -21,6 +23,7 @@ import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.Timeout;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.ProxySelector;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -71,8 +74,24 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 2048,
                 new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()),
                 (request, entity, scope, chain, callback) -> {
-                    ((RequestContext) scope.clientContext).dispatchStarted = true;
-                    chain.proceed(request, entity, scope, callback);
+                    var context = (RequestContext) scope.clientContext;
+                    if (context.exchange.isCancelled()) {
+                        callback.failed(new InterruptedIOException("Provider request cancelled"));
+                        return;
+                    }
+                    context.dispatchStarted = true;
+                    // A synchronous pooled lease can overwrite the active exchange in the outer cancellation slot.
+                    // Keep connection acquisition and the HTTP exchange on separate cancellation dependencies.
+                    var dispatch = new AsyncExecChain.Scope(
+                            scope.exchangeId,
+                            scope.route,
+                            scope.originalRequest,
+                            context.exchange,
+                            context,
+                            scope.execRuntime,
+                            scope.scheduler,
+                            scope.execCount);
+                    chain.proceed(request, entity, dispatch, callback);
                 });
     }
 
@@ -119,6 +138,9 @@ public final class ApacheLlmTransport implements AutoCloseable {
             Request request, Duration budget, AsyncResponseConsumer<T> consumer, CompletableFuture<T> result) {
         var timeout = Timeout.of(budget);
         var context = new RequestContext();
+        result.whenComplete((response, failure) -> {
+            if (failure instanceof TimeoutException || result.isCancelled()) context.exchange.cancel();
+        });
         context.setRequestConfig(RequestConfig.custom()
                 .setAuthenticationEnabled(false)
                 .setHardCancellationEnabled(true)
@@ -172,6 +194,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
     }
 
     private static final class RequestContext extends HttpClientContext {
+        private final ComplexCancellable exchange = new ComplexCancellable();
         private volatile boolean dispatchStarted;
     }
 
@@ -308,6 +331,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 notifyAll();
             }
             headers.cancel(false);
+            completed.cancel(false);
             if (active != null) active.cancel(true);
         }
     }

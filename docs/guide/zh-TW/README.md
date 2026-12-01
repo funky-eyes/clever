@@ -270,6 +270,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `POST /v1/embeddings` | 使用支援向量嵌入的別名，回傳單筆或批次向量 |
 | `POST /v1/rerank` | 使用重新排序別名將文字文件排序 |
 | `POST /v1/audio/speech` | 透過文字轉語音別名產生音訊 |
+| `POST /v1/images/generations` | 透過圖像生成別名產生點陣圖像 |
 | `POST /v1/responses` | 使用支援 Responses 的別名呼叫無狀態文字或函式工具，支援 JSON 和 SSE |
 | `messages` | 非空陣列，角色為 developer、system、user、assistant，內容為字串 |
 | `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` | 依序為 0–2、0–1、−2–2、−2–2 |
@@ -281,6 +282,10 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 將模型能力設為**重新排序**，選擇提供相容 `/rerank` 端點的供應商，並將別名授權給呼叫權杖。請求包含查詢、文字文件清單及選填的 `top_n`。結果使用原始索引識別排序後的文件。 [Rerank API](../../llm-registry.md#rerank)
 
 為提供 Speech 端點的 OpenAI 相容供應商選擇**文字轉語音**能力，並將別名授權給呼叫權杖。呼叫 `client.audio.speech.create(model="speaker", voice="alloy", input="你好")` 產生二進位音訊。SDK 也支援串流下載。 [Speech API](../../llm-registry.md#speech)
+
+為 OpenAI 相容供應商的模型別名選擇**圖像生成**能力，並將別名授權給呼叫權杖。呼叫 `client.images.generate(model="illustrator", prompt="一輛藍色腳踏車")`，解碼 `data[0].b64_json` 即可取得圖像。每次呼叫緩衝傳回一張 PNG、JPEG 或 WebP 圖像。 [Image Generation API](../../llm-registry.md#image-generation)
+
+處理上傳檔案時，為相容別名選擇**圖像編輯**、**音訊轉錄**或**音訊翻譯**能力，並授權給呼叫權杖。OpenAI SDK 可透過 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 檔案。在**配額 → 條件配額策略**中，可以為符合條件的呼叫端、模型或供應商設定請求上限和暫停時段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 

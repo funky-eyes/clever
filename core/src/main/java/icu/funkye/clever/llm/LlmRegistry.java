@@ -30,6 +30,10 @@ public interface LlmRegistry {
         RESPONSES_STATE("responses_state"),
         RERANK("rerank"),
         SPEECH("speech"),
+        IMAGE_GENERATION("image_generation"),
+        IMAGE_EDITING("image_editing"),
+        AUDIO_TRANSCRIPTION("transcription"),
+        AUDIO_TRANSLATION("translation"),
         COMPLETIONS("completions");
 
         private final String wireName;
@@ -42,6 +46,13 @@ public interface LlmRegistry {
             return wireName;
         }
 
+        boolean dedicatedEndpoint() {
+            return switch (this) {
+                case RERANK, SPEECH, IMAGE_GENERATION, IMAGE_EDITING, AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION -> true;
+                default -> false;
+            };
+        }
+
         public static Capability fromWireName(String value) {
             return switch (value) {
                 case "chat" -> CHAT;
@@ -52,6 +63,10 @@ public interface LlmRegistry {
                 case "responses_state" -> RESPONSES_STATE;
                 case "rerank" -> RERANK;
                 case "speech" -> SPEECH;
+                case "image_generation" -> IMAGE_GENERATION;
+                case "image_editing" -> IMAGE_EDITING;
+                case "transcription" -> AUDIO_TRANSCRIPTION;
+                case "translation" -> AUDIO_TRANSLATION;
                 case "completions" -> COMPLETIONS;
                 default -> throw new IllegalArgumentException("Invalid model capability");
             };
