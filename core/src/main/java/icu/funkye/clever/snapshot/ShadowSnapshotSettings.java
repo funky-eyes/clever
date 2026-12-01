@@ -6,10 +6,12 @@ import java.time.Duration;
 import java.util.Map;
 
 /** Startup settings for the experimental shadow snapshot, which does not serve requests. */
-public record ShadowSnapshotSettings(boolean enabled, Duration maxStaleness, Duration refreshInterval) {
+public record ShadowSnapshotSettings(
+        boolean enabled, Duration maxStaleness, Duration refreshInterval, Duration outageMaxAge) {
     public static final String ENABLED = "CLEVER_SNAPSHOT_SHADOW_ENABLED";
     public static final String MAX_STALENESS = "CLEVER_SNAPSHOT_MAX_STALENESS_MS";
     public static final String REFRESH_INTERVAL = "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS";
+    public static final String OUTAGE_MAX_AGE = "CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS";
     private static final long DEFAULT_REFRESH_NANOS = Duration.ofMillis(1_250).toNanos();
 
     public static ShadowSnapshotSettings fromSystem() {
@@ -34,11 +36,14 @@ public record ShadowSnapshotSettings(boolean enabled, Duration maxStaleness, Dur
         if (refresh.compareTo(max) >= 0) {
             throw new IllegalArgumentException(REFRESH_INTERVAL + " must be below " + MAX_STALENESS);
         }
-        return new ShadowSnapshotSettings(enabled, max, refresh);
+        String rawOutage = values.get(OUTAGE_MAX_AGE);
+        Duration outage =
+                rawOutage == null ? BoundedSnapshot.DEFAULT_OUTAGE_MAX_AGE : milliseconds(rawOutage, OUTAGE_MAX_AGE, 0);
+        return new ShadowSnapshotSettings(enabled, max, refresh, outage);
     }
 
     private static Duration milliseconds(String raw, String setting, long minimum) {
-        if (!raw.matches("[0-9]+")) throw new IllegalArgumentException(setting + " must be positive milliseconds");
+        if (!raw.matches("[0-9]+")) throw new IllegalArgumentException(setting + " must be an integer in milliseconds");
         long millis;
         try {
             millis = Long.parseLong(raw);

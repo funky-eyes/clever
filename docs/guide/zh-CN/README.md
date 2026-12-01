@@ -2,7 +2,7 @@
 
 实验性的 Gateway/Tool 快照影子模式默认关闭，仅用于后台读取，**不会减少 MCP 请求的数据库查询**。配置方法及限制见 [快照影子模式](../../snapshot-shadow.md)。
 
-生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；默认最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。该时限依赖各副本读取无延迟的权威数据库；数据库代理或复制延迟需要单独验证。
+生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；正常最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。数据库无法提供新鲜快照时，生产 MCP 可继续使用上一次成功的快照，默认最多一小时，可通过 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 调整。窗口内可能尚未看到撤权。数据库代理或复制延迟需要单独验证。
 
 存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
 
@@ -88,7 +88,7 @@ OIDC 签名密钥及发现地址默认缓存 600 秒，可用 `CLEVER_OIDC_JWKS_
 
 Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验插件处理后的参数；完成结果和 Task 结果应用 Tool 后置插件。多轮交互令牌仍绑定客户端原始参数。
 
-在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权或配置变更最多可能在快照有效期内尚未生效（默认 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整）。快照过期后拒绝请求，但已发送的请求无法撤回。启用 Tasks、MRTR 或 OAuth 上游时仍使用原有路径；Vault 凭据查询仍可能产生网络请求。
+在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks、MRTR 或 OAuth 上游时仍使用原有路径；Vault 凭据查询仍可能产生网络请求。
 
 根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
 

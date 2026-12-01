@@ -1691,6 +1691,17 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(upstreamCalls)
                             .as("no retry after Server revocation")
                             .hasValue(callsBeforePost + 1);
+                    driver.failDatabaseRefresh.set(true);
+                    try {
+                        Thread.sleep(6000);
+                        assertThat(post(netty, session, "tools/list").statusCode())
+                                .isEqualTo(200);
+                        assertThat(post(netty, session, "resources/list").statusCode())
+                                .isEqualTo(200);
+                    } finally {
+                        driver.failDatabaseRefresh.set(false);
+                    }
+                    awaitRefreshes(driver, driver.refreshCommits.get() + 2);
                     driver.failRefresh.set(true);
                     awaitStatus(netty, session, 503, 9);
                     driver.failRefresh.set(false);
@@ -1876,6 +1887,7 @@ class ApplicationRoutesSnapshotTest {
         final AtomicBoolean pauseRefresh = new AtomicBoolean();
         final AtomicBoolean failResourceRefresh = new AtomicBoolean();
         final AtomicBoolean failToolRefresh = new AtomicBoolean();
+        final AtomicBoolean failDatabaseRefresh = new AtomicBoolean();
         final AtomicBoolean failRefresh = new AtomicBoolean();
         final AtomicBoolean measuring = new AtomicBoolean();
         final AtomicInteger executions = new AtomicInteger();
@@ -1953,6 +1965,9 @@ class ApplicationRoutesSnapshotTest {
                                 refreshReached.countDown();
                                 if (!resumeRefresh.await(10, TimeUnit.SECONDS))
                                     throw new SQLException("refresh gate timeout");
+                            }
+                            if (refresh && failDatabaseRefresh.get()) {
+                                throw new SQLException("test database shutdown", "57P01");
                             }
                             if (refresh && failRefresh.get()) throw new SQLException("test refresh failure");
                             if (refresh

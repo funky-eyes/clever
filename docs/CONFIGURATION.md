@@ -62,7 +62,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
 | Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_ENABLED` | Opt-in tracing / asynchronous best-effort data-plane audit; see [operations](OPERATIONS.md) |
-| MCP snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` | Use verified JDBC request snapshots with independently configurable refresh and maximum age |
+| JDBC snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS`, `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (3600000) | Configure refresh cadence, normal maximum age and outage age |
 | Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
@@ -93,16 +93,22 @@ defaults to five seconds. The delay after each completed refresh attempt default
 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` below the maximum age. These timing settings also apply to
 the replica governance and shadow snapshots.
 
-A failed refresh leaves the last successful snapshot usable until its original age limit. The next
-attempt runs after the configured delay, including during database recovery. Choose a maximum age
-that covers the intended interruption plus refresh time only if that window is acceptable for
-permission and credential revocations. Missing or expired snapshots fail closed. Each process
-measures age independently, and database proxy or replication lag can affect when changes arrive.
+When a refresh is waiting on JDBC, fails to connect, or cannot finish its database
+read within the normal age limit, the last successful snapshot remains usable for up to
+`CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (property `clever.snapshot.outage.max.age.ms`, default one
+hour). The age is measured from the start of the last successful load. Repeated failures never
+renew it. Set the outage age to zero to disable the extension. A value at or below the normal
+limit also leaves the normal bound in effect. This setting also covers resource/prompt lists,
+replica governance and the optional shadow snapshot. Other refresh failures keep the normal bound.
+Retries keep their normal cadence and a successful fresh generation supersedes the previous one.
+Revocations can remain unseen during the outage window. A missing or fully expired snapshot
+rejects requests. Each replica measures age independently, and database proxy or replication lag
+can affect when changes arrive.
 
 Supported Tool discovery and calls use a combined authentication and catalog generation. Resource and
 prompt list requests use a separate generation. MCP-projected A2A calls recheck that generation before
-each dispatch and retry; credential rotation or revocation may take up to the configured age to become
-effective, and cannot recall an already-sent request. Direct Proxy, external OIDC authentication, and
+each dispatch and retry. Revocations take effect when the refreshed generation is observed and
+cannot recall an already-sent request. Direct Proxy, external OIDC authentication, and
 paths with active Tool/Agent bindings or non-empty Gateway governance continue through their established
 handlers. Direct A2A APIs retain their existing durable checks. This does not make Task, audit, OAuth
 lease, or every data-plane path free of synchronous database access.

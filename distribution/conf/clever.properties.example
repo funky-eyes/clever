@@ -340,10 +340,12 @@ clever.port=6011
 # Enable production snapshot mode; the implementation defaults to true.
 # Explicit enablement rejects unsupported storage; unsupported request modes retain their existing database-backed routes. Environment: CLEVER_SNAPSHOT_ENABLED.
 # clever.snapshot.enabled=true
-# Maximum snapshot age before request rejection. Integer >= 2 ms, default 5000. Environment: CLEVER_SNAPSHOT_MAX_STALENESS_MS.
+# Maximum normal snapshot age. Integer >= 2 ms, default 5000. Environment: CLEVER_SNAPSHOT_MAX_STALENESS_MS.
 clever.snapshot.max.staleness.ms=5000
 # Delay between completed refresh attempts and the next attempt. Defaults to the smaller of 1250 ms and one quarter of maximum age. Environment: CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS.
 # clever.snapshot.refresh.interval.ms=1250
+# Maximum age of database-backed global snapshots during an outage. Default 3600000 ms, 0 disables the extension. Environment: CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS.
+clever.snapshot.outage.max.age.ms=3600000
 # Enable the diagnostic shadow snapshot. Boolean, default false; shadow itself does not serve requests. Environment: CLEVER_SNAPSHOT_SHADOW_ENABLED.
 # clever.snapshot.shadow.enabled=
 
