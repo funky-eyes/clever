@@ -14,31 +14,56 @@ final class OpenAiChatContent {
     private static final Set<String> IMAGE = Set.of("type", "image_url");
     private static final Set<String> IMAGE_URL = Set.of("url", "detail");
     private static final Set<String> DETAILS = Set.of("auto", "low", "high");
+    private static final Set<String> AUDIO = Set.of("type", "input_audio");
+    private static final Set<String> INPUT_AUDIO = Set.of("data", "format");
+    private static final Set<String> AUDIO_FORMATS = Set.of("wav", "mp3");
     private static final List<String> DATA_PREFIXES = List.of(
             "data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,", "data:image/gif;base64,");
 
     private OpenAiChatContent() {}
 
-    static boolean valid(JsonNode content, boolean allowImages) {
-        return content.isTextual() || validParts(content, allowImages);
+    static boolean valid(JsonNode content, boolean allowMedia) {
+        return content.isTextual() || validParts(content, allowMedia);
     }
 
-    private static boolean validParts(JsonNode content, boolean allowImages) {
+    static boolean hasAudio(JsonNode messages) {
+        for (var message : messages)
+            for (var part : message.path("content")) if (textEquals(part.path("type"), "input_audio")) return true;
+        return false;
+    }
+
+    private static boolean validParts(JsonNode content, boolean allowMedia) {
         if (!content.isArray() || content.isEmpty()) return false;
         for (var part : content) {
-            if (!part.isObject()) return false;
             var type = part.path("type");
-            if (textEquals(type, "text")) {
-                if (!TEXT.containsAll(part.propertyNames())
-                        || !part.path("text").isTextual()) return false;
-            } else if (!allowImages
-                    || !textEquals(type, "image_url")
-                    || !IMAGE.containsAll(part.propertyNames())
-                    || !validImage(part.path("image_url"))) {
-                return false;
-            }
+            if (!part.isObject() || !type.isTextual()) return false;
+            boolean valid =
+                    switch (type.textValue()) {
+                        case "text" ->
+                            TEXT.containsAll(part.propertyNames())
+                                    && part.path("text").isTextual();
+                        case "image_url" ->
+                            allowMedia && IMAGE.containsAll(part.propertyNames()) && validImage(part.path("image_url"));
+                        case "input_audio" ->
+                            allowMedia
+                                    && AUDIO.containsAll(part.propertyNames())
+                                    && validAudio(part.path("input_audio"));
+                        default -> false;
+                    };
+            if (!valid) return false;
         }
         return true;
+    }
+
+    private static boolean validAudio(JsonNode audio) {
+        var data = audio.path("data");
+        var format = audio.path("format");
+        return audio.isObject()
+                && INPUT_AUDIO.equals(audio.propertyNames())
+                && data.isTextual()
+                && format.isTextual()
+                && AUDIO_FORMATS.contains(format.textValue())
+                && validBase64(data.textValue(), 0);
     }
 
     private static boolean validImage(JsonNode image) {

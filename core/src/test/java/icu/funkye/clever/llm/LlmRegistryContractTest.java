@@ -12,6 +12,7 @@ import icu.funkye.clever.auth.RoleCatalog;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.JdbcStoreContext;
 import icu.funkye.clever.persistence.JdbcStoreModule;
@@ -27,16 +28,19 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -55,6 +59,7 @@ public class LlmRegistryContractTest {
     private static final JsonMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private static final UpstreamTargetPolicy POLICY = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+    private static final int CHAT_LIMIT = 1024;
 
     @Test
     void h2() throws Exception {
@@ -90,7 +95,8 @@ public class LlmRegistryContractTest {
         config.setMaximumPoolSize(2);
         try (var db = new HikariDataSource(config);
                 var replicaDb = new HikariDataSource(config);
-                var client = HttpClient.newHttpClient()) {
+                var client = HttpClient.newHttpClient();
+                var llmTransport = new ApacheLlmTransport(1, Duration.ofSeconds(5))) {
             new JdbcSchemaMigrator(db, dialect).migrate();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
             LlmRegistry writer = registry(db, dialect, cipher);
@@ -120,6 +126,18 @@ public class LlmRegistryContractTest {
             new LlmManagementApi(auth, writer, POLICY, audit)
                     .register(router, new JdbcLlmUsageStore(db), new JdbcLlmQuotaStore(db));
             new TokenApi(auth, tokens, jwt, audit, (LlmCallerStore) writer).register(router);
+            var usage = new JdbcLlmUsageStore(replicaDb);
+            new OpenAiApi(
+                            new LlmCallerAccess(auth, (LlmCallerStore) replica, POLICY),
+                            new OpenAiChatAdapter(
+                                    llmTransport,
+                                    Duration.ofSeconds(5),
+                                    CHAT_LIMIT,
+                                    4096,
+                                    new PlatformRuntimeMetrics(),
+                                    usage),
+                            CHAT_LIMIT)
+                    .register(router);
             String providers = "/teams/" + team + "/llm/providers";
             String models = "/teams/" + team + "/llm/models";
             var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -288,12 +306,203 @@ public class LlmRegistryContractTest {
                         suffix,
                         first,
                         next);
+                exerciseChatAudio(router, netty, replica, usage, upstream, sent, base, team, token);
             } finally {
                 upstream.stop(0);
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exerciseChatAudio(
+            Router router,
+            NettyHttp1TestServer netty,
+            LlmRegistry replica,
+            LlmUsageStore usage,
+            HttpServer upstream,
+            AtomicInteger otherRequests,
+            String base,
+            String team,
+            String session)
+            throws Exception {
+        int unrelated = otherRequests.get();
+        var requests = new java.util.concurrent.ConcurrentLinkedQueue<JsonNode>();
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody().readAllBytes()));
+                byte[] body =
+                        """
+                        {"id":"audio","object":"chat.completion","created":1,"model":"internal",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"decoded"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}
+                        """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.createContext("/openai/v1/chat/completions", exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody().readAllBytes()));
+                byte[] body =
+                        """
+                        data: {"id":"audio","object":"chat.completion.chunk","created":1,"model":"internal","choices":[{"index":0,"delta":{"content":"decoded"},"finish_reason":"stop"}]}
+
+                        data: {"id":"audio","object":"chat.completion.chunk","created":1,"model":"internal","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}
+
+                        data: [DONE]
+
+                        """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        String providers = "/teams/" + team + "/llm/providers";
+        String models = "/teams/" + team + "/llm/models";
+        var provider = JSON.createObjectNode().put("base_url", base).put("secret", "test-only");
+        String openai = call(
+                        router,
+                        "POST",
+                        providers,
+                        session,
+                        provider.put("name", "audio-openai").toString(),
+                        201)
+                .path("id")
+                .asText();
+        String anthropic = call(
+                        router,
+                        "POST",
+                        providers,
+                        session,
+                        provider.put("name", "audio-anthropic")
+                                .put("adapter", "anthropic")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        String azure = call(
+                        router,
+                        "POST",
+                        providers,
+                        session,
+                        provider.put("name", "audio-azure")
+                                .put("adapter", "azure-openai")
+                                .put(
+                                        "base_url",
+                                        URI.create(base)
+                                                .resolve("/?api-version=v1")
+                                                .toString())
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        var model =
+                JSON.createObjectNode().put("capability", "chat_audio_input").put("provider_model", "internal");
+        call(
+                router,
+                "POST",
+                models,
+                session,
+                model.put("name", "audio-invalid").put("provider_id", anthropic).toString(),
+                400);
+        String audio = call(
+                        router,
+                        "POST",
+                        models,
+                        session,
+                        model.put("name", "audio").put("provider_id", openai).toString(),
+                        201)
+                .path("id")
+                .asText();
+        String audioAzure = call(
+                        router,
+                        "POST",
+                        models,
+                        session,
+                        model.put("name", "azure").put("provider_id", azure).toString(),
+                        201)
+                .path("id")
+                .asText();
+        String text = call(
+                        router,
+                        "POST",
+                        models,
+                        session,
+                        model.put("name", "plain")
+                                .put("provider_id", openai)
+                                .put("capability", "chat")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        var fallback = JSON.createObjectNode().put("version", 0);
+        fallback.putArray("targets").addObject().put("provider_id", anthropic).put("provider_model", "internal");
+        call(router, "PUT", models + "/" + audio + "/fallbacks", session, fallback.toString(), 400);
+        assertThat(replica.resolve(team, "audio").capability()).isEqualTo(LlmRegistry.Capability.CHAT_AUDIO_INPUT);
+        assertThat(replica.resolve(team, "azure").adapter()).isEqualTo("azure-openai");
+        var token = JSON.createObjectNode().put("name", "audio-caller").put("team_id", team);
+        token.putArray("permissions").add("llm.invoke");
+        token.putArray("allowed_model_ids").add(audio).add(audioAzure).add(text);
+        var issued = call(router, "POST", "/tokens", session, token.toString(), 201);
+        String bearer = issued.path("access_token").asText();
+        String chat = "/v1/chat/completions";
+        var audioRequest = (tools.jackson.databind.node.ObjectNode)
+                JSON.readTree(
+                        """
+                {"model":"audio","modalities":["text"],"messages":[{"role":"user","content":[
+                    {"type":"text","text":"before"},
+                    {"type":"input_audio","input_audio":{"data":"AAEC/w==","format":"wav"}},
+                    {"type":"text","text":"later"}]}]}
+                """);
+        var buffered = netty.post(chat, bearer, audioRequest.toString());
+        assertThat(buffered.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(buffered.body()).path("model").asText()).isEqualTo("audio");
+        assertThat(requests.remove()).isEqualTo(audioRequest.deepCopy().put("model", "internal"));
+        var streaming = audioRequest.deepCopy().put("model", "azure").put("stream", true);
+        streaming.putObject("stream_options").put("include_usage", true);
+        ((tools.jackson.databind.node.ObjectNode) streaming.at("/messages/0/content/1/input_audio"))
+                .put("format", "mp3");
+        var sse = netty.post(chat, bearer, streaming.toString());
+        assertThat(sse.statusCode()).isEqualTo(200);
+        assertThat(sse.body()).contains("decoded", "\"model\":\"azure\"", "\"total_tokens\":4", "data: [DONE]");
+        assertThat(requests.remove()).isEqualTo(streaming.deepCopy().put("model", "internal"));
+        String textRequest =
+                """
+                {"model":"audio","messages":[{"role":"user","content":"text only"}]}
+                """;
+        assertThat(netty.post(chat, bearer, textRequest).statusCode()).isEqualTo(200);
+        assertThat(requests.remove().at("/messages/0/content").asText()).isEqualTo("text only");
+
+        String input = audioRequest.toString();
+        assertThat(netty.post(chat, bearer, input.replace("\"model\":\"audio\"", "\"model\":\"plain\""))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(netty.post(chat, bearer, input.replace("AAEC/w==", "AA_A")).statusCode())
+                .isEqualTo(400);
+        assertThat(netty.post(chat, bearer, input.replace("\"wav\"", "\"flac\""))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(netty.post(chat, bearer, input.replace("\"user\"", "\"assistant\""))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(netty.post(chat, bearer, input.replace("[\"text\"]", "[\"audio\"]"))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(netty.post(chat, bearer, input.replace("AAEC/w==", "A".repeat(CHAT_LIMIT)))
+                        .statusCode())
+                .isEqualTo(413);
+        call(router, "PUT", models + "/" + audio, session, "{\"version\":0,\"capability\":\"chat\"}", 200);
+        assertThat(netty.post(chat, bearer, input).statusCode()).isEqualTo(400);
+        assertThat(requests).isEmpty();
+        assertThat(otherRequests.get()).isEqualTo(unrelated);
+        var aggregate = usage.aggregate(team, issued.at("/token/id").asText(), null);
+        assertThat(aggregate.attempts()).isEqualTo(3);
+        assertThat(aggregate.reported()).isEqualTo(3);
+        assertThat(aggregate.total()).isEqualByComparingTo("12");
     }
 
     private static void exerciseCatalog(

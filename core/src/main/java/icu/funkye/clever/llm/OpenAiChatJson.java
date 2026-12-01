@@ -26,6 +26,7 @@ final class OpenAiChatJson {
     private static final Set<String> FIELDS = Set.of(
             "model",
             "messages",
+            "modalities",
             "temperature",
             "top_p",
             "max_tokens",
@@ -83,6 +84,13 @@ final class OpenAiChatJson {
             if (!message.isObject() || !validMessage(message))
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
+        JsonNode modalities = body.get("modalities");
+        if (modalities != null
+                && !(modalities.isArray()
+                        && modalities.size() == 1
+                        && textEquals(modalities.get(0), "text")
+                        && OpenAiChatContent.hasAudio(messages)))
+            throw Failure.invalid("modalities", "Only text output is supported for chat audio input.");
         OpenAiTools.validateOptions(body);
         validateResponseFormat(body.get("response_format"));
         var effort = body.path("reasoning_effort");

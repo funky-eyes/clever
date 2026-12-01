@@ -23,6 +23,7 @@ public interface LlmRegistry {
 
     enum Capability {
         CHAT("chat"),
+        CHAT_AUDIO_INPUT("chat_audio_input"),
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
         RESPONSES_BRIDGE("responses_bridge");
@@ -40,6 +41,7 @@ public interface LlmRegistry {
         public static Capability fromWireName(String value) {
             return switch (value) {
                 case "chat" -> CHAT;
+                case "chat_audio_input" -> CHAT_AUDIO_INPUT;
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
@@ -83,6 +85,7 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (capability == Capability.CHAT_AUDIO_INPUT) return openAiChatWire(adapter);
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
@@ -172,11 +175,45 @@ public interface LlmRegistry {
             int weight,
             LlmRetryPolicy retryPolicy,
             LlmHealthStore.Candidate health,
-            String providerModel) {
+            String providerModel,
+            Capability capability) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    null);
         }
 
         public Route(

@@ -105,12 +105,25 @@ public final class OpenAiApi {
         var responses = capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
-                    case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
+                    case CHAT, CHAT_AUDIO_INPUT ->
+                        nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RESPONSES, RESPONSES_BRIDGE -> responses.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
+        boolean chat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        boolean audioInput = chat && OpenAiChatContent.hasAudio(body.path("messages"));
+        if (audioInput) {
+            routes = routes.stream()
+                    .filter(route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT
+                            && LlmRegistry.openAiChatWire(route.adapter()))
+                    .toList();
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid("messages", "The model alias does not support chat audio input.");
+            }
+        }
         boolean openAiAvailable = anthropic == AnthropicAction.GENERATE
                 && routes.stream().anyMatch(route -> LlmRegistry.openAiChatWire(route.adapter()));
         var translated = openAiAvailable ? OpenAiAnthropicBridge.request(nativeInput) : null;
@@ -119,8 +132,7 @@ public final class OpenAiApi {
                     .filter(route -> "anthropic".equals(route.adapter())
                             || (translated != null && LlmRegistry.openAiChatWire(route.adapter())))
                     .toList();
-        String openAiParameter =
-                nativeInput == null && capability == LlmRegistry.Capability.CHAT ? openAiChatParameter(body) : null;
+        String openAiParameter = chat ? openAiChatParameter(body) : null;
         if (openAiParameter != null) {
             routes = routes.stream()
                     .filter(route -> LlmRegistry.openAiChatWire(route.adapter()))
@@ -197,8 +209,10 @@ public final class OpenAiApi {
             }
             LlmCallerAccess.Dispatch<GatewayResponse> send = (credentialId, model, wire, base, secret) -> {
                 boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
-                if ((!bridge && model.capability() != capability) || !LlmRegistry.supports(wire, model.capability()))
-                    throw new LlmCallerAccess.Denied();
+                boolean audioChat = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
+                if (!(bridge || audioChat || model.capability() == capability)
+                        || !LlmRegistry.supports(wire, model.capability())
+                        || (audioInput && !audioChat)) throw new LlmCallerAccess.Denied();
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
                 if (AzureOpenAi.ADAPTER.equals(wire)) {
                     var azureBody = translated == null ? body : translated;
@@ -307,7 +321,7 @@ public final class OpenAiApi {
         if (action == AnthropicAction.COUNT) return LlmRoutingSignal.Kind.COUNT;
         if (action == AnthropicAction.GENERATE) return LlmRoutingSignal.Kind.MESSAGES;
         return switch (capability) {
-            case CHAT -> LlmRoutingSignal.Kind.CHAT;
+            case CHAT, CHAT_AUDIO_INPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case RESPONSES, RESPONSES_BRIDGE -> LlmRoutingSignal.Kind.RESPONSES;
         };
