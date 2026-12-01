@@ -28,6 +28,12 @@ final class AnthropicEvents {
     }
 
     byte[] project(byte[] data) {
+        var result = projectChunk(data);
+        if (result == null) return donePending ? OpenAiStreamChunks.DONE : null;
+        return OpenAiStreamChunks.frame(JSON.writeValueAsBytes(result));
+    }
+
+    ObjectNode projectChunk(byte[] data) {
         var src = OpenAiChatJson.object(data);
         if (src == null || !src.path("type").isTextual() || donePending) throw Failure.provider();
         String type = src.path("type").textValue();
@@ -44,7 +50,7 @@ final class AnthropicEvents {
         };
     }
 
-    private byte[] start(JsonNode message) {
+    private ObjectNode start(JsonNode message) {
         if (header != null
                 || !textEquals(message.path("type"), "message")
                 || !textEquals(message.path("role"), "assistant")
@@ -58,7 +64,7 @@ final class AnthropicEvents {
         return emit(JSON.createObjectNode().put("role", "assistant"), null);
     }
 
-    private byte[] blockStart(JsonNode source) {
+    private ObjectNode blockStart(JsonNode source) {
         verifyIndex(source, block == null && !finished);
         var value = source.path("content_block");
         if (textEquals(value.path("type"), "text") && value.path("text").isTextual()) {
@@ -77,7 +83,7 @@ final class AnthropicEvents {
         return emit(delta, null);
     }
 
-    private byte[] delta(JsonNode source) {
+    private ObjectNode delta(JsonNode source) {
         verifyIndex(source, block != null && !finished);
         var value = source.path("delta");
         if ("text".equals(block)
@@ -97,7 +103,7 @@ final class AnthropicEvents {
         return emit(delta, null);
     }
 
-    private byte[] blockStop(JsonNode source) {
+    private ObjectNode blockStop(JsonNode source) {
         verifyIndex(source, block != null && !finished);
         block = null;
         index++;
@@ -113,7 +119,7 @@ final class AnthropicEvents {
                 || index >= 256) throw Failure.provider();
     }
 
-    private byte[] finish(JsonNode source) {
+    private ObjectNode finish(JsonNode source) {
         if (block != null
                 || finished
                 || !(source.path("usage") instanceof ObjectNode terminal)
@@ -127,21 +133,21 @@ final class AnthropicEvents {
                 AnthropicChat.stopReason(source.path("delta").path("stop_reason")));
     }
 
-    private byte[] end() {
+    private ObjectNode end() {
         if (!finished) throw Failure.provider();
         var finalUsage = JSON.createObjectNode().setAll(header);
         finalUsage.putArray("choices");
         finalUsage.set("usage", AnthropicChat.usage(usage));
-        var frame = chunks.project(finalUsage);
+        var normalized = chunks.transform(finalUsage);
         donePending = true;
         usage = header = null;
-        return frame != null ? frame : OpenAiStreamChunks.DONE;
+        return normalized;
     }
 
-    private byte[] emit(ObjectNode delta, String reason) {
+    private ObjectNode emit(ObjectNode delta, String reason) {
         var normalized = JSON.createObjectNode().setAll(header);
         var item = normalized.putArray("choices").addObject().put("index", 0).put("finish_reason", reason);
         item.set("delta", delta);
-        return chunks.project(normalized);
+        return chunks.transform(normalized);
     }
 }

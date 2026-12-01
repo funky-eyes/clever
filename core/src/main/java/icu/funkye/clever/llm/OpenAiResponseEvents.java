@@ -45,7 +45,10 @@ final class OpenAiResponseEvents {
     }
 
     byte[] project(byte[] bytes) {
-        var source = OpenAiChatJson.object(bytes);
+        return projectNode(OpenAiChatJson.object(bytes));
+    }
+
+    byte[] projectNode(ObjectNode source) {
         if (source == null || terminal != null) throw Failure.provider();
         var type = source.path("type");
         var number = source.path("sequence_number");

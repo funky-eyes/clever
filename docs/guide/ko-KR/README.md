@@ -275,7 +275,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
 
-지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. [Responses API](../../llm-registry.md#responses-api)
+지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. [Responses API](../../llm-registry.md#responses-api)
 
 공급자 프로토콜을 **Anthropic Messages**로 설정하고 Anthropic API 접두사와 키를 입력합니다. Claude의 Chat 별칭을 `client.chat.completions`로 호출합니다. 게이트웨이가 JSON, SSE, 함수 도구 및 사용량을 변환합니다. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 

@@ -426,6 +426,7 @@ const capabilityLabels = {
   chat: 'llmCapabilityChat',
   embeddings: 'llmCapabilityEmbeddings',
   responses: 'llmCapabilityResponses',
+  responses_bridge: 'llmCapabilityResponsesBridge',
 } as const;
 
 function RegistryPanel({
@@ -660,10 +661,17 @@ function RegistryPanel({
               </Form.Item>
               <Form.Item label={t('llmCapability')} name="capability" rules={[{ required: true }]}>
                 <Select
+                  onChange={(value) => {
+                    const provider = providers.find((item) => item.id === form.getFieldValue('provider_id'));
+                    if (provider && !supportsModelCapability(provider.adapter, value)) {
+                      form.setFieldValue('provider_id', undefined);
+                    }
+                  }}
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
+                    { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
                   ]}
                 />
               </Form.Item>

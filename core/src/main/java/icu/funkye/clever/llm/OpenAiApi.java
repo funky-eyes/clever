@@ -107,7 +107,7 @@ public final class OpenAiApi {
                 switch (capability) {
                     case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
-                    case RESPONSES -> responses.body();
+                    case RESPONSES, RESPONSES_BRIDGE -> responses.body();
                 };
         String alias = body.get("model").textValue();
         var routes = callers.candidates(caller, alias);
@@ -196,8 +196,9 @@ public final class OpenAiApi {
                 health = new LlmHealthAttempt(store, permit, request.requestAborted());
             }
             LlmCallerAccess.Dispatch<GatewayResponse> send = (credentialId, model, wire, base, secret) -> {
-                if (model.capability() != capability) throw new LlmCallerAccess.Denied();
-                if (!LlmRegistry.supports(wire, capability)) throw new LlmCallerAccess.Denied();
+                boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
+                if ((!bridge && model.capability() != capability) || !LlmRegistry.supports(wire, model.capability()))
+                    throw new LlmCallerAccess.Denied();
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
                 if (AzureOpenAi.ADAPTER.equals(wire)) {
                     var azureBody = translated == null ? body : translated;
@@ -243,6 +244,17 @@ public final class OpenAiApi {
                 if (embeddings != null)
                     return adapter.embed(
                             embeddings, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                if (bridge)
+                    return adapter.respondFromChat(
+                            responses,
+                            model,
+                            base,
+                            secret,
+                            request.requestAborted(),
+                            key,
+                            credentialId,
+                            deadline,
+                            "anthropic".equals(wire));
                 if (responses != null)
                     return adapter.respond(
                             responses, model, base, secret, request.requestAborted(), key, credentialId, deadline);
@@ -297,7 +309,7 @@ public final class OpenAiApi {
         return switch (capability) {
             case CHAT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
-            case RESPONSES -> LlmRoutingSignal.Kind.RESPONSES;
+            case RESPONSES, RESPONSES_BRIDGE -> LlmRoutingSignal.Kind.RESPONSES;
         };
     }
 

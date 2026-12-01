@@ -275,7 +275,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 埋め込みモデルのエイリアスを設定するときは、モデルの機能を **Embeddings** にし、呼び出しトークンにそのエイリアスを許可します。SDK では `client.embeddings.create(model="search-embedding", input=["文書1", "文書2"])` を使用できます。使用量はトークン、エイリアス、実際のプロバイダー別に集計されます。 [Embeddings API](../../llm-registry.md#embeddings)
 
-対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 [Responses API](../../llm-registry.md#responses-api)
+対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 [Responses API](../../llm-registry.md#responses-api)
 
 プロバイダーのプロトコルに **Anthropic Messages** を選び、Anthropic API のプレフィックスとキーを入力します。Claude 用の Chat エイリアスを `client.chat.completions` で呼び出せます。JSON、SSE、関数ツール、使用量が変換されます。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 

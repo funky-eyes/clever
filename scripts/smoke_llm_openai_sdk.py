@@ -136,7 +136,7 @@ def api(base, method, path, data=None, bearer=None):
 
 
 @contextmanager
-def gateway(jar, root, settings, *, installed=False):
+def gateway(jar, root, settings, *, installed=False, startup_timeout=40):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -162,7 +162,7 @@ def gateway(jar, root, settings, *, installed=False):
     with (root / "server.log").open("wb") as log:
         proc = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 40
+            deadline = time.monotonic() + startup_timeout
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError(f"Clever exited with status {proc.returncode}")
