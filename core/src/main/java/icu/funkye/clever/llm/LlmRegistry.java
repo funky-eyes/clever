@@ -155,9 +155,11 @@ public interface LlmRegistry {
             int priority,
             String adapter,
             RoutingStrategy strategy,
-            int weight) {
+            int weight,
+            LlmRetryPolicy retryPolicy) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
+            java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
         }
 
@@ -182,7 +184,8 @@ public interface LlmRegistry {
                     priority,
                     adapter,
                     RoutingStrategy.FAILOVER,
-                    1);
+                    1,
+                    LlmRetryPolicy.DEFAULT);
         }
 
         public Route(
@@ -227,11 +230,21 @@ public interface LlmRegistry {
         }
     }
 
-    record Fallbacks(long version, List<Target> targets, RoutingStrategy strategy, int primaryWeight) {
+    record Fallbacks(
+            long version,
+            List<Target> targets,
+            RoutingStrategy strategy,
+            int primaryWeight,
+            LlmRetryPolicy retryPolicy) {
         public Fallbacks {
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
+            java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(long version, List<Target> targets, RoutingStrategy strategy, int primaryWeight) {
+            this(version, targets, strategy, primaryWeight, LlmRetryPolicy.DEFAULT);
         }
 
         public Fallbacks(long version, List<Target> targets) {
@@ -245,7 +258,10 @@ public interface LlmRegistry {
 
     default void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {
         var current = fallbacks(team, modelId);
-        replaceFallbacks(team, modelId, new Fallbacks(version, targets, current.strategy(), current.primaryWeight()));
+        replaceFallbacks(
+                team,
+                modelId,
+                new Fallbacks(version, targets, current.strategy(), current.primaryWeight(), current.retryPolicy()));
     }
 
     Route resolve(String team, String alias) throws SQLException;

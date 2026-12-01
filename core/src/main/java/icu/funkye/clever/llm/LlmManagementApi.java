@@ -191,6 +191,8 @@ public final class LlmManagementApi {
                     || current.targets().stream().anyMatch(target -> target.weight() != 1);
             if (weighted)
                 result.put("strategy", current.strategy().wireName()).put("primary_weight", current.primaryWeight());
+            if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
+                result.set("retry_policy", current.retryPolicy().toJson());
             var items = result.putArray("targets");
             for (var t : current.targets()) {
                 var item =
@@ -209,7 +211,7 @@ public final class LlmManagementApi {
     }
 
     private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {
-        var b = body(r, "version", "targets", "strategy", "primary_weight");
+        var b = body(r, "version", "targets", "strategy", "primary_weight", "retry_policy");
         long version = version(b, false);
         var input = b.path("targets");
         if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
@@ -226,6 +228,12 @@ public final class LlmManagementApi {
             throw new BadInput("Invalid LLM routing strategy");
         }
         int primaryWeight = routingWeight(b, "primary_weight", current.primaryWeight());
+        LlmRetryPolicy retry;
+        try {
+            retry = LlmRetryPolicy.parse(b.get("retry_policy"), current.retryPolicy());
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         for (var item : input) {
@@ -245,7 +253,8 @@ public final class LlmManagementApi {
                     .orElse(1);
             targets.add(new LlmRegistry.Target(provider, deployment, routingWeight(o, "weight", previousWeight)));
         }
-        registry.replaceFallbacks(team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight));
+        registry.replaceFallbacks(
+                team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry));
         return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 

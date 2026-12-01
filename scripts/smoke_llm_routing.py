@@ -27,6 +27,7 @@ class Target(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             target = self.server
             assert self.headers.get("X-Clever-Session-ID") is None
+            target.arrivals.append(time.monotonic())
             target.hits.append(
                 (
                     payload["model"],
@@ -39,11 +40,17 @@ class Target(BaseHTTPRequestHandler):
             if mode == "lost":
                 return
             if mode.startswith("slow"):
-                time.sleep(0.8)
-            if mode in ("rate", "slow-rate", "bad"):
-                self.send_response(500 if mode == "bad" else 429)
+                time.sleep(1.8)
+            failures = {"rate": 429, "slow-rate": 429, "bad": 500, "unavailable": 503, "overloaded": 529}
+            if mode in failures:
+                self.send_response(failures[mode])
                 self.send_header("Content-Length", "0")
-                self.end_headers()
+                for hint in target.retry_after:
+                    self.send_header("Retry-After", hint)
+                try:
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 return
             model = payload["model"]
             event = {"id": "r", "model": model, "created": 1}
@@ -103,7 +110,7 @@ def verify(jar):
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
-        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "1250",
+        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "3000",
     }
     with ExitStack() as stack:
         targets = []
@@ -117,6 +124,8 @@ def verify(jar):
             )
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.shutdown)
+            server.arrivals = []
+            server.retry_after = ()
             targets.append(server)
         primary, backup, last = targets
 
@@ -274,7 +283,7 @@ def verify(jar):
         primary.mode, backup.mode = "slow-rate", "slow-ok"
         started = time.monotonic()
         expect(chat, 504, "upstream_timeout")
-        assert time.monotonic() - started < 3 and hits() == [12, 6, 1]
+        assert time.monotonic() - started < 5 and hits() == [12, 6, 1]
         backup.mode = "ok"
         # A bound, non-listening socket can time out on macOS. Use a closed
         # loopback port so the probe exercises connection refusal on both platforms.
@@ -413,6 +422,114 @@ def verify(jar):
         assert hits() == [before[0] + 1, before[1], before[2]]
         print("PASS weighted 6/18 and 12/4 on each replica; 32 sticky keys agreed across replicas; "
               "missing/duplicate key, disable/restore, and grant removal before failover verified")
+
+        manage("PATCH", token_path, {"version": token_version + 1, "allowed_model_ids": [model]}, 204)
+        current = manage("GET", path)
+        manage("PUT", path, {"version": current["version"], "targets": current["targets"],
+                             "strategy": "failover", "primary_weight": 1})
+        primary.mode = "ok"
+
+        def save_retry(policy, expected=200, version=None):
+            current = manage("GET", path)
+            payload = {"version": current["version"] if version is None else version,
+                       "targets": current["targets"], "retry_policy": policy}
+            return manage("PUT", path, payload, expected)
+
+        initial = {"max_fallbacks": 1, "same_target_retries": 1, "delay_ms": 100,
+                   "retryable_statuses": [429, 503, 529], "max_retry_after_ms": 1100}
+        current_version = manage("GET", path)["version"]
+        for policy in ({"max_fallbacks": -1}, {"same_target_retries": 3}, {"delay_ms": True},
+                       {"max_retry_after_ms": 5001}, {"retryable_statuses": [502]},
+                       {"retryable_statuses": [429, 429]}):
+            save_retry(policy, 400)
+        assert manage("GET", path)["version"] == current_version
+        save_retry(initial)
+        save_retry(initial, 409, current_version)
+        status, peer = api(second, "GET", path, bearer=admin)
+        assert status == 200 and peer["retry_policy"] == initial
+
+        def delta(previous):
+            return [count - old for count, old in zip(hits(), previous)]
+
+        def retry_chat(replica, **options):
+            return clients[replica].chat.completions.create(**args, **options)
+
+        def succeed_after_first():
+            primary.mode = "ok"
+            primary.before_reply = None
+
+        for replica in range(2):
+            initial_usage = manage("GET", root + "usage?model_id=" + model)
+            before = hits()
+            primary.mode, primary.before_reply = "unavailable", succeed_after_first
+            assert retry_chat(replica).model == "chat" and delta(before) == [2, 0, 0]
+            assert primary.arrivals[-1] - primary.arrivals[-2] >= 0.095
+            final_usage = manage("GET", root + "usage?model_id=" + model)
+            assert final_usage["requests"] - initial_usage["requests"] == 1
+            assert final_usage["attempts"] - initial_usage["attempts"] == 2
+
+        # A valid hint is observed without extending the overall deadline.
+        before = hits()
+        primary.retry_after = ("1",)
+        primary.mode, primary.before_reply = "rate", succeed_after_first
+        assert retry_chat(1).model == "chat" and delta(before) == [2, 0, 0]
+        assert primary.arrivals[-1] - primary.arrivals[-2] >= 0.995
+        before = hits()
+        primary.mode, primary.retry_after = "rate", ("2",)
+        expect(lambda: retry_chat(1), 429, "upstream_rate_limit")
+        assert delta(before) == [1, 0, 0]
+        save_retry({"max_retry_after_ms": 4000})
+        before = hits()
+        primary.retry_after = ("4",)
+        expect(lambda: retry_chat(0), 429, "upstream_rate_limit")
+        assert delta(before) == [1, 0, 0]
+        primary.retry_after = ()
+
+        # Same-target attempts finish before the first alternative is tried.
+        before = hits()
+        primary.mode = "overloaded"
+        assert retry_chat(1).model == "chat" and delta(before) == [2, 1, 0]
+        save_retry({"max_fallbacks": 0})
+        before = hits()
+        expect(lambda: retry_chat(1), 502, "upstream_error")
+        assert delta(before) == [2, 0, 0]
+
+        save_retry({"max_fallbacks": 1, "retryable_statuses": [503]})
+        for mode, status, code in (("rate", 429, "upstream_rate_limit"), ("lost", 502, "upstream_error")):
+            primary.mode = mode
+            before = hits()
+            expect(lambda: retry_chat(0), status, code)
+            assert delta(before) == [1, 0, 0], mode
+        primary.mode = "partial"
+        before = hits()
+        with retry_chat(1, stream=True) as stream:
+            assert next(stream).choices[0].delta.content == "hello"
+            try:
+                list(stream)
+            except APIError:
+                pass
+            else:
+                raise AssertionError("Expected incomplete stream")
+        assert delta(before) == [1, 0, 0]
+
+        def rotate_before_repeat():
+            current = manage("GET", root + "providers/" + providers[0])
+            primary.key = secrets.token_urlsafe(18)
+            manage("PUT", root + "providers/" + providers[0],
+                   {"version": current["version"], "secret": primary.key})
+            primary.before_reply = None
+
+        before = hits()
+        primary.mode, primary.before_reply = "unavailable", rotate_before_repeat
+        expect(lambda: retry_chat(1), 403, "model_access_denied")
+        assert delta(before) == [1, 0, 0]
+        save_retry(None)
+        assert "retry_policy" not in manage("GET", path)
+        before = hits()
+        primary.mode = "rate"
+        assert retry_chat(1).model == "chat" and delta(before) == [1, 1, 0]
+        print("PASS configurable retries on two replicas, 100 ms delay/1 s Retry-After, caps and deadline, "
+              "503/529 selection, attempt attribution, credential fence, ambiguity and SSE commitment")
 
 
 if __name__ == "__main__":

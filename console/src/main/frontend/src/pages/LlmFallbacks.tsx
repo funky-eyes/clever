@@ -7,7 +7,29 @@ import { supportsModelCapability, type LlmApi, type Model, type Provider } from 
 const strategies = ['failover', 'round_robin', 'consistent_hash'] as const;
 type Strategy = typeof strategies[number];
 type Target = { provider_id: string; provider_model: string; weight?: number };
-type RoutingFields = { strategy: Strategy; primary_weight?: number; targets: Target[] };
+type RetryPolicy = {
+  max_fallbacks: number;
+  same_target_retries: number;
+  delay_ms: number;
+  retryable_statuses: number[];
+  max_retry_after_ms: number;
+};
+type RoutingFields = { strategy: Strategy; primary_weight?: number; targets: Target[]; retry_policy: RetryPolicy };
+const RETRY_STATUSES = [429, 503, 529];
+const DEFAULT_RETRY: RetryPolicy = {
+  max_fallbacks: 2, same_target_retries: 0, delay_ms: 0, retryable_statuses: [429], max_retry_after_ms: 0,
+};
+
+function validRetry(policy: RetryPolicy | undefined) {
+  if (policy === undefined) return true;
+  if (!policy) return false;
+  const { max_fallbacks, same_target_retries, delay_ms, retryable_statuses, max_retry_after_ms } = policy;
+  const bounded = (value: number, max: number) => Number.isInteger(value) && value >= 0 && value <= max;
+  return bounded(max_fallbacks, 2) && bounded(same_target_retries, 2)
+    && bounded(delay_ms, 5000) && bounded(max_retry_after_ms, 5000)
+    && Array.isArray(retryable_statuses) && retryable_statuses.every(status => RETRY_STATUSES.includes(status))
+    && new Set(retryable_statuses).size === retryable_statuses.length;
+}
 const validWeight = (weight: unknown): weight is number =>
   typeof weight === 'number' && Number.isInteger(weight) && weight >= 1 && weight <= 100;
 type Props = {
@@ -45,6 +67,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           policy.targets.length > 2 ||
           (policy.strategy !== undefined && !strategies.includes(policy.strategy)) ||
           (policy.primary_weight !== undefined && !validWeight(policy.primary_weight)) ||
+          !validRetry(policy.retry_policy) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
             && (v.weight === undefined || validWeight(v.weight)))
         )
@@ -55,6 +78,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           strategy: policy.strategy ?? 'failover',
           primary_weight: policy.primary_weight ?? 1,
           targets: policy.targets.map(target => ({ ...target, weight: target.weight ?? 1 })),
+          retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
         });
       })
       .catch((e) => {
@@ -111,6 +135,23 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             <InputNumber min={1} max={100} precision={0} />
           </Form.Item>
         )}
+        <Typography.Text strong>{t('llmRetryPolicy')}</Typography.Text>
+        <Form.Item name={['retry_policy', 'max_fallbacks']} label={t('llmMaxFallbacks')} rules={[{ required: true }]}>
+          <InputNumber min={0} max={2} precision={0} />
+        </Form.Item>
+        <Form.Item name={['retry_policy', 'same_target_retries']} label={t('llmSameTargetRetries')} rules={[{ required: true }]}>
+          <InputNumber min={0} max={2} precision={0} />
+        </Form.Item>
+        <Form.Item name={['retry_policy', 'delay_ms']} label={t('llmRetryDelay')} rules={[{ required: true }]}>
+          <InputNumber min={0} max={5000} precision={0} />
+        </Form.Item>
+        <Form.Item name={['retry_policy', 'retryable_statuses']} label={t('llmRetryStatuses')}>
+          <Select mode="multiple" options={RETRY_STATUSES.map(status => ({ value: status, label: String(status) }))}/>
+        </Form.Item>
+        <Form.Item name={['retry_policy', 'max_retry_after_ms']} label={t('llmRetryAfterCap')}
+          extra={t('llmRetryAfterHelp')} rules={[{ required: true }]}>
+          <InputNumber min={0} max={5000} precision={0} />
+        </Form.Item>
         <Form.List name="targets">
           {(fields, { add, remove, move }) => (
             <>

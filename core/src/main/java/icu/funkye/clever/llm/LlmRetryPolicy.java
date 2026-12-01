@@ -1,0 +1,152 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.routing.RequestAbortSignal;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpHeaders;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/** Versioned retry limits shared by all inference protocols for an alias. */
+public record LlmRetryPolicy(
+        int maxFallbacks, int sameTargetRetries, int delayMs, Set<Integer> retryableStatuses, int maxRetryAfterMs) {
+    private static final int MAX_SAME_TARGET_RETRIES = 2;
+    private static final int MAX_DELAY_MS = 5_000;
+    private static final Set<Integer> PROVIDER_REJECTIONS = Set.of(429, 503, 529);
+    private static final Set<String> FIELDS =
+            Set.of("max_fallbacks", "same_target_retries", "delay_ms", "retryable_statuses", "max_retry_after_ms");
+    public static final LlmRetryPolicy DEFAULT = new LlmRetryPolicy(LlmRegistry.MAX_FALLBACKS, 0, 0, Set.of(429), 0);
+
+    public LlmRetryPolicy {
+        if (maxFallbacks < 0
+                || maxFallbacks > LlmRegistry.MAX_FALLBACKS
+                || sameTargetRetries < 0
+                || sameTargetRetries > MAX_SAME_TARGET_RETRIES
+                || delayMs < 0
+                || delayMs > MAX_DELAY_MS
+                || maxRetryAfterMs < 0
+                || maxRetryAfterMs > MAX_DELAY_MS)
+            throw new IllegalArgumentException("LLM retry policy limits are out of range");
+        retryableStatuses = Set.copyOf(retryableStatuses);
+        if (!PROVIDER_REJECTIONS.containsAll(retryableStatuses))
+            throw new IllegalArgumentException("Retry statuses must be selected from 429, 503 and 529");
+    }
+
+    public static LlmRetryPolicy parse(JsonNode node, LlmRetryPolicy current) {
+        if (node == null) return current;
+        if (node.isNull()) return DEFAULT;
+        if (!node.isObject() || !FIELDS.containsAll(node.propertyNames()))
+            throw new IllegalArgumentException("Invalid retry_policy object");
+        return new LlmRetryPolicy(
+                integer(node, "max_fallbacks", current.maxFallbacks()),
+                integer(node, "same_target_retries", current.sameTargetRetries()),
+                integer(node, "delay_ms", current.delayMs()),
+                statuses(node.get("retryable_statuses"), current.retryableStatuses()),
+                integer(node, "max_retry_after_ms", current.maxRetryAfterMs()));
+    }
+
+    public static LlmRetryPolicy fromStorage(String value) {
+        return value == null ? DEFAULT : parse(OpenAiChatJson.JSON.readTree(value), DEFAULT);
+    }
+
+    public ObjectNode toJson() {
+        var value = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("max_fallbacks", maxFallbacks)
+                .put("same_target_retries", sameTargetRetries)
+                .put("delay_ms", delayMs)
+                .put("max_retry_after_ms", maxRetryAfterMs);
+        var statuses = value.putArray("retryable_statuses");
+        retryableStatuses.stream().sorted().forEach(statuses::add);
+        return value;
+    }
+
+    private static int integer(JsonNode object, String field, int fallback) {
+        var value = object.get(field);
+        if (value == null) return fallback;
+        if (!value.isIntegralNumber() || !value.canConvertToInt())
+            throw new IllegalArgumentException(field + " must be an integer");
+        return value.intValue();
+    }
+
+    private static Set<Integer> statuses(JsonNode node, Set<Integer> fallback) {
+        if (node == null) return fallback;
+        if (!node.isArray() || node.size() > PROVIDER_REJECTIONS.size())
+            throw new IllegalArgumentException("Expected an array of up to three retry statuses");
+        var result = new HashSet<Integer>();
+        for (var value : node) {
+            if (!value.isIntegralNumber() || !value.canConvertToInt() || !result.add(value.intValue()))
+                throw new IllegalArgumentException("Retry statuses must be distinct integers");
+        }
+        return result;
+    }
+
+    static boolean providerRejection(int status) {
+        return PROVIDER_REJECTIONS.contains(status);
+    }
+
+    static boolean preDispatchFailure(Throwable failure) {
+        return failure instanceof ConnectException || failure instanceof HttpConnectTimeoutException;
+    }
+
+    boolean permits(Throwable failure) {
+        return preDispatchFailure(failure)
+                || failure instanceof OpenAiApi.Failure f && retryableStatuses.contains(f.upstreamStatus);
+    }
+
+    boolean pause(Throwable failure, Duration remaining, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        long delay = delayMs;
+        if (maxRetryAfterMs > 0 && failure instanceof OpenAiApi.Failure f) {
+            // Respect a valid hint or stop. Shortening it could repeat a throttled request early.
+            if (f.retryAfterMs > maxRetryAfterMs) return false;
+            delay = Math.max(delay, f.retryAfterMs);
+        }
+        if (delay == 0) return true;
+        if (Duration.ofMillis(delay).compareTo(remaining) >= 0) return false;
+        try {
+            abort.whenAborted().toCompletableFuture().get(delay, TimeUnit.MILLISECONDS);
+            throw new IOException("Request aborted");
+        } catch (TimeoutException elapsed) {
+            if (abort.isAborted()) throw new IOException("Request aborted");
+            return true;
+        } catch (ExecutionException e) {
+            throw new IOException("Request aborted");
+        }
+    }
+
+    static long retryAfterMillis(HttpHeaders headers, Instant now) {
+        var values = headers.allValues("retry-after");
+        if (values.size() != 1) return 0;
+        String value = values.getFirst().strip();
+        if (value.isEmpty()) return 0;
+        if (value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            try {
+                return Math.multiplyExact(Long.parseLong(value), 1_000L);
+            } catch (NumberFormatException | ArithmeticException oversized) {
+                return Long.MAX_VALUE;
+            }
+        }
+        if (value.length() > 40 || !value.endsWith(" GMT")) return 0;
+        try {
+            Instant retryAt = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant();
+            return Math.max(0, Duration.between(now, retryAt).toMillis());
+        } catch (DateTimeParseException | ArithmeticException invalid) {
+            return 0;
+        }
+    }
+}
