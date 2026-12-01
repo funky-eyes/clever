@@ -1,6 +1,7 @@
 package icu.funkye.clever;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.plugins.PluginMode;
@@ -36,6 +37,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,6 +46,185 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ApplicationRoutesSnapshotTest {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void directA2aInvocationsUseTheSnapshotDuringDatabaseOutageAndObserveRevocation() throws Exception {
+        String rawUrl = "jdbc:h2:mem:direct-a2a-routes-" + UUID.randomUUID()
+                + ";MODE=MySQL;IGNORECASE=TRUE;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+        var driver = new ProbeDriver(rawUrl);
+        var upstreamCalls = new AtomicInteger();
+        var upstreamCredential = new AtomicReference<String>();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/a2a", exchange -> {
+            try {
+                upstreamCalls.incrementAndGet();
+                upstreamCredential.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                var request = JSON.readTree(exchange.getRequestBody());
+                var response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", request.get("id"));
+                response.putObject("result").put("ok", true);
+                byte[] body = JSON.writeValueAsBytes(response);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        DriverManager.registerDriver(driver);
+        upstream.start();
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config("jdbc:clever-probe:" + rawUrl));
+            var dataSource = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(core.stores())
+                    .primary()
+                    .unwrap(com.zaxxer.hikari.HikariDataSource.class);
+            dataSource.setMetricsTrackerFactory((pool, stats) -> new com.zaxxer.hikari.metrics.IMetricsTracker() {
+                @Override
+                public void recordConnectionAcquiredNanos(long elapsed) {
+                    if (driver.measuring.get()
+                            && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                        driver.borrows.incrementAndGet();
+                    }
+                }
+            });
+            var identity = ApplicationComponents.openIdentity(core, lifecycle);
+            var user = identity.identities().createUser("direct-a2a-caller", null, null, "hash", true, List.of());
+            long now = Instant.now().getEpochSecond();
+            var record = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    user.id(),
+                    "direct A2A",
+                    Set.of("a2a.invoke"),
+                    Set.of(),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            identity.tokenStore().create(record);
+            String bearer = identity.jwt().issueApiToken(record);
+            String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/a2a";
+            var agent = core.a2aAgents().create(directSnapshotAgent("a2a-id", "planner", endpoint, "old", true, now));
+            core.a2aAgents().create(directSnapshotAgent("reserved-id", "disabled", endpoint, "unused", false, now));
+            for (String alias : List.of("reserved-id", "RESERVED-ID")) {
+                core.a2aAgents()
+                        .create(directSnapshotAgent(
+                                UUID.randomUUID().toString(), alias, endpoint, "unused", true, now));
+            }
+            var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+            var plugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+            driver.pauseRefresh.set(true);
+            var routes = ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle);
+            assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS)).isTrue();
+            try (var netty = new NettyHttp1TestServer(routes.router())) {
+                String invokePath = "/a2a/planner/invoke";
+                String rpcPath = "/a2a/A2A-ID/jsonrpc";
+                var requests = Map.of(
+                        invokePath, "{\"parameters\":{}}",
+                        rpcPath, "{\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"method\":\"SendMessage\"}");
+                for (var request : requests.entrySet()) {
+                    assertThat(netty.post(request.getKey(), bearer, request.getValue())
+                                    .statusCode())
+                            .as("before the first successful snapshot, %s", request.getKey())
+                            .isEqualTo(503);
+                }
+                assertThat(upstreamCalls).hasValue(0);
+                driver.pauseRefresh.set(false);
+                driver.resumeRefresh.countDown();
+                awaitRefreshes(driver, 2);
+
+                driver.measuring.set(true);
+                try {
+                    for (String alias : List.of("reserved-id", "RESERVED-ID")) {
+                        assertThat(netty.post("/a2a/" + alias + "/jsonrpc", bearer, requests.get(rpcPath))
+                                        .statusCode())
+                                .as("a disabled ID has precedence over a name with the same SQL collation, %s", alias)
+                                .isEqualTo(404);
+                    }
+                    assertThat(upstreamCalls).hasValue(0);
+                    for (var request : requests.entrySet()) {
+                        var response = netty.post(request.getKey(), bearer, request.getValue());
+                        assertThat(response.statusCode())
+                                .as("healthy %s", request.getKey())
+                                .isEqualTo(200);
+                        assertThat(response.headers().firstValue("Cache-Control"))
+                                .contains("no-store");
+                        assertThat(JSON.readTree(response.body())
+                                        .path("result")
+                                        .path("ok")
+                                        .asBoolean())
+                                .isTrue();
+                    }
+                    assertThat(upstreamCredential).hasValue("Bearer old");
+                    assertThat(upstreamCalls).hasValue(2);
+                    driver.failDatabaseStatements.set(true);
+                    Thread.sleep(6000);
+                    for (var request : requests.entrySet()) {
+                        assertThat(netty.post(request.getKey(), bearer, request.getValue())
+                                        .statusCode())
+                                .as("during the database outage, %s", request.getKey())
+                                .isEqualTo(200);
+                    }
+                    assertThat(upstreamCredential).hasValue("Bearer old");
+                    assertThat(upstreamCalls).hasValue(4);
+                } finally {
+                    driver.failDatabaseStatements.set(false);
+                    driver.measuring.set(false);
+                }
+                assertThat(driver.borrows).hasValue(0);
+                assertThat(driver.executions).hasValue(0);
+
+                core.a2aAgents()
+                        .update(
+                                directSnapshotAgent(agent.id(), agent.name(), endpoint, "new", true, now + 1),
+                                agent.version());
+                awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                assertThat(netty.post(rpcPath, bearer, requests.get(rpcPath)).statusCode())
+                        .isEqualTo(200);
+                assertThat(upstreamCredential).hasValue("Bearer new");
+                assertThat(upstreamCalls).hasValue(5);
+
+                assertThat(identity.tokenStore().revoke(record.jti(), user.id(), false, now + 1))
+                        .isTrue();
+                awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                for (var request : requests.entrySet()) {
+                    assertThat(netty.post(request.getKey(), bearer, request.getValue())
+                                    .statusCode())
+                            .as("after caller token revocation, %s", request.getKey())
+                            .isEqualTo(401);
+                }
+                assertThat(upstreamCalls).hasValue(5);
+            } finally {
+                driver.resumeRefresh.countDown();
+            }
+        } finally {
+            upstream.stop(0);
+            DriverManager.deregisterDriver(driver);
+        }
+    }
+
+    private static A2AAgentRecord directSnapshotAgent(
+            String id, String name, String endpoint, String token, boolean enabled, long stamp) {
+        return new A2AAgentRecord(
+                id,
+                name,
+                endpoint,
+                "jsonrpc",
+                "1.0",
+                null,
+                List.of(),
+                "bearer",
+                JSON.createObjectNode().put("token", token),
+                List.of(),
+                2_000L,
+                enabled,
+                Visibility.PUBLIC,
+                null,
+                null,
+                stamp,
+                stamp,
+                1L);
+    }
 
     @Test
     void oidcMappedUserUsesSnapshotWhileInvitationsAndRevocationStayEnforced() throws Exception {
@@ -1888,6 +2069,7 @@ class ApplicationRoutesSnapshotTest {
         final AtomicBoolean failResourceRefresh = new AtomicBoolean();
         final AtomicBoolean failToolRefresh = new AtomicBoolean();
         final AtomicBoolean failDatabaseRefresh = new AtomicBoolean();
+        final AtomicBoolean failDatabaseStatements = new AtomicBoolean();
         final AtomicBoolean failRefresh = new AtomicBoolean();
         final AtomicBoolean measuring = new AtomicBoolean();
         final AtomicInteger executions = new AtomicInteger();
@@ -1966,7 +2148,7 @@ class ApplicationRoutesSnapshotTest {
                                 if (!resumeRefresh.await(10, TimeUnit.SECONDS))
                                     throw new SQLException("refresh gate timeout");
                             }
-                            if (refresh && failDatabaseRefresh.get()) {
+                            if (failDatabaseStatements.get() || (refresh && failDatabaseRefresh.get())) {
                                 throw new SQLException("test database shutdown", "57P01");
                             }
                             if (refresh && failRefresh.get()) throw new SQLException("test refresh failure");

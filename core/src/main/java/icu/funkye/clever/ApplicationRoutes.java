@@ -497,7 +497,11 @@ final class ApplicationRoutes {
                             stores.require(LlmUsageStore.class)));
             new OpenAiApi(new LlmCallerAccess(auth, llm, targets), adapter, requestLimit).register(router);
         }
-        GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);
+        McpSnapshotAccess invocationSnapshots = productionSnapshot == null
+                ? null
+                : authenticateAgainstSnapshot(auth, productionSnapshot.snapshot(), true);
+        GrpcReflectionService grpcReflection =
+                registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
         return new Routes(router, directMrtrCleanup);
     }
@@ -571,7 +575,14 @@ final class ApplicationRoutes {
                         governanceCapabilities);
         var snapshot =
                 startProductionSnapshot(lifecycle, ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT, loader, settings);
-        McpSnapshotAccess access = new McpSnapshotAccess() {
+        return new ProductionSnapshot(authenticateAgainstSnapshot(auth, snapshot, false), snapshot);
+    }
+
+    private static McpSnapshotAccess authenticateAgainstSnapshot(
+            AuthService auth,
+            BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot,
+            boolean recheckAfterAuth) {
+        return new McpSnapshotAccess() {
             @Override
             public View current(icu.funkye.clever.routing.GatewayRequest request) throws Exception {
                 return current(request, null);
@@ -580,12 +591,25 @@ final class ApplicationRoutes {
             @Override
             public View current(icu.funkye.clever.routing.GatewayRequest request, View previous) throws Exception {
                 var current = snapshot.get();
-                var authentication = auth.authenticateMcpSnapshot(
-                        request, current.authentication(), previous == null ? null : previous.verified());
+                AuthService.McpAuthentication authentication;
+                try {
+                    authentication = auth.authenticateMcpSnapshot(
+                            request, current.authentication(), previous == null ? null : previous.verified());
+                } catch (icu.funkye.clever.auth.AuthenticationException failure) {
+                    if (recheckAfterAuth && failure.isOidcSnapshotTransition()) requireCurrentGeneration(current);
+                    throw failure;
+                }
+                // External OIDC verification can wait for JWKS while the snapshot changes or expires.
+                if (recheckAfterAuth) requireCurrentGeneration(current);
                 return new View(current, authentication.principal(), authentication.verified());
             }
+
+            private void requireCurrentGeneration(JdbcCompositeSnapshotLoader.Snapshot authenticated) {
+                if (snapshot.get() != authenticated) {
+                    throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                }
+            }
         };
-        return new ProductionSnapshot(access, snapshot);
     }
 
     private static BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> startProductionSnapshot(
@@ -611,10 +635,11 @@ final class ApplicationRoutes {
             ApplicationComponents.Core core,
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
-            ApplicationComponents.Plugins pluginComponents)
+            ApplicationComponents.Plugins pluginComponents,
+            McpSnapshotAccess snapshotAccess)
             throws Exception {
         GrpcReflectionService grpcReflection =
-                registerGatewayManagement(router, core, identity, gateway, pluginComponents);
+                registerGatewayManagement(router, core, identity, gateway, pluginComponents, snapshotAccess);
         registerIdentityManagement(router, core, identity, gateway);
         registerCatalogManagement(router, core, identity, gateway, pluginComponents);
         return grpcReflection;
@@ -625,7 +650,8 @@ final class ApplicationRoutes {
             ApplicationComponents.Core core,
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
-            ApplicationComponents.Plugins pluginComponents)
+            ApplicationComponents.Plugins pluginComponents,
+            McpSnapshotAccess snapshotAccess)
             throws Exception {
         CleverConfig config = core.config();
         RegistryStore store = core.store();
@@ -684,7 +710,8 @@ final class ApplicationRoutes {
                             a2aTargets,
                             registryChanges,
                             audit,
-                            gateway.dataPlaneAudit())
+                            gateway.dataPlaneAudit(),
+                            snapshotAccess)
                     .register(router);
         }
         GrpcReflectionService grpcReflection = grpcServices == null

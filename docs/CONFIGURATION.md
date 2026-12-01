@@ -105,12 +105,13 @@ Revocations can remain unseen during the outage window. A missing or fully expir
 rejects requests. Each replica measures age independently, and database proxy or replication lag
 can affect when changes arrive.
 
-Supported Tool discovery and calls use a combined authentication and catalog generation. Resource and
-prompt list requests use a separate generation. Snapshot-backed gRPC and A2A Tool calls recheck the
-current generation before each dispatch attempt. Revocations take effect when the refreshed generation is
-observed and cannot recall an already-sent request. Direct Proxy, external OIDC authentication,
-plugin bindings, and Gateway governance can affect whether a request qualifies for snapshot routing.
-Task persistence, audit, and OAuth leases have their own storage requirements.
+Supported MCP Tools and eligible direct A2A calls share a combined authentication and catalog
+generation. Resource and prompt list requests use a separate generation. Snapshot-backed gRPC
+and A2A calls recheck the current generation before each dispatch attempt. Revocations take
+effect when the refreshed generation is observed and cannot recall an already-sent request.
+Direct Proxy, external OIDC authentication, plugin bindings, and Gateway governance can affect
+whether a request qualifies for snapshot routing. Task persistence, audit, and OAuth leases have
+their own storage requirements.
 
 #### Database outage behavior by route
 
@@ -118,14 +119,23 @@ Task persistence, audit, and OAuth leases have their own storage requirements.
 | --- | --- | --- |
 | Snapshot-backed MCP gRPC Tools | A background transaction loads enabled registrations and the persisted Reflection results together. The gateway exposes unary methods with a reachable discovery result that matches the registration version. | The last successful generation is available within the configured outage window. An actual call still needs a reachable gRPC upstream. |
 | gRPC management, Tool Preview, and legacy MCP gRPC Tools | These paths read the registry or saved discovery results synchronously. `POST /grpc/{id}/reflect` probes the upstream and persists a new result. | These paths depend on the database and receive no outage extension from the production snapshot. |
-| Direct A2A `POST /a2a/{name}/invoke` and `POST /a2a/{name}/jsonrpc` | The gateway resolves the Agent, then rereads its authoritative registration after request preparation and before outbound HTTP. This catches changes to credentials, endpoint, enablement, scope and invocation access. Legacy MCP A2A Tool dispatch also uses the authoritative registration fence. | A failed read stops dispatch, and an observed registration change on the direct routes returns HTTP 409. The one-hour snapshot window applies to eligible MCP A2A Tools. |
+| Snapshot-backed direct A2A `POST /a2a/{name}/invoke` and `POST /a2a/{name}/jsonrpc` | A single generation supplies the caller and Agent. After request preparation, the gateway reauthenticates against the current generation and compares its Agent registration before outbound HTTP. | A running instance can use its last successful generation within the configured outage window while the upstream remains reachable. A missing or expired snapshot returns HTTP 503. If the dispatch check observes a loss of access or a changed registration, it returns HTTP 409. |
+| Legacy direct and MCP A2A, and A2A management | Legacy invocation rereads the authoritative Agent before dispatch. Management continues to use the database. | These paths depend on the database. A failed registration read stops legacy invocation. |
 
 Reflection results can be replaced at the same registration version, including when a new probe
 marks the service unreachable. Any additional gRPC cache needs to track both the registration and
-the discovery result. For direct A2A, replacing the final store read with a time-based cache would
-allow dispatch with a registration that changed during preparation. Moving that route to memory
-would require publishing Agent configuration and authorization together and defining when changes
-become visible to dispatch.
+the discovery result.
+
+Direct A2A uses the legacy route when production snapshots are disabled or the deployment uses its
+established routes. If initial snapshot authentication reports a verified OIDC identity that needs
+provisioning or invitation processing, the gateway uses the existing database-backed flow. A denied,
+missing or expired snapshot cannot trigger that fallback. If the snapshot-backed dispatch check
+observes a change on `/jsonrpc`, it returns JSON-RPC error `-32003` with the valid request ID
+when one was supplied. Direct A2A responses carry `Cache-Control: no-store`.
+
+The outage window applies to a process that has already loaded a valid generation. Clever requires
+a live database connection for JDBC initialization and schema verification before opening its
+listeners. The snapshots are kept in memory and a restarted process must load its own generation.
 
 AISIX serves direct A2A from applied in-memory configuration. Authentication reads the caller key
 from a snapshot, and dispatch reads the Agent from the current snapshot and checks the authenticated

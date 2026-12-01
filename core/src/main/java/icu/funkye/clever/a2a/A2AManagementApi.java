@@ -9,6 +9,7 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.mcp.McpSnapshotAccess;
 import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.ExpectedVersionQuery;
@@ -19,6 +20,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.DeserializationFeature;
@@ -62,6 +64,7 @@ public final class A2AManagementApi {
     private final RegistryChangePublisher changes;
     private final AuditTrailService audit;
     private final icu.funkye.clever.audit.DataPlaneAuditService dataPlaneAudit;
+    private final McpSnapshotAccess invocationSnapshots;
 
     public A2AManagementApi(
             A2AAgentStore store,
@@ -106,6 +109,20 @@ public final class A2AManagementApi {
             RegistryChangePublisher changes,
             AuditTrailService audit,
             icu.funkye.clever.audit.DataPlaneAuditService dataPlaneAudit) {
+        this(store, servers, auth, identities, executor, targetPolicy, changes, audit, dataPlaneAudit, null);
+    }
+
+    public A2AManagementApi(
+            A2AAgentStore store,
+            ServerStore servers,
+            AuthService auth,
+            IdentityStore identities,
+            A2AExecutor executor,
+            UpstreamTargetPolicy targetPolicy,
+            RegistryChangePublisher changes,
+            AuditTrailService audit,
+            icu.funkye.clever.audit.DataPlaneAuditService dataPlaneAudit,
+            McpSnapshotAccess invocationSnapshots) {
         this.store = store;
         this.auth = auth;
         this.identities = identities;
@@ -114,6 +131,7 @@ public final class A2AManagementApi {
         this.changes = changes;
         this.audit = audit;
         this.dataPlaneAudit = dataPlaneAudit;
+        this.invocationSnapshots = invocationSnapshots;
     }
 
     public void register(Router router) {
@@ -132,7 +150,12 @@ public final class A2AManagementApi {
 
     private GatewayHandler secure(
             String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
-        return secure(permission, auditAction, resourceType, false, delegate);
+        return secure(permission, auditAction, resourceType, false, (request, snapshot) -> delegate.handle(request));
+    }
+
+    @FunctionalInterface
+    private interface InvocationHandler {
+        GatewayResponse handle(GatewayRequest request, McpSnapshotAccess.View snapshot) throws Exception;
     }
 
     private GatewayHandler secure(
@@ -140,15 +163,20 @@ public final class A2AManagementApi {
             AuditAction auditAction,
             String resourceType,
             boolean dataPlane,
-            GatewayHandler delegate) {
+            InvocationHandler delegate) {
         return request -> {
             Principal principal;
+            McpSnapshotAccess.View snapshot;
             try {
-                principal = auth.authenticate(request);
+                snapshot = dataPlane ? invocationSnapshot(request) : null;
+                principal = snapshot == null ? auth.authenticate(request) : snapshot.principal();
             } catch (AuthenticationException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:148", e);
                 return unauthorized(e.getMessage()).withNoStore();
+            } catch (SnapshotUnavailableException e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A invocation snapshot authentication", e);
+                return error(503, "Data-plane snapshot unavailable").withNoStore();
             }
             if (!principal.authenticated())
                 return unauthorized("Authentication required").withNoStore();
@@ -160,7 +188,7 @@ public final class A2AManagementApi {
             }
             GatewayResponse response;
             try {
-                response = delegate.handle(authenticated);
+                response = delegate.handle(authenticated, snapshot);
             } catch (IllegalArgumentException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:164", e);
@@ -184,6 +212,17 @@ public final class A2AManagementApi {
             // browser or intermediary HTTP cache, including errors and denials.
             return response.withNoStore();
         };
+    }
+
+    private McpSnapshotAccess.View invocationSnapshot(GatewayRequest request) throws Exception {
+        if (invocationSnapshots == null) return null;
+        try {
+            return invocationSnapshots.current(request);
+        } catch (AuthenticationException failure) {
+            if (!failure.isOidcSnapshotTransition()) throw failure;
+            // First-time provisioning and pending invitations require a JDBC transaction.
+            return null;
+        }
     }
 
     private void recordAudit(
@@ -398,21 +437,33 @@ public final class A2AManagementApi {
     }
 
     GatewayResponse invoke(GatewayRequest request) throws Exception {
-        A2AAgentRecord agent = invokable(request);
+        return invoke(request, null);
+    }
+
+    private GatewayResponse invoke(GatewayRequest request, McpSnapshotAccess.View snapshot) throws Exception {
+        A2AAgentRecord agent = invokable(request, snapshot);
         if (agent == null) return error(404, "A2A agent not found");
         if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
         JsonNode body = parseInvokeBody(request.body());
         try {
-            return executor.invokeEnvelope(agent, body, request, () -> requireCurrentInvocation(agent, request));
+            return executor.invokeEnvelope(
+                    agent, body, request, () -> requireCurrentInvocation(agent, request, snapshot));
         } catch (A2ARegistrationChangedException changed) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:407", changed);
             return error(409, changed.getMessage());
+        } catch (SnapshotUnavailableException unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A invoke dispatch snapshot", unavailable);
+            return error(503, "Data-plane snapshot unavailable");
         }
     }
 
     GatewayResponse jsonrpc(GatewayRequest request) throws Exception {
-        A2AAgentRecord agent = invokable(request);
+        return jsonrpc(request, null);
+    }
+
+    private GatewayResponse jsonrpc(GatewayRequest request, McpSnapshotAccess.View snapshot) throws Exception {
+        A2AAgentRecord agent = invokable(request, snapshot);
         if (agent == null)
             return jsonRpcError(404, -32001, "A2A Agent not found with name: " + request.pathParam("name"), null);
         if (!hasJsonContentType(request)) {
@@ -427,11 +478,15 @@ public final class A2AManagementApi {
             return jsonRpcError(400, -32700, "Parse error", null);
         }
         try {
-            return executor.invokeJsonRpc(agent, body, request, null, () -> requireCurrentInvocation(agent, request));
+            return executor.invokeJsonRpc(
+                    agent, body, request, null, () -> requireCurrentInvocation(agent, request, snapshot));
         } catch (A2ARegistrationChangedException changed) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:431", changed);
             return jsonRpcError(409, -32003, changed.getMessage(), body == null ? null : body.get("id"));
+        } catch (SnapshotUnavailableException unavailable) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A JSON-RPC dispatch snapshot", unavailable);
+            return jsonRpcError(503, -32603, "Data-plane snapshot unavailable", body.get("id"));
         } catch (IllegalArgumentException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:435", e);
@@ -439,8 +494,27 @@ public final class A2AManagementApi {
         }
     }
 
-    private void requireCurrentInvocation(A2AAgentRecord resolved, GatewayRequest request) throws Exception {
-        if (!A2ARegistrationFence.matches(store, resolved, request.principal())) {
+    private void requireCurrentInvocation(
+            A2AAgentRecord resolved, GatewayRequest request, McpSnapshotAccess.View snapshot) throws Exception {
+        if (snapshot == null) {
+            if (!A2ARegistrationFence.matches(store, resolved, request.principal())) {
+                throw new A2ARegistrationChangedException();
+            }
+            return;
+        }
+        McpSnapshotAccess.View current;
+        try {
+            current = invocationSnapshots.current(request, snapshot);
+        } catch (AuthenticationException revoked) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A dispatch snapshot authentication", revoked);
+            throw new A2ARegistrationChangedException();
+        }
+        var registration = current.snapshot()
+                .catalog()
+                .discovery()
+                .agentByIdOrName(request.pathParam("name"))
+                .orElse(null);
+        if (!A2ARegistrationFence.matchesRegistration(resolved, registration, current.principal())) {
             throw new A2ARegistrationChangedException();
         }
     }
@@ -451,8 +525,15 @@ public final class A2AManagementApi {
         }
     }
 
-    private A2AAgentRecord invokable(GatewayRequest request) throws Exception {
-        A2AAgentRecord agent = findByIdOrName(request.pathParam("name"));
+    private A2AAgentRecord invokable(GatewayRequest request, McpSnapshotAccess.View snapshot) throws Exception {
+        String selector = request.pathParam("name");
+        A2AAgentRecord agent = snapshot == null
+                ? findByIdOrName(selector)
+                : snapshot.snapshot()
+                        .catalog()
+                        .discovery()
+                        .agentByIdOrName(selector)
+                        .orElse(null);
         if (agent == null || !agent.enabled()) return null;
         return PermissionPolicy.can(
                         request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())
