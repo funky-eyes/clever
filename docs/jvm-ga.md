@@ -7,9 +7,9 @@ The independent `JVM Release Candidate` and original `Release Candidate` workflo
 
 ## Published JVM prerelease
 
-The `0.3.42-RC2` release branch and matching Maven version and Git tag produced `clever-0.3.42-RC2-jvm.tar.gz`. The release provides the installer, `jvm-build-provenance.json`, and `jvm-checksums.sha256`. Its shaded JAR is inside the installer at `lib/clever-core.jar`. Download all three files into one directory and verify the manifest before extracting the archive. Use `sha256sum -c jvm-checksums.sha256` on Linux or `shasum -a 256 -c jvm-checksums.sha256` on macOS. [Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [Release notes and verification scope](releases/0.3.42-RC2.md)
+The `0.3.42-RC2` release branch and matching Maven version and Git tag produced `clever-0.3.42-RC2-jvm.tar.gz`. The release provides the installer, `jvm-build-provenance.json`, and `jvm-checksums.sha256`. Its shaded JAR is inside the installer at `lib/clever-core.jar`. Download all three files into one directory and verify the manifest before extracting the archive. Use `sha256sum -c jvm-checksums.sha256` on Linux or `shasum -a 256 -c jvm-checksums.sha256` on macOS. [Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [Download, configuration and startup steps](releases/0.3.42-RC2.md#download-and-install)
 
-The matching tag triggered the JVM RC build on the release branch. The exact Ubuntu runner and macOS ARM64 quickstart evidence are in the build provenance. The commands below describe the workflows and source packaging available on `main`.
+For RC2, the matching tag triggered the release-branch JVM build. Its Linux build and macOS ARM64 quickstart evidence are recorded in the release provenance. The sections below describe the candidate and manual publication workflow on `main`.
 
 ## Proposed first JVM GA feature boundary (review required)
 
@@ -81,7 +81,7 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
    LICENSE/NOTICE/third-party attributions separately.
 4. After any code, example or document changes, validate a new exact tree,
    both automatic workflows and the **new** independent JVM RC before GA;
-   the older Draft RC cannot be promoted on behalf of a different source tree.
+   the older candidate cannot be promoted on behalf of a different source tree.
 
 ## Prerequisites
 
@@ -93,7 +93,7 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 
 ## Freeze the version
 
-After these prerequisites, set the root POM's `<revision>` property and `CleverVersion.VERSION` to the frozen release version, called `VERSION` below. Every Maven reactor module inherits this version through `${revision}`. The current development revision is `0.4.0-SNAPSHOT`. The published prerelease evidence is tied to its tagged source tree. Update the README version examples, configuration and distribution guides, and benchmark server JAR references. No reactor POM may resolve to `-SNAPSHOT`.
+After these prerequisites, set the root POM's `<revision>` property and `CleverVersion.VERSION` to the frozen release version; call it `VERSION` below. Every Maven reactor module inherits this version through `${revision}`. The current development revision is `0.4.0-SNAPSHOT`. The published prerelease evidence is tied to its tagged source tree. Update the README version examples, configuration and distribution guides, and benchmark server JAR references. No reactor POM may resolve to `-SNAPSHOT`.
 Create a canonical single-parent commit from the final validated tree as specified in `docs/release-candidate.md`. Re-run both automatic JVM workflows on the canonical SHA.
 
 Start the independent JVM RC gate **only after both automatic checks are green on the canonical SHA**. Prefer an annotated `jvm-rc-<VERSION>-<CANONICAL_SHA>` tag on that exact canonical commit. Do not tag an unverified development SHA or attempt RC with a SNAPSHOT Maven version.
@@ -147,23 +147,34 @@ byte-for-byte in each candidate archive, not ownership, enforceability or
 third-party compliance. See [licensing policy](LICENSE_POLICY.md) and
 [release integrity](GA_RELEASE_LEGAL_GATE.md). No ASF vote is required.
 Any change to license terms requires a **new exact-SHA JVM RC**; never
-repackage or promote old Draft assets.
+repackage or promote old candidate artifacts.
 
 ## Artifacts and promotion
 
-The SHA-bound JVM RC Draft produced by the workflow on `main` holds four verification files:
+The exact JVM RC artifact holds four files:
 
 - `clever-core-<VERSION>.jar`
 - `clever-<VERSION>-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
 - `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
-After downloading the exact run's files, independently verify:
+Open the successful exact-candidate workflow run and select
+`clever-jvm-rc-<VERSION>-<CANONICAL_SHA>-<ATTEMPT>` under **Artifacts**, or download it
+into a clean local directory. Set `RUN_ID`, `VERSION` and `CANONICAL_SHA`
+to match the verified run. Set `ATTEMPT` to its numeric GitHub Actions run
+attempt, such as `1`.
 
 ```bash
-# Set VERSION and NETTY_VERSION from the frozen exact-candidate source/provenance.
+gh run download "$RUN_ID" \
+  --name "clever-jvm-rc-$VERSION-$CANONICAL_SHA-$ATTEMPT" --dir release-artifacts
+```
+
+Run the independent verifier from the exact candidate checkout. Set
+`NETTY_VERSION` from the frozen source and candidate metadata.
+
+```bash
 python3 scripts/verify_jvm_release_artifacts.py \
-  --artifacts release-artifacts \
+  --with-distribution --artifacts release-artifacts \
   --sha "$CANONICAL_SHA" \
   --tree "$CANONICAL_TREE" \
   --version "$VERSION" \
@@ -172,10 +183,15 @@ python3 scripts/verify_jvm_release_artifacts.py \
 
 The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.
 
-**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-<VERSION>-<CANONICAL_SHA>` tag and an **unpublished** draft prerelease with exactly the four JVM assets listed above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
+After the runtime and structural gates pass, the workflow uploads these four
+files as one GitHub Actions artifact, downloads it by ID and reruns the
+independent JAR, provenance, checksum and distribution checks. The artifact
+has a 14-day retention period. Download it before expiry and retain verified
+copies for promotion. The workflow uses `contents: read` to access the
+candidate source.
 
-The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
+For final JVM promotion, confirm the successful exact-candidate run and verify the downloaded files, SHA-256 digests and canonical commit. Complete sign-off under the GA ledger and the Clever load and HA acceptance criteria. [GA ledger #72](https://github.com/funky-eyes/clever/issues/72), [load and HA acceptance #86](https://github.com/funky-eyes/clever/issues/86)
 
-For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, require the exact-candidate workflow to be green, and finish sign-off against [GA ledger #72](https://github.com/funky-eyes/clever/issues/72), including Clever’s own load and HA acceptance in [#86](https://github.com/funky-eyes/clever/issues/86). Only then fast-forward `main`, create the formal `v<VERSION>` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing.
+After sign-off, fast-forward `main`, manually create the formal `v<VERSION>` tag at the verified commit and publish **the identical JAR bytes without rebuilding**. Repeat the integrity check immediately before publishing.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.

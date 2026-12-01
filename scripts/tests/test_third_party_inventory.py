@@ -299,36 +299,45 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                                 source.index("name: Package JVM release artifact"))
 
 
-    def test_rc_audit_report_is_preserved_without_changing_release_assets(self):
+    def test_rc_audit_uses_a_separate_verified_workflow_artifact(self):
         root = Path(__file__).resolve().parents[2]
-        if not (root / ".github/workflows/jvm-release-candidate.yml").is_file():
-            self.skipTest("release workflows present only in full checkout")
-        for filename, mode, verified_step in (
-            ("jvm-release-candidate.yml", "jvm",
-             "Verify downloaded draft Release assets and SHA-256"),
-            ("release-candidate.yml", "aot",
-             "Verify downloaded six-file Native candidate Release"),
-        ):
+        for filename, mode in (("jvm-release-candidate.yml", "jvm"),
+                               ("release-candidate.yml", "aot")):
             with self.subTest(filename=filename):
                 source = (root / ".github/workflows" / filename).read_text()
-                step = "name: Preserve separate SHA-bound third-party audit Draft"
-                self.assertEqual(source.count(step), 1)
-                self.assertNotIn("actions/upload-artifact", source)
-                self.assertIn("clever-runtime-dependencies.json", source)
-                self.assertIn("clever-third-party-inventory.json", source)
+                before = "name: Verify third-party audit evidence before upload"
+                upload = "name: Upload verified third-party audit artifact"
+                download = "name: Download verified third-party audit artifact"
+                after = "name: Verify downloaded third-party audit evidence"
+                upload_step = source.split(upload, 1)[1].split(download, 1)[0]
+                download_step = source.split(download, 1)[1].split(after, 1)[0]
+                self.assertIn("actions/upload-artifact@", upload_step)
+                self.assertIn("actions/download-artifact@", download_step)
+                self.assertIn("steps.audit_artifact.outputs.artifact-id", download_step)
+                self.assertIn(f"clever-third-party-audit-{mode}-", upload_step)
+                self.assertIn("${{ github.run_attempt }}", upload_step)
+                paths = upload_step.split("path: |", 1)[1].split("if-no-files-found:", 1)[0]
+                self.assertEqual([path.strip() for path in paths.splitlines() if path.strip()], [
+                    "${{ runner.temp }}/clever-runtime-dependencies.json",
+                    "${{ runner.temp }}/clever-third-party-inventory.json",
+                    "${{ runner.temp }}/clever-packaged-jvm-contents.json",
+                    "${{ runner.temp }}/clever-shade-overlaps.json",
+                    "${{ runner.temp }}/clever-third-party-inventory.sha256",
+                ])
                 self.assertIn("> clever-third-party-inventory.sha256", source)
-                self.assertIn("steps.candidate.outputs.sha", source)
-                self.assertIn("steps.candidate.outputs.version", source)
-                call = ('bash scripts/preserve_third_party_audit.sh '
-                        '"$EXPECTED_SHA" "$EXPECTED_VERSION" ' + mode + ' "$RUNNER_TEMP"')
-                self.assertIn(call, source)
-                self.assertLess(source.index("name: Inventory third-party release dependencies"),
-                                source.index("name: Package JVM release artifact"))
-                self.assertLess(source.index("name: " + verified_step), source.index(step))
-                # Audit storage must not modify canonical 4/6-file draft publication.
-                self.assertEqual(source.count("gh release create"), 1)
-                self.assertEqual(source.count("gh release download"), 1)
-                self.assertTrue(source.rstrip().endswith(call))
+                verifier = "scripts/verify_third_party_audit_artifact.sh"
+                checkout = source.split("name: Check out audit verifier from workflow revision", 1)[1]
+                self.assertIn("ref: ${{ github.workflow_sha }}", checkout.split(before, 1)[0])
+                self.assertIn("sparse-checkout: " + verifier, checkout.split(before, 1)[0])
+                before_step = source.split(before, 1)[1].split(upload, 1)[0]
+                self.assertIn("bash \"$VERIFIER\"", before_step)
+                self.assertIn(verifier, before_step)
+                after_step = source.split(after, 1)[1]
+                self.assertIn("steps.audit_verifier.outputs.path", after_step)
+                self.assertIn("bash \"$VERIFIER\"", after_step)
+                self.assertNotIn("gh release", source)
+                self.assertNotIn("contents: write", source)
+                self.assertNotIn("refs/tags/", source)
 
     def test_pr_ci_exercises_original_license_metadata_on_real_maven_tree(self):
         root = Path(__file__).resolve().parents[2]
@@ -354,12 +363,10 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         if not (root / ".github/workflows/jvm-release-candidate.yml").is_file():
             self.skipTest("full checkout required for release-only evidence contract")
-        script = (root / "scripts/preserve_third_party_audit.sh").read_text()
+        script = (root / "scripts/verify_third_party_audit_artifact.sh").read_text()
         self.assertIn("clever-packaged-jvm-contents.json", script)
-        self.assertIn('-eq 5', script)
         self.assertIn('clever-shade-overlaps.json', script)
         self.assertIn(".original_maven_inventory_sha256 == $inventory_sha", script)
-        self.assertNotIn('actions/upload-artifact', script)
         for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
             with self.subTest(name=name):
                 contents = (root / ".github/workflows" / name).read_text()
@@ -376,37 +383,16 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                 self.assertLess(contents.index(step),
                                 contents.index("name: Smoke packaged JVM artifact"))
                 self.assertLess(contents.index(step),
-                                contents.index("name: Preserve separate SHA-bound third-party audit Draft"))
-                self.assertNotIn("actions/upload-artifact", contents)
+                                contents.index("name: Verify third-party audit evidence before upload"))
 
-    def test_draft_audit_publisher_is_shell_valid_and_rejects_invalid_identity(self):
+    def test_audit_verifier_is_shell_valid_and_rejects_invalid_identity(self):
         root = Path(__file__).resolve().parents[2]
-        script = root / "scripts/preserve_third_party_audit.sh"
-        if not script.is_file():
-            self.skipTest("audit shell script present only in full checkout")
-        source = script.read_text()
-        for fragment in (
-            'tag="candidate-audit-$mode-$version-$sha"',
-            '[[ "$(git rev-parse HEAD)" == "$sha" ]]',
-            'if gh api "$ref"',
-            '--verify-tag --draft --prerelease',
-            'gh release download "$tag"',
-            'gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId',
-            'gh api "repos/$GITHUB_REPOSITORY/releases/$release_id"',
-            'sha256sum --status -c clever-third-party-inventory.sha256',
-            'cmp -s "$audit_dir/$name" "$download/$name"',
-            'GITHUB_STEP_SUMMARY',
-        ):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, source)
-        self.assertNotIn("actions/upload-artifact", source)
-        self.assertNotIn("releases/tags/$tag", source)
+        script = root / "scripts/verify_third_party_audit_artifact.sh"
         syntax = subprocess.run(["bash", "-n", str(script)], check=False,
                                 capture_output=True, text=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
-        for args, expected_status in (([], 2), (["BAD", "0.3.41", "jvm", "/tmp"], 1),
-                                      (["a" * 40, "bad", "jvm", "/tmp"], 1),
-                                      (["a" * 40, "0.3.41", "invalid", "/tmp"], 1)):
+        for args, expected_status in (([], 2), (["BAD", "0.3.41", "/tmp"], 1),
+                                      (["a" * 40, "bad", "/tmp"], 1)):
             with self.subTest(args=args):
                 result = subprocess.run(["bash", str(script), *args], check=False,
                                         capture_output=True, text=True)

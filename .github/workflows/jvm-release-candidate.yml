@@ -20,9 +20,7 @@ on:
         type: string
 
 permissions:
-  # Only this exact-candidate RC uses write access for draft Release assets.
-  # No GA release is published by this workflow.
-  contents: write
+  contents: read
 
 concurrency:
   group: jvm-release-candidate-${{ github.ref }}-${{ inputs.expected_sha || github.sha }}
@@ -119,7 +117,7 @@ jobs:
             --maven-repository "$HOME/.m2/repository" --output "$report"
           echo 'Dependency inventory: metadata only; LEGAL REVIEW STILL REQUIRED' >> "$GITHUB_STEP_SUMMARY"
           sha256sum "$report" >> "$GITHUB_STEP_SUMMARY"
-          # Only dependency metadata; do not mix with the exact deployable Release assets.
+          # Only dependency metadata; do not mix with the verified candidate files.
           (cd "$RUNNER_TEMP" && sha256sum \
             clever-runtime-dependencies.json \
             clever-third-party-inventory.json > clever-third-party-inventory.sha256)
@@ -166,7 +164,7 @@ jobs:
           echo "MySQL JDBC integration uses an external CI-only Connector/J JAR; no MySQL driver is shipped" >> "$GITHUB_STEP_SUMMARY"
 
       # Bind actual shaded JVM/JNI/frontend bytes to the metadata-only Maven/npm
-      # audit. The extra file belongs solely to the separate audit-only Draft.
+      # audit. The extra file belongs solely to the separate audit artifact.
       - name: Fingerprint packaged JVM binary resources for legal review
         env:
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
@@ -463,11 +461,6 @@ jobs:
             --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
 
-      # A distinct GitHub Draft Release preserves the exact RC bytes without
-      # using the exhausted Actions/Packages artifact storage allowance.
-      # Create an exact-SHA lightweight tag only after all runtime gates pass.
-      # The prefix triggers neither jvm-rc-* nor native rc-* workflows.
-      # --verify-tag forbids creating a release from the default branch.
       # Maintainers select license terms in the committed root LICENSE/NOTICE.
       # Verify exact archive copies; publication remains a distinct action.
       - name: Verify project LICENSE and NOTICE archive integrity
@@ -491,80 +484,105 @@ jobs:
             --expected-archive-count 1 \
             --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
           echo "LICENSE/NOTICE: source/archive byte integrity PASS; independent third-party notices remain a separate distribution check." >> "$GITHUB_STEP_SUMMARY"
-      - name: Preserve exact JVM candidate as draft Release assets
-        id: draft_release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
-          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
-        run: |
-          set -euo pipefail
-          tag="candidate-jvm-$EXPECTED_VERSION-$EXPECTED_SHA"
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "Candidate release tag already exists; refusing overwrite: $tag" >&2
-            exit 1
-          fi
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-            --field "ref=refs/tags/$tag" \
-            --field "sha=$EXPECTED_SHA" > "$RUNNER_TEMP/created-jvm-candidate-tag.json"
-          gh release create "$tag" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
-            --title "Clever $EXPECTED_VERSION JVM candidate $EXPECTED_SHA" \
-            --notes "Unpublished JVM RC. Exact SHA: $EXPECTED_SHA. Native GA not validated." \
-            "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
-            release-artifacts/jvm-candidate.txt \
-            release-artifacts/jvm-checksums.sha256 \
-            "release-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Verify downloaded draft Release assets and SHA-256
+      - name: Upload verified JVM candidate artifact
+        id: candidate_artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
+        with:
+          name: clever-jvm-rc-${{ steps.candidate.outputs.version }}-${{ steps.candidate.outputs.sha }}-${{ github.run_attempt }}
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Download verified JVM candidate artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7 (Node 24)
+        with:
+          artifact-ids: ${{ steps.candidate_artifact.outputs.artifact-id }}
+          path: ${{ runner.temp }}/jvm-candidate-downloaded
+
+      - name: Verify downloaded JVM candidate artifact and SHA-256
         env:
-          GH_TOKEN: ${{ github.token }}
           EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
           NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
-          CANDIDATE_TAG: ${{ steps.draft_release.outputs.tag }}
+          ARTIFACT_URL: ${{ steps.candidate_artifact.outputs.artifact-url }}
         run: |
           set -euo pipefail
-          release_id=$(gh release view "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json databaseId --jq '.databaseId')
-          test -n "$release_id"
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-            > "$RUNNER_TEMP/jvm-draft-release.json"
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$CANDIDATE_TAG" \
-            > "$RUNNER_TEMP/jvm-draft-tag.json"
-          python3 scripts/verify_jvm_draft_release.py \
-            --release-json "$RUNNER_TEMP/jvm-draft-release.json" \
-            --tag-ref-json "$RUNNER_TEMP/jvm-draft-tag.json" \
-            --artifacts release-artifacts \
-            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution
-          mkdir -p "$RUNNER_TEMP/jvm-candidate-downloaded"
-          gh release download "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --dir "$RUNNER_TEMP/jvm-candidate-downloaded"
+          diff -qr release-artifacts "$RUNNER_TEMP/jvm-candidate-downloaded"
           python3 scripts/verify_jvm_release_artifacts.py \
             --with-distribution --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
-            --sha "$EXPECTED_SHA" \
-            --tree "$(git rev-parse HEAD^{tree})" \
-            --version "$EXPECTED_VERSION" \
-            --netty-version "$NETTY_VERSION"
-          python3 scripts/verify_jvm_draft_release.py \
-            --release-json "$RUNNER_TEMP/jvm-draft-release.json" \
-            --tag-ref-json "$RUNNER_TEMP/jvm-draft-tag.json" \
-            --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
-            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution
+            --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+            --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
           {
-            echo "JVM RC draft release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$CANDIDATE_TAG"
+            echo "JVM RC candidate artifact: $ARTIFACT_URL"
             echo "JVM RC canonical SHA: $EXPECTED_SHA"
-            echo "JVM RC draft assets: 4 (JAR, provenance, checksums, deployment tar)"
-            echo "JVM RC remains DRAFT; no GA or Native Image is published."
+            echo "Four source-bound JVM files downloaded and verified."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Only after all exact-candidate checks have passed, retain dependency
-      # metadata in a separate SHA-bound unpublished Draft Release. Never use
-      # the exhausted Actions artifact storage or change the 4/6 GA assets.
-      - name: Preserve separate SHA-bound third-party audit Draft
+      # Manual dispatch can verify a candidate predating this workflow.
+      - name: Check out audit verifier from workflow revision
+        if: ${{ github.workflow_sha != steps.candidate.outputs.sha }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: scripts/verify_third_party_audit_artifact.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Keep audit evidence separate from the verified deployment files.
+      - name: Verify third-party audit evidence before upload
+        id: audit_verifier
         env:
-          GH_TOKEN: ${{ github.token }}
           EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
-        run: bash scripts/preserve_third_party_audit.sh "$EXPECTED_SHA" "$EXPECTED_VERSION" jvm "$RUNNER_TEMP"
+          VERIFIER: ${{ github.workflow_sha == steps.candidate.outputs.sha && 'scripts/verify_third_party_audit_artifact.sh' || '.release-workflow/scripts/verify_third_party_audit_artifact.sh' }}
+        run: |
+          bash "$VERIFIER" "$EXPECTED_SHA" "$EXPECTED_VERSION" "$RUNNER_TEMP"
+          printf 'path=%s\n' "$VERIFIER" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified third-party audit artifact
+        id: audit_artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
+        with:
+          name: clever-third-party-audit-jvm-${{ steps.candidate.outputs.version }}-${{ steps.candidate.outputs.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/clever-runtime-dependencies.json
+            ${{ runner.temp }}/clever-third-party-inventory.json
+            ${{ runner.temp }}/clever-packaged-jvm-contents.json
+            ${{ runner.temp }}/clever-shade-overlaps.json
+            ${{ runner.temp }}/clever-third-party-inventory.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Download verified third-party audit artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7 (Node 24)
+        with:
+          artifact-ids: ${{ steps.audit_artifact.outputs.artifact-id }}
+          path: ${{ runner.temp }}/third-party-audit-downloaded
+
+      - name: Verify downloaded third-party audit evidence
+        env:
+          VERIFIER: ${{ steps.audit_verifier.outputs.path }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          ARTIFACT_URL: ${{ steps.audit_artifact.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          audit_dir="$RUNNER_TEMP/third-party-audit-downloaded"
+          bash "$VERIFIER" "$EXPECTED_SHA" "$EXPECTED_VERSION" "$audit_dir"
+          test "$(find "$audit_dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
+          for name in clever-runtime-dependencies.json clever-third-party-inventory.json \
+                      clever-packaged-jvm-contents.json clever-shade-overlaps.json \
+                      clever-third-party-inventory.sha256; do
+            cmp -s "$RUNNER_TEMP/$name" "$audit_dir/$name"
+          done
+          {
+            echo "Third-party audit artifact: $ARTIFACT_URL"
+            echo "Third-party audit candidate SHA: $EXPECTED_SHA"
+            echo "Third-party audit inventory SHA-256: $(sha256sum "$audit_dir/clever-third-party-inventory.json" | cut -d ' ' -f 1)"
+            echo "Shipped JVM resource evidence SHA-256: $(sha256sum "$audit_dir/clever-packaged-jvm-contents.json" | cut -d ' ' -f 1)"
+            echo "Maven Shade collision evidence SHA-256: $(sha256sum "$audit_dir/clever-shade-overlaps.json" | cut -d ' ' -f 1)"
+            echo "Audit evidence requires independent legal review."
+          } >> "$GITHUB_STEP_SUMMARY"

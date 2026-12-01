@@ -247,7 +247,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             }
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
-            finishFailure(usage, abort, e);
+            finishFailure(usage, abort, e, deadline);
             throw e;
         }
     }
@@ -541,6 +541,14 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
+    private static void finishFailure(LlmUsageAttempt usage, RequestAbortSignal abort, Exception e, long deadline) {
+        // A stage deadline can interrupt the worker before the transport reports its own timeout.
+        Exception outcome = e instanceof InterruptedException && deadline - System.nanoTime() <= 0
+                ? new HttpTimeoutException("Model request timed out")
+                : e;
+        finishFailure(usage, abort, outcome);
+    }
+
     private static void finishFailure(LlmUsageAttempt usage, RequestAbortSignal abort, Exception e) {
         if (usage == null) return;
         var outcome = abort.isAborted() ? CLIENT_CLOSED : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR;
@@ -687,7 +695,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             headers.put("Accept", streaming ? "text/event-stream" : "application/json");
             request = new ApacheLlmTransport.Request(target, headers, payload);
         } catch (Exception e) {
-            finishFailure(usage, abort, e);
+            finishFailure(usage, abort, e, deadline);
             throw e;
         }
         if (embeddings != null) return embed(embeddings, model, request, abort, deadline, usage);
@@ -743,7 +751,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             }
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
-            finishFailure(usage, abort, e);
+            finishFailure(usage, abort, e, deadline);
             throw e;
         }
     }

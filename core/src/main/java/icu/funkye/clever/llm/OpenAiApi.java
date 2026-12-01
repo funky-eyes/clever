@@ -35,6 +35,8 @@ public final class OpenAiApi {
     private final LlmExactChatCache chatCache = new LlmExactChatCache();
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
     private final LlmSemanticProbe semanticProbe;
+    private final LlmSemanticRouting semanticRouting;
+    private final LlmChatEnsemble ensemble = new LlmChatEnsemble();
     private final int maxRequestBytes;
     private final int maxUploadBytes;
     private final LlmResponsesAffinity affinity;
@@ -84,6 +86,7 @@ public final class OpenAiApi {
         this.callers = callers;
         this.guardrails = guardrails;
         this.semanticProbe = new LlmSemanticProbe(callers, adapter, telemetry);
+        this.semanticRouting = new LlmSemanticRouting(semanticProbe);
         this.adapter = adapter;
         this.maxRequestBytes = maxRequestBytes;
         this.maxUploadBytes = maxUploadBytes;
@@ -274,6 +277,7 @@ public final class OpenAiApi {
             }
         }
         if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
+        if (chatPolicy.ensemble() != null) LlmChatEnsemble.validateRequest(body);
         if (chatPolicy.guardrails() != null || chatPolicy.externalGuardrails() != null)
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
@@ -287,6 +291,8 @@ public final class OpenAiApi {
                 abort,
                 guardRevision);
         var cacheKey = chatPolicy.cacheTtlSeconds() > 0
+                        && chatPolicy.semanticRouting() == null
+                        && chatPolicy.ensemble() == null
                         && !inputMatched
                         && request.headerValues(LlmTargetSelection.SESSION_HEADER)
                                 .isEmpty()
@@ -297,11 +303,54 @@ public final class OpenAiApi {
                 .filter(route ->
                         route.health() == null || !route.health().phase().blocked())
                 .toList();
-        if (routes.isEmpty()) {
+        if (routes.isEmpty() && chatPolicy.semanticRouting() == null) {
             caller.current();
             throw upstreamUnavailable();
         }
         String requestId = REQUEST_ID.get();
+        if (chatPolicy.ensemble() != null) {
+            var response = ensemble.run(
+                    chatPolicy.ensemble(),
+                    body,
+                    routes,
+                    deadline,
+                    abort,
+                    (route, payload, ordinal, attemptDeadline, attemptAbort) -> {
+                        if (ordinal > chatPolicy.ensemble().panelProviderIds().size()) {
+                            guardrails.inspectInput(
+                                    chatPolicy.guardrails(),
+                                    chatPolicy.externalGuardrails(),
+                                    chatPolicy.inspectorCredential(),
+                                    payload,
+                                    attemptDeadline,
+                                    attemptAbort,
+                                    guardRevision);
+                        }
+                        return dispatchEnsemble(
+                                caller,
+                                route,
+                                chatPolicy,
+                                payload,
+                                new LlmUsageStore.Key(requestId, ordinal),
+                                attemptDeadline,
+                                attemptAbort);
+                    },
+                    (panelResponse, panelDeadline, panelAbort) ->
+                            inspectEnsembleOutput(chatPolicy, panelResponse, panelDeadline, panelAbort, guardRevision));
+            return inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision);
+        }
+        var routingDecision = chatPolicy.semanticRouting() == null
+                ? null
+                : semanticRouting.select(
+                        chatPolicy.semanticRouting(),
+                        body,
+                        routes,
+                        caller,
+                        requestId,
+                        abort,
+                        deadline,
+                        guardRevision::run);
+        if (routingDecision != null) routes = List.of(routingDecision.route());
         var cached = chatCache.get(cacheKey);
         if (cached != null) {
             var hit = serveChatCache(
@@ -348,14 +397,20 @@ public final class OpenAiApi {
                     case COUNT, SPEECH, IMAGE_GENERATION, IMAGE_EDITING, TRANSCRIPTION, TRANSLATION -> false;
                     default -> true;
                 };
-        boolean costRanked = binding == null && strategy == LlmRegistry.RoutingStrategy.LEAST_COST && tokenPriced;
-        Map<String, LlmRoutingSignal> signals = binding == null
+        boolean costRanked = routingDecision == null
+                && binding == null
+                && strategy == LlmRegistry.RoutingStrategy.LEAST_COST
+                && tokenPriced;
+        Map<String, LlmRoutingSignal> signals = routingDecision == null
+                        && binding == null
                         && strategy.usesSignals()
                         && (costRanked || strategy != LlmRegistry.RoutingStrategy.LEAST_COST && routes.size() > 1)
                 ? callers.routingSignals(routes, kind, streaming)
                 : Map.of();
         try {
-            if (binding == null && (tokenPriced || strategy != LlmRegistry.RoutingStrategy.LEAST_COST)) {
+            if (routingDecision == null
+                    && binding == null
+                    && (tokenPriced || strategy != LlmRegistry.RoutingStrategy.LEAST_COST)) {
                 long estimatedInput = costRanked ? (request.body().length + 3L) / 4 : 0;
                 long estimatedOutput =
                         costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS && kind != LlmRoutingSignal.Kind.RERANK
@@ -374,7 +429,8 @@ public final class OpenAiApi {
             throw invalidSelection;
         }
         var policy = routes.getFirst().retryPolicy();
-        int embeddingOrdinal = semanticAttempt == null ? 0 : 1;
+        int embeddingOrdinal =
+                semanticAttempt != null || routingDecision != null && routingDecision.lookupOffered() ? 1 : 0;
         int attempt = 1;
         int repeats = 0;
         int index = 0;
@@ -577,6 +633,95 @@ public final class OpenAiApi {
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private GatewayResponse dispatchEnsemble(
+            AuthService.ApiCaller caller,
+            LlmRegistry.Route route,
+            LlmRegistry.ChatPolicy policy,
+            ObjectNode body,
+            LlmUsageStore.Key key,
+            long deadline,
+            RequestAbortSignal abort)
+            throws Exception {
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        long leaseMillis = adapter.remaining(deadline).toMillis() + 1_000;
+        var observation = new LlmRoutingSignal.Attempt(
+                LlmRoutingSignal.Kind.CHAT, route.providerVersion(), leaseMillis, null, false);
+        LlmHealthAttempt health = null;
+        if (route.health() != null) {
+            var store = callers.healthStore();
+            var permit = store.acquire(route.health().target(), leaseMillis);
+            if (permit == null) throw upstreamUnavailable();
+            health = new LlmHealthAttempt(store, permit, abort);
+        }
+        LlmCallerAccess.Dispatch<GatewayResponse> send = (credential, model, wire, endpoint, secret) -> {
+            requireCurrentChatPolicy(route, policy);
+            if (abort.isAborted() || Thread.currentThread().isInterrupted()) throw new IOException("Request aborted");
+            adapter.remaining(deadline);
+            if ((model.capability() != LlmRegistry.Capability.CHAT
+                            && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT)
+                    || !LlmRegistry.supports(wire, model.capability())) throw new LlmCallerAccess.Denied();
+            if (AzureOpenAi.ADAPTER.equals(wire)) {
+                return adapter.invokeAzure(
+                        body,
+                        null,
+                        model,
+                        endpoint,
+                        secret,
+                        abort,
+                        key,
+                        credential,
+                        deadline,
+                        false,
+                        () -> callers.dispatch(
+                                caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                                    requireCurrentChatPolicy(route, policy);
+                                    if (abort.isAborted()
+                                            || Thread.currentThread().isInterrupted())
+                                        throw new IOException("Request aborted");
+                                    adapter.remaining(deadline);
+                                    if (!model.equals(freshModel)
+                                            || !wire.equals(freshWire)
+                                            || !endpoint.equals(freshBase)
+                                            || !secret.equals(freshSecret)) throw new LlmCallerAccess.Denied();
+                                    return null;
+                                }));
+            }
+            return adapter.complete(
+                    body, model, endpoint, secret, abort, key, credential, deadline, "anthropic".equals(wire));
+        };
+        var healthAttempt = health;
+        return LlmUsageAttempt.withRoute(
+                observation,
+                telemetry,
+                route.adapter(),
+                () -> healthAttempt == null
+                        ? callers.dispatch(caller, route, send)
+                        : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
+    }
+
+    private GatewayResponse inspectEnsembleOutput(
+            LlmRegistry.ChatPolicy policy,
+            GatewayResponse response,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch guardRevision)
+            throws Exception {
+        guardRevision.run();
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        var inspected = guardrails.inspectOutput(
+                policy.guardrails(),
+                policy.externalGuardrails(),
+                policy.inspectorCredential(),
+                response,
+                false,
+                deadline,
+                abort,
+                guardRevision);
+        if (policy.externalGuardrails() != null) guardRevision.run();
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        return inspected.response();
     }
 
     private GatewayResponse serveChatCache(
