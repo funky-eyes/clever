@@ -279,6 +279,8 @@ Choose **Capability → Responses API** on a supported alias and grant it to the
 
 Set the provider protocol to **Anthropic Messages** and provide the Anthropic API prefix and key. Use a Chat alias for Claude through `client.chat.completions`. JSON, SSE, function tools and usage are translated for the SDK. [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)
 
+For a native Claude alias, enable **Anthropic prompt caching** in **Model aliases** and choose a five-minute or one-hour lifetime and one or two breakpoints. Usage reports separate cache reads and writes. [Anthropic prompt caching](../../llm-registry.md#anthropic-prompt-caching)
+
 For Azure OpenAI, select **Azure OpenAI** as the provider protocol and enter the resource origin. Set the upstream model ID to the Azure deployment name. Use an API key or an Entra service principal credential. [Azure setup and API versions](../../llm-registry.md#azure-openai-provider)
 
 Anthropic SDK clients can call `/v1/messages` with a Clever caller token as the API key and a granted Chat alias. Upstream targets can use Anthropic or a Chat Completions provider that supports the requested fields. SSE ends with `message_stop`. The `/v1/messages/count_tokens` endpoint requires a native Anthropic target. Request and concurrency limits apply, and the estimate stays outside inference usage. [Anthropic client setup](../../llm-registry.md#anthropic-messages-clients)

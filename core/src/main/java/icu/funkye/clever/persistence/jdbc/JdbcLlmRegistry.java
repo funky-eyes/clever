@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.llm.AnthropicPromptCache;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmHealthPolicy;
@@ -44,12 +45,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             " FROM clever_llm_model m LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id";
     private static final String MODEL_VERSION = "COALESCE(s.version,m.version)";
     private static final String MODEL_ENABLED = "m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE)";
+    private static final String PROMPT_CACHE =
+            "CASE WHEN s.id IS NULL THEN m.anthropic_prompt_cache ELSE s.anthropic_prompt_cache END";
     private static final String MODEL =
             """
             SELECT m.id,m.team_id,m.name,COALESCE(s.provider_id,m.provider_id),COALESCE(s.provider_model,m.provider_model),
             """
                     + "(" + MODEL_ENABLED + ")," + MODEL_VERSION
-                    + ",COALESCE(s.capability,m.capability),m.catalog_model_id"
+                    + ",COALESCE(s.capability,m.capability),m.catalog_model_id," + PROMPT_CACHE
                     + MODEL_SOURCE + " WHERE m.team_id=?";
     private static final String PRIMARY = MODEL_SOURCE + " JOIN clever_llm_provider p"
             + " ON p.team_id=COALESCE(s.team_id,m.team_id) AND p.id=COALESCE(s.provider_id,m.provider_id)";
@@ -90,8 +93,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
-    private static final String VERIFY_META =
-            ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url";
+    private static final String VERIFY_META = ",m.enabled," + MODEL_VERSION
+            + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url," + PROMPT_CACHE;
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
     private static final String VERIFIED = VERIFY_COLUMNS + "COALESCE(s.provider_model,m.provider_model)" + VERIFY_META
             + PRIMARY + BY_ALIAS + VERSIONS;
@@ -264,14 +267,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private static Model readModel(ResultSet row) throws SQLException {
-        return readModel(row, null);
+        return readModel(row, null, row.getString(12));
     }
 
     private static Model readModelProjection(ResultSet row) throws SQLException {
-        return readModel(row, row.getString(9));
+        return readModel(row, row.getString(9), row.getString(10));
     }
 
-    private static Model readModel(ResultSet row, String catalogModelId) throws SQLException {
+    private static Model readModel(ResultSet row, String catalogModelId, String cachePolicy) throws SQLException {
         return new Model(
                 row.getString(1),
                 row.getString(2),
@@ -281,15 +284,21 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getBoolean(6),
                 row.getLong(7),
                 Capability.fromWireName(row.getString(8)),
-                catalogModelId);
+                catalogModelId,
+                AnthropicPromptCache.fromStorage(cachePolicy));
+    }
+
+    private static String cacheValue(Model model) {
+        var cache = model.anthropicPromptCache();
+        return cache == null ? null : cache.storageValue();
     }
 
     @Override
     public void createModel(Model m) throws SQLException {
         write(
                 """
-                INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version,capability)
-                VALUES(?,?,?,?,?,?,0,?)
+                INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version,capability,anthropic_prompt_cache)
+                VALUES(?,?,?,?,?,?,0,?,?)
                 """,
                 m.id(),
                 m.teamId(),
@@ -297,14 +306,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 m.providerId(),
                 m.providerModel(),
                 m.enabled(),
-                m.capability().wireName());
+                m.capability().wireName(),
+                cacheValue(m));
     }
 
     @Override
     public void updateModel(Model m) throws SQLException {
         write(
                 """
-                UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,capability=?,version=version+1
+                UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,capability=?,anthropic_prompt_cache=?,version=version+1
                 WHERE team_id=? AND id=? AND version=? AND catalog_model_id IS NULL AND NOT EXISTS
                   (SELECT 1 FROM clever_llm_fallback WHERE team_id=? AND model_id=? AND provider_id=?)
                 """,
@@ -312,6 +322,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 m.providerModel(),
                 m.enabled(),
                 m.capability().wireName(),
+                cacheValue(m),
                 m.teamId(),
                 m.id(),
                 m.version(),

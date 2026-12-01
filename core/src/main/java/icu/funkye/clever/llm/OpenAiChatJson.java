@@ -270,6 +270,10 @@ final class OpenAiChatJson {
                     || cached.longValue() > counts.get("prompt_tokens").longValue()) throw Failure.provider();
             counts.putObject("prompt_tokens_details").put("cached_tokens", cached.longValue());
         }
+        var written = usage.path("prompt_tokens_details").path("cache_write_tokens");
+        long cacheRead = cached == null || cached.isNull() ? 0 : cached.longValue();
+        if (whole(written) && written.longValue() <= counts.get("prompt_tokens").longValue() - cacheRead)
+            counts.withObjectProperty("prompt_tokens_details").put("cache_write_tokens", written.longValue());
         var reasoning = usage.path("completion_tokens_details").path("reasoning_tokens");
         if (whole(reasoning)
                 && reasoning.longValue() <= counts.get("completion_tokens").longValue())
@@ -279,11 +283,13 @@ final class OpenAiChatJson {
     static LlmUsageStore.Counts reported(JsonNode usage) {
         if (usage == null) return null;
         var cached = usage.path("prompt_tokens_details").get("cached_tokens");
+        var written = usage.path("prompt_tokens_details").get("cache_write_tokens");
         return new LlmUsageStore.Counts(
                 usage.get("prompt_tokens").longValue(),
                 usage.get("completion_tokens").longValue(),
                 cached == null ? null : cached.longValue(),
-                usage.get("total_tokens").longValue());
+                usage.get("total_tokens").longValue(),
+                written == null ? null : written.longValue());
     }
 
     static boolean hasContent(JsonNode msg) {

@@ -212,8 +212,13 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
-        var request =
-                upstreamRequest(endpoint(base, "messages"), payload(upstream), secret, input.stream(), deadline, true);
+        var request = upstreamRequest(
+                endpoint(base, "messages"),
+                payload(AnthropicPromptCache.apply(upstream, model)),
+                secret,
+                input.stream(),
+                deadline,
+                true);
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
@@ -495,7 +500,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var upstream = anthropic ? AnthropicChat.request(body, model.providerModel()) : modelPayload(body, model);
         if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
         else upstream.remove("stream_options");
-        return payload(upstream);
+        return payload(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream);
     }
 
     private GatewayResponse complete(

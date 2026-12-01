@@ -303,6 +303,7 @@ final class OpenAiResponses {
         var output = source.path("output_tokens");
         var total = source.path("total_tokens");
         var cached = source.path("input_tokens_details").path("cached_tokens");
+        var written = source.path("input_tokens_details").path("cache_write_tokens");
         var reasoning = source.path("output_tokens_details").path("reasoning_tokens");
         if (!whole(input)
                 || !whole(output)
@@ -315,10 +316,17 @@ final class OpenAiResponses {
                 .put("input_tokens", input.longValue())
                 .put("output_tokens", output.longValue())
                 .put("total_tokens", total.longValue());
-        if (!absent(cached)) usage.putObject("input_tokens_details").set("cached_tokens", cached);
+        long cacheRead = absent(cached) ? 0 : cached.longValue();
+        boolean knownWrites = whole(written) && written.longValue() <= input.longValue() - cacheRead;
+        if (!absent(cached)) usage.withObjectProperty("input_tokens_details").set("cached_tokens", cached);
+        if (knownWrites) usage.withObjectProperty("input_tokens_details").set("cache_write_tokens", written);
         if (!absent(reasoning)) usage.putObject("output_tokens_details").set("reasoning_tokens", reasoning);
         return new LlmUsageStore.Counts(
-                input.longValue(), output.longValue(), absent(cached) ? null : cached.longValue(), total.longValue());
+                input.longValue(),
+                output.longValue(),
+                absent(cached) ? null : cacheRead,
+                total.longValue(),
+                knownWrites ? written.longValue() : null);
     }
 
     private static boolean function(JsonNode item) {

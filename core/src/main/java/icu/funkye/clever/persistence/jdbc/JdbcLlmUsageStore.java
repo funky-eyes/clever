@@ -50,7 +50,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private static final String FINISH =
             """
             UPDATE clever_llm_usage SET outcome=?, usage_state=?, duration_ns=?, first_content_ns=?,
-            input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?
+            input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?, cache_creation_tokens=?
             """
                     + PENDING;
     private static final String FINISH_UNMETERED = FINISH
@@ -311,8 +311,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setObject(6, counts == null ? null : counts.output(), Types.BIGINT);
             s.setObject(7, counts == null ? null : counts.cached(), Types.BIGINT);
             s.setObject(8, counts == null ? null : counts.total(), Types.BIGINT);
-            s.setString(9, key.requestId());
-            s.setInt(10, key.attempt());
+            s.setObject(9, counts == null ? null : counts.cacheCreation(), Types.BIGINT);
+            s.setString(10, key.requestId());
+            s.setInt(11, key.attempt());
             return s.executeUpdate() == 1;
         }
     }
@@ -332,7 +333,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                  COUNT(CASE WHEN outcome='UPSTREAM_ERROR' THEN 1 END),
                  COUNT(CASE WHEN outcome='SHUTDOWN' THEN 1 END), COUNT(first_content_ns),
                  SUM(CAST(input_tokens AS DECIMAL(38,0))), SUM(CAST(output_tokens AS DECIMAL(38,0))),
-                 SUM(CAST(cached_tokens AS DECIMAL(38,0))), SUM(CAST(total_tokens AS DECIMAL(38,0)))
+                 SUM(CAST(cached_tokens AS DECIMAL(38,0))), SUM(CAST(total_tokens AS DECIMAL(38,0))),
+                 SUM(CAST(cache_creation_tokens AS DECIMAL(38,0)))
                 FROM clever_llm_usage WHERE team_id=?
                 """
                         + (caller == null ? "" : " AND caller_id=?") + (model == null ? "" : " AND model_id=?");
@@ -362,7 +364,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         r.getBigDecimal(13),
                         r.getBigDecimal(14),
                         r.getBigDecimal(15),
-                        r.getBigDecimal(16));
+                        r.getBigDecimal(16),
+                        r.getBigDecimal(17));
             }
         }
     }

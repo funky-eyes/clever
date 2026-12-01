@@ -195,7 +195,9 @@ final class AnthropicChat {
                     .put("completion_tokens", output)
                     .put("total_tokens", Math.addExact(prompt, output));
             if (source.hasNonNull("cache_read_input_tokens"))
-                result.putObject("prompt_tokens_details").put("cached_tokens", read);
+                result.withObjectProperty("prompt_tokens_details").put("cached_tokens", read);
+            if (source.hasNonNull("cache_creation_input_tokens"))
+                result.withObjectProperty("prompt_tokens_details").put("cache_write_tokens", written);
             return result;
         } catch (ArithmeticException e) {
             throw Failure.provider();

@@ -79,11 +79,12 @@ public final class LlmManagementApi {
                         .put("timeout", a.timedOut())
                         .put("upstream_error", a.upstreamErrors())
                         .put("shutdown", a.shutdown());
-                result.putObject("tokens")
+                var tokens = result.putObject("tokens")
                         .put("input", a.input())
                         .put("output", a.output())
                         .put("cached", a.cached())
                         .put("total", a.total());
+                if (a.cacheCreation() != null) tokens.put("cache_creation", a.cacheCreation());
                 return json(200, result);
             }));
         var spend = usage.spend();
@@ -546,7 +547,15 @@ public final class LlmManagementApi {
 
     private GatewayResponse saveModel(GatewayRequest r) throws Exception {
         boolean create = id(r) == null;
-        ObjectNode b = body(r, "name", "provider_id", "provider_model", "enabled", "version", "capability");
+        ObjectNode b = body(
+                r,
+                "name",
+                "provider_id",
+                "provider_model",
+                "enabled",
+                "version",
+                "capability",
+                "anthropic_prompt_cache");
         LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
         long version = version(b, create);
         if (!create && (old.catalogModelId() != null || old.version() != version)) throw new LlmRegistry.Conflict();
@@ -562,7 +571,12 @@ public final class LlmManagementApi {
         } catch (IllegalArgumentException e) {
             throw new BadInput("Expected chat, embeddings, responses or responses_bridge model capability");
         }
-        requireCompatible(team(r), provider, capability, upstream);
+        var selected = requireCompatible(team(r), provider, capability, upstream);
+        var cache = b.has("anthropic_prompt_cache")
+                ? promptCache(b.get("anthropic_prompt_cache"))
+                : create ? null : old.anthropicPromptCache();
+        if (cache != null && !AnthropicPromptCache.supportsModel(selected.adapter(), upstream))
+            throw new BadInput("Anthropic prompt caching requires a native Claude primary model");
         if (!create && old.capability() != capability)
             for (var target : registry.fallbacks(team(r), old.id()).targets())
                 requireCompatible(team(r), target.providerId(), capability, target.providerModel());
@@ -574,17 +588,37 @@ public final class LlmManagementApi {
                 upstream,
                 enabled(b, create || old.enabled()),
                 version,
-                capability);
+                capability,
+                null,
+                cache);
         if (create) registry.createModel(m);
         else registry.updateModel(m);
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
     }
 
-    private void requireCompatible(String team, String provider, LlmRegistry.Capability capability, String upstream)
+    private static AnthropicPromptCache promptCache(JsonNode node) {
+        if (node.isNull()) return null;
+        var ttl = node.path("ttl");
+        var max = node.path("max_breakpoints");
+        if (!node.isObject()
+                || !Set.of("ttl", "max_breakpoints").containsAll(node.propertyNames())
+                || (node.has("ttl") && !ttl.isTextual())
+                || (node.has("max_breakpoints") && (!max.isIntegralNumber() || !max.canConvertToInt())))
+            throw new BadInput("Invalid Anthropic prompt cache policy");
+        try {
+            return new AnthropicPromptCache(ttl.asText("5m"), max.asInt(2));
+        } catch (IllegalArgumentException e) {
+            throw new BadInput("Expected a 5m or 1h TTL and one or two Anthropic prompt cache breakpoints");
+        }
+    }
+
+    private LlmRegistry.Provider requireCompatible(
+            String team, String provider, LlmRegistry.Capability capability, String upstream)
             throws java.sql.SQLException {
         var selected = registry.provider(team, provider).orElseThrow();
         if (!selected.teamId().equals(team)) throw new LlmRegistry.Conflict();
         requireCompatible(selected, capability, upstream);
+        return selected;
     }
 
     private static void requireCompatible(
@@ -619,6 +653,11 @@ public final class LlmManagementApi {
                 .put("capability", m.capability().wireName())
                 .put("enabled", m.enabled())
                 .put("version", m.version());
+        var cache = m.anthropicPromptCache();
+        if (cache != null)
+            view.putObject("anthropic_prompt_cache")
+                    .put("ttl", cache.ttl())
+                    .put("max_breakpoints", cache.maxBreakpoints());
         return m.catalogModelId() == null ? view : view.put("catalog_model_id", m.catalogModelId());
     }
 

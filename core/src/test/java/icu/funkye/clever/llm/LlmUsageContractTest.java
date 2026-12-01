@@ -71,7 +71,7 @@ class LlmUsageContractTest {
             var retry = new LlmUsageStore.Key(requestId, 2);
             var writer = new JdbcLlmUsageStore(db);
             var reader = new JdbcLlmUsageStore(replica);
-            var counts = new LlmUsageStore.Counts(8, 3, 2L, 11);
+            var counts = new LlmUsageStore.Counts(8, 3, 2L, 11, 4L);
             assertThat(writer.begin(first, "caller-a", model, true, 1)).isTrue();
             assertThat(reader.begin(first, "caller-a", model, true, 1)).isFalse();
             assertThat(reader.aggregate(team, null, null).pending()).isOne();
@@ -99,6 +99,7 @@ class LlmUsageContractTest {
             assertThat(a.input()).isEqualByComparingTo("8");
             assertThat(a.output()).isEqualByComparingTo("3");
             assertThat(a.cached()).isEqualByComparingTo("2");
+            assertThat(a.cacheCreation()).isEqualByComparingTo("4");
             assertThat(a.total()).isEqualByComparingTo("11");
             assertThat(reader.aggregate(team, "other", null).requests()).isZero();
             assertThat(reader.aggregate(team, null, "other").requests()).isZero();

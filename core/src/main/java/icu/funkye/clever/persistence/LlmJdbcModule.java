@@ -77,7 +77,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                                 connection, "clever_llm_model", "retry_policy", "VARCHAR(256)")),
                 new JdbcMigration(11, "LLM target health and cooldown", LlmJdbcModule::createHealth),
                 new JdbcMigration(12, "LLM prices, spend estimates and team budgets", LlmJdbcModule::createSpend),
-                new JdbcMigration(13, "LLM routing observations", LlmJdbcModule::createRoutingObservations));
+                new JdbcMigration(13, "LLM routing observations", LlmJdbcModule::createRoutingObservations),
+                new JdbcMigration(14, "Anthropic prompt cache policy and creation usage", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_model", "anthropic_prompt_cache", "VARCHAR(8)");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_usage", "cache_creation_tokens", "BIGINT");
+                }));
     }
 
     private static void createRoutingObservations(Connection c) throws SQLException {
