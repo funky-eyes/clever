@@ -334,13 +334,36 @@ with client.responses.stream(model="respond", input="Summarize this request.") a
 
 Requests accept one UTF-8 JSON object with `model` and `input`. Input is a string or up to 128 items. Message items accept system, developer, user and assistant roles, with strings or `input_text` parts. Replayed assistant messages can include `output_text` or `refusal` parts. Replay a `function_call` and a later `function_call_output` with the same `call_id` to continue a turn. Each function result is a string. Preserve the tool's argument string and validate it in the application before executing the function.
 
-The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. It sends `store:false` to the provider on every attempt. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, reasoning items, and provider-native translation are outside this endpoint's supported shape.
+The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs, and reasoning items are outside the supported request shape.
 
-Response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
+In native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal and function-call items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
 
 The endpoint uses the same alias authorization, deadline, target selection, and caller/model/provider quotas as the other inference routes. Failover is restricted to eligible pre-commit attempts, including an explicit upstream 429. Once the SSE response is committed, an interruption ends that stream. Provider token counts, including cached input when supplied, feed the existing durable usage reports. Closing the downstream response cancels the upstream body.
 
 Run `python3 scripts/smoke_llm_responses.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured with `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. The script starts both JVM installations with `bin/clever run` and stops them at exit.
+
+#### Responses through a Chat adapter
+
+Set the model alias capability to **Responses API via Chat adapter** (`responses_bridge`) when the upstream serves Chat Completions or Anthropic Messages. Select **Responses API** (`responses`) for an OpenAI-compatible upstream that serves native Responses. Both modes use `POST /v1/responses` and the same caller grant. An owned alias can switch modes with its current version. Its primary and fallback targets must support the selected mode. Upgrade every serving replica before enabling the new capability.
+
+| Provider adapter | `responses` | `responses_bridge` |
+| --- | --- | --- |
+| OpenAI-compatible | `POST /responses` | `POST /chat/completions` |
+| Anthropic | Unavailable | `POST /messages` via the existing Chat adapter |
+| Azure OpenAI | Unavailable | Unavailable |
+
+| Responses field or result | Bridge behavior |
+| --- | --- |
+| `input`, `instructions` | Text and typed text parts become Chat messages. Instructions precede history. Replayed refusal text becomes assistant text. |
+| Function call and result history | Each contiguous group of calls must be followed by its matching results before the next turn. A call's `call_id` becomes the Chat tool-call ID and correlates to the result. |
+| `tools`, `tool_choice`, `parallel_tool_calls` | Function definitions, named choice and parallel settings use the selected Chat adapter. Anthropic retains its adapter restrictions on tool arguments and instruction placement. |
+| `max_output_tokens`, `temperature`, `top_p`, `stream` | Map to the Chat output limit, sampling controls and streaming flag. The Anthropic adapter applies its own temperature range. |
+| JSON and SSE results | Serve text, refusal and function-call items with the public alias, gateway-generated response/item IDs and the original provider call IDs. Normalize provider usage including cached input when reported. A length limit or content filter yields `incomplete`. |
+| Other features | The stateless request validator rejects unsupported fields, including stored continuation, background mode, images and hosted tools. Provider-specific reasoning text is outside the translated output. |
+
+The stream emits Responses events as Chat chunks arrive. It completes only after a valid upstream finish and terminator. If the upstream fails after SSE is committed, Clever sends a Responses error event when the downstream connection is still writable. Authorization, attempt routing, quotas, budgets and usage settlement follow the same path as native Responses.
+
+Run `python3 scripts/smoke_llm_responses_bridge.py --jar <shaded-jar>` to verify both adapters through two JVMs and the console. Use the same disposable PostgreSQL variables as the native probe. The script also uses Node.js with Playwright and Chromium. Set `CLEVER_PLAYWRIGHT_MODULE` or `CLEVER_CHROMIUM_EXECUTABLE` if using an existing installation.
 
 ### Azure OpenAI provider
 

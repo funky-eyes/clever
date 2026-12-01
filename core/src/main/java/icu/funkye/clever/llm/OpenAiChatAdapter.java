@@ -72,6 +72,46 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.maxResponseBytes = maxResponseBytes;
     }
 
+    GatewayResponse respondFromChat(
+            OpenAiResponses.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            boolean anthropic)
+            throws IOException, InterruptedException {
+        var chat = OpenAiResponsesChatBridge.request(input);
+        var request = upstreamRequest(
+                endpoint(base, anthropic ? "messages" : "chat/completions"),
+                chatPayload(chat, model, anthropic, input.stream() && !anthropic),
+                secret,
+                input.stream(),
+                deadline,
+                anthropic);
+        var tools = OpenAiTools.selection(chat);
+        var usage = begin(key, credential, model, input.stream());
+        if (input.stream())
+            return streams.openResponsesFromChat(
+                    request, model.name(), input, tools, abort, usage, deadline, anthropic);
+        try {
+            var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage);
+            var output = OpenAiResponsesChatBridge.response(result, model.name(), input);
+            var response = OpenAiApi.json(200, output.body());
+            if (response.body().length > maxResponseBytes) throw Failure.provider();
+            if (usage != null) {
+                if (!output.body().path("output").isEmpty()) usage.content();
+                usage.finish(SUCCESS, output.counts(), null);
+            }
+            return response;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
+    }
+
     GatewayResponse respond(
             OpenAiResponses.Request input,
             LlmRegistry.Model model,

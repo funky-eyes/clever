@@ -100,8 +100,23 @@ final class OpenAiStreams implements AutoCloseable {
             LlmUsageAttempt usage,
             long deadline)
             throws IOException, InterruptedException {
-        var attempt = new Attempt(new OpenAiResponseEvents(alias, spec, usage), usage);
+        var attempt = new Attempt(new OpenAiResponseEvents(alias, spec, usage), null, usage);
         return dispatch(request, abort, deadline, attempt);
+    }
+
+    GatewayResponse openResponsesFromChat(
+            ApacheLlmTransport.Request request,
+            String alias,
+            OpenAiResponses.Request spec,
+            OpenAiTools.Selection tools,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline,
+            boolean anthropic)
+            throws IOException, InterruptedException {
+        var events = new OpenAiResponseEvents(alias, spec, usage);
+        var bridge = new OpenAiResponsesChatEvents(alias, tools, events, eventLimit, anthropic);
+        return dispatch(request, abort, deadline, new Attempt(events, bridge, usage));
     }
 
     GatewayResponse openMessages(
@@ -185,6 +200,7 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
         final OpenAiStreamChunks chunks;
         final OpenAiResponseEvents responses;
+        final OpenAiResponsesChatEvents bridge;
         final AnthropicEvents anthropic;
         final AnthropicOutputEvents messages;
         final long firstDeadline = System.nanoTime() + firstNanos;
@@ -208,13 +224,15 @@ final class OpenAiStreams implements AutoCloseable {
             this.usage = usage;
             chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure);
             responses = null;
+            bridge = null;
             this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
             messages = null;
         }
 
-        Attempt(OpenAiResponseEvents responses, LlmUsageAttempt usage) {
+        Attempt(OpenAiResponseEvents responses, OpenAiResponsesChatEvents bridge, LlmUsageAttempt usage) {
             this.usage = usage;
             this.responses = responses;
+            this.bridge = bridge;
             chunks = null;
             anthropic = null;
             messages = null;
@@ -224,6 +242,7 @@ final class OpenAiStreams implements AutoCloseable {
             this.usage = usage;
             this.messages = messages;
             responses = null;
+            bridge = null;
             chunks = null;
             anthropic = null;
         }
@@ -263,8 +282,8 @@ final class OpenAiStreams implements AutoCloseable {
             while (true) {
                 checkActive();
                 if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream timed out");
-                if (messages != null) {
-                    byte[] pending = messages.pending();
+                if (bridge != null || messages != null) {
+                    byte[] pending = bridge != null ? bridge.pending() : messages.pending();
                     if (pending != null) return boundedFrame(pending);
                 }
                 if (anthropic != null && anthropic.donePending()) return OpenAiStreamChunks.DONE;
@@ -275,7 +294,8 @@ final class OpenAiStreams implements AutoCloseable {
                 byte[] data = decoder.next(batch);
                 if (data != null) {
                     byte[] frame;
-                    if (messages != null) frame = messages.project(data);
+                    if (bridge != null) frame = bridge.project(data);
+                    else if (messages != null) frame = messages.project(data);
                     else if (responses != null) frame = responses.project(data);
                     else frame = anthropic == null ? chunks.project(data) : anthropic.project(data);
                     if (frame != null) {
