@@ -424,6 +424,7 @@ const adapterLabels = {
 
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
+  chat_audio_input: 'llmCapabilityChatAudioInput',
   embeddings: 'llmCapabilityEmbeddings',
   rerank: 'llmCapabilityRerank',
   responses: 'llmCapabilityResponses',
@@ -683,6 +684,7 @@ function RegistryPanel({
                   }}
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
+                    { value: 'chat_audio_input', label: t('llmCapabilityChatAudioInput') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
                     { value: 'rerank', label: t('llmCapabilityRerank') },
                     { value: 'responses', label: t('llmCapabilityResponses') },

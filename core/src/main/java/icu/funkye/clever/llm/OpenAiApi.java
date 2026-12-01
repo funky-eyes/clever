@@ -119,7 +119,8 @@ public final class OpenAiApi {
                 capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
-                    case CHAT -> nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
+                    case CHAT, CHAT_AUDIO_INPUT ->
+                        nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RERANK -> rerank.body();
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
@@ -150,6 +151,18 @@ public final class OpenAiApi {
             routes = routes.stream().filter(binding::matches).toList();
             if (routes.isEmpty()) throw LlmResponsesAffinity.notFound();
         }
+        boolean chat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        boolean audioInput = chat && OpenAiChatContent.hasAudio(body.path("messages"));
+        if (audioInput) {
+            routes = routes.stream()
+                    .filter(route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT
+                            && LlmRegistry.openAiChatWire(route.adapter()))
+                    .toList();
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid("messages", "The model alias does not support chat audio input.");
+            }
+        }
         boolean openAiAvailable = anthropic == AnthropicAction.GENERATE
                 && routes.stream().anyMatch(route -> LlmRegistry.openAiChatWire(route.adapter()));
         var translated = openAiAvailable ? OpenAiAnthropicBridge.request(nativeInput) : null;
@@ -158,8 +171,7 @@ public final class OpenAiApi {
                     .filter(route -> "anthropic".equals(route.adapter())
                             || (translated != null && LlmRegistry.openAiChatWire(route.adapter())))
                     .toList();
-        String openAiParameter =
-                nativeInput == null && capability == LlmRegistry.Capability.CHAT ? openAiChatParameter(body) : null;
+        String openAiParameter = chat ? openAiChatParameter(body) : null;
         if (openAiParameter != null) {
             routes = routes.stream()
                     .filter(route -> LlmRegistry.openAiChatWire(route.adapter()))
@@ -245,9 +257,11 @@ public final class OpenAiApi {
                 boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
                 boolean verifiedStateful =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_STATE;
+                boolean audioChat = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
                 if (verifiedStateful != stateful
-                        || (!bridge && !stateful && model.capability() != capability)
-                        || !LlmRegistry.supports(wire, model.capability())) throw new LlmCallerAccess.Denied();
+                        || !(bridge || stateful || audioChat || model.capability() == capability)
+                        || !LlmRegistry.supports(wire, model.capability())
+                        || (audioInput && !audioChat)) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
                 if (AzureOpenAi.ADAPTER.equals(wire)) {
@@ -371,7 +385,7 @@ public final class OpenAiApi {
         if (action == AnthropicAction.COUNT) return LlmRoutingSignal.Kind.COUNT;
         if (action == AnthropicAction.GENERATE) return LlmRoutingSignal.Kind.MESSAGES;
         return switch (capability) {
-            case CHAT -> LlmRoutingSignal.Kind.CHAT;
+            case CHAT, CHAT_AUDIO_INPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
