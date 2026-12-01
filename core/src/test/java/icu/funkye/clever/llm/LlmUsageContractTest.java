@@ -6,16 +6,23 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LlmUsageContractTest {
@@ -109,6 +116,116 @@ class LlmUsageContractTest {
                     assertThat(r.getLong(5)).isEqualTo(30L);
                 }
             }
+            exerciseSpending(db, writer, reader, threads, team, counts);
+        }
+    }
+
+    private static void exerciseSpending(
+            HikariDataSource db,
+            LlmUsageStore writer,
+            LlmUsageStore reader,
+            ExecutorService threads,
+            String team,
+            LlmUsageStore.Counts counts)
+            throws Exception {
+        String providerId = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        providerId, team, "priced", "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var model =
+                new LlmRegistry.Model(UUID.randomUUID().toString(), team, "priced", providerId, "wire/Model", true, 0);
+        registry.createModel(model);
+        new JdbcLlmQuotaStore(db)
+                .replace(
+                        team,
+                        LlmQuotaStore.Scope.MODEL,
+                        model.id(),
+                        0,
+                        new LlmQuotaStore.Limits(10L, null, null, null));
+        var usd = LlmSpendStore.Currency.USD;
+        var eur = LlmSpendStore.Currency.EUR;
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var price = new LlmSpendStore.Price(
+                usd, new BigDecimal("100000"), new BigDecimal("50000"), new BigDecimal("200000"), BigDecimal.ONE);
+        assertThat(spend.replacePricing(providerId, model.providerModel(), 0, price)
+                        .version())
+                .isOne();
+        assertThat(peer.pricing(providerId, "wire/model").price()).isNull();
+        spend.replaceBudget(team, new LlmSpendStore.Budget(0, usd, BigDecimal.ONE));
+        var one = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var two = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var simultaneous = new CountDownLatch(1);
+        var first = threads.submit(() -> {
+            simultaneous.await();
+            return allowed(writer, one, model);
+        });
+        var second = threads.submit(() -> {
+            simultaneous.await();
+            return allowed(reader, two, model);
+        });
+        simultaneous.countDown();
+        boolean firstAdmitted = first.get();
+        assertThat(second.get()).isNotEqualTo(firstAdmitted);
+        var admitted = firstAdmitted ? one : two;
+        assertThat(peer.budget(team).totals().held()).isEqualByComparingTo(BigDecimal.ONE);
+        try (var c = db.getConnection();
+                var query = c.prepareStatement(
+                        "SELECT requests_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+            query.setString(1, team);
+            query.setString(2, model.id());
+            try (var rows = query.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isOne();
+            }
+        }
+        spend.replacePricing(
+                providerId,
+                model.providerModel(),
+                1,
+                new LlmSpendStore.Price(eur, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.ONE));
+        assertThat(reader.finish(admitted, SUCCESS, counts, 55, null)).isTrue();
+        assertThat(writer.finish(admitted, SUCCESS, counts, 56, null)).isFalse();
+        var state = peer.budget(team);
+        assertThat(state.totals().estimated()).isEqualByComparingTo("1.3");
+        assertThat(state.totals().held()).isEqualByComparingTo("0");
+        assertThat(reader.aggregate(team, null, model.id()).attempts()).isOne();
+        assertThatThrownBy(() -> peer.replaceBudget(team, new LlmSpendStore.Budget(1, eur, BigDecimal.TEN)))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThatThrownBy(() -> writer.begin(
+                        new LlmUsageStore.Key(UUID.randomUUID().toString(), 1), "caller-a", model, false, 0))
+                .isInstanceOf(LlmSpendStore.PriceRequired.class);
+
+        // Move a recorded charge into the preceding UTC day without waiting for midnight.
+        try (var c = db.getConnection();
+                var update = c.prepareStatement("UPDATE clever_llm_spend SET admitted_ms=? WHERE request_id=?")) {
+            update.setLong(1, state.startsAtMs() - 1);
+            update.setString(2, admitted.requestId());
+            assertThat(update.executeUpdate()).isOne();
+        }
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("0");
+        peer.replaceBudget(team, new LlmSpendStore.Budget(1, eur, BigDecimal.ONE));
+        var abandoned = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.begin(abandoned, "caller-a", model, false, 0, 1)).isTrue();
+        Thread.sleep(20);
+        assertThat(peer.budget(team).totals().uncertain()).isEqualByComparingTo("1");
+        assertThat(reader.finish(abandoned, UPSTREAM_ERROR, null, 75, null, true))
+                .isTrue();
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("0");
+        assertThat(peer.totals(team, null, model.id(), providerId)).anySatisfy(row -> {
+            assertThat(row.currency()).isEqualTo(usd);
+            assertThat(row.estimated()).isEqualByComparingTo("1.3");
+        });
+    }
+
+    private static boolean allowed(LlmUsageStore store, LlmUsageStore.Key key, LlmRegistry.Model model)
+            throws Exception {
+        try {
+            return store.begin(key, "caller-a", model, false, 0);
+        } catch (LlmSpendStore.Exceeded exhausted) {
+            return false;
         }
     }
 

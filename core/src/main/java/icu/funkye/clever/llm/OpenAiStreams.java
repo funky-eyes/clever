@@ -149,10 +149,10 @@ final class OpenAiStreams implements AutoCloseable {
             }
             return attempt.open(request, deadline);
         } catch (HttpTimeoutException e) {
-            attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(e));
+            attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(e), OpenAiApi.refundableRejection(e));
             throw e;
         } catch (InterruptedException | IOException | RuntimeException e) {
-            attempt.finish(UPSTREAM_ERROR, OpenAiApi.safeToRetry(e));
+            attempt.finish(UPSTREAM_ERROR, OpenAiApi.safeToRetry(e), OpenAiApi.refundableRejection(e));
             if (attempt.outcome == TIMEOUT) throw new HttpTimeoutException("Provider stream timed out");
             throw e;
         }
@@ -233,6 +233,10 @@ final class OpenAiStreams implements AutoCloseable {
             checkActive();
             long budget = deadline - System.nanoTime();
             if (budget <= 0) throw new HttpTimeoutException("Provider stream timed out");
+            synchronized (this) {
+                checkActive();
+                if (usage != null) usage.dispatched();
+            }
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
             var response = input.headers(firstDeadline);
@@ -345,10 +349,10 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         void finish(LlmStreamOutcome reason) {
-            finish(reason, false);
+            finish(reason, false, false);
         }
 
-        private void finish(LlmStreamOutcome reason, boolean beforeRetry) {
+        private void finish(LlmStreamOutcome reason, boolean beforeRetry, boolean refundable) {
             LlmUsageStore.Counts counts;
             synchronized (this) {
                 if (outcome != null) return;
@@ -382,7 +386,7 @@ final class OpenAiStreams implements AutoCloseable {
             metrics.llmStreamFinished(
                     reason, chunks != null ? chunks.totalTokens() : counts == null ? -1 : counts.total());
             // Release the shared caller/alias lease on the request thread before the next admission.
-            if (beforeRetry && usage != null) usage.finishBeforeRetry(reason);
+            if (beforeRetry && usage != null) usage.finishBeforeRetry(reason, refundable);
         }
     }
 }

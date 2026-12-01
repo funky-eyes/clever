@@ -37,6 +37,7 @@ import {
 import { TokensPage } from './TokensPage';
 import { LlmFallbacks } from './LlmFallbacks';
 import { LlmQuotaPanel, LlmUsagePanel } from './LlmReports';
+import { LlmSpendPanel } from './LlmSpend';
 
 export type LlmProps = { api: LlmApi; t: (key: MessageKey) => string };
 type EntryProps = LlmProps & { onOpenTeams: () => void };
@@ -279,6 +280,11 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
               children: (
                 <LlmQuotaPanel api={api} t={t} team={team} models={models} providers={providers} manage={manage} />
               ),
+            },
+            {
+              key: 'spend',
+              label: t('llmSpendTab'),
+              children: <LlmSpendPanel api={api} t={t} root={root} team={team} providers={providers} manage={manage} />,
             },
             {
               key: 'usage',

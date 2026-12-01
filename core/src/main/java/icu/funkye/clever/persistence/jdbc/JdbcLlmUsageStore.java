@@ -2,8 +2,10 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.persistence.StableKeyHash;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -14,9 +16,16 @@ import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 
 public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
+    private final LlmSpendStore spend;
 
     public JdbcLlmUsageStore(DataSource db) {
         this.db = db;
+        this.spend = new JdbcLlmSpendStore(db);
+    }
+
+    @Override
+    public LlmSpendStore spend() {
+        return spend;
     }
 
     private static final String INSERT =
@@ -29,6 +38,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
+            AND (?=0 OR (
+              NOT EXISTS (SELECT 1 FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
     private static final String METERED = INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?)";
     private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
@@ -38,8 +50,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?
             """
                     + PENDING;
-    private static final String FINISH_UNMETERED =
-            FINISH + " AND caller_lease_ms IS NULL AND model_lease_ms IS NULL AND provider_lease_ms IS NULL";
+    private static final String FINISH_UNMETERED = FINISH
+            + " AND caller_lease_ms IS NULL AND model_lease_ms IS NULL AND provider_lease_ms IS NULL"
+            + " AND NOT EXISTS (SELECT 1 FROM clever_llm_spend s WHERE s.request_id=clever_llm_usage.request_id"
+            + " AND s.attempt_no=clever_llm_usage.attempt_no)";
 
     @Override
     public boolean begin(Key key, String credential, LlmRegistry.Model model, boolean streaming, long started)
@@ -71,7 +85,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean retriedScope)
             throws SQLException {
         try (var c = db.getConnection()) {
-            if (insert(c, key, credential, model, streaming, started, null, null, null, true)) return true;
+            if (insert(c, key, credential, model, streaming, started, null, null, null, true, meteredTokens))
+                return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
@@ -105,7 +120,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         caller == null ? null : expires,
                         alias == null ? null : expires,
                         target == null ? null : expires,
-                        false);
+                        false,
+                        meteredTokens);
+                if (meteredTokens) JdbcLlmSpendStore.reserve(c, key, model, leaseMillis);
                 c.commit();
                 return true;
             } catch (SQLException | RuntimeException e) {
@@ -156,7 +173,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long callerLease,
             Long modelLease,
             Long targetLease,
-            boolean unmetered)
+            boolean unmetered,
+            boolean meteredTokens)
             throws SQLException {
         try (var s = c.prepareStatement(unmetered ? UNMETERED : METERED)) {
             s.setString(1, key.requestId());
@@ -174,6 +192,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 s.setString(12, credential);
                 s.setString(13, model.id());
                 s.setString(14, model.providerId());
+                s.setInt(15, meteredTokens ? 1 : 0);
+                s.setString(16, model.teamId());
+                s.setString(17, model.providerId());
+                s.setString(18, StableKeyHash.sha256(model.providerModel()));
             } else {
                 s.setObject(11, callerLease, Types.BIGINT);
                 s.setObject(12, modelLease, Types.BIGINT);
@@ -186,6 +208,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     @Override
     public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first)
             throws SQLException {
+        return finish(key, outcome, counts, duration, first, false);
+    }
+
+    @Override
+    public boolean finish(
+            Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first, boolean refundable)
+            throws SQLException {
         try (var c = db.getConnection()) {
             if (complete(c, FINISH_UNMETERED, key, outcome, counts, duration, first)) return true;
             JdbcLlmQuotaStore.transaction(c);
@@ -194,6 +223,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                     c.rollback();
                     return false;
                 }
+                JdbcLlmSpendStore.settle(c, key, counts, refundable);
                 boolean updated = complete(c, FINISH, key, outcome, counts, duration, first);
                 c.commit();
                 return updated;

@@ -174,6 +174,14 @@ def verify(jar):
                 {"provider_id": standby["id"], "status": "healthy"},
             ],
         }
+        status, price = api(second, "GET", root + "pricing/" + provider["id"] + "?model=vendor-native", bearer=session)
+        assert status == 200 and price == {"version": 1, "price": {
+            "currency": "USD", "input_per_million": "100000", "cached_input_per_million": "100000",
+            "output_per_million": "100000", "hold": "1",
+        }}
+        status, budget = api(second, "GET", root + "budget", bearer=session)
+        assert status == 200 and budget["daily_limit"] == "10" and budget["remaining"] == "10"
+
         status, tokens = api(
             second, "GET", "/tokens?team_id=" + actor["team"], bearer=session
         )
@@ -204,6 +212,8 @@ def verify(jar):
                 break
             time.sleep(0.05)
         assert usage["tokens"]["total"] == 10
+        status, budget = api(second, "GET", root + "budget", bearer=session)
+        assert status == 200 and budget["estimated"] == "1" and budget["remaining"] == "9", budget
         denied(lambda: client.chat.completions.create(**args), 429, "quota_exceeded")
         for base in (first, second):
             for path in (
@@ -212,6 +222,9 @@ def verify(jar):
                 "models",
                 "models/" + model["id"],
                 "usage",
+                "budget",
+                "spend",
+                "pricing/" + provider["id"] + "?model=vendor-native",
                 "models/" + model["id"] + "/fallbacks",
                 "quotas/targets/" + provider["id"],
                 "quotas/models/" + model["id"],
@@ -321,7 +334,7 @@ def verify(jar):
             for _, headers, body in server.calls
         )
         print(
-            "PASS Chromium console setup, fallback, retry, and target health editor, key rotation, caller grants and revocation, model quota and usage; "
+            "PASS Chromium console setup, routing, target health, pricing and team budget, key rotation, caller grants and revocation, model quota and usage; "
             "two team admins, two PostgreSQL-backed JVMs, SDK discovery/JSON/SSE, two upstream calls, 10 tokens"
         )
 

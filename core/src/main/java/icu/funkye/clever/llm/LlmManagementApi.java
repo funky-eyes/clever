@@ -24,9 +24,11 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Set;
@@ -84,6 +86,136 @@ public final class LlmManagementApi {
                         .put("total", a.total());
                 return json(200, result);
             }));
+        var spend = usage.spend();
+        if (spend != null) registerSpend(router, spend);
+    }
+
+    private void registerSpend(Router router, LlmSpendStore spend) {
+        for (String base : List.of(BASE, CATALOG)) {
+            String pricing = base + "pricing/{id}";
+            router.get(
+                    pricing,
+                    secure(
+                            "llm_price",
+                            AuditAction.READ,
+                            r -> json(200, priceView(spend.pricing(id(r), pricedModel(r))))));
+            router.put(pricing, secure("llm_price", AuditAction.UPDATE, r -> {
+                String model = pricedModel(r);
+                var b = body(r, "version", "price");
+                var value = b.get("price");
+                if (value == null) throw new BadInput("Expected price or explicit null");
+                LlmSpendStore.Price price = value.isNull() ? null : price(value);
+                return json(200, priceView(spend.replacePricing(id(r), model, version(b, false), price)));
+            }));
+            router.get(base + "spend", secure("llm_spend", AuditAction.READ, r -> {
+                if (!Set.of("caller_id", "model_id", "provider_id")
+                        .containsAll(r.queryParams().keySet())) throw new BadInput("Unsupported spend filter");
+                var result = JSON.createObjectNode();
+                var totals = result.putArray("estimated_spend");
+                for (var total : spend.totals(
+                        team(r), filter(r, "caller_id", 64), filter(r, "model_id", 36), filter(r, "provider_id", 36)))
+                    totals.add(spendView(total));
+                return json(200, result);
+            }));
+        }
+        router.get(
+                BASE + "budget",
+                secure("llm_budget", AuditAction.READ, r -> json(200, budgetView(spend.budget(team(r))))));
+        router.put(BASE + "budget", secure("llm_budget", AuditAction.UPDATE, r -> {
+            var b = body(r, "version", "currency", "daily_limit");
+            if (!b.has("daily_limit")) throw new BadInput("Expected daily_limit or explicit null");
+            LlmSpendStore.Budget budget;
+            try {
+                budget = new LlmSpendStore.Budget(version(b, false), currency(b), money(b, "daily_limit", true));
+            } catch (IllegalArgumentException e) {
+                throw new BadInput(e.getMessage());
+            }
+            return json(200, budgetView(spend.replaceBudget(team(r), budget)));
+        }));
+    }
+
+    private String pricedModel(GatewayRequest r) throws SQLException {
+        var provider = registry.provider(team(r), id(r)).orElseThrow();
+        if (!provider.teamId().equals(team(r))) throw new NoSuchElementException();
+        String model = filter(r, "model", 255);
+        if (model == null || r.queryParams().size() != 1 || model.chars().anyMatch(Character::isISOControl))
+            throw new BadInput("Expected one upstream model identifier");
+        return model;
+    }
+
+    private static LlmSpendStore.Price price(JsonNode node) {
+        if (!node.isObject()
+                || !Set.of("currency", "input_per_million", "cached_input_per_million", "output_per_million", "hold")
+                        .containsAll(node.propertyNames())) throw new BadInput("Invalid upstream model price");
+        try {
+            return new LlmSpendStore.Price(
+                    currency(node),
+                    money(node, "input_per_million", false),
+                    money(node, "cached_input_per_million", true),
+                    money(node, "output_per_million", false),
+                    money(node, "hold", false));
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
+    }
+
+    private static LlmSpendStore.Currency currency(JsonNode node) {
+        var value = node.path("currency");
+        if (value.isTextual()) {
+            try {
+                return LlmSpendStore.Currency.valueOf(value.textValue());
+            } catch (IllegalArgumentException ignored) {
+                // Only currencies exposed by the operator contract are enabled.
+            }
+        }
+        throw new BadInput("Unsupported currency");
+    }
+
+    private static BigDecimal money(JsonNode parent, String name, boolean optional) {
+        var value = parent.get(name);
+        if (optional && (value == null || value.isNull())) return null;
+        if (value == null || !value.isTextual() || !value.textValue().matches("[0-9]{1,9}(\\.[0-9]{1,6})?"))
+            throw new BadInput("Expected a decimal string for " + name);
+        return new BigDecimal(value.textValue());
+    }
+
+    private static String moneyText(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    private static ObjectNode priceView(LlmSpendStore.Pricing pricing) {
+        var result = JSON.createObjectNode().put("version", pricing.version());
+        var price = pricing.price();
+        if (price == null) return result.putNull("price");
+        result.putObject("price")
+                .put("currency", price.currency().name())
+                .put("input_per_million", moneyText(price.input()))
+                .put("cached_input_per_million", moneyText(price.cachedInput()))
+                .put("output_per_million", moneyText(price.output()))
+                .put("hold", moneyText(price.hold()));
+        return result;
+    }
+
+    private static ObjectNode spendView(LlmSpendStore.Totals total) {
+        return JSON.createObjectNode()
+                .put("currency", total.currency().name())
+                .put("estimated", moneyText(total.estimated()))
+                .put("held", moneyText(total.held()))
+                .put("uncertain", moneyText(total.uncertain()));
+    }
+
+    private static ObjectNode budgetView(LlmSpendStore.BudgetState state) {
+        var budget = state.budget();
+        var result = spendView(state.totals())
+                .put("version", budget.version())
+                .put("period_start_ms", state.startsAtMs())
+                .put("resets_at_ms", state.resetsAtMs());
+        if (budget.dailyLimit() == null)
+            return result.putNull("daily_limit").putNull("remaining").putNull("overrun");
+        BigDecimal balance = budget.dailyLimit().subtract(state.totals().charged());
+        return result.put("daily_limit", moneyText(budget.dailyLimit()))
+                .put("remaining", moneyText(balance.max(BigDecimal.ZERO)))
+                .put("overrun", moneyText(balance.negate().max(BigDecimal.ZERO)));
     }
 
     public void register(Router router, LlmUsageStore usage, LlmQuotaStore quotas) {

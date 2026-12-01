@@ -214,6 +214,27 @@ try {
     await dialog.getByText('Standby · Healthy', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
+    await tab('Spend & budgets');
+    await page.getByRole('switch', { name: 'Enable daily budget', exact: true }).click();
+    await page.getByLabel('Daily limit', { exact: true }).fill('10');
+    const budgetWrite = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/budget'));
+    await button('Save budget').click();
+    assert.equal((await budgetWrite).status(), 200);
+
+    await select(page.getByRole('combobox', { name: 'Provider', exact: true }), 'Primary');
+    await page.getByLabel('Provider model ID', { exact: true }).fill('vendor-native');
+    await button('Load').click();
+    const pricingSwitch = page.getByRole('switch', { name: 'Enable pricing', exact: true });
+    await pricingSwitch.click();
+    assert.equal(await pricingSwitch.getAttribute('aria-checked'), 'true');
+    assert.equal(await page.getByRole('switch', { name: 'Enable daily budget', exact: true }).getAttribute('aria-checked'), 'true');
+    await page.getByLabel(/Input per million tokens/).fill('100000');
+    await page.getByLabel(/Output per million tokens/).fill('100000');
+    await page.getByLabel(/Hold per attempt/).fill('1');
+    const priceWrite = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().includes('/pricing/'));
+    await button('Save price').click();
+    assert.equal((await priceWrite).status(), 200);
+
     await tab('Caller tokens');
     await button('Create token').click();
     await dialog.getByLabel('Name', { exact: true }).fill('acceptance-client');

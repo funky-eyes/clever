@@ -287,6 +287,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在模型別名的路由策略中，最多加入兩個同團隊的其他供應商，填寫各自的上游模型 ID，再依優先順序儲存。順序容錯移轉會先呼叫主要供應商。可在配額中設定供應商共用上限，在用量中依供應商查看實際嘗試次數。串流輸出開始後若中斷，本次請求即結束。可選擇順序容錯移轉、加權輪詢或工作階段黏性。權重範圍為 1–100，使用黏性路由時傳送 `X-Clever-Session-ID`。 在同一面板可設定最多切換目標數、每個目標的重試次數、重試間隔、可重試的上游狀態碼及 Retry-After 上限。 在同一面板啟用目標健康檢查後，可設定連續失敗閾值和冷卻時間並查看各目標狀態。冷卻後由正常推論請求驗證恢復。
 
+在**費用與預算**中設定上游模型單價、每次嘗試的預留金額和團隊每日限額，並依幣別查看估算費用、進行中的預留及未確認的預留。
+
 在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools)
 
 需要 JSON 輸出時，在 `/v1/chat/completions` 中選擇支援 `response_format` 的 OpenAI 相容模型，使用 `json_object` 啟用 JSON 模式，或用 `json_schema` 指定輸出結構。SSE 使用相同參數。[結構化輸出](../../llm-registry.md#structured-output)

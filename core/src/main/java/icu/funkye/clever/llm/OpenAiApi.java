@@ -303,6 +303,10 @@ public final class OpenAiApi {
                 || (e instanceof Failure failure && LlmRetryPolicy.providerRejection(failure.upstreamStatus));
     }
 
+    static boolean refundableRejection(Throwable e) {
+        return LlmRetryPolicy.preDispatchFailure(e) || e instanceof Failure failure && failure.upstreamStatus == 429;
+    }
+
     private static GatewayHandler guarded(GatewayHandler handler) {
         return request -> {
             try {
@@ -312,6 +316,14 @@ public final class OpenAiApi {
                         401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required.");
             } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict e) {
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
+            } catch (LlmSpendStore.Exceeded e) {
+                var response = error(429, "rate_limit_error", "budget_exceeded", null, e.getMessage());
+                var headers = new java.util.HashMap<>(response.headers());
+                headers.put("retry-after", Long.toString(e.retryAfter()));
+                return response.withHeaders(headers).withNoStore();
+            } catch (LlmSpendStore.PriceRequired e) {
+                return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
+                        .withNoStore();
             } catch (LlmQuotaStore.Exceeded e) {
                 var response = error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded.");
                 if (e.retryAfter() == 0) return response;

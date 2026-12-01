@@ -93,6 +93,8 @@ class Target(BaseHTTPRequestHandler):
                         "total_tokens": 5,
                     },
                 )
+                if mode == "no-usage":
+                    event.pop("usage")
                 raw = json.dumps(event).encode()
                 content_type = "application/json"
             self.send_response(200)
@@ -668,6 +670,117 @@ def verify(jar):
         assert "health_policy" not in manage("GET", path)
         print("PASS two-replica target health, failure threshold and timeout, all-target 503, "
               "failed and single-flight successful recovery, live SSE and version fencing")
+
+        from urllib.parse import quote
+
+        def price(n, rate, currency="USD", model_name=None, expected=200, numeric=False):
+            name = model_name or f"wire-{n}"
+            location = root + f"pricing/{providers[n]}?model=" + quote(name, safe="")
+            version = manage("GET", location)["version"]
+            return manage("PUT", location, {"version": version, "price": {
+                "currency": currency, "input_per_million": int(rate) if numeric else rate,
+                "output_per_million": rate, "hold": "1",
+            }}, expected)
+
+        def spending(replica=1):
+            status, result = api((first, second)[replica], "GET", root + "budget", bearer=admin)
+            assert status == 200
+            return result
+
+        def limit(amount, currency="USD", expected=200):
+            config = spending(0)
+            return manage("PUT", root + "budget", {
+                "version": config["version"], "currency": currency, "daily_limit": amount}, expected)
+
+        limit("1")
+        before = hits()
+        expect(lambda: retry_chat(1), 503, "budget_price_unavailable")
+        assert delta(before) == [0, 0, 0]
+        price(0, "100000", expected=400, numeric=True)
+        assert price(0, "100000")["version"] == 1
+        price(1, "200000")
+        entered, release = threading.Event(), threading.Event()
+
+        def hold_price():
+            entered.set()
+            if not release.wait(2.5):
+                raise AssertionError("Budget fixture timed out")
+
+        primary.mode, primary.before_reply = "ok", hold_price
+        before = hits()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(retry_chat, 0)
+            try:
+                assert entered.wait(2)
+                peer = spending(1)
+                assert peer["held"] == "1" and peer["remaining"] == "0", peer
+                try:
+                    retry_chat(1)
+                except APIError as error:
+                    assert (error.status_code, error.code) == (429, "budget_exceeded"), error
+                    assert int(error.response.headers["retry-after"]) > 0
+                else:
+                    raise AssertionError("A second replica dispatched beyond the hold")
+                assert delta(before) == [1, 0, 0]
+                assert price(0, "200000")["version"] == 2
+            finally:
+                primary.before_reply = None
+                release.set()
+            assert pending.result(5).model == "chat"
+        peer = spending(1)
+        assert (peer["estimated"], peer["held"], peer["remaining"]) == ("0.5", "0", "0.5"), peer
+
+        limit("2")
+        assert retry_chat(1).model == "chat"
+        peer = spending(0)
+        assert peer["estimated"] == "1.5", peer
+        limit("2", "CNY", 409)
+        price(0, "200000", "CNY")
+        before = hits()
+        expect(lambda: retry_chat(0), 503, "budget_price_unavailable")
+        assert delta(before) == [0, 0, 0]
+        price(0, "200000")
+        model_path = root + "models/" + model
+        model_config = manage("GET", model_path)
+        manage("PUT", model_path, {"version": model_config["version"], "provider_model": "Wire-0"})
+        expect(lambda: retry_chat(1), 503, "budget_price_unavailable")
+        assert delta(before) == [0, 0, 0]
+        model_config = manage("GET", model_path)
+        manage("PUT", model_path, {"version": model_config["version"], "provider_model": "wire-0"})
+
+        limit("3")
+        primary.mode, backup.mode = "rate", "ok"
+        before = hits()
+        assert retry_chat(0).model == "chat" and delta(before) == [1, 1, 0]
+        status, platform = api(second, "GET", root + "spend?provider_id=" + providers[1], bearer=admin)
+        assert status == 200 and platform["estimated_spend"] == [
+            {"currency": "USD", "estimated": "1", "held": "0", "uncertain": "0"}], platform
+
+        limit("3.5")
+        primary.mode = "no-usage"
+        assert retry_chat(1).usage is None
+        peer = spending(1)
+        assert (peer["estimated"], peer["uncertain"], peer["remaining"]) == ("2.5", "1", "0"), peer
+        before = hits()
+        expect(lambda: retry_chat(0), 429, "budget_exceeded")
+        assert delta(before) == [0, 0, 0]
+
+        limit("4.5")
+        price(0, "400000")
+        primary.mode = "ok"
+        assert retry_chat(0).model == "chat"
+        peer = spending(1)
+        assert (peer["estimated"], peer["uncertain"], peer["overrun"]) == ("4.5", "1", "1"), peer
+        before = hits()
+        expect(lambda: retry_chat(0), 429, "budget_exceeded")
+        assert delta(before) == [0, 0, 0]
+        limit("20")
+        token_version = manage("GET", token_path)["version"]
+        manage("PATCH", token_path, {"version": token_version, "allowed_model_ids": []}, 204)
+        expect(lambda: retry_chat(1), 403, "model_access_denied")
+        assert delta(before) == [0, 0, 0] and spending(0)["held"] == "0"
+        print("PASS two-replica team budget: exclusive admission, price versions, currency/model fencing, "
+              "refund before fallback, separate unknown usage, overrun and revoked-access denial")
 
 
 if __name__ == "__main__":
