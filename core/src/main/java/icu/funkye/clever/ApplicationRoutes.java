@@ -41,6 +41,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmBudgetNotifier;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmChatGuardrails;
@@ -119,7 +120,7 @@ import org.slf4j.LoggerFactory;
 final class ApplicationRoutes {
     private static final Logger LOG = LoggerFactory.getLogger(CleverApplication.class);
 
-    record Routes(Router router, DirectProxyMrtrCleanupService directMrtrCleanup) {}
+    record Routes(Router router, DirectProxyMrtrCleanupService directMrtrCleanup, LlmBudgetNotifier budgetNotifier) {}
 
     private ApplicationRoutes() {}
 
@@ -492,6 +493,7 @@ final class ApplicationRoutes {
                             ? virtualListRouter.handle(request)
                             : virtualToolRouter.handle(request));
         }
+        LlmBudgetNotifier budgetNotifier = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
         if (llm != null) {
             var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
@@ -500,6 +502,10 @@ final class ApplicationRoutes {
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
+            var usage = stores.require(LlmUsageStore.class);
+            budgetNotifier = LlmBudgetNotifier.fromSystem(usage.spend(), client, targets);
+            if (budgetNotifier != null)
+                lifecycle.own(ApplicationLifecycle.Resource.LLM_BUDGET_NOTIFIER, budgetNotifier);
             int requestLimit = Math.min(config.maxRequestBytes(), 1024 * 1024);
             var adapter = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_STREAMS,
@@ -509,7 +515,7 @@ final class ApplicationRoutes {
                             requestLimit,
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
-                            stores.require(LlmUsageStore.class)));
+                            usage));
             new OpenAiApi(
                             new LlmCallerAccess(
                                     auth,
@@ -531,7 +537,7 @@ final class ApplicationRoutes {
         GrpcReflectionService grpcReflection =
                 registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
-        return new Routes(router, directMrtrCleanup);
+        return new Routes(router, directMrtrCleanup, budgetNotifier);
     }
 
     record ProductionSnapshot(

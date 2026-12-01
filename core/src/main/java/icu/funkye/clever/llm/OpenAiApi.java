@@ -203,7 +203,7 @@ public final class OpenAiApi {
                 capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
-                    case CHAT, CHAT_AUDIO_INPUT ->
+                    case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
                         nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case RERANK -> rerank.body();
@@ -247,6 +247,17 @@ public final class OpenAiApi {
         var chatRoute = chat ? routes.getFirst() : null;
         var chatPolicy = chat ? callers.chatPolicy(chatRoute) : LlmRegistry.ChatPolicy.DISABLED;
         boolean audioInput = chat && OpenAiChatContent.hasAudio(body.path("messages"));
+        boolean audioOutput = chat && body.has("audio");
+        if (audioOutput) {
+            routes = routes.stream()
+                    .filter(route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT
+                            && LlmRegistry.openAiChatWire(route.adapter()))
+                    .toList();
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid("modalities", "The model alias does not support Chat audio output.");
+            }
+        }
         if (audioInput) {
             routes = routes.stream()
                     .filter(route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT
@@ -291,6 +302,7 @@ public final class OpenAiApi {
                 abort,
                 guardRevision);
         var cacheKey = chatPolicy.cacheTtlSeconds() > 0
+                        && !audioOutput
                         && chatPolicy.semanticRouting() == null
                         && chatPolicy.ensemble() == null
                         && !inputMatched
@@ -465,11 +477,13 @@ public final class OpenAiApi {
                 boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
                 boolean verifiedStateful =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_STATE;
-                boolean audioChat = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
+                boolean audioIn = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
+                boolean audioOut = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT;
                 if (verifiedStateful != stateful
-                        || !(bridge || stateful || audioChat || model.capability() == capability)
+                        || !(bridge || stateful || audioIn || audioOut || model.capability() == capability)
                         || !LlmRegistry.supports(wire, model.capability())
-                        || (audioInput && !audioChat)) throw new LlmCallerAccess.Denied();
+                        || audioInput && !audioIn
+                        || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
                 if (AzureOpenAi.ADAPTER.equals(wire)) {
@@ -660,7 +674,8 @@ public final class OpenAiApi {
             if (abort.isAborted() || Thread.currentThread().isInterrupted()) throw new IOException("Request aborted");
             adapter.remaining(deadline);
             if ((model.capability() != LlmRegistry.Capability.CHAT
-                            && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT)
+                            && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
+                            && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT)
                     || !LlmRegistry.supports(wire, model.capability())) throw new LlmCallerAccess.Denied();
             if (AzureOpenAi.ADAPTER.equals(wire)) {
                 return adapter.invokeAzure(
@@ -783,7 +798,7 @@ public final class OpenAiApi {
         if (action == AnthropicAction.COUNT) return LlmRoutingSignal.Kind.COUNT;
         if (action == AnthropicAction.GENERATE) return LlmRoutingSignal.Kind.MESSAGES;
         return switch (capability) {
-            case CHAT, CHAT_AUDIO_INPUT -> LlmRoutingSignal.Kind.CHAT;
+            case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;

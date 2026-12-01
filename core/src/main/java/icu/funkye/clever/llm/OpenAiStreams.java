@@ -90,7 +90,23 @@ final class OpenAiStreams implements AutoCloseable {
             boolean anthropic,
             boolean azure)
             throws IOException, InterruptedException {
-        var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure);
+        return open(request, alias, includeUsage, abort, usage, deadline, tools, anthropic, azure, false);
+    }
+
+    GatewayResponse open(
+            ApacheLlmTransport.Request request,
+            String alias,
+            boolean includeUsage,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline,
+            OpenAiTools.Selection tools,
+            boolean anthropic,
+            boolean azure,
+            boolean audioOutput)
+            throws IOException, InterruptedException {
+        var audio = audioOutput ? new OpenAiChatAudio.Stream(responseLimit) : null;
+        var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools, azure, audio);
         var attempt = new Attempt(chunks, anthropic ? new AnthropicEvents(chunks) : null, usage);
         return dispatch(request, abort, deadline, attempt);
     }

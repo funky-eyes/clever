@@ -2,9 +2,11 @@ package icu.funkye.clever.llm;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
@@ -13,8 +15,14 @@ import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -151,6 +159,7 @@ class LlmUsageContractTest {
             }
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
+            exerciseScopedBudgets(db, writer, reader, threads);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
         }
     }
@@ -404,6 +413,284 @@ class LlmUsageContractTest {
                         false))
                 .isInstanceOf(LlmSpendStore.PriceChanged.class);
         assertThat(writer.aggregate(team, null, modelId).attempts()).isEqualTo(attempts);
+    }
+
+    private static void exerciseScopedBudgets(
+            HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, ExecutorService threads) throws Exception {
+        var directory = new JdbcIdentityStore(db);
+        String team = directory
+                .createTeam("budgets-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String otherTeam = directory
+                .createTeam("budget-other-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String caller = issueBudgetCaller(db, team);
+        String otherCaller = issueBudgetCaller(db, team);
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        String provider = UUID.randomUUID().toString();
+        String unpriced = UUID.randomUUID().toString();
+        for (String id : List.of(provider, unpriced)) {
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            id,
+                            LlmRegistry.PLATFORM,
+                            "budget-" + id,
+                            "https://example.invalid/v1",
+                            "openai",
+                            true,
+                            false,
+                            0),
+                    null);
+        }
+        // The governed attempt is attributed to the consuming team even when the provider is platform-owned.
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "budget-chat", provider, "wire", true, 0);
+        var differentProvider =
+                new LlmRegistry.Model(UUID.randomUUID().toString(), team, "unpriced-chat", unpriced, "wire", true, 0);
+        var otherTeamModel =
+                new LlmRegistry.Model(UUID.randomUUID().toString(), otherTeam, "other-chat", provider, "wire", true, 0);
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var callerScope = LlmSpendStore.Scope.CALLER;
+        var providerScope = LlmSpendStore.Scope.PROVIDER;
+        var warn = LlmSpendStore.Enforcement.WARN;
+        var block = LlmSpendStore.Enforcement.BLOCK;
+        var usd = LlmSpendStore.Currency.USD;
+        var rate = new BigDecimal("1000000");
+        var two = new BigDecimal("2");
+        var count = new LlmUsageStore.Counts(1, 0, null, 1);
+        spend.replacePricing(provider, "wire", 0, new LlmSpendStore.Price(usd, rate, null, rate, BigDecimal.ONE));
+        assertThatThrownBy(() -> spend.scopedBudget(otherTeam, callerScope, caller))
+                .isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> spend.scopedBudget(team, callerScope, caller.toUpperCase(Locale.ROOT)))
+                .isInstanceOf(NoSuchElementException.class);
+
+        var alerting = new LlmSpendStore.ScopedBudget(0, usd, two, warn, List.of(100, 50));
+        var create = new CountDownLatch(1);
+        var writeFirst = threads.submit(() -> tryCreateBudget(create, spend, team, caller, alerting));
+        var writeSecond = threads.submit(() -> tryCreateBudget(create, peer, team, caller, alerting));
+        create.countDown();
+        assertThat(writeFirst.get()).isNotEqualTo(writeSecond.get());
+        assertThat(peer.scopedBudget(team, callerScope, caller).budget().thresholds())
+                .containsExactly(50, 100);
+        spend.replaceScopedBudget(
+                team, providerScope, unpriced, new LlmSpendStore.ScopedBudget(0, usd, two, block, List.of()));
+        assertThatThrownBy(() -> writer.begin(budgetAttempt(), caller, differentProvider, false, 0))
+                .isInstanceOf(LlmSpendStore.PriceRequired.class)
+                .hasMessageContaining("provider");
+        spend.replaceScopedBudget(
+                team, providerScope, provider, new LlmSpendStore.ScopedBudget(0, usd, two, block, List.of(50, 100)));
+
+        var refunded = budgetAttempt();
+        assertThat(writer.begin(refunded, caller, model, false, 0)).isTrue();
+        assertThat(peer.alerts(team, 100)).isEmpty();
+        assertThat(reader.finish(refunded, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(peer.alerts(team, 100)).isEmpty();
+        long startsAt = spend.scopedBudget(team, callerScope, caller).startsAtMs();
+        var prior = budgetAttempt();
+        assertThat(writer.begin(prior, caller, model, false, 0)).isTrue();
+        try (var c = db.getConnection();
+                var update = c.prepareStatement("UPDATE clever_llm_spend SET admitted_ms=? WHERE request_id=?")) {
+            update.setLong(1, startsAt - 1);
+            update.setString(2, prior.requestId());
+            assertThat(update.executeUpdate()).isOne();
+        }
+        assertThat(reader.finish(prior, SUCCESS, count, 1, null)).isTrue();
+        assertThat(peer.scopedBudget(team, callerScope, caller).totals().charged())
+                .isEqualByComparingTo("0");
+        assertThat(peer.alerts(team, 100)).hasSize(2).allSatisfy(alert -> {
+            assertThat(alert.resetsAtMs()).isEqualTo(startsAt);
+            assertThat(alert.thresholdPercent()).isEqualTo(50);
+        });
+
+        var simultaneous = new CountDownLatch(1);
+        var one = budgetAttempt();
+        var twoKey = budgetAttempt();
+        var three = budgetAttempt();
+        var first = threads.submit(() -> tryBudgetAdmission(simultaneous, writer, one, caller, model));
+        var second = threads.submit(() -> tryBudgetAdmission(simultaneous, reader, twoKey, caller, model));
+        var third = threads.submit(() -> tryBudgetAdmission(simultaneous, reader, three, caller, model));
+        simultaneous.countDown();
+        var admitted = new ArrayList<LlmUsageStore.Key>();
+        if (first.get()) admitted.add(one);
+        if (second.get()) admitted.add(twoKey);
+        if (third.get()) admitted.add(three);
+        assertThat(admitted).hasSize(2);
+        assertThat(peer.scopedBudget(team, providerScope, provider).totals().held())
+                .isEqualByComparingTo("2");
+        assertThat(peer.alerts(team, 100)).hasSize(2);
+        assertThat(writer.begin(budgetAttempt(), otherCaller, otherTeamModel, false, 0))
+                .isTrue();
+        var finalizing = new CountDownLatch(1);
+        var finishFirst = threads.submit(() -> {
+            finalizing.await();
+            return writer.finish(admitted.get(0), SUCCESS, count, 1, null);
+        });
+        var finishSecond = threads.submit(() -> {
+            finalizing.await();
+            return reader.finish(admitted.get(1), SUCCESS, count, 1, null);
+        });
+        finalizing.countDown();
+        assertThat(finishFirst.get()).isTrue();
+        assertThat(finishSecond.get()).isTrue();
+        assertThat(peer.scopedBudget(team, callerScope, caller).totals().estimated())
+                .isEqualByComparingTo("2");
+        assertThat(peer.alerts(team, 100)).hasSize(6);
+        assertThat(peer.alerts(otherTeam, 100)).isEmpty();
+
+        peer.replaceScopedBudget(
+                team, providerScope, provider, new LlmSpendStore.ScopedBudget(1, usd, two, warn, List.of(50, 100)));
+        spend.replaceScopedBudget(
+                team, callerScope, caller, new LlmSpendStore.ScopedBudget(1, usd, two, block, List.of(50, 100)));
+        assertThatThrownBy(() -> writer.begin(budgetAttempt(), caller, model, false, 0))
+                .isInstanceOf(LlmSpendStore.Exceeded.class)
+                .hasMessageContaining("caller");
+        var differentlyCased = budgetAttempt();
+        assertThat(writer.begin(differentlyCased, caller.toUpperCase(Locale.ROOT), model, false, 0))
+                .isTrue();
+        assertThat(reader.finish(differentlyCased, SUCCESS, count, 1, null)).isTrue();
+        assertThat(peer.scopedBudget(team, callerScope, caller).totals().estimated())
+                .isEqualByComparingTo("2");
+        assertThat(peer.scopedBudget(team, providerScope, provider).totals().estimated())
+                .isEqualByComparingTo("3");
+        spend.replaceBudget(team, new LlmSpendStore.Budget(0, usd, new BigDecimal("3")));
+        assertThatThrownBy(() -> writer.begin(budgetAttempt(), otherCaller, model, false, 0))
+                .isInstanceOf(LlmSpendStore.Exceeded.class)
+                .hasMessageContaining("team");
+        assertThat(peer.alerts(team, 100)).hasSize(6);
+        // A warning policy delivers a newly configured threshold after uncertain spend is finalized.
+        peer.replaceBudget(team, new LlmSpendStore.Budget(1, usd, null));
+        spend.replaceScopedBudget(
+                team,
+                providerScope,
+                provider,
+                new LlmSpendStore.ScopedBudget(2, usd, two, warn, List.of(50, 100, 150, 200)));
+        assertThat(peer.alerts(team, 100)).hasSize(7).anySatisfy(alert -> {
+            assertThat(alert.thresholdPercent()).isEqualTo(150);
+            assertThat(alert.charged()).isEqualByComparingTo("3");
+        });
+        var uncertain = budgetAttempt();
+        assertThat(writer.begin(uncertain, otherCaller, model, false, 0)).isTrue();
+        assertThat(peer.alerts(team, 100)).hasSize(7);
+        assertThat(reader.finish(uncertain, UPSTREAM_ERROR, null, 1, null)).isTrue();
+        assertThat(peer.scopedBudget(team, providerScope, provider).totals().uncertain())
+                .isEqualByComparingTo("1");
+        assertThat(peer.alerts(team, 100)).hasSize(8).anySatisfy(alert -> {
+            assertThat(alert.thresholdPercent()).isEqualTo(200);
+            assertThat(alert.charged()).isEqualByComparingTo("4");
+        });
+        assertThat(peer.alerts(team, 2)).hasSize(2);
+        exerciseAlertLeases(db, spend, peer, threads, team);
+    }
+
+    private static String issueBudgetCaller(HikariDataSource db, String team) throws Exception {
+        String id = "budget-caller-" + UUID.randomUUID();
+        long now = Instant.now().getEpochSecond();
+        new JdbcApiTokenStore(db)
+                .create(new ApiTokenRecord(
+                        id,
+                        "subject-" + id,
+                        "spend scope",
+                        Set.of("llm.invoke"),
+                        Set.of(team),
+                        false,
+                        now,
+                        now + 3600,
+                        null));
+        return id;
+    }
+
+    private static boolean tryCreateBudget(
+            CountDownLatch start, LlmSpendStore store, String team, String caller, LlmSpendStore.ScopedBudget budget)
+            throws Exception {
+        start.await();
+        try {
+            return store.replaceScopedBudget(team, LlmSpendStore.Scope.CALLER, caller, budget)
+                            .budget()
+                            .version()
+                    == 1;
+        } catch (LlmRegistry.Conflict conflict) {
+            return false;
+        }
+    }
+
+    private static boolean tryBudgetAdmission(
+            CountDownLatch start, LlmUsageStore store, LlmUsageStore.Key key, String caller, LlmRegistry.Model model)
+            throws Exception {
+        start.await();
+        try {
+            return store.begin(key, caller, model, false, 0);
+        } catch (LlmSpendStore.Exceeded exhausted) {
+            assertThat(exhausted.getMessage()).contains("provider");
+            return false;
+        }
+    }
+
+    private static LlmUsageStore.Key budgetAttempt() {
+        return new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+    }
+
+    private static void exerciseAlertLeases(
+            HikariDataSource db, LlmSpendStore spend, LlmSpendStore peer, ExecutorService threads, String team)
+            throws Exception {
+        var start = new CountDownLatch(1);
+        var first = threads.submit(() -> {
+            start.await();
+            return spend.claimPendingAlerts(50, 60_000);
+        });
+        var second = threads.submit(() -> {
+            start.await();
+            return peer.claimPendingAlerts(50, 60_000);
+        });
+        start.countDown();
+        var claimed = new ArrayList<LlmSpendStore.Alert>();
+        for (var batch : List.of(first.get(), second.get())) {
+            batch.stream().filter(alert -> alert.team().equals(team)).forEach(claimed::add);
+        }
+        assertThat(claimed).hasSize(8);
+        assertThat(new HashSet<>(claimed.stream().map(LlmSpendStore.Alert::id).toList()))
+                .hasSize(8);
+        assertThat(claimed).allSatisfy(alert -> assertThat(alert.attempts()).isOne());
+        var retry = claimed.removeFirst();
+        for (var alert : claimed)
+            assertThat(peer.completeAlert(alert.id(), 1, true)).isTrue();
+        assertThat(spend.completeAlert(retry.id(), 1, false)).isTrue();
+        assertThat(peer.completeAlert(retry.id(), 1, true)).isFalse();
+        assertThat(alert(peer, team, retry.id()).nextAttemptAtMs()).isPositive();
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            expireAlert(db, retry.id());
+            var acquired = peer.claimPendingAlerts(50, 60_000).stream()
+                    .filter(alert -> alert.id().equals(retry.id()))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(acquired.attempts()).isEqualTo(attempt);
+            assertThat(spend.completeAlert(retry.id(), attempt - 1, true)).isFalse();
+            if (attempt < 6)
+                assertThat(spend.completeAlert(retry.id(), attempt, false)).isTrue();
+        }
+        expireAlert(db, retry.id());
+        assertThat(peer.claimPendingAlerts(50, 60_000))
+                .noneMatch(alert -> alert.id().equals(retry.id()));
+        assertThat(alert(peer, team, retry.id()).status()).isEqualTo(LlmSpendStore.AlertStatus.FAILED);
+        assertThat(peer.completeAlert(retry.id(), 6, true)).isFalse();
+        assertThat(peer.alerts(team, 100))
+                .filteredOn(alert -> !alert.id().equals(retry.id()))
+                .hasSize(7)
+                .allSatisfy(alert -> assertThat(alert.status()).isEqualTo(LlmSpendStore.AlertStatus.DELIVERED));
+    }
+
+    private static LlmSpendStore.Alert alert(LlmSpendStore store, String team, String id) throws Exception {
+        return store.alerts(team, 100).stream()
+                .filter(alert -> id.equals(alert.id()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static void expireAlert(HikariDataSource db, String id) throws Exception {
+        try (var c = db.getConnection();
+                var update = c.prepareStatement("UPDATE clever_llm_budget_alert SET next_attempt_ms=0 WHERE id=?")) {
+            update.setString(1, id);
+            assertThat(update.executeUpdate()).isOne();
+        }
     }
 
     private static LlmUsageStore.Key admitRoute(

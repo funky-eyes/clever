@@ -353,6 +353,10 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 使用 Chat 音訊輸入時，將別名設為**對話補全（音訊輸入）**，並選擇支援音訊的 OpenAI 相容或 Azure OpenAI 目標。在使用者訊息的 `input_audio` 片段中傳入 Base64 編碼的 WAV 或 MP3。JSON 和 SSE 皆回傳原有的文字或工具呼叫結果。[音訊輸入格式](../../llm-registry.md#chat-audio-input)
 
+使用 Chat 音訊輸出時，將別名設為**對話補全（音訊輸出）**，並請求 `modalities=["text","audio"]`。完整回應從 `message.audio` 讀取，PCM16 串流片段從 `delta.audio` 讀取。 [音訊輸出協定](../../llm-registry.md#chat-audio-output)
+
+在**支出與預算**中為團隊的呼叫端或供應商設定按 UTC 日重設的預算，可選警告或封鎖。臨界值通知可在主控台查看，也可傳送到維運設定的 webhook。 [按範圍設定支出預算](../../llm-registry.md#caller-and-provider-spend-budgets)
+
 在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)

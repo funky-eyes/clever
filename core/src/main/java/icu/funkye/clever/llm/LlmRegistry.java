@@ -24,6 +24,7 @@ public interface LlmRegistry {
     enum Capability {
         CHAT("chat"),
         CHAT_AUDIO_INPUT("chat_audio_input"),
+        CHAT_AUDIO_OUTPUT("chat_audio_output"),
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
         RESPONSES_BRIDGE("responses_bridge"),
@@ -57,6 +58,7 @@ public interface LlmRegistry {
             return switch (value) {
                 case "chat" -> CHAT;
                 case "chat_audio_input" -> CHAT_AUDIO_INPUT;
+                case "chat_audio_output" -> CHAT_AUDIO_OUTPUT;
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
@@ -122,7 +124,8 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
-        if (capability == Capability.CHAT_AUDIO_INPUT) return openAiChatWire(adapter);
+        if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
+            return openAiChatWire(adapter);
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))

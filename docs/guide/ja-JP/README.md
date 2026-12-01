@@ -353,6 +353,10 @@ JSON 出力には、`response_format` に対応する OpenAI 互換モデルを 
 
 Chat で音声を入力するには、エイリアスの機能を **Chat Completions with audio input** に設定し、音声対応の OpenAI 互換または Azure OpenAI のターゲットを選択します。ユーザーメッセージの `input_audio` パートに Base64 でエンコードした WAV または MP3 を指定します。JSON と SSE は通常のテキストまたはツール呼び出しを返します。[音声入力の形式](../../llm-registry.md#chat-audio-input)
 
+Chat で音声を出力するには、音声出力用の機能を選択して `modalities=["text","audio"]` を指定します。バッファー応答では `message.audio`、PCM16 ストリームでは `delta.audio` を使用します。 [音声出力の仕様](../../llm-registry.md#chat-audio-output)
+
+**Spend & budgets** では、チームの呼び出し元またはプロバイダーごとに UTC 日次予算と警告またはブロックを設定できます。しきい値の通知はコンソールと運用用 webhook で受け取れます。 [スコープ別予算](../../llm-registry.md#caller-and-provider-spend-budgets)
+
 **モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)

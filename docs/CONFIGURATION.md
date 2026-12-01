@@ -89,6 +89,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | Auth | `CLEVER_AUTH_REQUIRED` (true), `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, `CLEVER_BOOTSTRAP_ADMIN_PASSWORD` | Keep auth enabled and bootstrap credentials ephemeral/secret |
 | Encryption | `CLEVER_ENCRYPTION_KEY`, `CLEVER_EXPORT_SECRET` | AES-GCM secret-at-rest / encrypted export; required for sensitive Task journaling |
 | Outbound | `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS`, `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS` (false), `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` | Default deny private targets; allowlist only known services |
+| LLM budget webhook | `CLEVER_LLM_BUDGET_WEBHOOK_URL`, `CLEVER_LLM_BUDGET_WEBHOOK_BEARER` | Opt-in threshold delivery to an operator-controlled HTTPS endpoint, with an optional bearer credential. See [scoped budgets](llm-registry.md#caller-and-provider-spend-budgets). |
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
 | Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_ENABLED` | Opt-in tracing / asynchronous best-effort data-plane audit; see [operations](OPERATIONS.md) |

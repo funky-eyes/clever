@@ -205,6 +205,7 @@ public class LlmRegistryContractTest {
                 assertThat(m.path("capability").asText()).isEqualTo("chat");
                 String modelId = m.path("id").asText();
                 String model = models + "/" + modelId;
+                exerciseScopedBudgets(router, netty, team, other, token, viewerToken, providerId);
                 exerciseChatPolicy(router, writer, replica, team, other, token, viewerToken, modelId);
                 call(router, "POST", models, token, modelBody, 409);
                 // A store client also cannot bind a model to a different team's credential.
@@ -336,6 +337,74 @@ public class LlmRegistryContractTest {
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exerciseScopedBudgets(
+            Router router,
+            NettyHttp1TestServer netty,
+            String team,
+            String other,
+            String owner,
+            String viewer,
+            String provider)
+            throws Exception {
+        String base = "/teams/" + team + "/llm/";
+        var issue = JSON.createObjectNode().put("name", "budget-caller").put("team_id", team);
+        issue.putArray("permissions").add("llm.invoke");
+        String callerId = call(router, "POST", "/tokens", owner, issue.toString(), 201)
+                .path("token")
+                .path("id")
+                .asText();
+        String caller = base + "budgets/caller/" + callerId;
+        String target = base + "budgets/provider/" + provider;
+        String alertList = base + "budget-alerts";
+        var change =
+                """
+                {"version":0,"currency":"USD","daily_limit":"25.125","enforcement":"warn","thresholds_pct":[100,80]}
+                """;
+        call(router, "GET", caller, null, "", 401);
+        assertThat(call(router, "GET", caller, viewer, "", 200)
+                        .path("daily_limit")
+                        .isNull())
+                .isTrue();
+        call(router, "PUT", caller, viewer, change, 403);
+        call(router, "GET", caller.replace(team, other), owner, "", 403);
+        call(router, "GET", target.replace(team, other), owner, "", 403);
+        call(router, "PUT", base + "budgets/caller/" + UUID.randomUUID(), owner, change, 404);
+        call(router, "PUT", base + "budgets/provider/" + UUID.randomUUID(), owner, change, 404);
+        call(router, "PUT", caller, owner, change.replace("[100,80]", "[80,80]"), 400);
+        call(router, "PUT", caller, owner, change.replace("[100,80]", "[80.5]"), 400);
+        var saved = call(router, "PUT", caller, owner, change, 200);
+        assertThat(saved.path("version").asLong()).isOne();
+        assertThat(saved.path("thresholds_pct").toString()).isEqualTo("[80,100]");
+        assertThat(saved.path("enforcement").asText()).isEqualTo("warn");
+        var http = netty.get(caller, viewer);
+        assertThat(http.statusCode()).isEqualTo(200);
+        assertThat(http.headers().firstValue("cache-control")).contains("no-store");
+        assertThat(JSON.readTree(http.body())).isEqualTo(saved);
+        call(router, "PUT", caller, owner, change, 409);
+        var cleared = call(
+                router,
+                "PUT",
+                caller,
+                owner,
+                "{\"version\":1,\"currency\":\"USD\",\"daily_limit\":null,\"enforcement\":\"warn\",\"thresholds_pct\":[]}",
+                200);
+        assertThat(cleared.path("daily_limit").isNull()).isTrue();
+        assertThat(cleared.path("version").asLong()).isEqualTo(2);
+        assertThat(call(router, "GET", target, owner, "", 200).path("scope").asText())
+                .isEqualTo("provider");
+        assertThat(call(router, "GET", base + "budget", owner, "", 200)
+                        .path("version")
+                        .asLong())
+                .isZero();
+        assertThat(call(router, "GET", alertList + "?limit=1", viewer, "", 200)
+                        .path("items")
+                        .size())
+                .isZero();
+        call(router, "GET", alertList + "?limit=101", owner, "", 400);
+        call(router, "GET", alertList + "?limit=1&limit=2", owner, "", 400);
+        call(router, "GET", alertList.replace(team, other), viewer, "", 403);
     }
 
     private static void exerciseChatPolicy(
@@ -797,6 +866,35 @@ public class LlmRegistryContractTest {
                         201)
                 .path("id")
                 .asText();
+        var output = JSON.createObjectNode()
+                .put("capability", "chat_audio_output")
+                .put("provider_model", "internal")
+                .put("name", "audio-output");
+        call(
+                router,
+                "POST",
+                models,
+                session,
+                output.put("provider_id", anthropic).toString(),
+                400);
+        var outputCreated =
+                netty.post(models, session, output.put("provider_id", openai).toString());
+        assertThat(outputCreated.statusCode()).isEqualTo(201);
+        var outputAlias = JSON.readTree(outputCreated.body());
+        assertThat(outputAlias.path("capability").asText()).isEqualTo("chat_audio_output");
+        call(router, "GET", models + "/" + outputAlias.path("id").asText() + "/chat-policy", session, "", 200);
+        assertThat(replica.resolve(team, "audio-output").capability())
+                .isEqualTo(LlmRegistry.Capability.CHAT_AUDIO_OUTPUT);
+        call(
+                router,
+                "POST",
+                models,
+                session,
+                output.put("name", "azure-output").put("provider_id", azure).toString(),
+                201);
+        assertThat(replica.resolve(team, "azure-output").capability())
+                .isEqualTo(LlmRegistry.Capability.CHAT_AUDIO_OUTPUT);
+
         var model =
                 JSON.createObjectNode().put("capability", "chat_audio_input").put("provider_model", "internal");
         call(
@@ -981,7 +1079,22 @@ public class LlmRegistryContractTest {
         String otherGrant = grants + "/" + other;
         call(router, "PUT", teamGrant, teamSession, "{}", 403);
         assertThat(replica.models(team, "", 100)).isEmpty();
+        var foreign =
+                JSON.createObjectNode().put("name", "budget-caller-" + suffix).put("team_id", other);
+        foreign.putArray("permissions").add("llm.invoke");
+        String foreignCaller = call(router, "POST", "/tokens", admin, foreign.toString(), 201)
+                .path("token")
+                .path("id")
+                .asText();
+        String callerBudget = "/teams/" + team + "/llm/budgets/caller/" + foreignCaller;
+        call(router, "GET", callerBudget, teamSession, "", 404);
+        call(router, "GET", callerBudget.replace(team, other), admin, "", 200);
+        String providerBudget = "/teams/" + team + "/llm/budgets/provider/" + providerId;
+        String backupBudget = "/teams/" + team + "/llm/budgets/provider/" + backupId;
+        call(router, "GET", providerBudget, teamSession, "", 404);
         call(router, "PUT", teamGrant, admin, "{}", 204);
+        call(router, "GET", providerBudget, teamSession, "", 200);
+        call(router, "GET", backupBudget, teamSession, "", 200);
         call(router, "PUT", otherGrant, admin, "{}", 204);
         call(router, "PUT", teamGrant, admin, "{}", 409);
         assertThat(call(router, "GET", grants, admin, "", 200).get("items").size())
@@ -1119,6 +1232,8 @@ public class LlmRegistryContractTest {
         call(router, "DELETE", models + "/" + catalogId + "?version=1", admin, "", 409);
         var selectedBeforeRevoke = caller.candidates(verifiedCaller, name).getFirst();
         call(router, "DELETE", teamGrant, admin, "", 204);
+        call(router, "GET", providerBudget, teamSession, "", 404);
+        call(router, "GET", backupBudget, teamSession, "", 404);
         assertThatThrownBy(() -> caller.dispatch(verifiedCaller, selectedBeforeRevoke, forward))
                 .isInstanceOf(LlmRegistry.Conflict.class);
         assertThat(caller.discover(request)).isEmpty();
