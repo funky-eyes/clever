@@ -49,6 +49,9 @@ import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -200,6 +203,7 @@ public class LlmRegistryContractTest {
                 assertThat(m.path("capability").asText()).isEqualTo("chat");
                 String modelId = m.path("id").asText();
                 String model = models + "/" + modelId;
+                exerciseChatPolicy(router, writer, replica, team, other, token, viewerToken, modelId);
                 call(router, "POST", models, token, modelBody, 409);
                 // A store client also cannot bind a model to a different team's credential.
                 assertThatThrownBy(() -> writer.createModel(new LlmRegistry.Model(
@@ -272,11 +276,15 @@ public class LlmRegistryContractTest {
                 assertThat(sent.get()).isEqualTo(3);
                 call(router, "DELETE", secondary + "?version=2", token, "", 204);
                 call(router, "DELETE", model + "?version=2", token, "", 204);
+                call(router, "GET", model + "/chat-policy", token, "", 404);
+                assertThatThrownBy(() -> replica.chatPolicy(team, modelId)).isInstanceOf(LlmRegistry.Conflict.class);
                 call(router, "DELETE", provider + "?version=5", token, "", 204);
                 call(router, "GET", provider, token, "", 404);
                 var records = auditStore.search(AuditQuery.latest(100));
                 assertThat(records).anyMatch(r -> modelId.equals(r.resourceId()));
-                assertThat(records.toString()).doesNotContain(first, next, token);
+                assertThat(records)
+                        .anyMatch(r -> modelId.equals(r.resourceId()) && "llm_chat_policy".equals(r.resourceType()));
+                assertThat(records.toString()).doesNotContain(first, next, token, "私密内容");
                 var platformAdmin = identities.createUser("platform-" + suffix, null, null, "hash", true, List.of());
                 String platformSession = sessions.issue(
                                 jwt, platformAdmin.id(), null, platformAdmin.version(), now, now + 3600)
@@ -313,6 +321,87 @@ public class LlmRegistryContractTest {
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
+        }
+    }
+
+    private static void exerciseChatPolicy(
+            Router router,
+            LlmRegistry writer,
+            LlmRegistry reader,
+            String team,
+            String other,
+            String session,
+            String viewerSession,
+            String modelId)
+            throws Exception {
+        String item = "/teams/" + team + "/llm/models/" + modelId + "/chat-policy";
+        String change =
+                """
+                {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","rules":[
+                  {"direction":"both","action":"redact","literal":"私密内容"}]}}
+                """;
+        var defaults = call(router, "GET", item, session, "", 200);
+        assertThat(defaults.path("version").asLong()).isZero();
+        assertThat(defaults.path("cache_ttl_seconds").asInt()).isZero();
+        assertThat(defaults.get("guardrails").isNull()).isTrue();
+        call(router, "GET", item, null, "", 401);
+        call(router, "GET", item, viewerSession, "", 403);
+        call(router, "PUT", item, viewerSession, change, 403);
+        var issue = JSON.createObjectNode().put("name", "chat-policy-manager").put("team_id", team);
+        issue.putArray("permissions").add("llm.manage");
+        String policyManager = call(router, "POST", "/tokens", session, issue.toString(), 201)
+                .path("access_token")
+                .asText();
+        assertThat(call(router, "GET", item, policyManager, "", 200)).isEqualTo(defaults);
+        call(router, "GET", item.replace(team, other), session, "", 403);
+        call(router, "PUT", item.replace(team, other), session, change, 403);
+        assertThatThrownBy(() -> reader.chatPolicy(other, modelId)).isInstanceOf(LlmRegistry.Conflict.class);
+        String malformed = change.replace("enforce", "invalid-private-literal");
+        assertThat(call(router, "PUT", item, session, malformed, 400).toString())
+                .doesNotContain("invalid-private-literal", "私密内容");
+        call(router, "PUT", item, session, change.replace("30", "3601"), 400);
+        call(router, "PUT", item, session, change.replace("30", "0.5"), 400);
+        call(
+                router,
+                "PUT",
+                item,
+                session,
+                change.replace("\"literal\":", "\"literal\":\"duplicate\",\"literal\":"),
+                400);
+        assertThat(reader.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
+        var saved = call(router, "PUT", item, policyManager, change, 200);
+        assertThat(saved.path("version").asLong()).isEqualTo(1);
+        assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
+        assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
+        assertThat(reader.chatPolicy(team, modelId))
+                .isEqualTo(new LlmRegistry.ChatPolicy(1, LlmChatGuardrails.Policy.parse(saved.path("guardrails")), 30));
+        call(router, "PUT", item, session, change, 409);
+        assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(saved);
+        call(router, "PUT", item, session, "{\"version\":1,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+        assertThat(reader.chatPolicy(team, modelId)).isEqualTo(new LlmRegistry.ChatPolicy(2, null, 0));
+
+        var start = new CyclicBarrier(2);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var left = executor.submit(() -> competingChatPolicyWrite(writer, team, modelId, start, 31));
+            var right = executor.submit(() -> competingChatPolicyWrite(reader, team, modelId, start, 32));
+            assertThat(left.get(10, TimeUnit.SECONDS) ^ right.get(10, TimeUnit.SECONDS))
+                    .as("exactly one replica wins a concurrent update with the same version")
+                    .isTrue();
+        }
+        var winner = reader.chatPolicy(team, modelId);
+        assertThat(winner.version()).isEqualTo(3);
+        assertThat(winner.cacheTtlSeconds()).isIn(31, 32);
+        call(router, "PUT", item, session, "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+    }
+
+    private static boolean competingChatPolicyWrite(
+            LlmRegistry store, String team, String modelId, CyclicBarrier start, int ttl) throws Exception {
+        start.await(5, TimeUnit.SECONDS);
+        try {
+            store.replaceChatPolicy(team, modelId, new LlmRegistry.ChatPolicy(2, null, ttl));
+            return true;
+        } catch (LlmRegistry.Conflict expected) {
+            return false;
         }
     }
 
@@ -645,6 +734,28 @@ public class LlmRegistryContractTest {
                 .isNotEqualTo(catalogId)
                 .isNotEqualTo(replica.models(other, "", 100).getFirst().id());
         assertThat(grant.catalogModelId()).isEqualTo(catalogId);
+        String catalogPolicy = models + "/" + catalogId + "/chat-policy";
+        String teamPolicy = "/teams/" + team + "/llm/models/" + grant.id() + "/chat-policy";
+        call(router, "GET", catalogPolicy, teamSession, "", 403);
+        call(router, "PUT", catalogPolicy, admin, "{\"version\":0,\"guardrails\":null,\"cache_ttl_seconds\":15}", 200);
+        assertThat(replica.chatPolicy(team, grant.id())).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
+        call(
+                router,
+                "PUT",
+                teamPolicy,
+                teamSession,
+                "{\"version\":0,\"guardrails\":null,\"cache_ttl_seconds\":25}",
+                200);
+        assertThat(replica.chatPolicy(team, grant.id()).cacheTtlSeconds()).isEqualTo(25);
+        assertThat(replica.chatPolicy(LlmRegistry.PLATFORM, catalogId).cacheTtlSeconds())
+                .isEqualTo(15);
+        assertThatThrownBy(() -> replica.chatPolicy("@PLATFORM", catalogId)).isInstanceOf(LlmRegistry.Conflict.class);
+        assertThatThrownBy(() ->
+                        replica.replaceChatPolicy("@PLATFORM", catalogId, new LlmRegistry.ChatPolicy(1, null, 99)))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        String otherAlias = replica.models(other, "", 100).getFirst().id();
+        call(router, "GET", teamPolicy.replace(grant.id(), otherAlias), teamSession, "", 404);
+        assertThat(replica.chatPolicy(other, otherAlias)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
         assertThat(replica.fallbacks(team, grant.id()).retryPolicy()).isEqualTo(retry);
         assertThat(replica.fallbacks(team, grant.id()).healthPolicy()).isEqualTo(LlmHealthPolicy.DEFAULT);
         var shared = call(router, "GET", "/teams/" + team + "/llm/providers/" + providerId, teamSession, "", 200);

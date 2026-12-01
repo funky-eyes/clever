@@ -36,6 +36,7 @@ import {
 } from '../llm-data';
 import { TokensPage } from './TokensPage';
 import { LlmFallbacks } from './LlmFallbacks';
+import { LlmChatPolicy } from './LlmChatPolicy';
 import { LlmQuotaPanel, LlmUsagePanel } from './LlmReports';
 import { LlmSpendPanel } from './LlmSpend';
 
@@ -442,6 +443,8 @@ function RegistryPanel({
   api, t, root, kind, rows, providers, manage, allowCreate, platform, next, more, loading, refresh,
 }: RegistryProps) {
   const [routing, setRouting] = useState<Model>();
+  const [chatPolicy, setChatPolicy] = useState<Model>();
+  const closeChatPolicy = useCallback(() => setChatPolicy(undefined), []);
   const [granting, setGranting] = useState<Model>();
   const handleGrantAccessDenied = useCallback((message: string) => {
     setGranting(undefined);
@@ -577,6 +580,9 @@ function RegistryPanel({
                 ) : 'provider_id' in row && (
                   <Button onClick={() => setRouting(row)}>{t('llmFallbacks')}</Button>
                 )}
+                {manage && 'capability' in row && ['chat', 'chat_audio_input'].includes(row.capability) && (
+                  <Button onClick={() => setChatPolicy(row)}>{t('llmChatPolicy')}</Button>
+                )}
                 {platform && manage && 'provider_id' in row && (
                   <Button onClick={() => setGranting(row)}>{t('llmGrantTeams')}</Button>
                 )}
@@ -609,6 +615,17 @@ function RegistryPanel({
           path={root + 'models/' + encodeURIComponent(routing.id) + '/fallbacks'}
           manage={manage}
           close={() => setRouting(undefined)}
+          refresh={refresh}
+        />
+      )}
+      {manage && chatPolicy && (
+        <LlmChatPolicy
+          key={chatPolicy.id}
+          api={api}
+          t={t}
+          path={root + 'models/' + enc(chatPolicy.id) + '/chat-policy'}
+          modelName={chatPolicy.name}
+          close={closeChatPolicy}
           refresh={refresh}
         />
       )}

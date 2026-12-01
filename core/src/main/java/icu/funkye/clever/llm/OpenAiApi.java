@@ -29,6 +29,8 @@ public final class OpenAiApi {
     private final LlmCallerAccess callers;
     private final OpenAiChatAdapter adapter;
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
+    private final LlmChatGuardrails guardrails = new LlmChatGuardrails();
+    private final LlmExactChatCache chatCache = new LlmExactChatCache();
     private final int maxRequestBytes;
     private final int maxUploadBytes;
     private final LlmResponsesAffinity affinity;
@@ -222,6 +224,10 @@ public final class OpenAiApi {
             if (routes.isEmpty()) throw LlmResponsesAffinity.notFound();
         }
         boolean chat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        var chatRoute = chat ? routes.getFirst() : null;
+        var chatPolicy = chat ? callers.chatPolicy(chatRoute) : LlmRegistry.ChatPolicy.DISABLED;
+        if (chatPolicy.guardrails() != null) callers.recheck(caller, chatRoute);
+        boolean inputMatched = guardrails.inspectInput(chatPolicy.guardrails(), body);
         boolean audioInput = chat && OpenAiChatContent.hasAudio(body.path("messages"));
         if (audioInput) {
             routes = routes.stream()
@@ -253,6 +259,12 @@ public final class OpenAiApi {
             }
         }
         if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
+        var cacheKey = chatPolicy.cacheTtlSeconds() > 0
+                        && !inputMatched
+                        && request.headerValues(LlmTargetSelection.SESSION_HEADER)
+                                .isEmpty()
+                ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy.version())
+                : null;
         routes = routes.stream()
                 .filter(route ->
                         route.health() == null || !route.health().phase().blocked())
@@ -260,6 +272,21 @@ public final class OpenAiApi {
         if (routes.isEmpty()) {
             caller.current();
             throw upstreamUnavailable();
+        }
+        var cached = chatCache.get(cacheKey);
+        if (cached != null) {
+            callers.recheck(caller, chatRoute);
+            var currentKey = LlmExactChatCache.key(
+                    body, caller.cacheIdentity(), callers.candidates(caller, alias), chatPolicy.version());
+            if (!cacheKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
+            requireCurrentChatPolicy(chatRoute, chatPolicy);
+            if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
+            var inspected = guardrails.inspectOutput(chatPolicy.guardrails(), cached);
+            if (inspected.reusable()) {
+                var headers = new HashMap<>(inspected.response().headers());
+                headers.put("x-clever-cache", "hit");
+                return inspected.response().withHeaders(headers);
+            }
         }
         var kind = observationKind(capability, anthropic);
         boolean streaming =
@@ -327,6 +354,7 @@ public final class OpenAiApi {
                 health = new LlmHealthAttempt(store, permit, request.requestAborted());
             }
             LlmCallerAccess.Dispatch<GatewayResponse> send = (credentialId, model, wire, base, secret) -> {
+                if (chat) requireCurrentChatPolicy(route, chatPolicy);
                 boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
                 boolean verifiedStateful =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_STATE;
@@ -352,6 +380,7 @@ public final class OpenAiApi {
                             translated != null,
                             () -> callers.dispatch(
                                     caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                                        if (chat) requireCurrentChatPolicy(route, chatPolicy);
                                         // The Entra exchange can outlast the first authorization read.
                                         if (!wire.equals(freshWire)
                                                 || !secret.equals(freshSecret)
@@ -432,6 +461,7 @@ public final class OpenAiApi {
                         deadline,
                         "anthropic".equals(wire));
             };
+            GatewayResponse response;
             try {
                 var healthAttempt = health;
                 Long priceVersion =
@@ -442,7 +472,7 @@ public final class OpenAiApi {
                         remaining.toMillis() + 1_000,
                         priceVersion,
                         index > primaryIndex);
-                return LlmUsageAttempt.withRoute(
+                response = LlmUsageAttempt.withRoute(
                         observation,
                         telemetry,
                         route.adapter(),
@@ -454,6 +484,7 @@ public final class OpenAiApi {
                 // No admission row or provider attempt was committed.
                 index++;
                 repeats = 0;
+                continue;
             } catch (IOException | Failure e) {
                 if (binding != null || (stored && !refundableRejection(e)) || !policy.permits(e)) throw e;
                 if (index > primaryIndex && repeats == 0) fallbacksTried++;
@@ -467,9 +498,34 @@ public final class OpenAiApi {
                     index++;
                     repeats = 0;
                 }
+                continue;
+            }
+            if (!chat) return response;
+            try {
+                requireCurrentChatPolicy(route, chatPolicy);
+                var inspected = guardrails.inspectOutput(
+                        chatPolicy.guardrails(), response, "response_format".equals(openAiParameter));
+                if (inspected.reusable() && !request.requestAborted().isAborted()) {
+                    chatCache.put(cacheKey, inspected.response(), chatPolicy.cacheTtlSeconds());
+                }
+                return inspected.response();
+            } catch (Exception e) {
+                response.abortStream();
+                throw e;
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private void requireCurrentChatPolicy(LlmRegistry.Route route, LlmRegistry.ChatPolicy policy) throws SQLException {
+        if (callers.chatPolicy(route).version() != policy.version()) {
+            throw new Failure(
+                    409,
+                    "invalid_request_error",
+                    "chat_policy_changed",
+                    "model",
+                    "The model's Chat policy changed. Submit a new request.");
+        }
     }
 
     private static LlmRoutingSignal.Kind observationKind(LlmRegistry.Capability capability, AnthropicAction action) {

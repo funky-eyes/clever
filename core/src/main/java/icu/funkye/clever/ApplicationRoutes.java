@@ -509,7 +509,12 @@ final class ApplicationRoutes {
                             platformMetrics,
                             stores.require(LlmUsageStore.class)));
             new OpenAiApi(
-                            new LlmCallerAccess(auth, llm, targets, oidcCallers),
+                            new LlmCallerAccess(
+                                    auth,
+                                    llm,
+                                    targets,
+                                    oidcCallers,
+                                    stores.find(LlmRegistry.class).orElse(null)),
                             adapter,
                             requestLimit,
                             config.maxRequestBytes(),

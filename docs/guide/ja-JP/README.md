@@ -315,6 +315,8 @@ JSON 出力には、`response_format` に対応する OpenAI 互換モデルを 
 
 Chat で音声を入力するには、エイリアスの機能を **Chat Completions with audio input** に設定し、音声対応の OpenAI 互換または Azure OpenAI のターゲットを選択します。ユーザーメッセージの `input_audio` パートに Base64 でエンコードした WAV または MP3 を指定します。JSON と SSE は通常のテキストまたはツール呼び出しを返します。[音声入力の形式](../../llm-registry.md#chat-audio-input)
 
+**モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
 SDK の生レスポンスから `x-clever-request-id` を取得すると、推論リクエストを上流へ送信した各試行を 24 時間以内に照会できます。チームの読み取り権限で、そのチームの試行を照会できます。[リクエストと試行の診断](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)

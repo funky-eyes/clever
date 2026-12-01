@@ -4,6 +4,7 @@ import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.llm.AnthropicPromptCache;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmRegistry;
@@ -11,6 +12,11 @@ import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.net.URI;
@@ -28,6 +34,11 @@ import java.util.UUID;
 
 /** Every operation reads the shared primary; neither routing metadata nor secrets are cached. */
 public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
+    private static final ObjectReader CHAT_GUARDRAILS = JsonMapper.builderWithJackson2Defaults()
+            .build()
+            .readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final String PROVIDER =
             """
             SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version
@@ -265,6 +276,53 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     public Optional<Model> model(String team, String id) throws SQLException {
         return query(MODEL + " AND m.id=?", JdbcLlmRegistry::readModelProjection, team, id).stream()
                 .findFirst();
+    }
+
+    @Override
+    public ChatPolicy chatPolicy(String team, String modelId) throws SQLException {
+        var policies = query(
+                """
+                SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds
+                FROM clever_llm_model WHERE team_id=? AND id=?
+                """,
+                row -> {
+                    if (!team.equals(row.getString(1)) || !modelId.equals(row.getString(2))) throw new Conflict();
+                    try {
+                        String guardrails = row.getString(4);
+                        return new ChatPolicy(
+                                row.getLong(3),
+                                guardrails == null
+                                        ? null
+                                        : LlmChatGuardrails.Policy.parse(CHAT_GUARDRAILS.readValue(guardrails)),
+                                row.getInt(5));
+                    } catch (RuntimeException invalid) {
+                        throw new SQLException("Invalid stored Chat policy");
+                    }
+                },
+                team,
+                modelId);
+        if (policies.isEmpty()) throw new Conflict();
+        return policies.getFirst();
+    }
+
+    @Override
+    public ChatPolicy replaceChatPolicy(String team, String modelId, ChatPolicy policy) throws SQLException {
+        if (chatPolicy(team, modelId).version() != policy.version() || policy.version() == Long.MAX_VALUE)
+            throw new Conflict();
+        var saved = new ChatPolicy(policy.version() + 1, policy.guardrails(), policy.cacheTtlSeconds());
+        write(
+                """
+                UPDATE clever_llm_model
+                SET chat_policy_version=?,chat_guardrails=?,chat_cache_ttl_seconds=?
+                WHERE team_id=? AND id=? AND chat_policy_version=?
+                """,
+                saved.version(),
+                saved.guardrails() == null ? null : saved.guardrails().toJson().toString(),
+                saved.cacheTtlSeconds(),
+                team,
+                modelId,
+                policy.version());
+        return saved;
     }
 
     private static Model readModel(ResultSet row) throws SQLException {

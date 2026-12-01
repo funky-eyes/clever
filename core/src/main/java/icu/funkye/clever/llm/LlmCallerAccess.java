@@ -16,6 +16,7 @@ import java.util.Map;
 public final class LlmCallerAccess {
     private final AuthService auth;
     private final LlmCallerStore store;
+    private final LlmRegistry registry;
     private final LlmOidcCallers oidcCallers;
     private final UpstreamTargetPolicy targets;
 
@@ -25,9 +26,19 @@ public final class LlmCallerAccess {
 
     public LlmCallerAccess(
             AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets, LlmOidcCallers oidcCallers) {
+        this(auth, store, targets, oidcCallers, store instanceof LlmRegistry registered ? registered : null);
+    }
+
+    public LlmCallerAccess(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry) {
         this.auth = auth;
         this.oidcCallers = oidcCallers;
         this.store = store;
+        this.registry = registry;
         this.targets = targets;
     }
 
@@ -55,6 +66,12 @@ public final class LlmCallerAccess {
             throw new Denied();
         }
         return routes;
+    }
+
+    LlmRegistry.ChatPolicy chatPolicy(LlmRegistry.Route route) throws SQLException {
+        return registry == null
+                ? LlmRegistry.ChatPolicy.DISABLED
+                : registry.chatPolicy(route.teamId(), route.modelId());
     }
 
     Map<String, LlmRoutingSignal> routingSignals(

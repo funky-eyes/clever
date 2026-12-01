@@ -95,7 +95,7 @@ public final class LlmOidcCallers {
         if (binding == null || !binding.enabled()) {
             throw new AuthenticationException("OIDC inference caller is not enabled");
         }
-        return auth.oidcBoundLlmCaller(binding.callerId(), binding.teamId(), verified.expiresAt());
+        return auth.oidcBoundLlmCaller(binding.callerId(), binding.teamId(), verified);
     }
 
     private static Map<String, Binding> bindings(JsonNode entries) {

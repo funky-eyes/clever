@@ -170,6 +170,14 @@ class LlmOidcCallerContractTest {
                     null);
             registry.issue(caller, Set.of(model.id()));
             String apiKey = jwt.issueApiToken(caller);
+            var malformedSubject =
+                    new OidcAuthenticator.OidcIdentity(issuer, String.valueOf((char) 0xd800), null, null, false, null);
+            assertThat(auth.oidcBoundLlmCaller(
+                                    caller.jti(),
+                                    team,
+                                    new OidcAuthenticator.VerifiedIdentity(malformedSubject, now + 3600))
+                            .cacheIdentity())
+                    .isNull();
             String profiles = bindingProfiles(issuer, caller.jti(), team, outside);
             var oidc = LlmOidcCallers.parse(
                     profiles,
@@ -242,10 +250,24 @@ class LlmOidcCallerContractTest {
                             caller.jti(),
                             1,
                             new LlmQuotaStore.Limits(null, null, null, null));
+                    registry.replaceChatPolicy(team, model.id(), new LlmRegistry.ChatPolicy(0, null, 60));
+                    String alternate = token(newKey, "new-key", issuer, AUDIENCE, "SecondSubject", now + 3600);
+                    assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(200);
+                    String refreshedSubject = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3590);
+                    assertThat(gateway.post(CHAT, refreshedSubject, PROMPT)
+                                    .headers()
+                                    .firstValue("x-clever-cache"))
+                            .contains("hit");
+                    assertThat(gateway.post(CHAT, alternate, PROMPT).headers().firstValue("x-clever-cache"))
+                            .isEmpty();
+                    assertThat(gateway.post(CHAT, apiKey, PROMPT).headers().firstValue("x-clever-cache"))
+                            .isEmpty();
+                    assertThat(upstream).hasValue(5);
+                    registry.replaceChatPolicy(team, model.id(), new LlmRegistry.ChatPolicy(1, null, 0));
                     beforeRetry.set(() -> registry.update(caller, 0, Set.of(), null));
                     // The backup was selected before the first attempt and must recheck the removed grant.
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(403);
-                    assertThat(upstream).hasValue(3);
+                    assertThat(upstream).hasValue(6);
                     assertThat(backupRequests).hasValue(0);
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(403);
                     registry.update(caller, 1, Set.of(model.id()), true);
@@ -254,7 +276,7 @@ class LlmOidcCallerContractTest {
                     assertThat(tokens.revoke(caller.jti(), owner.id(), false, now + 1))
                             .isTrue();
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(401);
-                    assertThat(upstream).hasValue(3);
+                    assertThat(upstream).hasValue(6);
                     assertThat(backupRequests).hasValue(0);
                 }
                 var disabledRouter = new Router();
@@ -299,6 +321,7 @@ class LlmOidcCallerContractTest {
                 .put("audience", AUDIENCE)
                 .putArray("bindings");
         bindings.add(binding(SUBJECT, caller, team));
+        bindings.add(binding("SecondSubject", caller, team));
         bindings.add(binding("disabled", caller, team).put("enabled", false));
         bindings.add(binding("different-team", caller, outside));
         return profiles.toString();
