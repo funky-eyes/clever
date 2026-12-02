@@ -49,7 +49,7 @@ final class LlmExactChatCache {
 
     record Hit(GatewayResponse response, Entry entry) {}
 
-    record SharedHit(GatewayResponse response, LlmRedisReplyStore.Snapshot entry) {}
+    record SharedHit(GatewayResponse response, LlmJdbcChatCache.Snapshot entry) {}
 
     private record Entry(byte[] replay, long expiresAt) {
         boolean expired(long now) {
@@ -61,30 +61,31 @@ final class LlmExactChatCache {
     private final int maxEntries;
     private final int maxBytes;
     private final LongSupplier ticker;
-    private final LlmRedisReplyStore redis;
+    private final LlmJdbcChatCache shared;
     private long bytes;
 
     LlmExactChatCache() {
         this(null);
     }
 
-    LlmExactChatCache(LlmRedisReplyStore redis) {
-        this(MAX_ENTRIES, MAX_BYTES, System::nanoTime, redis);
+    LlmExactChatCache(LlmJdbcChatCache shared) {
+        this(MAX_ENTRIES, MAX_BYTES, System::nanoTime, shared);
     }
 
     LlmExactChatCache(int maxEntries, int maxBytes, LongSupplier ticker) {
         this(maxEntries, maxBytes, ticker, null);
     }
 
-    private LlmExactChatCache(int maxEntries, int maxBytes, LongSupplier ticker, LlmRedisReplyStore redis) {
+    private LlmExactChatCache(int maxEntries, int maxBytes, LongSupplier ticker, LlmJdbcChatCache shared) {
         this.maxEntries = maxEntries;
         this.maxBytes = maxBytes;
         this.ticker = ticker;
-        this.redis = redis;
+        this.shared = shared;
     }
 
-    boolean available(LlmRegistry.CacheBackend backend) {
-        return backend == LlmRegistry.CacheBackend.MEMORY || redis != null;
+    LlmRegistry.CacheBackend resolve(LlmRegistry.CacheBackend backend) {
+        if (backend != LlmRegistry.CacheBackend.AUTO) return backend;
+        return shared == null ? LlmRegistry.CacheBackend.MEMORY : LlmRegistry.CacheBackend.SHARED;
     }
 
     static Key key(ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, long policyRevision) {
@@ -160,20 +161,20 @@ final class LlmExactChatCache {
 
     GatewayResponse get(Key key, LlmRegistry.CacheBackend backend) {
         if (backend == LlmRegistry.CacheBackend.MEMORY) return get(key);
-        if (key == null || redis == null) return null;
-        return sharedReplay(redis.get(key, MAX_ENTRY_BYTES));
+        if (key == null || shared == null) return null;
+        var snapshot = shared.read(key, MAX_ENTRY_BYTES);
+        return snapshot == null ? null : sharedReplay(snapshot.value());
     }
 
-    SharedHit readShared(Key key) {
-        if (redis == null || key == null) return null;
-        var snapshot = redis.snapshot(key, MAX_ENTRY_BYTES);
+    SharedHit readShared(LlmJdbcChatCache.Match match) {
+        var snapshot = shared.read(match, MAX_ENTRY_BYTES);
         if (snapshot == null) return null;
         var response = sharedReplay(snapshot.value());
         return response == null ? null : new SharedHit(response, snapshot);
     }
 
-    void promoteShared(Key matched, Key requested, SharedHit served) {
-        if (redis != null) redis.promote(matched, requested, served.entry());
+    void promoteShared(LlmJdbcChatCache.Match matched, Key requested, SharedHit served) {
+        shared.promote(matched, requested, served.entry());
     }
 
     private static GatewayResponse sharedReplay(byte[] value) {
@@ -211,12 +212,17 @@ final class LlmExactChatCache {
     }
 
     boolean put(Key key, GatewayResponse response, int ttlSeconds) {
-        return put(key, response, ttlSeconds, LlmRegistry.CacheBackend.MEMORY);
+        return put(key, response, ttlSeconds, LlmRegistry.CacheBackend.MEMORY, null);
     }
 
-    boolean put(Key key, GatewayResponse response, int ttlSeconds, LlmRegistry.CacheBackend backend) {
+    boolean put(
+            Key key,
+            GatewayResponse response,
+            int ttlSeconds,
+            LlmRegistry.CacheBackend backend,
+            LlmSemanticProbe.Result semantic) {
         if (key == null
-                || !available(backend)
+                || (backend == LlmRegistry.CacheBackend.SHARED && shared == null)
                 || ttlSeconds < 1
                 || ttlSeconds > MAX_TTL_SECONDS
                 || response.streaming()
@@ -229,7 +235,7 @@ final class LlmExactChatCache {
         replay.remove(List.of("id", "created"));
         byte[] encoded = JSON.writeValueAsBytes(replay);
         if (maxEntries < 1 || encoded.length > maxBytes) return false;
-        if (backend == LlmRegistry.CacheBackend.REDIS) return redis.put(key, encoded, ttlSeconds);
+        if (backend == LlmRegistry.CacheBackend.SHARED) return shared.put(key, encoded, ttlSeconds, semantic);
         save(key, new Entry(encoded, ticker.getAsLong() + TimeUnit.SECONDS.toNanos(ttlSeconds)));
         return true;
     }

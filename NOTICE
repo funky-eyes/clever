@@ -59,12 +59,5 @@ The Netty native QUIC linkage additionally retains Quiche's separate BSD-2-Claus
 copyright/conditions/disclaimer and the upstream BoringSSL license notices at
 LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt and
 LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt.
-Jedis 8.1.0 and Redis Authx Core 0.2.0 each use the same independent
-MIT license text, retained at
-LICENSES/third-party/jedis-8.1.0-redis-authx-core-0.2.0-LICENSE.txt.
-JSON-java 20260814 retains its upstream public domain declaration at
-LICENSES/third-party/json-java-20260814-LICENSE.txt.
-Apache Commons Pool 2.13.1, Gson 2.15.0 and Error Prone Annotations
-use Apache-2.0. The Commons Pool notice is retained at
-LICENSES/third-party/commons-pool2-2.13.1-NOTICE.txt.
+Gson and Error Prone Annotations use Apache-2.0.
 Other dependency requirements remain separate.

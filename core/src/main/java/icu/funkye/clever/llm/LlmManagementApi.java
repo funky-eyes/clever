@@ -977,7 +977,8 @@ public final class LlmManagementApi {
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
         var backend = input.get("cache_backend");
-        if (backend != null && !backend.isTextual()) throw new BadInput("Expected memory or redis for cache_backend");
+        if (backend != null && !backend.isTextual())
+            throw new BadInput("Expected auto, memory or shared for cache_backend");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
             throw new BadInput("Expected guardrails and an integer cache TTL");
         String team = model.teamId();
@@ -1024,7 +1025,7 @@ public final class LlmManagementApi {
                     || policy.semanticRouting() != null
                     || policy.ensemble() != null
                     || policy.headroom() != null
-                    || policy.cacheBackend() != LlmRegistry.CacheBackend.MEMORY
+                    || policy.cacheBackend() == LlmRegistry.CacheBackend.SHARED
                     || policy.guardrails() != null
                             && policy.guardrails().rules().stream()
                                     .anyMatch(rule -> rule.direction() != LlmChatGuardrails.Direction.INPUT)

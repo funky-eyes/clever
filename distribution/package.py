@@ -172,10 +172,7 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
                  "grpc-java-1.83.1-NOTICE.txt",
                  "netty-4.2.21.Final-NOTICE.txt",
                  "netty-4.2.21.Final-quiche-LICENSE.txt",
-                 "netty-4.2.21.Final-boringssl-LICENSE.txt",
-                 "jedis-8.1.0-redis-authx-core-0.2.0-LICENSE.txt",
-                 "json-java-20260814-LICENSE.txt",
-                 "commons-pool2-2.13.1-NOTICE.txt"):
+                 "netty-4.2.21.Final-boringssl-LICENSE.txt"):
         source_name = "LICENSES/third-party/" + name
         legal = ROOT / source_name
         if legal.is_symlink() or not legal.is_file():

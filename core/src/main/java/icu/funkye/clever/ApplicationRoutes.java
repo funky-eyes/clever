@@ -49,12 +49,12 @@ import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmDatadogUsageExporter;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRealtime;
-import icu.funkye.clever.llm.LlmRedisReplyStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
 import icu.funkye.clever.llm.LlmUsageStore;
@@ -526,8 +526,10 @@ final class ApplicationRoutes {
                 var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
             }
+            var sharedChatCache = stores.find(LlmJdbcChatCache.class).orElse(null);
             explanationCleanup = lifecycle.own(
-                    ApplicationLifecycle.Resource.LLM_EXPLANATION_CLEANUP, new LlmRequestExplanationCleanup(usage));
+                    ApplicationLifecycle.Resource.LLM_EXPLANATION_CLEANUP,
+                    new LlmRequestExplanationCleanup(usage, sharedChatCache));
             budgetNotifier = LlmBudgetNotifier.fromSystem(usage.spend(), client, targets);
             if (budgetNotifier != null)
                 lifecycle.own(ApplicationLifecycle.Resource.LLM_BUDGET_NOTIFIER, budgetNotifier);
@@ -555,8 +557,6 @@ final class ApplicationRoutes {
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));
-            var redisCache = LlmRedisReplyStore.fromSystem();
-            if (redisCache != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_REDIS_CACHE, redisCache);
             var remoteMedia = icu.funkye.clever.upstream.ApacheRemoteMediaClient.fromSystem(
                     core.apacheHttp(), config.upstreamConnectTimeout());
             if (remoteMedia != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_REMOTE_IMAGES, remoteMedia);
@@ -568,7 +568,7 @@ final class ApplicationRoutes {
                             secretCipher,
                             telemetry,
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
-                            redisCache,
+                            sharedChatCache,
                             remoteMedia)
                     .register(
                             router,

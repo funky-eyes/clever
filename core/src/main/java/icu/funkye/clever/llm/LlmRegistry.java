@@ -448,8 +448,9 @@ public interface LlmRegistry {
     }
 
     enum CacheBackend {
+        AUTO("auto"),
         MEMORY("memory"),
-        REDIS("redis");
+        SHARED("shared");
 
         private final String wireName;
 
@@ -464,7 +465,8 @@ public interface LlmRegistry {
         public static CacheBackend fromWireName(String value) {
             return switch (value) {
                 case "memory" -> MEMORY;
-                case "redis" -> REDIS;
+                case "auto" -> AUTO;
+                case "shared" -> SHARED;
                 default -> throw new IllegalArgumentException("Unsupported Chat cache backend");
             };
         }
@@ -547,7 +549,7 @@ public interface LlmRegistry {
                     semanticRouting,
                     ensemble,
                     headroom,
-                    CacheBackend.MEMORY);
+                    CacheBackend.AUTO);
         }
 
         public ChatPolicy {

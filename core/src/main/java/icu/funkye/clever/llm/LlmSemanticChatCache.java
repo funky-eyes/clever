@@ -82,10 +82,24 @@ public final class LlmSemanticChatCache {
             return coordinates.length;
         }
 
-        byte[] redisBytes() {
-            var vector = ByteBuffer.allocate(MAX_DIMENSIONS * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        byte[] sharedBytes() {
+            var vector = ByteBuffer.allocate(dimensions() * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
             for (double coordinate : coordinates) vector.putFloat((float) coordinate);
             return vector.array();
+        }
+
+        double sharedSimilarity(byte[] encoded) {
+            if (encoded == null || encoded.length != dimensions() * Float.BYTES) return Double.NaN;
+            var bytes = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN);
+            double dot = 0;
+            double squares = 0;
+            for (double coordinate : coordinates) {
+                float saved = bytes.getFloat();
+                if (!Float.isFinite(saved)) return Double.NaN;
+                dot += coordinate * saved;
+                squares += (double) saved * saved;
+            }
+            return squares == 0 ? Double.NaN : Math.min(1, dot / Math.sqrt(squares));
         }
 
         private double similarity(Vector other) {
