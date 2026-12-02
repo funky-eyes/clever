@@ -43,6 +43,61 @@ class OpenAiVideoJobsTest {
     }
 
     @Test
+    void acceptsSdkMultipartFieldsAndRejectsDuplicateOrFileParts() {
+        String modelPart = formPart("model", "video");
+        String promptPart = formPart("prompt", "绘制花朵");
+        String secondsPart = formPart("seconds", "5");
+        var request = OpenAiVideoWire.submit(multipart(modelPart + promptPart + secondsPart), 4096);
+        assertThat(request).isEqualTo(new OpenAiVideoWire.Submit("video", "绘制花朵", 5, "1280x720"));
+
+        for (String body : List.of(
+                modelPart + modelPart + promptPart,
+                modelPart + promptPart + formPart("input_reference", "remote-file"),
+                modelPart + "--sdk-boundary\r\nContent-Disposition: form-data; name=\"prompt\"; filename=\"prompt.txt\""
+                        + "\r\nContent-Type: text/plain\r\n\r\ntext\r\n")) {
+            assertThatThrownBy(() -> OpenAiVideoWire.submit(multipart(body), 4096))
+                    .isInstanceOfSatisfying(
+                            Failure.class, error -> assertThat(error.status).isEqualTo(400));
+        }
+        assertThatThrownBy(() -> OpenAiVideoWire.submit(multipart(modelPart + promptPart), 10))
+                .isInstanceOfSatisfying(
+                        Failure.class, error -> assertThat(error.status).isEqualTo(413));
+    }
+
+    @Test
+    void rejectsAmbiguousRenditionsAndInvalidDeploymentOrigins() {
+        var invalidRendition = new GatewayRequest(
+                "GET", "/v1/videos/" + ID + "/content", "variant=video&variant=video", Map.of(), new byte[0], null);
+        assertThatThrownBy(() -> OpenAiVideoWire.validateQuery(invalidRendition, true))
+                .isInstanceOf(Failure.class);
+        for (var origin : List.of(
+                "https://example.test/private-path",
+                "http://example.test",
+                "*.example.test",
+                "https://example.test?credential=private",
+                "https://example.test:99999",
+                "https://example.test/[x]")) {
+            assertThatThrownBy(() -> OpenAiVideoWire.assetOrigins(origin))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageNotContaining(origin);
+        }
+    }
+
+    private static String formPart(String name, String value) {
+        return "--sdk-boundary\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n";
+    }
+
+    private static GatewayRequest multipart(String body) {
+        return new GatewayRequest(
+                "POST",
+                "/v1/videos",
+                null,
+                Map.of("content-type", List.of("multipart/form-data; boundary=sdk-boundary")),
+                (body + "--sdk-boundary--\r\n").getBytes(StandardCharsets.UTF_8),
+                null);
+    }
+
+    @Test
     void projectsOnlyAnObservationCorrelatedToThePinnedProviderJob() {
         var input = new OpenAiVideoWire.Submit("public-model", "private prompt", 5, "1280x720");
         var prior = OpenAiVideoWire.initial(input, ID, 100, 200);

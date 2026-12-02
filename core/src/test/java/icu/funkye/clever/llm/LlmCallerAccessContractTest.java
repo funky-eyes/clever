@@ -418,6 +418,7 @@ class LlmCallerAccessContractTest {
                 assertThat(caller.discover(request(replacement.bearer()))).isEmpty();
                 assertThatThrownBy(() -> caller.invoke(request(replacement.bearer()), "chat", send))
                         .isInstanceOf(LlmCallerAccess.Denied.class);
+                assertDedicatedTargets(registry, caller, netty, session, team, endpoint);
                 assertThat(identities.removeTeamMember(team, owner.id())).isTrue();
                 assertThatThrownBy(() -> caller.discover(request(replacement.bearer())))
                         .isInstanceOf(AuthenticationException.class);
@@ -436,6 +437,35 @@ class LlmCallerAccessContractTest {
             }
             assertThat(primary.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(second.getHikariPoolMXBean().getActiveConnections()).isZero();
+        }
+    }
+
+    private static void assertDedicatedTargets(
+            LlmRegistry registry,
+            LlmCallerAccess caller,
+            NettyHttp1TestServer http,
+            String session,
+            String team,
+            String endpoint)
+            throws Exception {
+        for (var capability : List.of(LlmRegistry.Capability.VIDEO, LlmRegistry.Capability.GEMINI_GENERATE)) {
+            String adapter = capability == LlmRegistry.Capability.VIDEO ? "zhipuai" : "vertex";
+            String upstreamModel = capability == LlmRegistry.Capability.VIDEO ? "cogvideox-3" : "gemini-2.5-flash";
+            var provider = new LlmRegistry.Provider(id(), team, adapter, endpoint, adapter, true, true, 0);
+            registry.createProvider(provider, "provider-test-only");
+            var model = new LlmRegistry.Model(
+                    id(), team, capability.wireName(), provider.id(), upstreamModel, true, 0, capability);
+            registry.createModel(model);
+            var approved = issue(http, session, payload("dedicated-" + id(), team, "llm.invoke", model.id()));
+            var request = request(approved.bearer());
+            assertThat(caller.discover(request)).containsExactly(new LlmCallerStore.Alias(model.id(), model.name()));
+            var selected = caller.invoke(request, model.name(), (credential, current, protocol, uri, secret) -> {
+                assertThat(credential).isEqualTo(approved.id());
+                assertThat(protocol).isEqualTo(adapter);
+                assertThat(uri.toString()).isEqualTo(endpoint);
+                return current;
+            });
+            assertThat(selected).isEqualTo(model);
         }
     }
 
