@@ -36,7 +36,8 @@ import java.util.regex.Pattern;
 
 /** Commits an HTTP/1.1 Upgrade only after the application has admitted and opened the session. */
 final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRequest> {
-    private static final String PATH = "/v1/realtime";
+    private static final String REALTIME_PATH = "/v1/realtime";
+    private static final String FUN_ASR_PATH = "/api-ws/v1/inference";
     private static final String REALTIME_PROTOCOL = "realtime";
     private static final String KEY_PROTOCOL_PREFIX = "openai-insecure-api-key.";
     private static final String BETA_PROTOCOL = "openai-beta.realtime-v1";
@@ -77,7 +78,10 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
     }
 
     static boolean matches(HttpRequest request) {
-        return PATH.equals(request.uri()) || request.uri().startsWith(PATH + "?");
+        String target = request.uri();
+        int query = target.indexOf('?');
+        String path = query < 0 ? target : target.substring(0, query);
+        return REALTIME_PATH.equals(path) || FUN_ASR_PATH.equals(path);
     }
 
     /** Validate framing before aggregation can remove Transfer-Encoding or consume trailers. */
@@ -179,7 +183,7 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
             rejection = guard.validate(request, scheme);
             if (rejection != null) return WebSocketEndpoint.OpenResult.reject(rejection);
             // The validated wire target, framing and method define the transport session.
-            if (!PATH.equals(request.path())
+            if (!original.path().equals(request.path())
                     || !"GET".equals(request.method())
                     || !java.util.Objects.equals(original.query(), request.query())
                     || request.body().length != 0) return WebSocketEndpoint.OpenResult.reject(badHandshake());
@@ -231,7 +235,7 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
         ctx.pipeline().addAfter("websocket-aggregate", "websocket-bridge", bridge);
         String location = ("https".equals(scheme) ? "wss://" : "ws://")
                 + request.headers().get(HttpHeaderNames.HOST)
-                + PATH;
+                + (request.uri().startsWith(REALTIME_PATH) ? REALTIME_PATH : FUN_ASR_PATH);
         var handshaker =
                 new WebSocketServerHandshakerFactory(location, REALTIME_PROTOCOL, DECODER).newHandshaker(request);
         if (handshaker == null) {

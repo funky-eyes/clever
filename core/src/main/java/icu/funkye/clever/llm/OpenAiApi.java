@@ -315,7 +315,7 @@ public final class OpenAiApi {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
-                    case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, PASSTHROUGH ->
+                    case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
                         throw new IllegalStateException("Capability uses a dedicated route");
                 };
         String alias =
@@ -1495,7 +1495,7 @@ public final class OpenAiApi {
             case CHAT, GEMINI_GENERATE, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
-            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, PASSTHROUGH ->
+            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
                 throw new IllegalStateException("Capability uses a dedicated route");
             case DECISIONS -> LlmRoutingSignal.Kind.DECISIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;

@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
@@ -17,6 +18,7 @@ import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpClientCodec;
 import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CorruptedWebSocketFrameException;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
@@ -149,11 +151,21 @@ final class LlmRealtimeSocket {
     }
 
     CompletionStage<Void> text(String message) {
+        return write(new TextWebSocketFrame(message));
+    }
+
+    CompletionStage<Void> binary(byte[] message) {
+        return write(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(message)));
+    }
+
+    private CompletionStage<Void> write(WebSocketFrame message) {
         var socket = channel;
-        if (socket == null || !socket.isActive())
+        if (socket == null || !socket.isActive()) {
+            message.release();
             return CompletableFuture.failedFuture(new IOException("Realtime upstream closed"));
+        }
         var sent = new CompletableFuture<Void>();
-        socket.writeAndFlush(new TextWebSocketFrame(message)).addListener(future -> {
+        socket.writeAndFlush(message).addListener(future -> {
             if (future.isSuccess()) sent.complete(null);
             else sent.completeExceptionally(new IOException("Realtime upstream write failed"));
         });

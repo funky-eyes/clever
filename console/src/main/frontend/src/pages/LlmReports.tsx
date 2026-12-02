@@ -27,6 +27,7 @@ const quotaLabels = {
   daily_tokens: 'llmDaily',
 } as const;
 const usageLabels = {
+  audio_duration_ms: 'llmAudioDurationMillis',
   requests: 'llmRequests',
   attempts: 'llmAttempts',
   first_content_events: 'llmFirst',

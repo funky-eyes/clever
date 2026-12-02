@@ -88,6 +88,18 @@ public interface LlmUsageStore {
         return finish(key, outcome, counts, durationNanos, firstContentNanos);
     }
 
+    /** Duration-priced inference usage is reported in milliseconds independently of token counts. */
+    default boolean finishAudio(
+            Key key,
+            LlmStreamOutcome outcome,
+            Long audioDurationMillis,
+            long durationNanos,
+            Long firstContentNanos,
+            boolean refundable)
+            throws SQLException {
+        return finish(key, outcome, null, durationNanos, firstContentNanos, refundable);
+    }
+
     record Attempt(
             int ordinal,
             String operation,
@@ -104,7 +116,45 @@ public interface LlmUsageStore {
             Long inputTokens,
             Long outputTokens,
             Long totalTokens,
-            String accountId) {}
+            String accountId,
+            Long audioDurationMillis) {
+        public Attempt(
+                int ordinal,
+                String operation,
+                String alias,
+                String providerId,
+                String providerModel,
+                Boolean fallback,
+                boolean streaming,
+                long startedMillis,
+                String outcome,
+                String usageState,
+                Long durationNanos,
+                Long firstContentNanos,
+                Long inputTokens,
+                Long outputTokens,
+                Long totalTokens,
+                String accountId) {
+            this(
+                    ordinal,
+                    operation,
+                    alias,
+                    providerId,
+                    providerModel,
+                    fallback,
+                    streaming,
+                    startedMillis,
+                    outcome,
+                    usageState,
+                    durationNanos,
+                    firstContentNanos,
+                    inputTokens,
+                    outputTokens,
+                    totalTokens,
+                    accountId,
+                    null);
+        }
+    }
 
     default List<Attempt> diagnostics(String scope, String requestId) throws SQLException {
         return List.of();
@@ -191,7 +241,8 @@ public interface LlmUsageStore {
             BigDecimal cached,
             BigDecimal total,
             BigDecimal cacheCreation,
-            Estimates estimates) {}
+            Estimates estimates,
+            BigDecimal audioDurationMillis) {}
 
     record Estimates(long successful, long attempts, BigDecimal input, BigDecimal output, BigDecimal total) {}
 

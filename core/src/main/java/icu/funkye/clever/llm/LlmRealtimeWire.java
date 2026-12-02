@@ -70,7 +70,7 @@ final class LlmRealtimeWire {
         return pin(base, path, policy);
     }
 
-    private static Target pin(URI base, String operation, UpstreamTargetPolicy policy) {
+    static Target pin(URI base, String operation, UpstreamTargetPolicy policy) {
         boolean tls = "https".equalsIgnoreCase(base.getScheme());
         if (!tls && !"http".equalsIgnoreCase(base.getScheme())) throw OpenAiApi.Failure.provider();
         int port = base.getPort() < 0 ? (tls ? 443 : 80) : base.getPort();

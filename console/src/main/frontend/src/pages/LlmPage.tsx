@@ -453,6 +453,7 @@ const capabilityLabels = {
   gemini_generate: 'llmCapabilityGeminiGenerate',
   video: 'llmCapabilityVideo',
   realtime: 'llmCapabilityRealtime',
+  fun_asr: 'llmCapabilityFunAsr',
   passthrough: 'llmCapabilityPassthrough',
   chat_audio_input: 'llmCapabilityChatAudioInput',
   chat_audio_output: 'llmCapabilityChatAudioOutput',
@@ -641,7 +642,7 @@ function RegistryPanel({
                 )}
                 {'catalog_model_id' in row && row.catalog_model_id ? (
                   <Typography.Text type="secondary">{t('llmPlatformManaged')}</Typography.Text>
-                ) : model && model.capability !== 'realtime' && model.capability !== 'passthrough' && (
+                ) : model && model.capability !== 'realtime' && model.capability !== 'fun_asr' && model.capability !== 'passthrough' && (
                   <Button onClick={() => setRouting(model)}>{t('llmFallbacks')}</Button>
                 )}
                 {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge'].includes(row.capability) && (
@@ -796,6 +797,7 @@ function RegistryPanel({
                     { value: 'gemini_generate', label: t('llmCapabilityGeminiGenerate') },
                     { value: 'video', label: t('llmCapabilityVideo') },
                     { value: 'realtime', label: t('llmCapabilityRealtime') },
+                    { value: 'fun_asr', label: t('llmCapabilityFunAsr') },
                     { value: 'passthrough', label: t('llmCapabilityPassthrough') },
                     { value: 'chat_audio_input', label: t('llmCapabilityChatAudioInput') },
                     { value: 'chat_audio_output', label: t('llmCapabilityChatAudioOutput') },

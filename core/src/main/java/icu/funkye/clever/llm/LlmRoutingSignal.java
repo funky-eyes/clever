@@ -18,6 +18,7 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
         COMPLETIONS,
         VIDEO,
         REALTIME,
+        FUN_ASR,
         PASSTHROUGH
     }
 

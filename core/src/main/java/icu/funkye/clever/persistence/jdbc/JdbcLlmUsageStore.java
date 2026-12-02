@@ -74,7 +74,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private static final String FINISH =
             """
             UPDATE clever_llm_usage SET outcome=?, usage_state=?, duration_ns=?, first_content_ns=?,
-            input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?, cache_creation_tokens=?
+            input_tokens=?, output_tokens=?, cached_tokens=?, total_tokens=?, cache_creation_tokens=?,
+            audio_duration_ms=?
             """
                     + PENDING;
     private static final String FINISH_UNMETERED = FINISH
@@ -127,7 +128,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             LlmRoutingSignal.Attempt attempt,
             String accountId)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, !countOnly, false, attempt, accountId);
+        boolean meteredTokens = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+        return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, false, attempt, accountId);
     }
 
     private boolean begin(
@@ -143,6 +145,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             String accountId)
             throws SQLException {
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
+        boolean reserveSpend = meteredTokens || attempt != null && attempt.kind() == LlmRoutingSignal.Kind.FUN_ASR;
         try (var c = db.getConnection()) {
             if (expectedPriceVersion == null
                     && model.selectedProviderTags().isEmpty()
@@ -158,7 +161,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                             null,
                             null,
                             true,
-                            meteredTokens,
+                            reserveSpend,
                             attempt,
                             accountId)) return true;
             JdbcLlmQuotaStore.transaction(c);
@@ -200,12 +203,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         alias == null ? null : expires,
                         target == null ? null : expires,
                         false,
-                        meteredTokens,
+                        reserveSpend,
                         attempt,
                         accountId);
                 recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
                 recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
-                if (meteredTokens)
+                if (reserveSpend)
                     JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
                 c.commit();
                 return true;
@@ -268,7 +271,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long modelLease,
             Long targetLease,
             boolean unmetered,
-            boolean meteredTokens,
+            boolean reserveSpend,
             LlmRoutingSignal.Attempt attempt,
             String accountId)
             throws SQLException {
@@ -304,7 +307,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 s.setString(index++, model.id());
                 s.setString(index++, model.providerId());
                 s.setString(index++, model.teamId());
-                s.setInt(index++, meteredTokens ? 1 : 0);
+                s.setInt(index++, reserveSpend ? 1 : 0);
                 s.setString(index++, model.teamId());
                 s.setString(index++, model.teamId());
                 s.setString(index++, StableKeyHash.sha256(credential));
@@ -347,8 +350,27 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean finish(
             Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first, boolean refundable)
             throws SQLException {
+        return finish(key, outcome, counts, null, duration, first, refundable);
+    }
+
+    @Override
+    public boolean finishAudio(
+            Key key, LlmStreamOutcome outcome, Long audioDurationMillis, long duration, Long first, boolean refundable)
+            throws SQLException {
+        return finish(key, outcome, null, audioDurationMillis, duration, first, refundable);
+    }
+
+    private boolean finish(
+            Key key,
+            LlmStreamOutcome outcome,
+            Counts counts,
+            Long audioDurationMillis,
+            long duration,
+            Long first,
+            boolean refundable)
+            throws SQLException {
         try (var c = db.getConnection()) {
-            if (complete(c, FINISH_UNMETERED, key, outcome, counts, duration, first)) return true;
+            if (complete(c, FINISH_UNMETERED, key, outcome, counts, audioDurationMillis, duration, first)) return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
                 if (!settlePending(c, key, counts)) {
@@ -357,7 +379,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 }
                 // An approximation can reconcile token quotas. Financial holds require provider usage.
                 JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, refundable);
-                boolean updated = complete(c, FINISH, key, outcome, counts, duration, first);
+                boolean updated = complete(c, FINISH, key, outcome, counts, audioDurationMillis, duration, first);
                 c.commit();
                 return updated;
             } catch (SQLException | RuntimeException e) {
@@ -389,12 +411,21 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     }
 
     private static boolean complete(
-            Connection c, String sql, Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first)
+            Connection c,
+            String sql,
+            Key key,
+            LlmStreamOutcome outcome,
+            Counts counts,
+            Long audioDurationMillis,
+            long duration,
+            Long first)
             throws SQLException {
         boolean success = outcome == LlmStreamOutcome.SUCCESS;
         String state = estimated(counts)
                 ? success ? "estimated" : "estimated_incomplete"
-                : success ? counts == null ? "unavailable" : "provider_reported" : "incomplete";
+                : success
+                        ? counts == null && audioDurationMillis == null ? "unavailable" : "provider_reported"
+                        : "incomplete";
         try (var s = c.prepareStatement(sql)) {
             s.setString(1, outcome.name());
             s.setString(2, state);
@@ -405,8 +436,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setObject(7, counts == null ? null : counts.cached(), Types.BIGINT);
             s.setObject(8, counts == null ? null : counts.total(), Types.BIGINT);
             s.setObject(9, counts == null ? null : counts.cacheCreation(), Types.BIGINT);
-            s.setString(10, key.requestId());
-            s.setInt(11, key.attempt());
+            s.setObject(10, audioDurationMillis, Types.BIGINT);
+            s.setString(11, key.requestId());
+            s.setInt(12, key.attempt());
             return s.executeUpdate() == 1;
         }
     }
@@ -540,7 +572,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         """
                         SELECT attempt_no,route_kind,alias_name,provider_id,provider_model,route_fallback,streaming,
                         COALESCE(route_started_ms,started_ms),outcome,usage_state,duration_ns,first_content_ns,
-                        input_tokens,output_tokens,total_tokens,account_id
+                        input_tokens,output_tokens,total_tokens,account_id,audio_duration_ms
                         FROM clever_llm_usage
                         WHERE request_id=? AND team_id=?
                           AND COALESCE(route_started_ms,started_ms) >= (%s)-%d
@@ -568,7 +600,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                             r.getObject(13, Long.class),
                             r.getObject(14, Long.class),
                             r.getObject(15, Long.class),
-                            r.getString(16)));
+                            r.getString(16),
+                            r.getObject(17, Long.class)));
                 }
                 return List.copyOf(items);
             }
@@ -596,7 +629,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                  COUNT(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN 1 END),
                  SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(input_tokens AS DECIMAL(38,0)) END),
                  SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(output_tokens AS DECIMAL(38,0)) END),
-                 SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(total_tokens AS DECIMAL(38,0)) END)
+                 SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(total_tokens AS DECIMAL(38,0)) END),
+                 SUM(CAST(audio_duration_ms AS DECIMAL(38,0)))
                 FROM clever_llm_usage WHERE team_id=?
                 """
                         + (caller == null ? "" : " AND caller_id=?") + (model == null ? "" : " AND model_id=?");
@@ -633,7 +667,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                                 r.getLong(19),
                                 r.getBigDecimal(20),
                                 r.getBigDecimal(21),
-                                r.getBigDecimal(22)));
+                                r.getBigDecimal(22)),
+                        r.getBigDecimal(23));
             }
         }
     }

@@ -94,6 +94,7 @@ public final class LlmManagementApi {
                         .put("cached", a.cached())
                         .put("total", a.total());
                 if (a.cacheCreation() != null) tokens.put("cache_creation", a.cacheCreation());
+                if (a.audioDurationMillis() != null) result.put("audio_duration_ms", a.audioDurationMillis());
                 var estimatedTokens = result.putObject("estimated_tokens").put("attempts", estimates.attempts());
                 if (estimates.attempts() > 0)
                     estimatedTokens
@@ -242,6 +243,7 @@ public final class LlmManagementApi {
                     .put("duration_ns", attempt.durationNanos())
                     .put("first_content_ns", attempt.firstContentNanos());
             if (includeAccount) row.put("account_id", attempt.accountId());
+            if (attempt.audioDurationMillis() != null) row.put("audio_duration_ms", attempt.audioDurationMillis());
             String failure = failures.get(attempt.ordinal());
             if (failure != null) row.put("reason", failure);
             row.putObject("tokens")
@@ -1213,7 +1215,9 @@ public final class LlmManagementApi {
             int primaryPriority,
             LlmRetryPolicy retry,
             LlmHealthPolicy health) {
-        if ((capability == LlmRegistry.Capability.REALTIME || capability == LlmRegistry.Capability.PASSTHROUGH)
+        if ((capability == LlmRegistry.Capability.REALTIME
+                        || capability == LlmRegistry.Capability.FUN_ASR
+                        || capability == LlmRegistry.Capability.PASSTHROUGH)
                 && (!noFallbacks
                         || strategy != LlmRegistry.RoutingStrategy.FAILOVER
                         || primaryWeight != 1
@@ -1226,7 +1230,7 @@ public final class LlmManagementApi {
     private static void requireTagRouting(LlmRegistry.Capability capability, LlmRoutingTags policy) {
         if (policy.isEmpty()) return;
         switch (capability) {
-            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, PASSTHROUGH ->
+            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
                 throw new BadInput("This model capability does not support request routing tags");
             default -> {}
         }
@@ -1348,6 +1352,7 @@ public final class LlmManagementApi {
         String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
         if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.FUN_ASR)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
