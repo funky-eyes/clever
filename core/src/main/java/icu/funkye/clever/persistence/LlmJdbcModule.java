@@ -205,7 +205,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         43,
                         "LLM provider request parameters",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_provider", "request_parameters", "TEXT")));
+                                connection, "clever_llm_provider", "request_parameters", "TEXT")),
+                new JdbcMigration(
+                        44,
+                        "LLM translated instruction modes",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "instruction_modes", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

@@ -208,7 +208,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws Exception {
         var chat = OpenAiResponsesChatBridge.request(input, acceptsEffort);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
-        var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target);
+        var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target, model.instructionMode());
         var request = upstreamRequest(
                 target,
                 chatPayload(outbound, model, target, anthropic, input.stream() && !anthropic),
@@ -1137,7 +1137,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         boolean streaming = body.path("stream").asBoolean(false);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
-        var outbound = messagesOutput ? LlmInstructionHistory.translatedChat(body, target) : body;
+        var outbound =
+                messagesOutput ? LlmInstructionHistory.translatedChat(body, target, model.instructionMode()) : body;
         var request = upstreamRequest(
                 target,
                 chatPayload(outbound, model, target, anthropic, streaming && !anthropic),
@@ -1366,8 +1367,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean streaming = embeddings == null && body.path("stream").asBoolean(false);
         var target = AzureOpenAi.endpoint(
                 base, model.providerModel(), embeddings == null ? "chat/completions" : "embeddings");
+        var outbound = embeddings == null && (messagesOutput || responses != null)
+                ? LlmInstructionHistory.translatedAzure(body, model.instructionMode())
+                : body;
         byte[] payload = embeddings == null
-                ? chatPayload(body, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
+                ? chatPayload(outbound, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
                 : payload(modelPayload(embeddings.body(), model));
         remaining(deadline);
         var usage = begin(key, credential, model, streaming);

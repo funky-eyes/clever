@@ -81,6 +81,28 @@ class LlmInstructionHistoryTest {
     }
 
     @Test
+    void preservesOfficialRolesAndAzureTextBlocksWhenTheTargetAllowsIt() {
+        var chat = request(
+                """
+                {"model":"alias","messages":[
+                  {"role":"developer","content":"Opening instruction"},
+                  {"role":"user","content":"Question"},
+                  {"role":"developer","content":[{"type":"text","text":"Later instruction"}]}]}
+                """);
+        var official = URI.create("https://api.openai.com/v1/chat/completions");
+        var preserved = LlmInstructionHistory.translatedChat(chat, official, LlmInstructionMode.PRESERVE);
+        assertThat(preserved).isSameAs(chat);
+        var reminder = LlmInstructionHistory.translatedChat(chat, official, LlmInstructionMode.AS_USER);
+        assertThat(reminder.at("/messages/0/role").textValue()).isEqualTo("developer");
+        assertThat(reminder.at("/messages/2/role").textValue()).isEqualTo("user");
+        assertThat(reminder.at("/messages/2/content").textValue()).endsWith("\n\nLater instruction");
+        var azure = LlmInstructionHistory.translatedAzure(chat, LlmInstructionMode.PRESERVE);
+        assertThat(azure.at("/messages/0/role").textValue()).isEqualTo("system");
+        assertThat(azure.at("/messages/2/role").textValue()).isEqualTo("system");
+        assertThat(azure.at("/messages/2/content/0/text").textValue()).isEqualTo("Later instruction");
+    }
+
+    @Test
     void appliesCompatibleFallbackToTranslatedRequestsThroughTheChatAdapter() throws Exception {
         var observed = new AtomicReference<JsonNode>();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

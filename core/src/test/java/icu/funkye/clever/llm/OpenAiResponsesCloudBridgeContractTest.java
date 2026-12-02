@@ -351,6 +351,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                         fixture,
                         adapter.usageStore());
 
+                verifyInstructionModes(
+                        gateway, bearer, router, session, team, mixed, azure, claude, configuredChat, fixture);
                 verifyAnthropicEffort(gateway, bearer, router, session, team, claude, fixture);
 
                 var rawChat = gateway.post(
@@ -548,6 +550,121 @@ class OpenAiResponsesCloudBridgeContractTest {
         var chat = fixture.calls.remove();
         assertThat(chat.path()).isEqualTo("/native/chat/completions");
         assertThat(chat.body().at("/tools/0/function/name").textValue()).isEqualTo("lookup");
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static void verifyInstructionModes(
+            NettyHttp1TestServer gateway,
+            String bearer,
+            Router router,
+            String session,
+            String team,
+            LlmRegistry.Model mixed,
+            LlmRegistry.Model azure,
+            LlmRegistry.Model claude,
+            LlmRegistry.Model chat,
+            Fixture fixture)
+            throws Exception {
+        String prefix = "/teams/" + team + "/llm/models/";
+        String policy = prefix + mixed.id() + "/fallbacks";
+        String instructions = "primary_mid_conversation_system";
+        var existing = JSON.readTree(manage(router, "GET", policy, session, "").body());
+        var edit = JSON.createObjectNode()
+                .put("version", existing.path("version").longValue())
+                .put("primary_responses_surface", "bridge")
+                .put(instructions, "preserve");
+        var fallback = edit.putArray("targets")
+                .addObject()
+                .put("provider_id", azure.providerId())
+                .put("provider_model", "deployment")
+                .put("mid_conversation_system", "as_user");
+        var invalid = edit.deepCopy().put(instructions, "system");
+        assertThat(manage(router, "PUT", policy, session, invalid.toString()).status())
+                .isEqualTo(400);
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                prefix + claude.id() + "/fallbacks",
+                                session,
+                                "{\"version\":0,\"targets\":[],\"primary_mid_conversation_system\":\"preserve\"}")
+                        .status())
+                .isEqualTo(400);
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(409);
+        var stored = JSON.readTree(manage(router, "GET", policy, session, "").body());
+        assertThat(stored.path(instructions).textValue()).isEqualTo("preserve");
+        assertThat(stored.at("/targets/0/mid_conversation_system").textValue()).isEqualTo("as_user");
+
+        String payload =
+                """
+                {"model":"mixed","instructions":"Opening rule","input":[
+                  {"role":"user","content":"A question."},
+                  {"type":"function_call","call_id":"call_a","name":"lookup","arguments":"{}"},
+                  {"type":"function_call","call_id":"call_b","name":"lookup","arguments":"{}"},
+                  {"type":"function_call_output","call_id":"call_a","output":"first"},
+                  {"role":"developer","content":"Later rule"},
+                  {"type":"function_call_output","call_id":"call_b","output":"second"}]}
+                """;
+        var primary = gateway.post("/v1/responses", bearer, payload);
+        assertThat(primary.statusCode()).as(primary.body()).isEqualTo(200);
+        var call = fixture.calls.remove();
+        assertThat(call.path()).isEqualTo("/native/chat/completions");
+        assertThat(call.body().at("/messages/0/role").textValue()).isEqualTo("system");
+        assertThat(call.body().at("/messages/3/tool_call_id").textValue()).isEqualTo("call_a");
+        assertThat(call.body().at("/messages/4/tool_call_id").textValue()).isEqualTo("call_b");
+        assertThat(call.body().at("/messages/5/role").textValue()).isEqualTo("system");
+        assertThat(call.body().at("/messages/5/content").textValue()).isEqualTo("Later rule");
+
+        var retry = gateway.post("/v1/responses", bearer, payload.replace("A question.", "Rate limit primary."));
+        assertThat(retry.statusCode()).as(retry.body()).isEqualTo(200);
+        assertThat(fixture.calls.remove().path()).isEqualTo("/native/chat/completions");
+        var retried = fixture.calls.remove();
+        assertThat(retried.path()).startsWith("/openai/deployments/deployment/chat/completions");
+        assertThat(retried.key()).isEqualTo("fixture-key");
+        assertThat(retried.body().at("/messages/4/tool_call_id").textValue()).isEqualTo("call_b");
+        assertThat(retried.body().at("/messages/5/role").textValue()).isEqualTo("user");
+        assertThat(retried.body().at("/messages/5/content").textValue()).endsWith("\n\nLater rule");
+
+        edit.put("version", stored.path("version").longValue()).putNull(instructions);
+        fallback.putNull("mid_conversation_system");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var reset = JSON.readTree(manage(router, "GET", policy, session, "").body());
+        assertThat(reset.has(instructions)).isFalse();
+        assertThat(reset.at("/targets/0").has("mid_conversation_system")).isFalse();
+
+        String chatPolicy = prefix + chat.id() + "/fallbacks";
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                chatPolicy,
+                                session,
+                                "{\"version\":0,\"targets\":[],\"primary_mid_conversation_system\":\"as_user\"}")
+                        .status())
+                .isEqualTo(200);
+        var direct = gateway.post(
+                "/v1/chat/completions",
+                bearer,
+                """
+                {"model":"configured-chat","messages":[{"role":"user","content":"Question"},
+                  {"role":"developer","content":"Keep the direct role"}]}
+                """);
+        assertThat(direct.statusCode()).as(direct.body()).isEqualTo(200);
+        assertThat(fixture.calls.remove().body().at("/messages/1/role").textValue())
+                .isEqualTo("developer");
+        var messages = gateway.post(
+                "/v1/messages",
+                bearer,
+                """
+                {"model":"configured-chat","max_tokens":16,"messages":[{"role":"user","content":"Question"},
+                  {"role":"system","content":"Translate this rule"}]}
+                """);
+        assertThat(messages.statusCode()).as(messages.body()).isEqualTo(200);
+        var translated = fixture.calls.remove().body().path("messages").get(1);
+        assertThat(translated.path("role").textValue()).isEqualTo("user");
+        assertThat(translated.path("content").textValue()).endsWith("\n\nTranslate this rule");
         assertThat(fixture.calls).isEmpty();
     }
 

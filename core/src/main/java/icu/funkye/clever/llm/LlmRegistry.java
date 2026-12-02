@@ -169,12 +169,53 @@ public interface LlmRegistry {
             String selectedMemberId,
             LlmModelNetworks networks,
             LlmPassthroughMatch passthroughMatch,
-            LlmProviderParameters requestParameters) {
+            LlmProviderParameters requestParameters,
+            LlmInstructionMode instructionMode) {
         public Model {
+            java.util.Objects.requireNonNull(instructionMode);
             java.util.Objects.requireNonNull(networks);
             java.util.Objects.requireNonNull(requestParameters);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
             selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags,
+                String selectedAccountId,
+                Map<String, String> selectedAccountTags,
+                String selectedMemberId,
+                LlmModelNetworks networks,
+                LlmPassthroughMatch passthroughMatch,
+                LlmProviderParameters requestParameters) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    networks,
+                    passthroughMatch,
+                    requestParameters,
+                    LlmInstructionMode.DEFAULT);
         }
 
         public Model(
@@ -1030,8 +1071,10 @@ public interface LlmRegistry {
             LlmTargetTimeouts.Policy timeouts,
             LlmResponsesSurface.Policy responsesSurfaces,
             LlmModelNetworks primaryNetworks,
-            LlmEffortMapping.Policy effortMappings) {
+            LlmEffortMapping.Policy effortMappings,
+            LlmInstructionMode.Policy instructionModes) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(instructionModes);
             java.util.Objects.requireNonNull(effortMappings);
             java.util.Objects.requireNonNull(responsesSurfaces);
             java.util.Objects.requireNonNull(primaryNetworks);
@@ -1041,6 +1084,35 @@ public interface LlmRegistry {
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags,
+                LlmTargetTimeouts.Policy timeouts,
+                LlmResponsesSurface.Policy surfaces,
+                LlmModelNetworks primaryNetworks,
+                LlmEffortMapping.Policy effortMappings) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts,
+                    surfaces,
+                    primaryNetworks,
+                    effortMappings,
+                    LlmInstructionMode.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -1191,7 +1263,8 @@ public interface LlmRegistry {
                         current.timeouts().retain(targets),
                         current.responsesSurfaces().retain(targets),
                         current.primaryNetworks(),
-                        current.effortMappings().retain(targets)));
+                        current.effortMappings().retain(targets),
+                        current.instructionModes().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;
