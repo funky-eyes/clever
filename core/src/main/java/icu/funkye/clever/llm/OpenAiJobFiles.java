@@ -33,7 +33,10 @@ final class OpenAiJobFiles {
             var input = new LlmJobStore.Input(entry.id(), entry.upstreamId(), entry.alias(), entry.modelId());
             var route = fileRoute(input);
             var content = exchange.input(
-                    route, entry, batch ? OpenAiBatchJobs.MAX_INPUT_BYTES : OpenAiFineTuningJobs.MAX_INPUT_BYTES);
+                    route,
+                    entry,
+                    batch ? OpenAiBatchJobs.MAX_INPUT_BYTES : OpenAiFineTuningJobs.MAX_INPUT_BYTES,
+                    () -> recheckInput(input));
             if (batch)
                 OpenAiBatchJobs.validateInput(
                         content, request.get("endpoint").stringValue(null), target.providerModel());
@@ -44,13 +47,15 @@ final class OpenAiJobFiles {
     }
 
     void recheckInputs(Map<String, LlmJobStore.Input> inputs) throws Exception {
-        for (var input : inputs.values()) {
-            var file = current(
-                    input.publicId(), target.capability() == LlmRegistry.Capability.BATCH ? "batch" : "fine-tune");
-            if (!file.upstreamId().equals(input.upstreamId()) || !file.modelId().equals(input.modelId()))
-                throw OpenAiFiles.notFound();
-            fileRoute(input);
-        }
+        for (var input : inputs.values()) recheckInput(input);
+    }
+
+    private void recheckInput(LlmJobStore.Input input) throws Exception {
+        var file =
+                current(input.publicId(), target.capability() == LlmRegistry.Capability.BATCH ? "batch" : "fine-tune");
+        if (!file.upstreamId().equals(input.upstreamId()) || !file.modelId().equals(input.modelId()))
+            throw OpenAiFiles.notFound();
+        fileRoute(input);
     }
 
     private LlmFileStore.Entry current(String id, String purpose) throws Exception {
@@ -67,6 +72,7 @@ final class OpenAiJobFiles {
         var route = exchange.primary(input.alias(), LlmRegistry.Capability.FILES);
         if (route == null
                 || !route.modelId().equals(input.modelId())
+                || !target.adapter().equals(route.adapter())
                 || !target.providerId().equals(route.providerId())
                 || target.providerVersion() != route.providerVersion()) throw OpenAiJobs.changed();
         return route;
@@ -78,7 +84,12 @@ final class OpenAiJobFiles {
     }
 
     List<LlmFileStore.Entry> outputs(
-            String jobId, LlmJobStore jobs, Map<String, String> ids, LlmJobStore.Input anchor, ObjectNode projected)
+            String jobId,
+            LlmJobStore jobs,
+            Map<String, String> ids,
+            LlmJobStore.Input anchor,
+            ObjectNode projected,
+            LlmCallerStore.Recheck ownership)
             throws Exception {
         if (ids.isEmpty()) return List.of();
         if (ids.size() > 16) throw Failure.provider();
@@ -88,7 +99,7 @@ final class OpenAiJobFiles {
         for (var id : ids.entrySet()) {
             // A previously bound artifact may have been deleted during an earlier polling cycle.
             if (jobs.knowsOutput(exchange.team, jobId, id.getValue(), id.getKey())) continue;
-            var obj = exchange.outputMetadata(route, id.getKey());
+            var obj = exchange.outputMetadata(route, id.getKey(), ownership);
             if (obj == null) {
                 // The provider's retention period can expire before the first observation of a finished job.
                 for (var field : List.of("output_file_id", "error_file_id"))
@@ -112,7 +123,8 @@ final class OpenAiJobFiles {
                     || !bytes.isIntegralNumber()
                     || !bytes.canConvertToLong()
                     || bytes.longValue() < 0) throw Failure.provider();
-            var meta = OpenAiFilesWire.metadata(obj, name, purpose, bytes.longValue());
+            var meta = OpenAiFilesWire.metadata(
+                    obj, name, purpose, bytes.longValue(), AzureOpenAi.ADAPTER.equals(route.adapter()));
             if (!meta.upstreamId().equals(id.getKey())) throw Failure.provider();
             result.add(new LlmFileStore.Entry(
                     id.getValue(),

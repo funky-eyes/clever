@@ -17,6 +17,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmJobStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
@@ -51,11 +52,11 @@ class AzureOpenAiMediaContractTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final int LIMIT = 65536;
     private static final String BOUNDARY = "azure-media-fixture";
-    private static final String MULTIPART = "multipart/form-data; boundary=" + BOUNDARY;
-    private static final String DEPLOYMENT = "media.deploy";
+    static final String MULTIPART = "multipart/form-data; boundary=" + BOUNDARY;
+    static final String DEPLOYMENT = "media.deploy";
     private static final String PNG =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ZkAAAAASUVORK5CYII=";
-    private static final String ENTRA =
+    static final String ENTRA =
             """
             {"tenant_id":"11111111-1111-1111-1111-111111111111","client_id":"22222222-2222-2222-2222-222222222222","client_secret":"fixture-only"}
             """
@@ -179,7 +180,7 @@ class AzureOpenAiMediaContractTest {
         }
     }
 
-    private static JsonNode json(HttpResponse<String> response, int status) {
+    static JsonNode json(HttpResponse<String> response, int status) {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
         return OpenAiChatJson.JSON.readTree(response.body());
     }
@@ -244,15 +245,15 @@ class AzureOpenAiMediaContractTest {
         }
     }
 
-    private static byte[] bytes(String content) {
+    static byte[] bytes(String content) {
         return content.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static byte[] text(String name, String value) throws IOException {
+    static byte[] text(String name, String value) throws IOException {
         return part("Content-Disposition: form-data; name=\"" + name + "\"", bytes(value));
     }
 
-    private static byte[] file(String name, String filename, String type, byte[] data) throws IOException {
+    static byte[] file(String name, String filename, String type, byte[] data) throws IOException {
         return part(
                 "Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + filename + "\"\r\n"
                         + "Content-Type: " + type,
@@ -267,7 +268,7 @@ class AzureOpenAiMediaContractTest {
         return out.toByteArray();
     }
 
-    private static byte[] form(byte[]... parts) throws IOException {
+    static byte[] form(byte[]... parts) throws IOException {
         var out = new ByteArrayOutputStream();
         for (byte[] part : parts) out.write(part);
         out.write(bytes("--" + BOUNDARY + "--\r\n"));
@@ -278,23 +279,28 @@ class AzureOpenAiMediaContractTest {
         reply(exchange, 200, mediaType, body);
     }
 
-    private static void reply(HttpExchange exchange, int status, String mediaType, byte[] body) throws IOException {
+    static void reply(HttpExchange exchange, int status, String mediaType, byte[] body) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", mediaType);
         exchange.sendResponseHeaders(status, body.length);
         exchange.getResponseBody().write(body);
     }
 
-    private record Wire(
-            String method, String path, String apiKey, String authorization, String contentType, byte[] body) {}
+    record Wire(String method, String path, String apiKey, String authorization, String contentType, byte[] body) {}
 
     @FunctionalInterface
-    private interface BeforeToken {
+    interface BeforeToken {
         void run() throws Exception;
     }
 
-    private static final class Fixture implements AutoCloseable {
+    @FunctionalInterface
+    interface ResourceReply {
+        boolean handle(HttpExchange exchange, String path, byte[] body) throws IOException;
+    }
+
+    static final class Fixture implements AutoCloseable {
         final ConcurrentLinkedQueue<Wire> observed = new ConcurrentLinkedQueue<>();
         final AtomicReference<BeforeToken> onExchange = new AtomicReference<>();
+        final AtomicReference<ResourceReply> onResource = new AtomicReference<>();
         final LinkedHashMap<String, String> modelIds = new LinkedHashMap<>();
         final HttpServer upstream;
         final HikariDataSource db;
@@ -344,7 +350,7 @@ class AzureOpenAiMediaContractTest {
             new LlmManagementApi(auth, registry, targets, audit).register(router, usage);
             new TokenApi(auth, tokens, jwt, audit, registry).register(router);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, LIMIT)
-                    .register(router, new JdbcLlmFileStore(db));
+                    .register(router, new JdbcLlmFileStore(db), new JdbcLlmJobStore(db));
             gateway = new NettyHttp1TestServer(router);
             long now = Instant.now().getEpochSecond();
             session = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
@@ -376,6 +382,8 @@ class AzureOpenAiMediaContractTest {
                         headers.getFirst("authorization"),
                         headers.getFirst("content-type"),
                         body));
+                var resource = onResource.get();
+                if (resource != null && resource.handle(exchange, path, body)) return;
                 if (path.contains("/files")) {
                     fileReply(exchange, path);
                 } else if (path.endsWith("/audio/speech")) {
@@ -470,12 +478,15 @@ class AzureOpenAiMediaContractTest {
         Wire resourceWire(String method, String operation, String version, boolean entra) {
             var wire = observed.remove();
             assertThat(wire.method()).isEqualTo(method);
+            int query = operation.indexOf('?');
+            String resourcePath = query < 0 ? operation : operation.substring(0, query);
+            String options = query < 0 ? "" : "&" + operation.substring(query + 1);
             assertThat(wire.path())
                     .isEqualTo(
                             "v1".equals(version)
                                     ? "/openai/v1/" + operation
-                                    : "/openai/" + operation + "?api-version="
-                                            + (version.isEmpty() ? "2024-10-21" : version));
+                                    : "/openai/" + resourcePath + "?api-version="
+                                            + (version.isEmpty() ? "2024-10-21" : version) + options);
             assertThat(wire.apiKey()).isEqualTo(entra ? null : "fixture-key");
             assertThat(wire.authorization()).isEqualTo(entra ? "Bearer fresh-fixture" : null);
             return wire;

@@ -677,7 +677,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     OpenAiJobs jobs(LlmCallerAccess callers, LlmFileStore files, LlmJobStore store, LlmRegistry.Capability capability) {
-        return new OpenAiJobs(callers, files, store, capability, http, timeout, maxRequestBytes, maxResponseBytes);
+        return new OpenAiJobs(
+                callers, files, store, capability, http, azure, timeout, maxRequestBytes, maxResponseBytes);
     }
 
     OpenAiFiles files(LlmCallerAccess callers, LlmFileStore store, int maxUploadBytes) {

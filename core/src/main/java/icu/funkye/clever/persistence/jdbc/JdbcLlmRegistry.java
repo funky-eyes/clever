@@ -85,7 +85,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge')) OR"
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN "
             + "('chat','chat_audio_input','chat_audio_output','embeddings','realtime','speech','transcription',"
-            + "'translation','image_generation','image_editing','responses_bridge','files')) OR"
+            + "'translation','image_generation','image_editing','responses_bridge','files','batch','fine_tuning')) OR"
             + " (p.adapter='azure-cohere' AND COALESCE(s.capability,m.capability) IN ('embeddings','rerank')) OR"
             + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank','responses_bridge')) OR"
             + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate','responses_bridge')) OR"

@@ -6,6 +6,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +26,7 @@ final class OpenAiJobs {
     private final LlmJobStore store;
     private final LlmRegistry.Capability capability;
     private final ApacheLlmTransport http;
+    private final AzureOpenAi azure;
     private final Duration timeout;
     private final int maxRequest;
     private final int maxResponse;
@@ -37,6 +39,7 @@ final class OpenAiJobs {
             LlmJobStore store,
             LlmRegistry.Capability capability,
             ApacheLlmTransport http,
+            AzureOpenAi azure,
             Duration timeout,
             int maxRequest,
             int maxResponse) {
@@ -45,6 +48,7 @@ final class OpenAiJobs {
         this.store = store;
         this.capability = capability;
         this.http = http;
+        this.azure = azure;
         this.timeout = timeout;
         this.maxRequest = maxRequest;
         this.maxResponse = maxResponse;
@@ -68,7 +72,7 @@ final class OpenAiJobs {
     }
 
     private OpenAiJobExchange exchange(GatewayRequest request) throws Exception {
-        return new OpenAiJobExchange(callers, http, request, timeout, maxResponse);
+        return new OpenAiJobExchange(callers, http, azure, request, timeout, maxResponse);
     }
 
     GatewayResponse create(GatewayRequest request) throws Exception {
@@ -85,16 +89,23 @@ final class OpenAiJobs {
                 ? (headers.isEmpty() ? null : headers.getFirst())
                 : body.path("model").stringValue(null);
         var target = ex.select(alias, capability);
+        ObjectNode outgoing = body.deepCopy();
+        if (AzureOpenAi.ADAPTER.equals(target.adapter())) {
+            boolean versionOne = "v1".equals(AzureOpenAi.version(URI.create(target.baseUrl())));
+            if (batch()) OpenAiBatchJobs.prepareAzure(outgoing, versionOne);
+            else if (!versionOne) OpenAiFineTuningJobs.prepareDatedAzure(outgoing);
+        }
         var jobFiles = new OpenAiJobFiles(files, ex, target);
         var inputs = jobFiles.resolveInputs(body);
-        ObjectNode outgoing = body.deepCopy();
         inputs.forEach((field, input) -> outgoing.put(field, input.upstreamId()));
         if (!batch()) outgoing.put("model", target.providerModel());
+        if (JSON.writeValueAsBytes(outgoing).length > maxRequest) throw Failure.tooLarge();
         String publicId = prefix() + UUID.randomUUID().toString().replace("-", "");
         // Creation and cancellation are dispatched once, with no failover or transport replay.
-        var remote = ex.json(target, "POST", path(), outgoing, () -> jobFiles.recheckInputs(inputs));
+        LlmCallerStore.Recheck ownership = () -> jobFiles.recheckInputs(inputs);
+        var remote = ex.json(target, "POST", path(), outgoing, ownership);
         String nativeId = OpenAiFilesWire.upstreamId(remote.path("id").stringValue(null));
-        var observation = project(jobFiles, publicId, target, inputs, remote, body);
+        var observation = project(jobFiles, publicId, target, inputs, remote, body, ownership);
         var entry = new LlmJobStore.Entry(
                 publicId,
                 capability.wireName(),
@@ -176,7 +187,7 @@ final class OpenAiJobs {
         if (!entry.upstreamId().equals(remote.path("id").stringValue(null))
                 || !remote.path("created_at").isIntegralNumber()
                 || remote.path("created_at").longValue() != entry.createdAt()) throw Failure.provider();
-        var observation = project(jobFiles, id, route, entry.inputs(), remote, prior);
+        var observation = project(jobFiles, id, route, entry.inputs(), remote, prior, ownership);
         var winner = store.update(entry, observation.snapshot, observation.outputs);
         return result(snapshot(winner));
     }
@@ -189,12 +200,17 @@ final class OpenAiJobs {
             LlmRegistry.Route route,
             Map<String, LlmJobStore.Input> inputs,
             ObjectNode remote,
-            ObjectNode original)
+            ObjectNode original,
+            LlmCallerStore.Recheck ownership)
             throws Exception {
         Map<String, String> generated = new LinkedHashMap<>();
         Function<String, String> output =
                 key -> generated.computeIfAbsent(key, value -> OpenAiJobFiles.generatedId(id, value));
         var primary = inputs.get(batch() ? "input_file_id" : "training_file");
+        if (AzureOpenAi.ADAPTER.equals(route.adapter())) {
+            if (batch()) OpenAiBatchJobs.normalizeAzure(remote);
+            else OpenAiFineTuningJobs.normalizeAzure(remote);
+        }
         ObjectNode projected;
         if (batch()) {
             projected = OpenAiBatchJobs.project(
@@ -228,7 +244,7 @@ final class OpenAiJobs {
                 ? remote.path("fine_tuned_model").stringValue(null)
                 : null;
         if (JSON.writeValueAsBytes(projected).length > maxSnapshotBytes) throw Failure.provider();
-        var outputs = jobFiles.outputs(id, store, generated, primary, projected);
+        var outputs = jobFiles.outputs(id, store, generated, primary, projected, ownership);
         var state = new LlmJobStore.Snapshot(
                 projected.toString(),
                 status,

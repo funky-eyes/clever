@@ -95,6 +95,26 @@ final class OpenAiFineTuningJobs {
         return !s.isBlank() && s.length() <= max && s.chars().noneMatch(Character::isISOControl);
     }
 
+    static void prepareDatedAzure(ObjectNode body) {
+        body.remove("metadata");
+        var method = body.remove("method");
+        if (method != null && method.path("supervised").has("hyperparameters"))
+            body.set("hyperparameters", method.path("supervised").get("hyperparameters"));
+        if (body.get("hyperparameters") instanceof ObjectNode parameters) {
+            for (var name : HYPERPARAMETERS) {
+                if ("auto".equals(parameters.path(name).stringValue(null))) parameters.remove(name);
+            }
+            if (parameters.isEmpty()) body.remove("hyperparameters");
+        }
+    }
+
+    static void normalizeAzure(ObjectNode body) {
+        String status = body.path("status").stringValue(null);
+        if ("pending".equals(status)) body.put("status", "queued");
+        if (!body.has("seed")) body.putNull("seed");
+        if (!body.hasNonNull("result_files") && !"succeeded".equals(status)) body.putArray("result_files");
+    }
+
     private static boolean validHyperparameters(JsonNode params) {
         if (!params.isObject() || !HYPERPARAMETERS.containsAll(params.propertyNames())) return false;
         return params.properties().stream().allMatch(entry -> {

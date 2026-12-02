@@ -255,6 +255,8 @@ public interface LlmRegistry {
                         RESPONSES_BRIDGE,
                         EMBEDDINGS,
                         FILES,
+                        BATCH,
+                        FINE_TUNING,
                         SPEECH,
                         IMAGE_GENERATION,
                         IMAGE_EDITING,

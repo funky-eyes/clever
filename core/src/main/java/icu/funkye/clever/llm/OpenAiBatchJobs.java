@@ -14,6 +14,7 @@ final class OpenAiBatchJobs {
     static final int MAX_ROWS = OpenAiJobJsonLines.MAX_ROWS;
     private static final String CHAT = "/v1/chat/completions";
     private static final String EMBEDDINGS = "/v1/embeddings";
+    private static final String AZURE_DATED_CHAT = "/chat/completions";
     private static final Set<String> CREATE = Set.of("completion_window", "endpoint", "input_file_id", "metadata");
     private static final Set<String> ROW = Set.of("custom_id", "method", "url", "body");
     private static final Set<String> CHAT_FIELDS =
@@ -61,6 +62,16 @@ final class OpenAiBatchJobs {
                     || property.getValue().stringValue(null).length() > 512) return false;
         }
         return true;
+    }
+
+    static void prepareAzure(ObjectNode body, boolean versionOne) {
+        if (!CHAT.equals(body.path("endpoint").stringValue(null)))
+            throw Failure.invalid("endpoint", "Azure batch supports the chat completions endpoint.");
+        if (!versionOne) body.put("endpoint", AZURE_DATED_CHAT);
+    }
+
+    static void normalizeAzure(ObjectNode body) {
+        if (AZURE_DATED_CHAT.equals(body.path("endpoint").stringValue(null))) body.put("endpoint", CHAT);
     }
 
     static void validateInput(byte[] bytes, String endpoint, String providerModel) {
