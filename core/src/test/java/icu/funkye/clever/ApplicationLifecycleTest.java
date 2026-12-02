@@ -24,6 +24,7 @@ class ApplicationLifecycleTest {
         lifecycle.own(PRODUCTION_SNAPSHOT, () -> closed.add("snapshot"));
         lifecycle.own(SUBSCRIPTIONS, () -> closed.add("subscriptions"));
         lifecycle.own(LLM_STREAMS, () -> closed.add("llm-streams"));
+        lifecycle.own(LLM_REALTIME, () -> closed.add("llm-realtime"));
         lifecycle.own(SERVER, () -> {
             closed.add("server");
             throw first;
@@ -39,6 +40,7 @@ class ApplicationLifecycleTest {
                 List.of(
                         "subscriptions",
                         "llm-streams",
+                        "llm-realtime",
                         "server",
                         "snapshot",
                         "outbox",
@@ -49,7 +51,7 @@ class ApplicationLifecycleTest {
                         "storage"),
                 closed);
         lifecycle.close();
-        assertEquals(10, closed.size());
+        assertEquals(11, closed.size());
     }
 
     @Test

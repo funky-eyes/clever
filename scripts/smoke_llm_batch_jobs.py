@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -31,7 +32,7 @@ def start_provider(stack, provider_class):
 
 
 @contextmanager
-def job_gateways(jar, engine, provider_class):
+def job_gateways(jar, engine, provider_class, *, installer=None):
     """Start an authorized HTTP provider and two JVM replicas for each real shared database."""
     settings = {
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
@@ -45,7 +46,7 @@ def job_gateways(jar, engine, provider_class):
         settings.update(CLEVER_DB_DIALECT="postgresql" if engine == "postgres" else "mysql",
                         CLEVER_DB_URL=os.environ[prefix + "URL"], CLEVER_DB_USER=os.environ[prefix + "USER"],
                         CLEVER_DB_PASSWORD=os.environ[prefix + "PASSWORD"])
-    if engine == "mysql":
+    if engine == "mysql" and (installer is None or os.environ.get("CLEVER_MYSQL_DRIVER_JAR")):
         settings["CLEVER_MYSQL_DRIVER_JAR"] = os.environ["CLEVER_MYSQL_DRIVER_JAR"]
 
     with ExitStack() as stack:
@@ -53,7 +54,10 @@ def job_gateways(jar, engine, provider_class):
 
         def replica():
             directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            return stack.enter_context(gateway(jar, directory, settings, startup_timeout=150))
+            if installer is not None:
+                shutil.copytree(installer, directory, dirs_exist_ok=True)
+            return stack.enter_context(gateway(
+                jar, directory, settings, installed=installer is not None, startup_timeout=150))
 
         first, admin, proc = replica()
         second = first

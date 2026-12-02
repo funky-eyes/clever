@@ -8,6 +8,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         MCP_WARMUP,
         SUBSCRIPTIONS,
         LLM_STREAMS,
+        LLM_REALTIME,
         // Stop request admission and let admitted handlers finish before closing their dependencies.
         SERVER,
         SHADOW_SNAPSHOT,

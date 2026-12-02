@@ -538,6 +538,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return maxResponseBytes;
     }
 
+    LlmPassthrough passthrough(LlmCallerAccess callers, int maxUploadBytes, TelemetryTracer telemetry) {
+        return new LlmPassthrough(callers, streams, timeout, maxUploadBytes, usageStore, metrics, telemetry);
+    }
+
     OpenAiVideoJobs videoJobs(
             LlmCallerAccess callers,
             LlmJobStore jobs,

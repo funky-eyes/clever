@@ -108,6 +108,22 @@ public final class OpenAiApi {
     }
 
     public void register(Router router, LlmFileStore fileStore, LlmJobStore jobStore, UpstreamTargetPolicy targets) {
+        var nativeOperation = adapter.passthrough(callers, maxUploadBytes, telemetry);
+        var passthrough = correlated(
+                guarded(request -> nativeOperation.invoke(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1))));
+        router.get("/v1/passthrough/{alias}", passthrough);
+        router.post("/v1/passthrough/{alias}", passthrough);
+        router.put("/v1/passthrough/{alias}", passthrough);
+        router.patch("/v1/passthrough/{alias}", passthrough);
+        router.delete("/v1/passthrough/{alias}", passthrough);
+        router.get("/v1/realtime", guarded(request -> {
+            throw new Failure(
+                    426,
+                    "invalid_request_error",
+                    "websocket_required",
+                    null,
+                    "Realtime requires an HTTP/1.1 WebSocket upgrade.");
+        }));
         if (jobStore != null && targets != null) {
             var video = adapter.videoJobs(callers, jobStore, maxUploadBytes, targets, telemetry);
             router.post(
@@ -297,7 +313,7 @@ public final class OpenAiApi {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
-                    case FILES, BATCH, FINE_TUNING, VIDEO ->
+                    case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, PASSTHROUGH ->
                         throw new IllegalStateException("Capability uses a dedicated route");
                 };
         String alias =
@@ -1088,7 +1104,7 @@ public final class OpenAiApi {
             case CHAT, GEMINI_GENERATE, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
-            case FILES, BATCH, FINE_TUNING, VIDEO ->
+            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, PASSTHROUGH ->
                 throw new IllegalStateException("Capability uses a dedicated route");
             case DECISIONS -> LlmRoutingSignal.Kind.DECISIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;

@@ -13,6 +13,7 @@ import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.EntityDetails;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.config.Http1Config;
 import org.apache.hc.core5.http.message.BasicHttpRequest;
 import org.apache.hc.core5.http.nio.AsyncResponseConsumer;
 import org.apache.hc.core5.http.nio.CapacityChannel;
@@ -49,7 +50,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
             URI target, Map<String, String> headers, byte[] body, ContentType contentType, String method) {
         public Request {
             switch (method) {
-                case "POST" -> java.util.Objects.requireNonNull(contentType);
+                case "POST", "PUT", "PATCH" -> java.util.Objects.requireNonNull(contentType);
                 case "GET", "DELETE" -> {
                     if (contentType != null || body.length != 0)
                         throw new IllegalArgumentException("Unexpected file request entity");
@@ -220,6 +221,8 @@ public final class ApacheLlmTransport implements AutoCloseable {
     public static final class Stream implements AsyncResponseConsumer<Void> {
         private final CompletableFuture<StreamHeaders> headers = new CompletableFuture<>();
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
+        private final int batchLimit;
+        private final int credit;
         private FutureCallback<Void> callback;
         private Future<?> operation;
         private CapacityChannel capacity;
@@ -229,6 +232,18 @@ public final class ApacheLlmTransport implements AutoCloseable {
         private boolean cancelled;
 
         public Stream() {
+            this(MAX_BATCH_BYTES, CREDIT);
+        }
+
+        public static Stream forByteRelay() {
+            // HTTP/1 can deliver one complete decoder read before it checks the exhausted receive window.
+            int readSize = Http1Config.DEFAULT.getBufferSize();
+            return new Stream(Http1Config.DEFAULT.getInitialWindowSize() + readSize, readSize);
+        }
+
+        private Stream(int batchLimit, int credit) {
+            this.batchLimit = batchLimit;
+            this.credit = credit;
             completed.whenComplete((value, failure) -> {
                 synchronized (this) {
                     ended = true;
@@ -272,7 +287,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
         @Override
         public synchronized void updateCapacity(CapacityChannel channel) throws IOException {
             if (ended) return;
-            if (size == 0) channel.update(CREDIT);
+            if (size == 0) channel.update(credit);
             else capacity = channel;
         }
 
@@ -283,11 +298,10 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 data.position(data.limit());
                 return;
             }
-            if (length > MAX_BATCH_BYTES - size) throw new IOException("Provider stream delivery exceeded limit");
+            if (length > batchLimit - size) throw new IOException("Provider stream delivery exceeded limit");
             if (pending == null) pending = new byte[length];
             else if (length > pending.length - size)
-                pending =
-                        Arrays.copyOf(pending, Math.min(MAX_BATCH_BYTES, Math.max(size + length, pending.length * 2)));
+                pending = Arrays.copyOf(pending, Math.min(batchLimit, Math.max(size + length, pending.length * 2)));
             data.get(pending, size, length);
             size += length;
             notifyAll();
@@ -318,7 +332,7 @@ public final class ApacheLlmTransport implements AutoCloseable {
             size = 0;
             var window = capacity;
             capacity = null;
-            if (window != null && !ended) window.update(CREDIT);
+            if (window != null && !ended) window.update(credit);
             return batch;
         }
 

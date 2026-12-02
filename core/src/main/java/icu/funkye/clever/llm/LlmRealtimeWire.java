@@ -1,0 +1,194 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.routing.WebSocketEndpoint;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+final class LlmRealtimeWire {
+    private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+    private static final Pattern RESPONSE_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
+    private static final Set<String> CLIENT_EVENTS = Set.of(
+            "session.update",
+            "input_audio_buffer.append",
+            "input_audio_buffer.commit",
+            "input_audio_buffer.clear",
+            "conversation.item.create",
+            "conversation.item.retrieve",
+            "conversation.item.truncate",
+            "conversation.item.delete",
+            "response.create",
+            "response.cancel");
+    private static final int MAX_RESPONSES = 512;
+    private static final long MAX_RESPONSE_TOKENS = Integer.MAX_VALUE;
+
+    private LlmRealtimeWire() {}
+
+    static String alias(String query) {
+        if (query == null
+                || !query.startsWith("model=")
+                || !MODEL.matcher(query.substring(6)).matches())
+            throw OpenAiApi.Failure.invalid("model", "Exactly one Realtime model alias is required.");
+        return query.substring(6);
+    }
+
+    record Target(URI uri, String host, InetSocketAddress address, boolean tls) {}
+
+    static Target target(URI base, String providerModel, UpstreamTargetPolicy policy) {
+        if (base.getHost() == null
+                || base.getRawUserInfo() != null
+                || base.getRawQuery() != null
+                || base.getRawFragment() != null
+                || providerModel == null
+                || !MODEL.matcher(providerModel).matches()) throw OpenAiApi.Failure.provider();
+        boolean tls = "https".equalsIgnoreCase(base.getScheme());
+        if (!tls && !"http".equalsIgnoreCase(base.getScheme())) throw OpenAiApi.Failure.provider();
+        int port = base.getPort() < 0 ? (tls ? 443 : 80) : base.getPort();
+        var pinned = policy.resolveHostPort(base.getHost(), port);
+        if (!tls && pinned.addresses().stream().anyMatch(address -> !address.isLoopbackAddress()))
+            throw OpenAiApi.Failure.provider();
+        String rawPath = base.getRawPath();
+        if (rawPath == null || !rawPath.matches("(?:/[A-Za-z0-9_-]+)*/?")) throw OpenAiApi.Failure.provider();
+        if (rawPath.endsWith("/")) rawPath = rawPath.substring(0, rawPath.length() - 1);
+        var uri = URI.create(
+                (tls ? "wss://" : "ws://") + base.getRawAuthority() + rawPath + "/realtime?model=" + providerModel);
+        // Use a validated address directly. The original authority is retained for SNI and HTTP Host.
+        return new Target(
+                uri, base.getHost(), new InetSocketAddress(pinned.addresses().getFirst(), port), tls);
+    }
+
+    static boolean validSecret(String secret) {
+        return secret != null && !secret.isEmpty() && secret.chars().allMatch(c -> c > 32 && c < 127);
+    }
+
+    static ObjectNode event(String text) {
+        if (text == null || text.length() > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
+        var event = OpenAiChatJson.object(bytes);
+        return event != null && event.path("type").isTextual() ? event : null;
+    }
+
+    static String callerEvent(String text, ObjectNode event, String alias, String providerModel) {
+        String type = event.path("type").stringValue(null);
+        if (!CLIENT_EVENTS.contains(type) || !boundModel(event, alias)) return null;
+        var nested =
+                switch (type) {
+                    case "session.update" -> event.path("session");
+                    case "response.create" -> event.path("response");
+                    default -> null;
+                };
+        if ("session.update".equals(type) && nested.isMissingNode()) return null;
+        if (nested != null && !nested.isMissingNode()) {
+            if (!(nested instanceof ObjectNode settings)
+                    || !boundModel(settings, alias)
+                    || !functionTools(settings.path("tools"))
+                    || ("session.update".equals(type)
+                            && settings.has("type")
+                            && !"realtime".equals(settings.path("type").stringValue(null)))) return null;
+            if (settings.has("model")) {
+                if ("session.update".equals(type)) settings.put("model", providerModel);
+                else settings.remove("model");
+            }
+        }
+        boolean changed = event.remove("model") != null || nested != null;
+        if (changed) {
+            String forwarded = OpenAiChatJson.JSON.writeValueAsString(event);
+            return forwarded.getBytes(StandardCharsets.UTF_8).length <= WebSocketEndpoint.MAX_MESSAGE_BYTES
+                    ? forwarded
+                    : null;
+        }
+        return text;
+    }
+
+    private static boolean boundModel(ObjectNode object, String alias) {
+        return !object.has("model") || alias.equals(object.path("model").stringValue(null));
+    }
+
+    private static boolean functionTools(JsonNode tools) {
+        if (tools.isMissingNode() || tools.isNull()) return true;
+        if (!tools.isArray()) return false;
+        for (var tool : tools) if (!"function".equals(tool.path("type").stringValue(null))) return false;
+        return true;
+    }
+
+    static String supplierEvent(String text, ObjectNode event, String alias) {
+        var type = event.path("type").stringValue(null);
+        if (("session.created".equals(type) || "session.updated".equals(type))
+                && event.path("session") instanceof ObjectNode session) {
+            session.remove("client_secret");
+            session.remove("clientSecret");
+            session.put("model", alias);
+            String projected = OpenAiChatJson.JSON.writeValueAsString(event);
+            if (projected.getBytes(StandardCharsets.UTF_8).length > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
+            return projected;
+        }
+        return text;
+    }
+
+    /** Bounded session ledger. A supplier response ID contributes usage at most once. */
+    static final class Usage {
+        private final Set<String> done = new HashSet<>();
+        private long input;
+        private long output;
+        private long cached;
+        private boolean hasUsage;
+        private boolean cacheKnown = true;
+        private boolean complete = true;
+
+        synchronized boolean observe(ObjectNode event) {
+            if (!"response.done".equals(event.path("type").stringValue(null))) return true;
+            var response = event.path("response");
+            String id = response.path("id").stringValue(null);
+            if (id == null || !RESPONSE_ID.matcher(id).matches()) return false;
+            if (done.contains(id)) return true;
+            if (done.size() >= MAX_RESPONSES) return false;
+            var usage = response.path("usage");
+            if (usage.isMissingNode() || usage.isNull()) {
+                complete = false;
+                done.add(id);
+                return true;
+            }
+            long in = token(usage.path("input_tokens"));
+            long out = token(usage.path("output_tokens"));
+            long total = token(usage.path("total_tokens"));
+            var cache = usage.path("input_token_details").path("cached_tokens");
+            boolean absentCache = cache.isNull() || cache.isMissingNode();
+            long hit = absentCache ? 0 : token(cache);
+            if (in < 0 || out < 0 || total != in + out || hit < 0 || hit > in) return false;
+            done.add(id);
+            input += in;
+            output += out;
+            cached += hit;
+            cacheKnown &= !absentCache;
+            hasUsage = true;
+            return true;
+        }
+
+        synchronized boolean hasCapacity() {
+            return done.size() < MAX_RESPONSES;
+        }
+
+        synchronized LlmUsageStore.Counts counts() {
+            return hasUsage && complete
+                    ? new LlmUsageStore.Counts(input, output, cacheKnown ? cached : null, input + output)
+                    : null;
+        }
+
+        private static long token(JsonNode value) {
+            return value.isIntegralNumber()
+                            && value.canConvertToLong()
+                            && value.longValue() >= 0
+                            && value.longValue() <= MAX_RESPONSE_TOKENS
+                    ? value.longValue()
+                    : -1;
+        }
+    }
+}

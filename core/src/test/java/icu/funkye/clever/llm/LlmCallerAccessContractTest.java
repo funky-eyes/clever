@@ -448,10 +448,28 @@ class LlmCallerAccessContractTest {
             String team,
             String endpoint)
             throws Exception {
-        for (var capability : List.of(LlmRegistry.Capability.VIDEO, LlmRegistry.Capability.GEMINI_GENERATE)) {
-            String adapter = capability == LlmRegistry.Capability.VIDEO ? "zhipuai" : "vertex";
-            String upstreamModel = capability == LlmRegistry.Capability.VIDEO ? "cogvideox-3" : "gemini-2.5-flash";
-            var provider = new LlmRegistry.Provider(id(), team, adapter, endpoint, adapter, true, true, 0);
+        var capabilities = List.of(
+                LlmRegistry.Capability.VIDEO,
+                LlmRegistry.Capability.GEMINI_GENERATE,
+                LlmRegistry.Capability.REALTIME,
+                LlmRegistry.Capability.PASSTHROUGH);
+        for (var capability : capabilities) {
+            String adapter =
+                    switch (capability) {
+                        case VIDEO -> "zhipuai";
+                        case GEMINI_GENERATE -> "vertex";
+                        default -> "openai";
+                    };
+            String upstreamModel =
+                    switch (capability) {
+                        case VIDEO -> "cogvideox-3";
+                        case GEMINI_GENERATE -> "gemini-2.5-flash";
+                        case REALTIME -> "gpt-realtime";
+                        case PASSTHROUGH -> "PATCH /documents/rank";
+                        default -> throw new AssertionError("Unexpected capability");
+                    };
+            var provider =
+                    new LlmRegistry.Provider(id(), team, capability.wireName(), endpoint, adapter, true, true, 0);
             registry.createProvider(provider, "provider-test-only");
             var model = new LlmRegistry.Model(
                     id(), team, capability.wireName(), provider.id(), upstreamModel, true, 0, capability);

@@ -90,7 +90,7 @@ final class JdbcLlmRoutingSignals {
             throws SQLException {
         String operation =
                 switch (kind) {
-                    case DECISIONS, RERANK -> " AND route_kind='" + kind.name() + "'";
+                    case DECISIONS, RERANK, REALTIME, PASSTHROUGH -> " AND route_kind='" + kind.name() + "'";
                     case SPEECH -> " AND route_kind='SPEECH'";
                     case IMAGE_GENERATION -> " AND route_kind='IMAGE_GENERATION'";
                     case IMAGE_EDITING -> " AND route_kind='IMAGE_EDITING'";
@@ -99,7 +99,7 @@ final class JdbcLlmRoutingSignals {
                     case VIDEO -> " AND route_kind='VIDEO'";
                     default ->
                         " AND (route_kind IS NULL OR route_kind NOT IN "
-                                + "('DECISIONS','RERANK','SPEECH','IMAGE_GENERATION','IMAGE_EDITING','TRANSCRIPTION','TRANSLATION','VIDEO'))";
+                                + "('DECISIONS','RERANK','SPEECH','IMAGE_GENERATION','IMAGE_EDITING','TRANSCRIPTION','TRANSLATION','VIDEO','REALTIME','PASSTHROUGH'))";
                 };
         try (var s = c.prepareStatement(
                 "SELECT COUNT(*) " + TARGET + " AND outcome='pending' AND route_expires_at_ms>?" + operation)) {

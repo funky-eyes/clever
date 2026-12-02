@@ -242,6 +242,20 @@ jobs:
           "$CLEVER_SMOKE_PYTHON" -m pip install --disable-pip-version-check 'google-genai==1.52.0'
           "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_gemini.py core/target/clever-core-*.jar h2
 
+      - name: Verify Realtime WebSocket and governed passthrough across two replicas
+        run: |
+          set -euo pipefail
+          "$CLEVER_SMOKE_PYTHON" -m pip install --disable-pip-version-check 'websockets==16.1'
+          for suite in realtime passthrough; do
+            database="clever_${suite}_acceptance"
+            docker exec "${{ job.services.postgres.id }}" createdb -U clever "$database"
+            trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever "$database"' EXIT
+            CLEVER_TEST_POSTGRES_URL="jdbc:postgresql://127.0.0.1:5432/$database" \
+              "$CLEVER_SMOKE_PYTHON" "scripts/smoke_llm_${suite}.py" core/target/clever-core-*.jar postgres
+            docker exec "${{ job.services.postgres.id }}" dropdb -U clever "$database"
+            trap - EXIT
+          done
+
       - name: Exercise LLM image edits and audio uploads with the OpenAI SDK
         run: |
           set -euo pipefail

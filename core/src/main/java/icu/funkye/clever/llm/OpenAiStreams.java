@@ -150,6 +150,12 @@ final class OpenAiStreams implements AutoCloseable {
         return dispatch(request, abort, deadline, new Attempt(null, null, -1, maxBytes));
     }
 
+    GatewayResponse openPassthrough(
+            ApacheLlmTransport.Request request, RequestAbortSignal abort, LlmUsageAttempt usage, long deadline)
+            throws IOException, InterruptedException {
+        return dispatch(request, abort, deadline, new Attempt(null, usage, -1, 0, true));
+    }
+
     GatewayResponse openText(
             ApacheLlmTransport.Request request,
             String alias,
@@ -314,7 +320,7 @@ final class OpenAiStreams implements AutoCloseable {
     }
 
     private final class Attempt {
-        final ApacheLlmTransport.Stream input = new ApacheLlmTransport.Stream();
+        final ApacheLlmTransport.Stream input;
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
         final CompletionChunks chunks;
         final OpenAiResponseEvents responses;
@@ -325,6 +331,7 @@ final class OpenAiStreams implements AutoCloseable {
         final OpenAiSpeech.Format speechFormat;
         final long fileSize;
         final int videoLimit;
+        final boolean passthrough;
         boolean binaryFixedLength;
         int binaryRemaining;
         final long firstDeadline = System.nanoTime() + firstNanos;
@@ -353,6 +360,8 @@ final class OpenAiStreams implements AutoCloseable {
             speechFormat = null;
             fileSize = -1;
             videoLimit = 0;
+            passthrough = false;
+            input = new ApacheLlmTransport.Stream();
         }
 
         Attempt(OpenAiResponseEvents responses, OpenAiResponsesChatEvents bridge, LlmUsageAttempt usage) {
@@ -366,6 +375,8 @@ final class OpenAiStreams implements AutoCloseable {
             speechFormat = null;
             fileSize = -1;
             videoLimit = 0;
+            passthrough = false;
+            input = new ApacheLlmTransport.Stream();
         }
 
         Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage) {
@@ -379,6 +390,8 @@ final class OpenAiStreams implements AutoCloseable {
             speechFormat = null;
             fileSize = -1;
             videoLimit = 0;
+            passthrough = false;
+            input = new ApacheLlmTransport.Stream();
         }
 
         Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage, long fileSize) {
@@ -386,7 +399,13 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage, long fileSize, int videoLimit) {
+            this(format, usage, fileSize, videoLimit, false);
+        }
+
+        Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage, long fileSize, int videoLimit, boolean passthrough) {
             this.videoLimit = videoLimit;
+            this.passthrough = passthrough;
+            input = passthrough ? ApacheLlmTransport.Stream.forByteRelay() : new ApacheLlmTransport.Stream();
             this.fileSize = fileSize;
             this.usage = usage;
             speechFormat = format;
@@ -410,8 +429,9 @@ final class OpenAiStreams implements AutoCloseable {
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
             boolean video = videoLimit > 0;
-            boolean binary = video || speechFormat != null || fileSize >= 0;
+            boolean binary = passthrough || video || speechFormat != null || fileSize >= 0;
             var response = input.headers(binary ? Math.min(firstDeadline, deadline) : firstDeadline);
+            if (passthrough) return openPassthrough(response, deadline);
             if (fileSize >= 0 && response.statusCode() == 404) throw OpenAiFiles.notFound();
             if (video && (response.statusCode() == 403 || response.statusCode() == 404))
                 throw OpenAiVideoWire.assetNotFound();
@@ -460,6 +480,27 @@ final class OpenAiStreams implements AutoCloseable {
             byte[] first = next(firstDeadline);
             handOff();
             return GatewayResponse.stream(200, HEADERS, sink -> produce(sink, first), () -> finish(CLIENT_CLOSED));
+        }
+
+        private GatewayResponse openPassthrough(ApacheLlmTransport.StreamHeaders response, long deadline)
+                throws IOException, InterruptedException {
+            int status = response.statusCode();
+            var headers = response.headers();
+            LlmPassthroughWire.checkStatus(status, headers);
+            int length = LlmPassthroughWire.responseLength(headers, responseLimit);
+            binaryFixedLength = length >= 0;
+            binaryRemaining = binaryFixedLength ? length : responseLimit;
+            byte[] first = nextBinary(Math.min(firstDeadline, deadline));
+            if (first == null) {
+                finish(SUCCESS);
+                return GatewayResponse.empty(status).withNoStore();
+            }
+            if (status == 204 || status == 205) throw OpenAiApi.Failure.provider();
+            var safeHeaders = LlmPassthroughWire.responseHeaders(headers);
+            if (usage != null) usage.content();
+            handOff();
+            return GatewayResponse.stream(
+                    status, safeHeaders, sink -> produceBinary(sink, first, deadline), () -> finish(CLIENT_CLOSED));
         }
 
         private void handOff() throws IOException {
@@ -655,7 +696,7 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (videoLimit > 0 || speechFormat != null || fileSize >= 0) counts = null;
+                if (passthrough || videoLimit > 0 || speechFormat != null || fileSize >= 0) counts = null;
                 else if (messages != null) counts = messages.counts();
                 else if (anthropic != null) counts = anthropic.counts();
                 else if (responses == null) counts = chunks.counts();

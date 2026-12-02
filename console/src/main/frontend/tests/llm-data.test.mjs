@@ -30,7 +30,7 @@ test('registry pages check team scope and retain only display metadata', () => {
 
 test('native cloud providers limit alias and fallback selection to chat and embeddings', () => {
   const supported = [
-    'chat', 'gemini_generate', 'video', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
+    'chat', 'gemini_generate', 'video', 'realtime', 'passthrough', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
     'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
     'image_editing', 'transcription', 'translation', 'completions', 'files', 'batch', 'fine_tuning', 'decisions',
   ];
@@ -38,6 +38,7 @@ test('native cloud providers limit alias and fallback selection to chat and embe
   assert.ok(supportsModelCapability('openai', 'decisions'));
   assert.ok(supportsModelCapability('openai', 'gemini_generate'));
   assert.equal(supportsModelCapability('openai', 'video'), false);
+  for (const capability of ['realtime', 'passthrough']) assert.ok(supportsModelCapability('openai', capability));
   assert.deepEqual(supported.filter(capability => supportsModelCapability('zhipuai', capability)), ['video']);
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));

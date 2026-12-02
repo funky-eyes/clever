@@ -5,6 +5,7 @@ import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.channel.Channel;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -26,6 +27,7 @@ public final class CleverServer implements AutoCloseable {
     private final BusinessExecutor businessExecutor;
     private final HttpSecurityGuard securityGuard;
     private final PlatformRuntimeMetrics metrics;
+    private final WebSocketEndpoint websocket;
     private Channel tcpChannel;
     private Channel http3Channel;
 
@@ -34,6 +36,12 @@ public final class CleverServer implements AutoCloseable {
     }
 
     public CleverServer(CleverConfig config, Router router, PlatformRuntimeMetrics metrics) {
+        this(config, router, metrics, null);
+    }
+
+    public CleverServer(
+            CleverConfig config, Router router, PlatformRuntimeMetrics metrics, WebSocketEndpoint websocket) {
+        this.websocket = websocket;
         this.config = config;
         this.router = router;
         this.metrics = metrics == null ? PlatformRuntimeMetrics.disabled() : metrics;
@@ -48,7 +56,15 @@ public final class CleverServer implements AutoCloseable {
 
     public void start() throws Exception {
         tcpChannel = HttpTcpServer.bind(
-                config, transport, bossGroup, workerGroup, businessExecutor, securityGuard, router, metrics());
+                config,
+                transport,
+                bossGroup,
+                workerGroup,
+                businessExecutor,
+                securityGuard,
+                router,
+                metrics(),
+                websocket);
         if (config.http3Enabled()) {
             if (!config.tlsEnabled())
                 throw new IllegalStateException("HTTP/3 requires CLEVER_TLS_CERT and CLEVER_TLS_KEY");

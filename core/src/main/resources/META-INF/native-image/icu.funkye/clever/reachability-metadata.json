@@ -166,6 +166,14 @@
   }, {
     "type" : "icu.funkye.clever.server.Http1RequestAggregator"
   }, {
+    "type" : "icu.funkye.clever.server.Http1WebSocketUpgrade"
+  }, {
+    "type" : "icu.funkye.clever.server.WebSocketBridge"
+  }, {
+    "type" : "icu.funkye.clever.llm.LlmRealtimeSocket$1"
+  }, {
+    "type" : "icu.funkye.clever.llm.LlmRealtimeSocket$Bridge"
+  }, {
     "type" : "icu.funkye.clever.server.HttpProtocolNegotiationHandler"
   }, {
     "type" : "icu.funkye.clever.server.Http3RequestDispatcher"
