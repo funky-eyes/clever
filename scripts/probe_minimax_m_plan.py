@@ -36,6 +36,7 @@ def fetch(key):
     # Disable curlrc, keep the key out of argv, and do not follow redirects.
     command = [
         "curl", "--disable", "--silent", "--proto", "=https", "--no-location",
+        "--request", "GET",
         "--connect-timeout", "4", "--max-time", "10", "--max-filesize", str(MAX_BODY_BYTES),
         "--header", "@-", "--write-out", "\n%{http_code}\n%{content_type}", URL,
     ]

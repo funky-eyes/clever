@@ -109,57 +109,127 @@ class MiniMaxQuotaProbeTest(unittest.TestCase):
         self.assertEqual(1004, report["provider_status"])
 
 
-    def test_cli_captures_mock_quota_windows_and_redacts_credits(self):
-        quota = {"model_name": "general", "start_time": 1_000, "end_time": 18_001_000,
-                 "weekly_end_time": 604_801_000, "current_interval_remaining_percent": 91.25,
-                 "current_weekly_remaining_percent": 40, "current_interval_status": 1}
-        exhausted = {**quota, "current_interval_remaining_percent": 0, "current_interval_status": 2}
-        reset = {**quota, "start_time": 18_001_100, "end_time": 36_001_100,
-                 "current_interval_remaining_percent": 100}
-        outside_plan = {"model_name": "video", "current_interval_total_count": 0,
-                        "current_weekly_total_count": 0, "current_interval_remaining_percent": 100,
-                        "current_weekly_remaining_percent": 100, "current_interval_status": 3,
-                        "current_weekly_status": 3}
-        cases = {
-            "active": (quota, {}),
-            "exhausted": (exhausted, {}),
-            "reset": (reset, {}),
-            "outside_plan": (outside_plan, {}),
-            "credits_present": (exhausted, {"credits": {"balance": 79_187, "record": "private-account-marker"}}),
-        }
+    @staticmethod
+    def run_probe(payload, *, status=200, media_type="application/json; charset=utf-8"):
         with tempfile.TemporaryDirectory() as directory:
             mock = Path(directory) / "curl"
             mock.write_text(f"#!{sys.executable}\n" + r"""
 import os
 import sys
 
-assert sys.argv[-1] == "https://www.minimax.io/v1/token_plan/remains"
-assert sys.argv[1] == "--disable"
-assert "--no-location" in sys.argv
+args = sys.argv[1:]
+assert args[0] == "--disable"
+assert args[-1] == "https://www.minimax.io/v1/token_plan/remains"
+assert args[args.index("--request") + 1] == "GET"
+assert args[args.index("--proto") + 1] == "=https"
+assert "--no-location" in args
+assert not any(arg.startswith(("--data", "--form", "--upload-file")) for arg in args)
+assert args[args.index("--header") + 1] == "@-"
 assert "CLEVER_MINIMAX_M_PLAN_TEST_KEY" not in os.environ
-assert sys.stdin.buffer.read().endswith(b"Authorization: Bearer mock-m-plan-key\n")
-sys.stdout.buffer.write(os.environ["MOCK_MINIMAX_RESPONSE"].encode("utf-8"))
-sys.stdout.buffer.write(b"\n200\napplication/json; charset=utf-8")
+assert "mock-m-plan-key" not in " ".join(args)
+assert sys.stdin.buffer.read().splitlines() == [
+    b"Accept: application/json",
+    b"Content-Type: application/json",
+    b"Authorization: Bearer mock-m-plan-key",
+]
+sys.stdout.write(os.environ["MOCK_MINIMAX_RESPONSE"])
+sys.stdout.write("\n" + os.environ["MOCK_MINIMAX_STATUS"] + "\n" + os.environ["MOCK_MINIMAX_MEDIA_TYPE"])
 """, encoding="utf-8")
             mock.chmod(0o700)
             cli = Path(__file__).resolve().parents[1] / "probe_minimax_m_plan.py"
-            for state, (row, fields) in cases.items():
-                with self.subTest(state=state):
-                    payload = {"base_resp": {"status_code": 0}, "model_remains": [row], **fields}
-                    env = {**os.environ, "PATH": directory,
-                           KEY_ENV: "mock-m-plan-key", "MOCK_MINIMAX_RESPONSE": json.dumps(payload)}
-                    result = subprocess.run([sys.executable, str(cli)], env=env, capture_output=True,
-                                            text=True, timeout=5, check=True)
-                    report = json.loads(result.stdout)
-                    self.assertEqual("observed", report["outcome"])
-                    self.assertEqual(0, report["provider_status"])
-                    self.assertTrue(report["authenticated_request"])
-                    self.assertEqual([{"bucket": row["model_name"],
-                                       "fields": {name: value for name, value in row.items() if name != "model_name"}}],
-                                     report["quota_rows"])
-                    self.assertEqual(list(fields), report["balance_fields_present"])
-                    for private in ("79187", "private-account-marker", "mock-m-plan-key"):
-                        self.assertNotIn(private, result.stdout + result.stderr)
+            env = {**os.environ, "PATH": directory, KEY_ENV: "mock-m-plan-key",
+                   "MOCK_MINIMAX_RESPONSE": json.dumps(payload), "MOCK_MINIMAX_STATUS": str(status),
+                   "MOCK_MINIMAX_MEDIA_TYPE": media_type}
+            return subprocess.run([sys.executable, str(cli)], env=env, capture_output=True,
+                                  text=True, timeout=5)
+
+    def test_cli_preserves_independent_official_quota_windows(self):
+        # MiniMax documents a 5-hour and a 7-day window for text/speech,
+        # but only the weekly limit for video and image.
+        start = 1_800_000_000_000
+        five_hours = 5 * 60 * 60 * 1000
+        week = 7 * 24 * 60 * 60 * 1000
+        general = {"model_name": "general", "start_time": start, "end_time": start + five_hours,
+                   "weekly_start_time": start, "weekly_end_time": start + week,
+                   "current_interval_remaining_percent": 91.25, "current_weekly_remaining_percent": 40}
+        cases = {
+            "active": [general],
+            "five_hours_exhausted": [{**general, "current_interval_remaining_percent": 0}],
+            "week_exhausted": [{**general, "current_weekly_remaining_percent": 0}],
+            "five_hours_reset": [{**general, "start_time": start + five_hours,
+                                 "end_time": start + 2 * five_hours, "current_interval_remaining_percent": 100}],
+            "week_reset": [{**general, "start_time": start + week - five_hours // 2,
+                            "end_time": start + week + five_hours // 2, "weekly_start_time": start + week,
+                            "weekly_end_time": start + 2 * week, "current_weekly_remaining_percent": 100}],
+            "weekly_only": [
+                {"model_name": "video", "current_weekly_total_count": 20, "current_weekly_usage_count": 0,
+                 "current_weekly_remaining_percent": 0, "weekly_end_time": start + week},
+                {"model_name": "image", "current_weekly_total_count": 50, "current_weekly_usage_count": 35,
+                 "current_weekly_remaining_percent": 70, "weekly_end_time": start + week},
+            ],
+            "zero_entitlement": [
+                {"model_name": "video", "current_interval_total_count": 0, "current_weekly_total_count": 0,
+                 "current_interval_remaining_percent": 100, "current_weekly_remaining_percent": 100,
+                 "current_interval_status": 3, "current_weekly_status": 3},
+            ],
+        }
+        for case, rows in cases.items():
+            with self.subTest(case=case):
+                payload = {"base_resp": {"status_code": 0}, "model_remains": rows}
+                result = self.run_probe(payload)
+                self.assertEqual(0, result.returncode, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual("observed", report["outcome"])
+                self.assertEqual(0, report["provider_status"])
+                self.assertTrue(report["authenticated_request"])
+                self.assertEqual([{"bucket": row["model_name"],
+                                   "fields": {name: value for name, value in row.items() if name != "model_name"}}
+                                  for row in rows], report["quota_rows"])
+
+    def test_cli_keeps_provider_count_conventions_raw_and_redacts_credits(self):
+        # Official CLI source recognizes both remaining-count and consumed-count responses.
+        for bucket, count in (("general", 20), ("MiniMax-M*", 80)):
+            with self.subTest(bucket=bucket, count=count):
+                payload = {
+                    "base_resp": {"status_code": 0},
+                    "model_remains": [{"model_name": bucket, "current_interval_total_count": 100,
+                                       "current_interval_usage_count": count,
+                                       "current_interval_remaining_percent": 20}],
+                    "credits": {"balance": 79_187, "record": "private-account-marker"},
+                }
+                result = self.run_probe(payload)
+                self.assertEqual(0, result.returncode, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual("observed", report["outcome"])
+                self.assertEqual(count, report["quota_rows"][0]["fields"]["current_interval_usage_count"])
+                self.assertEqual("general" if bucket == "general" else "other", report["quota_rows"][0]["bucket"])
+                self.assertEqual(["credits"], report["balance_fields_present"])
+                for private in ("79187", "private-account-marker", "mock-m-plan-key"):
+                    self.assertNotIn(private, result.stdout + result.stderr)
+
+    def test_cli_rejects_transport_and_provider_errors_without_returning_quota(self):
+        payload = {
+            "base_resp": {"status_code": 1004, "status_msg": "private-provider-message"},
+            "model_remains": [{"model_name": "general", "current_interval_remaining_percent": 100}],
+            "credits": 79187,
+        }
+        for status, media, outcome in (
+            (200, "application/json", "provider_error"),
+            (401, "application/json", "http_error"),
+            (429, "application/json", "http_error"),
+            (302, "application/json", "http_error"),
+            (200, "text/html", "invalid_response"),
+        ):
+            with self.subTest(status=status, media=media):
+                result = self.run_probe(payload, status=status, media_type=media)
+                self.assertEqual(1, result.returncode, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(outcome, report["outcome"])
+                self.assertEqual(status, report["http_status"])
+                self.assertNotIn("quota_rows", report)
+                self.assertNotIn("balance_fields_present", report)
+                for private in ("79187", "private-provider-message", "mock-m-plan-key"):
+                    self.assertNotIn(private, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

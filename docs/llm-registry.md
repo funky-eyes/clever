@@ -26,15 +26,21 @@ The alias, grants, pricing and team budget remain the same for both keys. The pl
 
 ## Qualify MiniMax M Plan quota signals
 
-With an authorized team test account, inject its M Plan key as `CLEVER_MINIMAX_M_PLAN_TEST_KEY` through your secret manager. Run the read-only probe with Python 3 and curl.
+Run the offline contract suite with Python 3. It invokes the probe against a mock curl with synthetic credentials and responses.
+
+```sh
+python3 -m unittest discover -s scripts/tests -p test_probe_minimax_m_plan.py -v
+```
+
+The fixtures exercise the documented authenticated GET, the independent five-hour and seven-day windows, and the weekly-only image and video quotas. They also cover provider errors carried by HTTP 200, zero entitlement despite a reported remaining percentage, and redaction of the credential and Credit balance. The quota fields remain raw observations because the official CLI handles both consumed-count and remaining-count interpretations. [MiniMax M Plan FAQ](https://platform.minimax.io/docs/m-plan/faq#how-can-i-check-m-plan-usage) · [MiniMax usage rules](https://platform.minimax.io/docs/m-plan/usage-rules#usage-resets) · [MiniMax quota CLI source](https://github.com/MiniMax-AI/cli/blob/ae29aae57b05c2140c7ea6aba0a852763ffe7859/src/utils/quota.ts)
+
+For an optional live sample from an authorized test account, inject its M Plan key as `CLEVER_MINIMAX_M_PLAN_TEST_KEY` through your secret manager and run the read-only probe with Python 3 and curl.
 
 ```sh
 python3 scripts/probe_minimax_m_plan.py
 ```
 
-The probe makes one HTTPS GET to the documented international MiniMax quota endpoint. It returns the observation time, HTTP and provider status, and allowlisted numeric fields for each quota row. It records the presence of known top-level balance fields and omits their contents. Keep samples alongside the matching usage-page observations for the 5-hour and weekly windows, including an exhausted window and a reset. Confirm the unit and interpretation of each field before using it. The provider CLI documents inconsistent meanings of the raw `*_usage_count` fields across responses. [MiniMax quota CLI source](https://github.com/MiniMax-AI/cli/blob/ae29aae57b05c2140c7ea6aba0a852763ffe7859/src/utils/quota.ts)
-
-Use `--anonymous` to capture the public error response. HTTP 200 can carry a provider authentication error. A zero exit status means the response contained a quota sample. Team eligibility, purchased Credit consumption, and charging controls require separate account evidence. [MiniMax usage rules](https://platform.minimax.io/docs/m-plan/usage-rules) · [Clever qualification issue](https://github.com/funky-eyes/clever/issues/285)
+The probe returns the observation time, HTTP and provider status, and allowlisted numeric quota fields. It records the presence of known top-level balance fields and omits their contents. Use `--anonymous` to capture the unauthenticated response. Exit status zero means a quota sample was observed. The offline acceptance covers that read-only contract. Team account eligibility and charging controls require separate evidence for production routing. [Clever qualification issue](https://github.com/funky-eyes/clever/issues/285)
 
 ## Manage existing team-owned providers and aliases
 
