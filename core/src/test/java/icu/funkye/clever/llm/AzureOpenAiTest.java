@@ -141,6 +141,12 @@ class AzureOpenAiTest {
                 exchange.getResponseBody().write(bytes);
             }
         });
+        server.createContext("/providers/cohere/v2/rerank", exchange -> {
+            try (exchange) {
+                modelCalls.incrementAndGet();
+                exchange.sendResponseHeaders(500, -1);
+            }
+        });
         server.createContext("/openai/v1/chat/completions", exchange -> {
             try (exchange) {
                 modelCalls.incrementAndGet();
@@ -199,6 +205,49 @@ class AzureOpenAiTest {
             assertThat(identityCalls.get()).isEqualTo(1);
             assertThat(modelCalls.get()).isZero();
             assertThat(finished.get()).isEqualTo(1);
+
+            var rerank = OpenAiRerank.request(
+                    """
+                    {"model":"rank","query":"hello","documents":["world"]}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            var rerankModel = new LlmRegistry.Model(
+                    "rank", "team", "rank", "provider", "deployment", true, 0, LlmRegistry.Capability.RERANK);
+            deny.set(true);
+            assertThatThrownBy(() -> adapter.invokeAzureCohere(
+                            rerank,
+                            null,
+                            rerankModel,
+                            origin,
+                            ENTRA,
+                            RequestAbortSignal.NONE,
+                            new LlmUsageStore.Key("cohere-denied", 1),
+                            "caller",
+                            adapter.deadline(),
+                            () -> {
+                                throw new AssertionError("Quota denied before the fence");
+                            }))
+                    .isInstanceOf(LlmQuotaStore.Exceeded.class);
+            assertThat(identityCalls.get()).isEqualTo(1);
+
+            deny.set(false);
+            assertThatThrownBy(() -> adapter.invokeAzureCohere(
+                            rerank,
+                            null,
+                            rerankModel,
+                            origin,
+                            ENTRA,
+                            RequestAbortSignal.NONE,
+                            new LlmUsageStore.Key("cohere-stale", 1),
+                            "caller",
+                            adapter.deadline(),
+                            () -> {
+                                throw new LlmCallerAccess.Denied();
+                            }))
+                    .isInstanceOf(LlmCallerAccess.Denied.class);
+            assertThat(identityCalls.get()).isEqualTo(2);
+            assertThat(modelCalls.get()).isZero();
+            assertThat(finished.get()).isEqualTo(2);
         } finally {
             server.stop(0);
         }

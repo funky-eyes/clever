@@ -483,7 +483,11 @@ class LlmCallerAccessContractTest {
                 assertThat(uri.toString()).isEqualTo(endpoint);
                 return current;
             });
-            assertThat(selected).isEqualTo(model);
+            assertThat(selected.selectedMemberId()).isNotBlank();
+            assertThat(selected)
+                    .usingRecursiveComparison()
+                    .ignoringFields("selectedMemberId")
+                    .isEqualTo(model);
         }
     }
 

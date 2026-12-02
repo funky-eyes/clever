@@ -644,8 +644,10 @@ function RegistryPanel({
                 ) : model && model.capability !== 'realtime' && model.capability !== 'passthrough' && (
                   <Button onClick={() => setRouting(model)}>{t('llmFallbacks')}</Button>
                 )}
-                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output'].includes(row.capability) && (
-                  <Button onClick={() => setChatPolicy(row)}>{t('llmChatPolicy')}</Button>
+                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge'].includes(row.capability) && (
+                  <Button onClick={() => setChatPolicy(row)}>
+                    {t(row.capability === 'responses' || row.capability === 'responses_bridge' ? 'llmHeadroomPolicy' : 'llmChatPolicy')}
+                  </Button>
                 )}
                 {platform && manage && 'provider_id' in row && (
                   <Button onClick={() => setGranting(row)}>{t('llmGrantTeams')}</Button>
@@ -673,6 +675,7 @@ function RegistryPanel({
       {platform && manage && accountProvider && (
         <LlmProviderAccounts key={accountProvider.id} api={api} provider={accountProvider} t={t}
           close={() => setAccountProvider(undefined)} refreshAccess={handleAccountAccessDenied}
+          primaryTagsSaved={() => refresh()}
           editPrimary={() => { setAccountProvider(undefined); open(accountProvider); }} />
       )}
       {granting && (
@@ -699,6 +702,7 @@ function RegistryPanel({
           t={t}
           path={root + 'models/' + enc(chatPolicy.id) + '/chat-policy'}
           modelName={chatPolicy.name}
+          headroomOnly={chatPolicy.capability === 'responses' || chatPolicy.capability === 'responses_bridge'}
           primaryProviderId={chatPolicy.provider_id}
           fallbackPath={root + 'models/' + enc(chatPolicy.id) + '/fallbacks'}
           providers={providers}

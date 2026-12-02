@@ -64,3 +64,16 @@ test('adds, rotates and disables the secondary key with exact versions and optio
   assert.deepEqual(updateSecondaryAccount(unbound, { enabled: true, credential: 'replace', secret: 'bound-key' }),
     { version: 3, provider_version: 7, enabled: true, secret: 'bound-key' });
 });
+
+test('reads and clears credential-account tags without moving the secondary key', () => {
+  const backup = { ...empty, id: 'secondary-id', version: 3, enabled: true, has_secret: true, tags: { region: '华东' } };
+  const configured = { ...summary, accounts: [{ ...account, tags: { region: 'CN' } }, backup] };
+  const snapshot = readProviderAccounts(JSON.stringify(configured), provider);
+  assert.deepEqual(snapshot.primary.tags, { region: 'CN' });
+  assert.deepEqual(snapshot.secondary.tags, { region: '华东' });
+  assert.deepEqual(updateSecondaryAccount(snapshot, { enabled: true, tagRows: [] }),
+    { version: 3, provider_version: 7, enabled: true, tags: {} });
+  assert.throws(() => readProviderAccounts(JSON.stringify({
+    ...summary, accounts: [{ ...account, tags: { region: 1 } }, backup],
+  }), provider));
+});

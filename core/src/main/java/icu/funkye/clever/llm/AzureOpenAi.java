@@ -23,6 +23,7 @@ final class AzureOpenAi {
     private static final Pattern DEPLOYMENT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
     private static final Pattern UUID = Pattern.compile("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}");
     private static final Set<String> ENTRA_FIELDS = Set.of("tenant_id", "client_id", "client_secret");
+    private static final String COGNITIVE_SCOPE = "https://cognitiveservices.azure.com/.default";
     private static final int MAX_TOKEN_RESPONSE_BYTES = 32 * 1024;
     private final ApacheLlmTransport http;
     private final URI authority;
@@ -116,10 +117,20 @@ final class AzureOpenAi {
             if (!validHeaderValue(raw)) throw OpenAiApi.Failure.provider();
             return new Authorization(Map.of("api-key", raw), false);
         }
+        return exchange(
+                raw, "v1".equals(version(base)) ? "https://ai.azure.com/.default" : COGNITIVE_SCOPE, budget, abort);
+    }
+
+    Authorization authorizeCohere(String raw, Duration budget, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        if (raw.startsWith("{")) return exchange(raw, COGNITIVE_SCOPE, budget, abort);
+        if (!validHeaderValue(raw)) throw OpenAiApi.Failure.provider();
+        return new Authorization(Map.of("Authorization", "Bearer " + raw), false);
+    }
+
+    private Authorization exchange(String raw, String scope, Duration budget, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
         Entra credential = entra(raw);
-        String scope = "v1".equals(version(base))
-                ? "https://ai.azure.com/.default"
-                : "https://cognitiveservices.azure.com/.default";
         String form = "grant_type=client_credentials&client_id=" + credential.client()
                 + "&client_secret=" + URLEncoder.encode(credential.secret(), StandardCharsets.UTF_8)
                 + "&scope=" + URLEncoder.encode(scope, StandardCharsets.UTF_8);

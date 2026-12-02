@@ -376,7 +376,16 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline)
             throws IOException, InterruptedException {
-        var usage = begin(key, credential, model, false);
+        return bufferedJsonResponse(request, decode, abort, deadline, begin(key, credential, model, false));
+    }
+
+    private GatewayResponse bufferedJsonResponse(
+            ApacheLlmTransport.Request request,
+            java.util.function.Function<byte[], ? extends JsonResult> decode,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmUsageAttempt usage)
+            throws IOException, InterruptedException {
         try {
             var upstream = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
@@ -391,7 +400,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             }
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
-            finishFailure(usage, abort, e);
+            finishFailure(usage, abort, e, deadline);
             throw e;
         }
     }
@@ -411,7 +420,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throw Failure.invalid(input.nativeOption(), "The target does not support this rerank option.");
         var body = modelPayload(input.body(), model);
         if (OpenAiRerank.JINA.equals(wire) && !body.has("return_documents")) body.put("return_documents", false);
-        var request = upstreamRequest(OpenAiRerank.endpoint(base, wire), payload(body), secret, false, deadline);
+        var request = "bedrock".equals(wire)
+                ? bedrock.prepareRerank(input, model, base, secret, deadline, abort)
+                : upstreamRequest(OpenAiRerank.endpoint(base, wire), payload(body), secret, false, deadline);
+        if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
         return bufferedJsonResponse(
                 request,
                 bytes -> OpenAiRerank.response(bytes, model.name(), input),
@@ -884,6 +896,50 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
         if (embeddings != null) return embed(embeddings, model, request, abort, deadline, usage);
         return complete(body, model, request, abort, deadline, false, messagesOutput, true, usage);
+    }
+
+    GatewayResponse invokeAzureCohere(
+            OpenAiRerank.Request rerank,
+            OpenAiEmbeddings.Request embeddings,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck afterExchange)
+            throws Exception {
+        if (rerank != null && !rerank.supportedBy(AzureCohere.ADAPTER))
+            throw Failure.invalid(rerank.nativeOption(), "The target does not support this rerank option.");
+        var target = AzureCohere.endpoint(base, rerank == null ? "embed" : "rerank");
+        var body = rerank == null
+                ? AzureCohere.embeddingsRequest(embeddings, model.providerModel())
+                : modelPayload(rerank.body(), model);
+        byte[] payload = payload(body);
+        remaining(deadline);
+        var usage = begin(key, credential, model, false);
+        ApacheLlmTransport.Request request;
+        try {
+            var authorization = azure.authorizeCohere(secret, remaining(deadline), abort);
+            if (authorization.exchanged()) afterExchange.run();
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+            var headers = new java.util.HashMap<>(authorization.headers());
+            headers.put("Accept", "application/json");
+            request = new ApacheLlmTransport.Request(target, headers, payload);
+        } catch (Exception e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+        return bufferedJsonResponse(
+                request,
+                bytes -> rerank == null
+                        ? AzureCohere.embeddingsResponse(bytes, model.name(), embeddings)
+                        : OpenAiRerank.response(bytes, model.name(), rerank),
+                abort,
+                deadline,
+                usage);
     }
 
     private static ObjectNode modelPayload(ObjectNode body, LlmRegistry.Model model) {

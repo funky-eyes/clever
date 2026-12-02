@@ -161,12 +161,12 @@ final class OpenAiVideoWire {
     }
 
     static Set<Origin> assetOrigins(String configured) {
-        return assetOrigins(configured, "sfile.chatglm.cn");
+        return assetOriginsWithDefaults(configured, "sfile.chatglm.cn");
     }
 
-    static Set<Origin> assetOrigins(String configured, String defaultHost) {
+    static Set<Origin> assetOriginsWithDefaults(String configured, String... defaultHosts) {
         var origins = new HashSet<Origin>();
-        origins.add(new Origin(defaultHost, 443));
+        for (String host : defaultHosts) origins.add(new Origin(host, 443));
         if (configured == null || configured.isBlank()) return Set.copyOf(origins);
         for (var item : configured.split(",", -1)) {
             URI uri;
@@ -207,7 +207,7 @@ final class OpenAiVideoWire {
     }
 
     static URI assetUri(String url, Set<Origin> origins) {
-        if (url == null || url.length() > 4096) throw Failure.provider();
+        requireAssetUrl(url);
         URI uri;
         try {
             uri = URI.create(url);
@@ -222,6 +222,10 @@ final class OpenAiVideoWire {
                 || path.startsWith("/../")
                 || !uri.normalize().equals(uri)) throw Failure.provider();
         return uri;
+    }
+
+    static void requireAssetUrl(String url) {
+        if (url == null || url.isBlank() || url.length() > 4096) throw Failure.provider();
     }
 
     static int contentLength(HttpHeaders headers, int limit) {

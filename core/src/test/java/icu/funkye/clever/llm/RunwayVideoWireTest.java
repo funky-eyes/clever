@@ -86,7 +86,7 @@ class RunwayVideoWireTest {
 
     @Test
     void acceptsOnlySignedAssetUrlsWithinTheHttpsOriginFence() {
-        var origins = OpenAiVideoWire.assetOrigins(null, RunwayVideoWire.ASSET_HOST);
+        var origins = OpenAiVideoWire.assetOriginsWithDefaults(null, RunwayVideoWire.ASSET_HOST);
         var task = JSON.createObjectNode();
         task.putArray("output").add(signedUrl());
         assertThat(RunwayVideoWire.asset(task, origins).getRawQuery()).isEqualTo("_jwt=private-token");

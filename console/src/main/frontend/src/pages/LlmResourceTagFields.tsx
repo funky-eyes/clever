@@ -2,9 +2,9 @@ import { Button, Form, Input, Space } from 'antd';
 import type { MessageKey } from '../i18n';
 import { maxResourceTags, resourceTagsFromRows } from '../llm-spend-data';
 
-type Props = { name: string; t: (key: MessageKey) => string; readOnly?: boolean };
+type Props = { name: string; t: (key: MessageKey) => string; readOnly?: boolean; addLabel?: MessageKey };
 
-export function LlmResourceTagFields({ name, t, readOnly = false }: Props) {
+export function LlmResourceTagFields({ name, t, readOnly = false, addLabel = 'llmResourceTagAdd' }: Props) {
   return <Form.List name={name} rules={[{ validator: async (_, rows) => {
     try {
       resourceTagsFromRows(rows ?? []);
@@ -24,7 +24,7 @@ export function LlmResourceTagFields({ name, t, readOnly = false }: Props) {
       </Space>)}
       <Form.ErrorList errors={errors} />
       {!readOnly && <Button disabled={fields.length >= maxResourceTags} onClick={() => add({ key: '', value: '' })}>
-        {t('llmResourceTagAdd')}
+        {t(addLabel)}
       </Button>}
     </Space>}
   </Form.List>;

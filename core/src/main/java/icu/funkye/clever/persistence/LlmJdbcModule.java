@@ -138,7 +138,11 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(29, "Headroom Chat compression policy", connection -> {
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_headroom", "TEXT");
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_headroom_secret_enc", "TEXT");
-                }));
+                }),
+                new JdbcMigration(
+                        30,
+                        "LLM credential account and team member attribution",
+                        LlmJdbcModule::addCredentialAttribution));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -592,6 +596,27 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
             sql.execute(
                     """
                     CREATE TABLE IF NOT EXISTS clever_llm_usage_provider_tag (
+                      request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL,
+                      tag_key VARCHAR(63) NOT NULL, tag_value VARCHAR(256) NOT NULL,
+                      PRIMARY KEY (request_id,attempt_no,tag_key),
+                      FOREIGN KEY (request_id,attempt_no)
+                        REFERENCES clever_llm_usage(request_id,attempt_no) ON DELETE CASCADE
+                    )
+                    """);
+        }
+    }
+
+    private static void addCredentialAttribution(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_provider", "primary_account_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_provider_account", "tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "account_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "account_id", "VARCHAR(36)");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "member_id", "VARCHAR(36)");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "member_id", "VARCHAR(36)");
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_usage_account_tag (
                       request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL,
                       tag_key VARCHAR(63) NOT NULL, tag_value VARCHAR(256) NOT NULL,
                       PRIMARY KEY (request_id,attempt_no,tag_key),

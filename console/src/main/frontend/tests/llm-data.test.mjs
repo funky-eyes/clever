@@ -39,8 +39,10 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   assert.ok(supportsModelCapability('openai', 'gemini_generate'));
   assert.equal(supportsModelCapability('openai', 'video'), false);
   for (const capability of ['realtime', 'passthrough']) assert.ok(supportsModelCapability('openai', capability));
-  assert.deepEqual(supported.filter(capability => supportsModelCapability('zhipuai', capability)), ['video']);
-  assert.deepEqual(supported.filter(capability => supportsModelCapability('runwayml', capability)), ['video']);
+  for (const adapter of ['zhipuai', 'runwayml', 'alibaba', 'volcengine']) {
+    assert.ok(providerAdapters.includes(adapter));
+    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['video']);
+  }
   for (const adapter of ['cohere', 'jina']) {
     assert.ok(providerAdapters.includes(adapter));
     assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['rerank']);
@@ -50,11 +52,14 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));
     assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)),
-      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings'] : ['chat', 'embeddings']);
+      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings'] : ['chat', 'embeddings', 'rerank']);
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
     ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
+  assert.ok(providerAdapters.includes('azure-cohere'));
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-cohere', capability)),
+    ['embeddings', 'rerank']);
 });
 
 test('native cloud credentials are write-only and replaced or cleared explicitly', () => {

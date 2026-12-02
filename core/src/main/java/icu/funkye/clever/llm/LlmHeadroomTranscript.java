@@ -1,0 +1,227 @@
+package icu.funkye.clever.llm;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+
+/** Projects only eligible text slots back into a copy of the validated caller history. */
+record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int frozen) {
+    static final String RETRIEVE = "headroom_retrieve";
+    static final String MARKER = "<<ccr:";
+    private static final List<String> IDENTITY = List.of("role", "type", "id", "call_id", "tool_call_id", "name");
+    private static final Set<String> TEXT_PARTS = Set.of("text", "input_text", "output_text");
+
+    enum Wire {
+        CHAT("messages", "messages"),
+        MESSAGES("messages", "messages"),
+        RESPONSES("input", "openai_responses");
+
+        final String history;
+        final String shape;
+
+        Wire(String history, String shape) {
+            this.history = history;
+            this.shape = shape;
+        }
+    }
+
+    static LlmHeadroomTranscript of(ObjectNode source, Wire wire, boolean preserveToolResults) {
+        var rows = source.path(wire.history);
+        var slots = new ArrayList<Slot>();
+        if (!rows.isArray() || source.hasNonNull("cache_control"))
+            return new LlmHeadroomTranscript(source, wire, slots, 0);
+
+        int latestUser = -1;
+        int frozen = 0;
+        Set<String> pinned = new HashSet<>();
+        boolean foundToolCalls = false;
+        for (int index = rows.size() - 1; index >= 0; index--) {
+            var row = rows.get(index);
+            if (frozen == 0 && cacheBreakpoint(row)) frozen = index + 1;
+            if (latestUser < 0 && isUser(row)) latestUser = index;
+            // Keep every result belonging to the latest call group, including adjacent Responses calls.
+            if (!foundToolCalls
+                    && ("assistant".equals(row.path("role").stringValue(null))
+                            || "function_call".equals(row.path("type").stringValue(null)))) {
+                int first = index;
+                if (wire == Wire.RESPONSES
+                        && "function_call".equals(row.path("type").stringValue(null))) {
+                    while (first > 0
+                            && "function_call"
+                                    .equals(rows.path(first - 1).path("type").stringValue(null))) first--;
+                }
+                for (int call = first; call <= index; call++) pinCalls(rows.path(call), pinned);
+                foundToolCalls = !pinned.isEmpty();
+            }
+        }
+
+        for (int index = 0; index < frozen; index++) pinCalls(rows.path(index), pinned);
+        for (int index = frozen; index < latestUser; index++) {
+            var row = rows.get(index);
+            String path = "/" + index;
+            String role = row.path("role").asText("");
+            if ("function_call_output".equals(row.path("type").stringValue(null))) {
+                if (!pinned.contains(row.path("call_id").asText("")))
+                    addText(slots, row.path("output"), path + "/output");
+            } else if ("user".equals(role)
+                    || "tool".equals(role)
+                            && !preserveToolResults
+                            && !pinned.contains(row.path("tool_call_id").asText(""))) {
+                var content = row.path("content");
+                addText(slots, content, path + "/content");
+                if (wire == Wire.MESSAGES && content.isArray()) {
+                    for (int part = 0; part < content.size(); part++) {
+                        var block = content.path(part);
+                        if ("tool_result".equals(block.path("type").stringValue(null))
+                                && !pinned.contains(block.path("tool_use_id").asText("")))
+                            addText(slots, block.path("content"), path + "/content/" + part + "/content");
+                    }
+                }
+            }
+        }
+        return new LlmHeadroomTranscript(source, wire, slots, frozen);
+    }
+
+    ObjectNode payload(String model, boolean redrive) {
+        var payload = JSON.createObjectNode().put("model", model);
+        var config = payload.putObject("config").put("frozen_message_count", frozen);
+        if (redrive) config.put("mode", "ccr");
+        payload.putObject("gateway")
+                .put("can_redrive", redrive)
+                .put("can_relay_response", false)
+                .put("session_affinity", true);
+        var history = source.path(wire.history);
+        if (redrive && wire == Wire.RESPONSES) payload.set("messages", responsesAsChat(history));
+        else payload.set(wire.history, history);
+        if (wire == Wire.MESSAGES) payload.put("system", "");
+        if (source.has("stream")) payload.set("stream", source.get("stream"));
+        return payload;
+    }
+
+    ObjectNode project(JsonNode offered, boolean responsesAsChat, Set<String> hashes) {
+        var history = source.path(wire.history);
+        var expected = responsesAsChat ? responsesAsChat(history) : history;
+        if (!offered.isArray() || expected.size() != offered.size()) throw LlmHeadroom.invalid();
+        for (int index = 0; index < expected.size(); index++) {
+            if (!sameIdentity(expected.get(index), offered.get(index))) throw LlmHeadroom.invalid();
+        }
+        ObjectNode result = null;
+        var unbound = new HashSet<>(hashes);
+        for (var slot : slots) {
+            String before = history.at(slot.path()).stringValue(null);
+            String path = responsesAsChat ? slot.responsesChatPath() : slot.path();
+            String after = offered.at(path).stringValue(null);
+            if (after == null || !StandardCharsets.UTF_8.newEncoder().canEncode(after)) throw LlmHeadroom.invalid();
+            if (after.equals(before)) continue;
+            if (hashes.isEmpty() && after.contains(MARKER)) throw LlmHeadroom.invalid();
+            if (!after.isBlank() && after.length() < before.length()) {
+                if (result == null) result = source.deepCopy();
+                slot.write(result.path(wire.history), after);
+                unbound.removeIf(after::contains);
+            }
+        }
+        if (!unbound.isEmpty()) throw LlmHeadroom.invalid();
+        return result == null || JSON.writeValueAsBytes(result).length >= JSON.writeValueAsBytes(source).length
+                ? source
+                : result;
+    }
+
+    static ArrayNode responsesAsChat(JsonNode history) {
+        var messages = JSON.createArrayNode();
+        for (var item : history) {
+            switch (item.path("type").asText("")) {
+                case "function_call" -> {
+                    var row = messages.addObject().put("role", "assistant").putNull("content");
+                    var call = row.putArray("tool_calls").addObject().put("type", "function");
+                    call.set("id", item.get("call_id"));
+                    var function = call.putObject("function");
+                    function.set("name", item.get("name"));
+                    function.set("arguments", item.get("arguments"));
+                }
+                case "function_call_output" -> {
+                    var row = messages.addObject().put("role", "tool");
+                    row.set("tool_call_id", item.get("call_id"));
+                    row.set("content", item.get("output"));
+                }
+                default -> {
+                    var row = messages.addObject();
+                    row.set("role", item.get("role"));
+                    if (!item.path("content").isArray()) {
+                        row.set("content", item.get("content"));
+                        continue;
+                    }
+                    var parts = row.putArray("content");
+                    for (var part : item.path("content")) {
+                        if (part.path("text").isTextual())
+                            parts.addObject().put("type", "text").set("text", part.get("text"));
+                        else parts.add(part);
+                    }
+                }
+            }
+        }
+        return messages;
+    }
+
+    static boolean sameIdentity(JsonNode left, JsonNode right) {
+        if (!left.isObject() || !right.isObject()) return false;
+        for (String key : IDENTITY) if (!Objects.equals(left.get(key), right.get(key))) return false;
+        return true;
+    }
+
+    private static boolean cacheBreakpoint(JsonNode row) {
+        if (row.hasNonNull("cache_control")) return true;
+        var content = row.path("content");
+        if (content.isArray()) for (var part : content) if (part.hasNonNull("cache_control")) return true;
+        return false;
+    }
+
+    private static boolean isUser(JsonNode row) {
+        if (!"user".equals(row.path("role").stringValue(null))) return false;
+        var content = row.path("content");
+        if (content.isTextual()) return true;
+        for (var part : content) if (!"tool_result".equals(part.path("type").stringValue(null))) return true;
+        return false;
+    }
+
+    private static void pinCalls(JsonNode row, Set<String> pinned) {
+        if ("function_call".equals(row.path("type").stringValue(null)))
+            pinned.add(row.path("call_id").asText(""));
+        for (var call : row.path("tool_calls")) pinned.add(call.path("id").asText(""));
+        var content = row.path("content");
+        if (content.isArray())
+            for (var part : content)
+                if ("tool_use".equals(part.path("type").stringValue(null)))
+                    pinned.add(part.path("id").asText(""));
+    }
+
+    private static void addText(List<Slot> slots, JsonNode value, String path) {
+        if (value.isTextual()) slots.add(new Slot(path));
+        if (value.isArray()) {
+            for (int index = 0; index < value.size(); index++) {
+                var part = value.path(index);
+                if (TEXT_PARTS.contains(part.path("type").asText(""))
+                        && part.path("text").isTextual()) slots.add(new Slot(path + "/" + index + "/text"));
+            }
+        }
+    }
+
+    private record Slot(String path) {
+        String responsesChatPath() {
+            return path.endsWith("/output") ? path.substring(0, path.length() - 7) + "/content" : path;
+        }
+
+        void write(JsonNode history, String text) {
+            int separator = path.lastIndexOf('/');
+            ((ObjectNode) history.at(path.substring(0, separator))).put(path.substring(separator + 1), text);
+        }
+    }
+}

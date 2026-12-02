@@ -133,9 +133,42 @@ public interface LlmRegistry {
             Capability capability,
             String catalogModelId,
             AnthropicPromptCache anthropicPromptCache,
-            Map<String, String> selectedProviderTags) {
+            Map<String, String> selectedProviderTags,
+            String selectedAccountId,
+            Map<String, String> selectedAccountTags,
+            String selectedMemberId) {
         public Model {
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
+            selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    null,
+                    Map.of(),
+                    null);
         }
 
         public Model(
@@ -203,7 +236,13 @@ public interface LlmRegistry {
     static boolean supports(String adapter, Capability capability) {
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
             return capability == Capability.RERANK;
-        boolean videoAdapter = OpenAiVideoWire.ADAPTER.equals(adapter) || RunwayVideoWire.ADAPTER.equals(adapter);
+        if (AzureCohere.ADAPTER.equals(adapter))
+            return capability == Capability.RERANK || capability == Capability.EMBEDDINGS;
+        if ("bedrock".equals(adapter) && capability == Capability.RERANK) return true;
+        boolean videoAdapter = OpenAiVideoWire.ADAPTER.equals(adapter)
+                || RunwayVideoWire.ADAPTER.equals(adapter)
+                || WanVideoWire.ADAPTER.equals(adapter)
+                || SeedanceVideoWire.ADAPTER.equals(adapter);
         if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);
         if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
@@ -226,10 +265,12 @@ public interface LlmRegistry {
             case "bedrock" -> BedrockLlm.supportsModel(capability, providerModel);
             case OpenAiVideoWire.ADAPTER -> "cogvideox-3".equals(providerModel);
             case RunwayVideoWire.ADAPTER -> RunwayVideoWire.supportsModel(providerModel);
+            case WanVideoWire.ADAPTER -> WanVideoWire.supportsModel(providerModel);
+            case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.supportsModel(providerModel);
             case "vertex" ->
                 VertexLlm.supportsModel(
                         capability == Capability.GEMINI_GENERATE ? Capability.CHAT : capability, providerModel);
-            case AzureOpenAi.ADAPTER -> AzureOpenAi.deployment(providerModel);
+            case AzureOpenAi.ADAPTER, AzureCohere.ADAPTER -> AzureOpenAi.deployment(providerModel);
             default -> true;
         };
     }

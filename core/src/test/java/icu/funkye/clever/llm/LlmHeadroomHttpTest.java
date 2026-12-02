@@ -168,10 +168,13 @@ class LlmHeadroomHttpTest {
             var policy =
                     new LlmHeadroom.Policy(new LlmHeadroom.Config(fixture.origin() + "/headroom", 5000, true), null);
             var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
-            var pending = callers.submit(() -> headroom.compress(
+            var pending = callers.submit(() -> headroom.prepare(
                     OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD))),
                     "native-chat",
+                    LlmHeadroomTranscript.Wire.CHAT,
                     policy,
+                    false,
+                    false,
                     System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
                     signal,
                     () -> {}));

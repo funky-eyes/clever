@@ -37,6 +37,20 @@ public interface LlmCallerStore {
         throw new UnsupportedOperationException("LLM target health store is unavailable");
     }
 
+    default <T> T dispatchGranted(
+            String tokenId,
+            LlmRegistry.Route route,
+            LlmProviderAccountStore.Selection account,
+            String localTokenOwner,
+            UpstreamTargetPolicy targets,
+            Recheck caller,
+            LlmRegistry.Dispatch<T> send)
+            throws Exception {
+        return account == null
+                ? dispatchGranted(tokenId, route, targets, caller, send)
+                : dispatchGranted(tokenId, route, account, targets, caller, send);
+    }
+
     @FunctionalInterface
     interface Recheck {
         void run() throws Exception;

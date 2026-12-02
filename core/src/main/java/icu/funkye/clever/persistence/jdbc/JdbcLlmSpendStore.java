@@ -262,7 +262,14 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     public ConditionalBudgetState createConditionalBudget(
             String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
             throws SQLException {
-        return conditional.create(team, match, providerTags, terms);
+        return createConditionalBudget(
+                team, new ConditionalSelectors(match, providerTags, null, Map.of(), null), terms);
+    }
+
+    @Override
+    public ConditionalBudgetState createConditionalBudget(
+            String team, ConditionalSelectors selectors, ConditionalTerms terms) throws SQLException {
+        return conditional.create(team, selectors, terms);
     }
 
     @Override

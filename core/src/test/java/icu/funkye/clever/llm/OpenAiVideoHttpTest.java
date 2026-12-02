@@ -2,6 +2,8 @@ package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
@@ -28,14 +30,25 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -49,7 +62,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@Isolated("Uses a loopback TLS certificate for the Apache transport")
 class OpenAiVideoHttpTest {
     private static final String VIDEOS = "/v1/videos";
     private static final String MODEL = "cogvideox-3";
@@ -255,6 +270,182 @@ class OpenAiVideoHttpTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {WanVideoWire.ADAPTER, SeedanceVideoWire.ADAPTER})
+    @Timeout(30)
+    void submitsPollsAndDownloadsNativeVideoWithTheOriginalGrant(String wire) throws Exception {
+        var previousTls = SSLContext.getDefault();
+        try (var asset = new SignedAsset();
+                var provider = new NativeProvider(wire, asset.url());
+                var db = database()) {
+            SSLContext.setDefault(asset.clientTls);
+            try (var transport = new ApacheLlmTransport(2, TIMEOUT);
+                    var streams = new OpenAiStreams(transport, TIMEOUT, LIMIT, METRICS)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var identities = new JdbcIdentityStore(db);
+                identities.ensureBuiltInRoles();
+                var user = identities.createUser("native-video-owner", null, null, "hash", false, List.of());
+                String team = identities
+                        .createTeam("native-video-team", "", user.id(), List.of())
+                        .id();
+                String foreign = identities
+                        .createTeam("native-video-foreign", "", user.id(), List.of())
+                        .id();
+                var registry = new JdbcLlmRegistry(db, cipher());
+                var target = new LlmRegistry.Provider(id(), team, "native", provider.base(), wire, true, true, 0);
+                registry.createProvider(target, SECRET);
+                var model = new LlmRegistry.Model(
+                        id(), team, "video", target.id(), provider.model(), true, 0, LlmRegistry.Capability.VIDEO);
+                registry.createModel(model);
+                new JdbcLlmQuotaStore(db)
+                        .replace(
+                                team,
+                                LlmQuotaStore.Scope.MODEL,
+                                model.id(),
+                                0,
+                                new LlmQuotaStore.Limits(1L, null, null, null));
+                String caller = issue(registry, user.id(), team, Set.of(model.id()));
+                String foreignCaller = issue(registry, user.id(), foreign, Set.of());
+                var auth = new AuthService(
+                        CleverConfig.fromSystem(),
+                        JWT,
+                        new JdbcApiTokenStore(db),
+                        identities,
+                        new SessionTokenService(new JdbcSessionTokenStore(db)));
+                var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                var callers = new LlmCallerAccess(auth, registry, policy);
+                var jobStore = new JdbcLlmJobStore(db);
+                var usage = new JdbcLlmUsageStore(db);
+                var video = new OpenAiVideoJobs(
+                        callers,
+                        jobStore,
+                        transport,
+                        streams,
+                        TIMEOUT,
+                        LIMIT,
+                        LIMIT,
+                        usage,
+                        METRICS,
+                        policy,
+                        TelemetryTracer.disabled(),
+                        asset.origin());
+                var downloads = new Router();
+                downloads.get(VIDEOS + "/{id}/content", request -> {
+                    try {
+                        return video.content(request);
+                    } catch (OpenAiApi.Failure failure) {
+                        return OpenAiApi.json(failure.status, JSON.createObjectNode());
+                    }
+                });
+                try (var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, METRICS, usage)) {
+                    var router = new Router();
+                    new OpenAiApi(callers, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled())
+                            .register(router, null, jobStore, policy);
+                    try (var gateway = new NettyHttp1TestServer(router);
+                            var proxy = new NettyHttp1TestServer(downloads)) {
+                        error(gateway.post(VIDEOS, caller, REQUEST.replace("1280x720", "123x456")), 400, null);
+                        assertThat(provider.calls).hasValue(0);
+                        var createdResponse =
+                                gateway.post(VIDEOS, caller, REQUEST, Map.of("x-caller-private", List.of("private")));
+                        var created = body(createdResponse, 200);
+                        assertThat(created.path("status").stringValue(null)).isEqualTo("queued");
+                        assertThat(createdResponse.body()).doesNotContain(NATIVE_ID, SECRET, "一朵花绽放");
+                        assertThat(provider.submissions).hasValue(1);
+                        assertThat(provider.submission.get()).isEqualTo(provider.expected());
+                        error(gateway.post(VIDEOS, caller, REQUEST), 429, "quota_exceeded");
+                        String path = VIDEOS + "/" + created.path("id").stringValue(null);
+                        error(gateway.get(path, foreignCaller), 404, "video_not_found");
+                        assertThat(provider.calls).hasValue(1);
+                        assertThat(body(gateway.get(path, caller), 200)
+                                        .path("status")
+                                        .stringValue(null))
+                                .isEqualTo("in_progress");
+                        assertThat(proxy.get(path + "/content", caller).statusCode())
+                                .isEqualTo(409);
+                        assertThat(asset.calls).hasValue(0);
+                        provider.completed.set(true);
+                        provider.pollId.set("mismatched-native-id");
+                        error(gateway.get(path, caller), 502, null);
+                        provider.pollId.set(NATIVE_ID);
+                        var complete = gateway.get(path, caller);
+                        assertThat(body(complete, 200).path("status").stringValue(null))
+                                .isEqualTo("completed");
+                        assertThat(complete.body()).doesNotContain("signed-fixture", "/result.mp4", NATIVE_ID);
+                        assertThat(usage.diagnostics(
+                                        team,
+                                        createdResponse
+                                                .headers()
+                                                .firstValue("x-clever-request-id")
+                                                .orElseThrow()))
+                                .extracting(LlmUsageStore.Attempt::operation)
+                                .containsExactly("VIDEO");
+                        var content = proxy.get(
+                                path + "/content?variant=video",
+                                caller,
+                                Map.of("x-caller-private", List.of("private")));
+                        assertThat(content.statusCode()).isEqualTo(200);
+                        assertThat(content.body()).isEqualTo("fixture-mp4");
+                        assertThat(content.headers().firstValue("content-type")).contains("video/mp4");
+                        assertThat(asset.calls).hasValue(1);
+                        provider.resultUrl.set(asset.url().replace("https:", "http:"));
+                        assertThat(proxy.get(path + "/content", caller).statusCode())
+                                .isEqualTo(502);
+                        assertThat(asset.calls).hasValue(1);
+                        provider.resultUrl.set(asset.url());
+                        asset.redirect.set(true);
+                        assertThat(proxy.get(path + "/content", caller).statusCode())
+                                .isEqualTo(502);
+                        assertThat(asset.calls).hasValue(2);
+                        registry.updateProvider(target, true, "rotated-secret");
+                        error(gateway.get(path, caller), 409, "video_provider_changed");
+                    }
+                }
+            }
+        } finally {
+            SSLContext.setDefault(previousTls);
+        }
+    }
+
+    @Test
+    void usesDocumentedWanAndSeedancePixelDimensionsAndPerModelLimits() {
+        var input = new OpenAiVideoWire.Submit("video", "prompt", 12, "1104x832");
+        String wanModel = "wan2.7-t2v";
+        var wan = WanVideoWire.submit(
+                URI.create("https://dashscope.aliyuncs.com/api/v1"),
+                SECRET,
+                wanModel,
+                WanVideoWire.normalize(input, wanModel));
+        assertThat(wan.target().toString())
+                .isEqualTo("https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis");
+        assertThat(JSON.readTree(wan.body()).path("parameters"))
+                .isEqualTo(JSON.readTree("{\"duration\":12,\"resolution\":\"720P\",\"ratio\":\"4:3\"}"));
+        assertThatThrownBy(() -> WanVideoWire.normalize(input, "wan2.2-t2v-plus"))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        var allowedWan = OpenAiVideoWire.assetUri(
+                "https://dashscope-result-bj.oss-accelerate.aliyuncs.com/a.mp4?signature=example",
+                WanVideoWire.origins(null));
+        assertThat(allowedWan.getRawQuery()).isEqualTo("signature=example");
+        assertThatThrownBy(() -> OpenAiVideoWire.assetUri(
+                        "https://bucket.oss-accelerate.aliyuncs.com/a.mp4", WanVideoWire.origins(null)))
+                .isInstanceOf(OpenAiApi.Failure.class);
+
+        String seedanceModel = "doubao-seedance-2-5-260628";
+        var seedanceInput = new OpenAiVideoWire.Submit("video", "prompt", 25, "3840x2160");
+        var seedance = SeedanceVideoWire.submit(
+                URI.create("https://ark.cn-beijing.volces.com"),
+                SECRET,
+                seedanceModel,
+                SeedanceVideoWire.normalize(seedanceInput, seedanceModel));
+        assertThat(seedance.target().toString())
+                .isEqualTo("https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks");
+        assertThat(JSON.readTree(seedance.body()).path("resolution").stringValue(null))
+                .isEqualTo("4k");
+        assertThatThrownBy(() -> SeedanceVideoWire.normalize(
+                        new OpenAiVideoWire.Submit("video", "prompt", 10, "3840x2160"),
+                        "doubao-seedance-2-5-flash-261115"))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
     private static void persistExpired(
             LlmJobStore jobs, LlmRegistry.Model model, String team, LlmRegistry.Provider provider) throws Exception {
         String handle = "video_00000000000000000000000000000000";
@@ -310,6 +501,176 @@ class OpenAiVideoHttpTest {
 
     private static String id() {
         return UUID.randomUUID().toString();
+    }
+
+    private static final class NativeProvider implements AutoCloseable {
+        private final boolean wan;
+        private final HttpServer server;
+        private final AtomicInteger calls = new AtomicInteger();
+        private final AtomicInteger submissions = new AtomicInteger();
+        private final AtomicReference<JsonNode> submission = new AtomicReference<>();
+        private final AtomicReference<String> pollId = new AtomicReference<>(NATIVE_ID);
+        private final AtomicReference<String> resultUrl;
+        private final java.util.concurrent.atomic.AtomicBoolean completed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        private NativeProvider(String wire, String assetUrl) throws IOException {
+            wan = WanVideoWire.ADAPTER.equals(wire);
+            resultUrl = new AtomicReference<>(assetUrl);
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", this::handle);
+            server.start();
+        }
+
+        private void handle(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                calls.incrementAndGet();
+                String path = exchange.getRequestURI().getPath();
+                boolean post = path.equals(
+                                wan
+                                        ? "/api/v1/services/aigc/video-generation/video-synthesis"
+                                        : "/api/v3/contents/generations/tasks")
+                        && "POST".equals(exchange.getRequestMethod());
+                boolean poll = path.equals((wan ? "/api/v1/tasks/" : "/api/v3/contents/generations/tasks/") + NATIVE_ID)
+                        && "GET".equals(exchange.getRequestMethod());
+                var headers = exchange.getRequestHeaders();
+                if (!List.of("Bearer " + SECRET).equals(headers.get("Authorization"))
+                        || headers.containsKey("X-Caller-Private")
+                        || (wan && post
+                                ? !List.of("enable").equals(headers.get("X-DashScope-Async"))
+                                : headers.containsKey("X-DashScope-Async"))) {
+                    Provider.reply(exchange, 403, "application/json", "{}");
+                    return;
+                }
+                if (!post && !poll) {
+                    Provider.reply(exchange, 404, "application/json", "{}");
+                    return;
+                }
+                if (post) {
+                    submissions.incrementAndGet();
+                    submission.set(JSON.readTree(exchange.getRequestBody()));
+                }
+                var response = JSON.createObjectNode();
+                if (wan) {
+                    var output = response.putObject("output")
+                            .put("task_id", post ? NATIVE_ID : pollId.get())
+                            .put("task_status", post ? "PENDING" : completed.get() ? "SUCCEEDED" : "RUNNING");
+                    if (!post && completed.get()) output.put("video_url", resultUrl.get());
+                } else {
+                    response.put("id", post ? NATIVE_ID : pollId.get());
+                    if (!post) {
+                        response.put("model", model()).put("status", completed.get() ? "succeeded" : "running");
+                        if (completed.get()) response.putObject("content").put("video_url", resultUrl.get());
+                    }
+                }
+                Provider.reply(exchange, 200, "application/json", response.toString());
+            }
+        }
+
+        private String base() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + (wan ? "/compatible-mode/v1/" : "/api/v3/");
+        }
+
+        private String model() {
+            return wan ? "wan2.6-t2v" : "doubao-seedance-2-0-260128";
+        }
+
+        private JsonNode expected() {
+            return JSON.readTree(
+                    wan
+                            ? """
+                    {"model":"wan2.6-t2v","input":{"prompt":"一朵花绽放"},
+                     "parameters":{"duration":5,"size":"1280*720"}}
+                    """
+                            : """
+                    {"model":"doubao-seedance-2-0-260128","duration":5,"resolution":"720p","ratio":"16:9",
+                     "content":[{"type":"text","text":"一朵花绽放"}]}
+                    """);
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private static final class SignedAsset implements AutoCloseable {
+        private static final String FIXTURE = "/icu/funkye/clever/localcatalog/tls/loopback-";
+        private final HttpsServer server;
+        private final SSLContext clientTls;
+        private final AtomicInteger calls = new AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicBoolean redirect =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        private SignedAsset() throws Exception {
+            Certificate certificate;
+            try (var pem = getClass().getResourceAsStream(FIXTURE + "cert.pem")) {
+                certificate = CertificateFactory.getInstance("X.509").generateCertificate(pem);
+            }
+            byte[] key;
+            try (var pem = getClass().getResourceAsStream(FIXTURE + "key.pem")) {
+                var text = new String(pem.readAllBytes(), StandardCharsets.US_ASCII)
+                        .replace("-----BEGIN PRIVATE KEY-----", "")
+                        .replace("-----END PRIVATE KEY-----", "");
+                key = Base64.getMimeDecoder().decode(text);
+            }
+            var store = KeyStore.getInstance(KeyStore.getDefaultType());
+            store.load(null, null);
+            char[] password = "test".toCharArray();
+            store.setKeyEntry(
+                    "id",
+                    KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(key)),
+                    password,
+                    new Certificate[] {certificate});
+            store.setCertificateEntry("asset", certificate);
+            var keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            keys.init(store, password);
+            var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            trust.init(store);
+            var serverTls = SSLContext.getInstance("TLS");
+            serverTls.init(keys.getKeyManagers(), null, null);
+            clientTls = SSLContext.getInstance("TLS");
+            clientTls.init(null, trust.getTrustManagers(), null);
+            server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setHttpsConfigurator(new HttpsConfigurator(serverTls));
+            server.createContext("/", this::handle);
+            server.start();
+        }
+
+        private void handle(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                calls.incrementAndGet();
+                var request = exchange.getRequestURI();
+                var headers = exchange.getRequestHeaders();
+                if (!"/result.mp4".equals(request.getPath())
+                        || !"signature=signed-fixture".equals(request.getRawQuery())
+                        || !List.of("video/mp4").equals(headers.get("Accept"))
+                        || headers.containsKey("Authorization")
+                        || headers.containsKey("Cookie")
+                        || headers.containsKey("X-Caller-Private")
+                        || headers.containsKey("X-DashScope-Async")) {
+                    Provider.reply(exchange, 403, "text/plain", "forbidden");
+                } else if (redirect.get()) {
+                    exchange.getResponseHeaders().set("Location", origin() + "/redirect.mp4");
+                    exchange.sendResponseHeaders(302, -1);
+                } else {
+                    Provider.reply(exchange, 200, "video/mp4", "fixture-mp4");
+                }
+            }
+        }
+
+        private String origin() {
+            return "https://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        private String url() {
+            return origin() + "/result.mp4?signature=signed-fixture";
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
     }
 
     private static final class Provider implements AutoCloseable {

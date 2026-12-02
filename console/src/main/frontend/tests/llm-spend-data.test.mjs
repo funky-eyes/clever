@@ -131,3 +131,20 @@ test('provider tags preserve case-sensitive values and validate exact AND condit
   assert.deepEqual(registryPage('providers', 'team', { items: [provider] }).rows[0].tags, tags);
   assert.deepEqual(registryPayload('providers', { ...provider, tags: {} }, provider).tags, {});
 });
+
+test('conditional budget selectors distinguish member, account ID and credential tags', () => {
+  const match = {
+    member_id: 'human-id',
+    provider_account_id: 'account-id',
+    'provider_key_tag:region': 'CN',
+    'provider_account_tag:region': 'cn',
+  };
+  assert.ok(validConditionalBudgetMatch(match));
+  assert.ok(validConditionalBudgetMatch({ member_id: 'human-id' }));
+  assert.ok(validConditionalBudgetMatch({ 'provider_account_tag:region': 'cn' }));
+  assert.ok(validConditionalBudgetMatch({ provider_account_id: 'account-id' }));
+  assert.equal(validConditionalBudgetMatch({ member_id: 'team/member' }), false);
+  assert.equal(validConditionalBudgetMatch({ 'provider_account_tag:region': 1 }), false);
+  assert.equal(validConditionalBudgetMatch({ 'provider_account_tag:REGION': 'cn' }), false);
+  assert.deepEqual(providerTagRows(match), [{ key: 'region', value: 'CN' }]);
+});

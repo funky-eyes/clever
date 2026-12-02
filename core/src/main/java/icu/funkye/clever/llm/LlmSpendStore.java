@@ -213,23 +213,61 @@ public interface LlmSpendStore {
         }
     }
 
-    record ConditionalBudget(
-            String id,
-            long version,
-            LlmQuotaPolicy.Match match,
+    record ConditionalSelectors(
+            LlmQuotaPolicy.Match ids,
             Map<String, String> providerTags,
-            ConditionalTerms terms) {
+            String accountId,
+            Map<String, String> accountTags,
+            String memberId) {
+        public ConditionalSelectors {
+            Objects.requireNonNull(ids);
+            providerTags = LlmResourceTags.immutable(providerTags);
+            accountTags = LlmResourceTags.immutable(accountTags);
+            if (accountId != null && !accountId.matches("[A-Za-z0-9_-]{1,36}")
+                    || memberId != null && !memberId.matches("[A-Za-z0-9_-]{1,36}"))
+                throw new IllegalArgumentException("Invalid provider account or member ID");
+            if (ids.callerId() == null
+                    && ids.modelId() == null
+                    && ids.providerId() == null
+                    && providerTags.isEmpty()
+                    && accountId == null
+                    && accountTags.isEmpty()
+                    && memberId == null)
+                throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
+        }
+
+        public boolean matches(String caller, LlmRegistry.Model model) {
+            return ids.includes(caller, model)
+                    && (accountId == null || accountId.equals(model.selectedAccountId()))
+                    && (memberId == null || memberId.equals(model.selectedMemberId()))
+                    && model.selectedProviderTags().entrySet().containsAll(providerTags.entrySet())
+                    && model.selectedAccountTags().entrySet().containsAll(accountTags.entrySet());
+        }
+    }
+
+    record ConditionalBudget(String id, long version, ConditionalSelectors selectors, ConditionalTerms terms) {
         public static final int MAX_PER_TEAM = 32;
 
         public ConditionalBudget {
-            Objects.requireNonNull(match);
+            Objects.requireNonNull(selectors);
             Objects.requireNonNull(terms);
-            providerTags = LlmResourceTags.immutable(providerTags);
-            if (match.callerId() == null
-                    && match.modelId() == null
-                    && match.providerId() == null
-                    && providerTags.isEmpty())
-                throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
+        }
+
+        public ConditionalBudget(
+                String id,
+                long version,
+                LlmQuotaPolicy.Match match,
+                Map<String, String> providerTags,
+                ConditionalTerms terms) {
+            this(id, version, new ConditionalSelectors(match, providerTags, null, Map.of(), null), terms);
+        }
+
+        public LlmQuotaPolicy.Match match() {
+            return selectors.ids();
+        }
+
+        public Map<String, String> providerTags() {
+            return selectors.providerTags();
         }
     }
 
@@ -316,6 +354,13 @@ public interface LlmSpendStore {
     ConditionalBudgetState createConditionalBudget(
             String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
             throws SQLException;
+
+    default ConditionalBudgetState createConditionalBudget(
+            String team, ConditionalSelectors selectors, ConditionalTerms terms) throws SQLException {
+        if (selectors.accountId() != null || !selectors.accountTags().isEmpty() || selectors.memberId() != null)
+            throw new UnsupportedOperationException("Credential account and member spend selectors are unavailable");
+        return createConditionalBudget(team, selectors.ids(), selectors.providerTags(), terms);
+    }
 
     ConditionalBudgetState replaceConditionalBudget(String team, String id, long version, ConditionalTerms terms)
             throws SQLException;

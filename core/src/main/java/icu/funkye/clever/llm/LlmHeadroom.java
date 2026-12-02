@@ -9,11 +9,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -24,19 +21,23 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
+import static icu.funkye.clever.llm.LlmHeadroomTranscript.Wire;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
-/** Marker-free Headroom preflight for the OpenAI Chat wire protocol. */
+/** Bounded Headroom compression and relay over the shared Apache transport. */
 public final class LlmHeadroom {
     private static final int MAX_TIMEOUT_MS = 60_000;
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-    private static final String MARKER = "<<ccr:";
-    private static final List<String> IDENTITY_FIELDS =
-            List.of("role", "type", "id", "call_id", "tool_call_id", "name");
-    private static final Set<String> CONFIG_FIELDS = Set.of("api_base", "timeout_ms", "fail_open");
+    private static final Pattern HASH = Pattern.compile("[a-zA-Z0-9_-]{1,128}");
+    private static final Set<String> CONFIG_FIELDS = Set.of("api_base", "timeout_ms", "fail_open", "ccr_retrieval");
 
-    public record Config(String apiBase, int timeoutMs, boolean failOpen) {
+    public record Config(String apiBase, int timeoutMs, boolean failOpen, boolean ccrRetrieval) {
+        public Config(String apiBase, int timeoutMs, boolean failOpen) {
+            this(apiBase, timeoutMs, failOpen, false);
+        }
+
         public Config {
             if (apiBase == null || apiBase.length() > 2048 || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
                 throw invalidConfig();
@@ -66,16 +67,23 @@ public final class LlmHeadroom {
                     || !value.path("api_base").isTextual()) throw invalidConfig();
             var timeout = value.path("timeout_ms");
             var fail = value.path("fail_open");
+            var retrieval = value.path("ccr_retrieval");
             if ((!timeout.isMissingNode() && (!timeout.isIntegralNumber() || !timeout.canConvertToInt()))
-                    || (!fail.isMissingNode() && !fail.isBoolean())) throw invalidConfig();
-            return new Config(value.path("api_base").textValue(), timeout.asInt(MAX_TIMEOUT_MS), fail.asBoolean(false));
+                    || (!fail.isMissingNode() && !fail.isBoolean())
+                    || (!retrieval.isMissingNode() && !retrieval.isBoolean())) throw invalidConfig();
+            return new Config(
+                    value.path("api_base").stringValue(null),
+                    timeout.asInt(MAX_TIMEOUT_MS),
+                    fail.asBoolean(false),
+                    retrieval.asBoolean(false));
         }
 
         public ObjectNode toJson() {
             return JSON.createObjectNode()
                     .put("api_base", apiBase)
                     .put("timeout_ms", timeoutMs)
-                    .put("fail_open", failOpen);
+                    .put("fail_open", failOpen)
+                    .put("ccr_retrieval", ccrRetrieval);
         }
     }
 
@@ -100,37 +108,78 @@ public final class LlmHeadroom {
         this.targets = Objects.requireNonNull(targets);
     }
 
-    ObjectNode compress(
+    record Prepared(ObjectNode body, LlmHeadroomTurn turn) {}
+
+    Prepared prepare(
             ObjectNode original,
             String model,
+            Wire wire,
+            Policy policy,
+            boolean canRedrive,
+            boolean preserveToolResults,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch authorize)
+            throws Exception {
+        var unchanged = new Prepared(original, null);
+        if (policy == null) return unchanged;
+        var transcript = LlmHeadroomTranscript.of(original, wire, preserveToolResults);
+        if (transcript.slots().isEmpty()) return unchanged;
+        boolean reversible = policy.config().ccrRetrieval() && canRedrive && LlmHeadroomTurn.eligible(original, wire);
+        var payload = transcript.payload(model, reversible);
+        try {
+            return compressReply(transcript, reversible, call(policy, "", payload, deadline, abort, authorize));
+        } catch (Unavailable failure) {
+            if (policy.config().failOpen()) return unchanged;
+            throw error();
+        }
+    }
+
+    ObjectNode relay(
+            LlmHeadroomTurn turn,
+            ObjectNode response,
+            int round,
+            long elapsedMillis,
             Policy policy,
             long deadline,
             RequestAbortSignal abort,
             LlmExternalChatInspector.BeforeDispatch authorize)
             throws Exception {
-        var slots = slots(original.path("messages"));
-        if (slots.isEmpty()) return original;
+        var payload = JSON.createObjectNode()
+                .put("turn_id", turn.id())
+                .put("round", round)
+                .put("status", 200)
+                .put("latency_ms", elapsedMillis);
+        payload.set("usage", response.get("usage"));
+        payload.set("response", turn.responseForSidecar(response));
+        try {
+            return call(policy, "/response", payload, deadline, abort, authorize);
+        } catch (Unavailable failure) {
+            throw error();
+        }
+    }
+
+    private ObjectNode call(
+            Policy policy,
+            String suffix,
+            ObjectNode payload,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch authorize)
+            throws Exception {
         if (abort.isAborted()) throw new IOException("Request aborted");
         long now = System.nanoTime();
         long budget = Math.min(
                 deadline - now, TimeUnit.MILLISECONDS.toNanos(policy.config().timeoutMs()));
-        if (budget <= 0 || !inFlight.tryAcquire()) return unavailable(policy, original);
+        if (budget <= 0 || !inFlight.tryAcquire()) throw invalid();
         var phase = new Phase(now + budget, abort, new CompletableFuture<>());
         var task = new FutureTask<>(() -> {
             URI target;
             try {
-                target = targets.validate(policy.config().endpoint());
+                target = targets.validate(policy.config().endpoint() + suffix);
             } catch (RuntimeException invalid) {
-                throw new Unavailable();
+                throw invalid();
             }
-            var payload = JSON.createObjectNode().put("model", model);
-            payload.putObject("config").put("frozen_message_count", 0);
-            payload.putObject("gateway")
-                    .put("can_redrive", false)
-                    .put("can_relay_response", false)
-                    .put("session_affinity", true);
-            payload.set("messages", original.get("messages"));
-            if (original.has("stream")) payload.set("stream", original.get("stream"));
             var headers = policy.credential() == null
                     ? Map.of("Accept", "application/json")
                     : Map.of("Accept", "application/json", "Authorization", "Bearer " + policy.credential());
@@ -140,9 +189,14 @@ public final class LlmHeadroom {
                 var request = new ApacheLlmTransport.Request(target, headers, JSON.writeValueAsBytes(payload));
                 var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
                 phase.remaining();
-                return projection(original, slots, response);
+                var types = response.headers().allValues("content-type");
+                if (response.statusCode() != 200 || types.size() != 1 || !JsonContentType.matches(types.getFirst()))
+                    throw invalid();
+                var reply = OpenAiChatJson.requestObject(response.body());
+                if (reply == null) throw invalid();
+                return reply;
             } catch (IOException | IllegalArgumentException failure) {
-                throw new Unavailable();
+                throw invalid();
             }
         });
         try {
@@ -155,7 +209,7 @@ public final class LlmHeadroom {
             });
         } catch (RuntimeException failure) {
             inFlight.release();
-            return unavailable(policy, original);
+            throw invalid();
         } catch (Error failure) {
             inFlight.release();
             throw failure;
@@ -170,101 +224,56 @@ public final class LlmHeadroom {
             return task.get(phase.remaining().toNanos(), TimeUnit.NANOSECONDS);
         } catch (java.util.concurrent.CancellationException cancelled) {
             if (abort.isAborted()) throw new IOException("Request aborted");
-            return unavailable(policy, original);
+            throw invalid();
         } catch (TimeoutException | Unavailable failure) {
             if (abort.isAborted()) throw new IOException("Request aborted");
-            return unavailable(policy, original);
+            throw invalid();
         } catch (ExecutionException wrapped) {
             if (abort.isAborted()) throw new IOException("Request aborted");
-            if (wrapped.getCause() instanceof Unavailable) return unavailable(policy, original);
+            if (wrapped.getCause() instanceof Unavailable) throw invalid();
             if (wrapped.getCause() instanceof Exception failure) throw failure;
             if (wrapped.getCause() instanceof Error failure) throw failure;
-            return unavailable(policy, original);
+            throw invalid();
         } finally {
             cancel.run();
         }
     }
 
-    private static List<Slot> slots(JsonNode messages) {
-        int lastUser = -1;
-        int lastAssistant = -1;
-        for (int index = 0; index < messages.size(); index++) {
-            var message = messages.get(index);
-            if (message.hasNonNull("cache_control")) return List.of();
-            for (var part : message.path("content")) if (part.hasNonNull("cache_control")) return List.of();
-            switch (message.path("role").asText()) {
-                case "user" -> lastUser = index;
-                case "assistant" -> lastAssistant = index;
-            }
-        }
-        if (lastUser < 1) return List.of();
-        var pinned = new HashSet<String>();
-        if (lastAssistant >= 0) {
-            for (var tool : messages.get(lastAssistant).path("tool_calls"))
-                pinned.add(tool.path("id").asText());
-        }
-        var slots = new ArrayList<Slot>();
-        for (int index = 0; index < lastUser; index++) {
-            var message = messages.get(index);
-            String role = message.path("role").asText();
-            if (!("user".equals(role)
-                    || "tool".equals(role)
-                            && !pinned.contains(message.path("tool_call_id").asText()))) continue;
-            var content = message.path("content");
-            if (content.isTextual()) {
-                slots.add(new Slot(index, -1));
-            } else if (content.isArray()) {
-                for (int part = 0; part < content.size(); part++)
-                    if ("text".equals(content.get(part).path("type").asText())
-                            && content.get(part).path("text").isTextual()) slots.add(new Slot(index, part));
-            }
-        }
-        return slots;
-    }
-
-    private static ObjectNode projection(ObjectNode original, List<Slot> slots, ApacheLlmTransport.Response response) {
-        var types = response.headers().allValues("content-type");
-        if (response.statusCode() != 200 || types.size() != 1 || !JsonContentType.matches(types.getFirst()))
-            throw new Unavailable();
-        var reply = OpenAiChatJson.requestObject(response.body());
-        if (reply == null
-                || !"messages".equals(reply.path("wire_shape").textValue())
-                || !validTurn(reply.path("turn_id"))
+    private static Prepared compressReply(LlmHeadroomTranscript transcript, boolean canRedrive, ObjectNode reply) {
+        boolean chatView = canRedrive && transcript.wire() == Wire.RESPONSES;
+        var turn = reply.path("turn_id");
+        var obligations = reply.path("obligations");
+        boolean hasRedrive = obligations.isArray()
+                && obligations.size() == 1
+                && "redrive".equals(obligations.path(0).stringValue(null));
+        if (!(chatView ? Wire.CHAT.shape : transcript.wire().shape)
+                        .equals(reply.path("wire_shape").stringValue(null))
+                || !validTurn(turn)
                 || !tokenCount(reply.path("tokens_before"))
                 || !tokenCount(reply.path("tokens_after"))
                 || (reply.hasNonNull("tokens_saved") && !tokenCount(reply.path("tokens_saved")))
-                || !reply.path("obligations").isArray()
-                || !reply.path("obligations").isEmpty()
-                || (reply.has("ccr_hashes")
-                        && (!reply.path("ccr_hashes").isArray()
-                                || !reply.path("ccr_hashes").isEmpty()))
+                || !obligations.isArray()
+                || !(obligations.isEmpty() || canRedrive && hasRedrive)
                 || (reply.has("compression_skipped")
                         && (!reply.path("compression_skipped").isBoolean()
-                                || reply.path("compression_skipped").booleanValue()))) throw new Unavailable();
-        var messages = original.path("messages");
-        var offered = reply.path("body").path("messages");
-        if (!offered.isArray() || offered.size() != messages.size()) throw new Unavailable();
-        for (int index = 0; index < messages.size(); index++) {
-            var before = messages.get(index);
-            var after = offered.get(index);
-            if (!after.isObject()) throw new Unavailable();
-            for (String key : IDENTITY_FIELDS)
-                if (!Objects.equals(before.get(key), after.get(key))) throw new Unavailable();
+                                || reply.path("compression_skipped").booleanValue()))) throw invalid();
+        var hashes = new HashSet<String>();
+        var values = reply.path("ccr_hashes");
+        if (!values.isMissingNode() && (!values.isArray() || values.size() > 128)) throw invalid();
+        for (var hash : values) {
+            if (!hash.isTextual()
+                    || !HASH.matcher(hash.stringValue(null)).matches()
+                    || !hashes.add(hash.stringValue(null))) throw invalid();
         }
-        ObjectNode result = null;
-        for (var slot : slots) {
-            String before = slot.text(messages);
-            String after = slot.text(offered);
-            if (after == null || !StandardCharsets.UTF_8.newEncoder().canEncode(after)) throw new Unavailable();
-            if (!after.equals(before) && after.contains(MARKER)) throw new Unavailable();
-            if (!after.isBlank() && after.length() < before.length()) {
-                if (result == null) result = original.deepCopy();
-                slot.write(result.path("messages"), after);
-            }
-        }
-        return result == null || JSON.writeValueAsBytes(result).length >= JSON.writeValueAsBytes(original).length
-                ? original
-                : result;
+        if (hasRedrive == hashes.isEmpty()) throw invalid();
+        var offered = reply.path("body");
+        var projected =
+                transcript.project(offered.path(chatView ? "messages" : transcript.wire().history), chatView, hashes);
+        if (!hasRedrive) return new Prepared(projected, null);
+        if (projected == transcript.source()) throw invalid();
+        var active = new LlmHeadroomTurn(turn.stringValue(null), transcript.wire(), Set.copyOf(hashes));
+        active.installTool(projected, offered.path("tools"));
+        return new Prepared(projected, active);
     }
 
     private static boolean tokenCount(JsonNode value) {
@@ -273,34 +282,21 @@ public final class LlmHeadroom {
 
     private static boolean validTurn(JsonNode value) {
         return value.isTextual()
-                && !value.textValue().isBlank()
-                && value.textValue().length() <= 128;
+                && !value.stringValue(null).isBlank()
+                && value.stringValue(null).length() <= 128;
     }
 
-    private static ObjectNode unavailable(Policy policy, ObjectNode original) {
-        if (policy.config().failOpen()) return original;
-        throw new OpenAiApi.Failure(502, "server_error", "headroom_error", null, "Context compression is unavailable.");
+    static OpenAiApi.Failure error() {
+        return new OpenAiApi.Failure(
+                502, "server_error", "headroom_error", null, "Context compression is unavailable.");
+    }
+
+    static Unavailable invalid() {
+        return new Unavailable();
     }
 
     private static IllegalArgumentException invalidConfig() {
         return new IllegalArgumentException("Invalid Headroom configuration.");
-    }
-
-    private record Slot(int row, int part) {
-        String text(JsonNode messages) {
-            var content = messages.get(row).path("content");
-            if (part < 0) return content.textValue();
-            var block = content.path(part);
-            return "text".equals(block.path("type").asText())
-                    ? block.path("text").textValue()
-                    : null;
-        }
-
-        void write(JsonNode messages, String text) {
-            var message = (ObjectNode) messages.get(row);
-            if (part < 0) message.put("content", text);
-            else ((ObjectNode) message.path("content").get(part)).put("text", text);
-        }
     }
 
     private record Phase(long deadline, RequestAbortSignal abort, CompletableFuture<Void> cancelled)
@@ -322,7 +318,7 @@ public final class LlmHeadroom {
         }
     }
 
-    private static final class Unavailable extends RuntimeException {
+    static final class Unavailable extends RuntimeException {
         Unavailable() {
             super(null, null, false, false);
         }

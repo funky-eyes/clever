@@ -127,6 +127,8 @@ public final class LlmCallerAccess {
         return store.dispatchGranted(
                 id,
                 route,
+                null,
+                caller.localTokenOwner(),
                 targets,
                 () -> recheck(caller, route),
                 (model, adapter, uri, key) -> transport.send(id, model, adapter, uri, key));
@@ -150,6 +152,7 @@ public final class LlmCallerAccess {
                 id,
                 route,
                 account,
+                caller.localTokenOwner(),
                 targets,
                 () -> recheck(caller, route),
                 (model, adapter, uri, secret) -> LlmProviderThrottle.inspectOpenAi(

@@ -36,7 +36,7 @@ type External = {
   entities: string[];
   timeout_ms: number;
 };
-type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean };
+type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean; ccr_retrieval?: boolean };
 type Semantic = { embedding_model_id: string; threshold: number };
 type SemanticRouting = Semantic & {
   default_provider_id: string;
@@ -79,6 +79,7 @@ type Props = {
   t: (key: MessageKey) => string;
   path: string;
   modelName: string;
+  headroomOnly?: boolean;
   primaryProviderId: string;
   fallbackPath: string;
   providers: readonly Provider[];
@@ -111,7 +112,8 @@ function policyView(raw: unknown, invalid: string): Policy {
   const headroom = value.headroom;
   if (headroom != null && (typeof headroom.api_base !== 'string' || !headroom.api_base || headroom.api_base.length > 2048
     || !Number.isInteger(headroom.timeout_ms) || headroom.timeout_ms < 1 || headroom.timeout_ms > 60000
-    || typeof headroom.fail_open !== 'boolean' || typeof headroom.has_credential !== 'boolean')) throw new Error(invalid);
+    || typeof headroom.fail_open !== 'boolean' || typeof headroom.has_credential !== 'boolean'
+    || (headroom.ccr_retrieval != null && typeof headroom.ccr_retrieval !== 'boolean'))) throw new Error(invalid);
   const semantic = value.semantic_cache;
   if (semantic != null && (typeof semantic.embedding_model_id !== 'string' || !semantic.embedding_model_id
     || !Number.isFinite(semantic.threshold) || semantic.threshold < minThreshold || semantic.threshold > 1
@@ -144,7 +146,7 @@ function requiresRefresh(error: unknown): error is ApiHttpError {
 }
 
 export function LlmChatPolicy({
-  api, t, path, modelName, primaryProviderId, fallbackPath, providers, models, moreModels, loadingModels, close, refresh,
+  api, t, path, modelName, headroomOnly, primaryProviderId, fallbackPath, providers, models, moreModels, loadingModels, close, refresh,
 }: Props) {
   const [form] = Form.useForm<Fields>();
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
@@ -155,7 +157,7 @@ export function LlmChatPolicy({
   const semanticEnabled = Form.useWatch('semanticEnabled', form);
   const ttl = Form.useWatch('cache_ttl_seconds', form);
   const routingMode = Form.useWatch('routingMode', form);
-  const customRouting = routingMode === 'semantic' || routingMode === 'ensemble';
+  const customRouting = !headroomOnly && (routingMode === 'semantic' || routingMode === 'ensemble');
   const panelIds = Form.useWatch(['ensemble', 'panel_provider_ids'], form) ?? [];
   const judgeId = Form.useWatch(['ensemble', 'judge_provider_id'], form);
   const active = useRef<AbortController | null>(null);
@@ -212,7 +214,7 @@ export function LlmChatPolicy({
         headroomEnabled: !!headroom,
         headroom: {
           api_base: headroom?.api_base ?? '', timeout_ms: headroom?.timeout_ms ?? 60000,
-          fail_open: headroom?.fail_open ?? false,
+          fail_open: headroom?.fail_open ?? false, ccr_retrieval: headroom?.ccr_retrieval ?? false,
         },
         headroomCredentialMode: 'keep',
         headroomCredential: undefined,
@@ -268,7 +270,7 @@ export function LlmChatPolicy({
   async function save(values: Fields) {
     const controller = active.current;
     if (version === undefined || !controller || controller.signal.aborted || saving.current
-      || (values.routingMode !== 'standard' && fallbackIds === undefined)) return;
+      || (!headroomOnly && values.routingMode !== 'standard' && fallbackIds === undefined)) return;
     const rules = values.rules ?? [];
     if (values.guardrails_enabled && rules.length === 0) {
       setError(t('llmGuardrailRequireRule'));
@@ -298,17 +300,17 @@ export function LlmChatPolicy({
     };
     const payload = {
       version,
-      guardrails: values.guardrails_enabled ? { mode: values.mode, rules } : null,
-      cache_ttl_seconds: values.cache_ttl_seconds,
-      external_guardrails: external,
+      guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules } : null,
+      cache_ttl_seconds: headroomOnly ? 0 : values.cache_ttl_seconds,
+      external_guardrails: headroomOnly ? null : external,
       headroom: !values.headroomEnabled ? null : {
         ...values.headroom,
         ...(values.headroomCredentialMode === 'replace' ? { credential: values.headroomCredential } : {}),
         ...(values.headroomCredentialMode === 'clear' ? { credential: null } : {}),
       },
-      semantic_cache: values.cache_ttl_seconds > 0 && values.semanticEnabled ? values.semantic : null,
-      semantic_routing: values.routingMode === 'semantic' ? values.semanticRouting : null,
-      ensemble: values.routingMode === 'ensemble' ? values.ensemble : null,
+      semantic_cache: !headroomOnly && values.cache_ttl_seconds > 0 && values.semanticEnabled ? values.semantic : null,
+      semantic_routing: !headroomOnly && values.routingMode === 'semantic' ? values.semanticRouting : null,
+      ensemble: !headroomOnly && values.routingMode === 'ensemble' ? values.ensemble : null,
     };
     try {
       await api(path, { method: 'PUT', signal: controller.signal, body: JSON.stringify(payload) });
@@ -330,7 +332,7 @@ export function LlmChatPolicy({
   }
 
   return <Modal
-    title={t('llmChatPolicy') + ' · ' + modelName}
+    title={t(headroomOnly ? 'llmHeadroomPolicy' : 'llmChatPolicy') + ' · ' + modelName}
     open
     cancelText={t('cancel')}
     okText={t('llmSaveChatPolicy')}
@@ -350,16 +352,17 @@ export function LlmChatPolicy({
     >
       <Form.Item
         name="cache_ttl_seconds"
+        hidden={headroomOnly}
         label={t('llmExactCacheTtl')}
         extra={t('llmExactCacheTtlHelp')}
         rules={[{ required: true, type: 'integer', min: 0, max: MAX_TTL_SECONDS }]}
       >
         <InputNumber min={0} max={MAX_TTL_SECONDS} precision={0} />
       </Form.Item>
-      <Form.Item name="guardrails_enabled" label={t('llmGuardrailEnable')} valuePropName="checked">
+      <Form.Item name="guardrails_enabled" hidden={headroomOnly} label={t('llmGuardrailEnable')} valuePropName="checked">
         <Switch />
       </Form.Item>
-      {guardrailsEnabled && <>
+      {!headroomOnly && guardrailsEnabled && <>
         <Form.Item name="mode" label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
         </Form.Item>
@@ -384,11 +387,11 @@ export function LlmChatPolicy({
           </Space>}
         </Form.List>
       </>}
-      <Form.Item name="externalEnabled" label={t('llmExternalGuardrailsEnable')} valuePropName="checked"
+      <Form.Item name="externalEnabled" hidden={headroomOnly} label={t('llmExternalGuardrailsEnable')} valuePropName="checked"
         extra={t('llmExternalGuardrailsEgress')}>
         <Switch />
       </Form.Item>
-      {externalEnabled && <>
+      {!headroomOnly && externalEnabled && <>
         <Form.Item name={['external', 'endpoint']} label={t('llmPresidioEndpoint')}
           rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={2048} placeholder="https://presidio.example/analyze" />
@@ -442,6 +445,10 @@ export function LlmChatPolicy({
         <Form.Item name={['headroom', 'fail_open']} label={t('llmHeadroomFailOpen')} valuePropName="checked">
           <Switch />
         </Form.Item>
+        <Form.Item name={['headroom', 'ccr_retrieval']} label={t('llmHeadroomCcr')}
+          extra={t('llmHeadroomCcrHelp')} valuePropName="checked">
+          <Switch />
+        </Form.Item>
         <Form.Item name="headroomCredentialMode" label={t('llmHeadroomCredential')}
           extra={headroomBaseWithCredential ? t('llmStored') : t('llmEmpty')}>
           <Select options={options(credentialModes)} />
@@ -452,11 +459,11 @@ export function LlmChatPolicy({
             <Input.Password maxLength={8192} autoComplete="new-password" />
           </Form.Item>}
       </>}
-      <Form.Item name="semanticEnabled" label={t('llmSemanticCacheEnable')} valuePropName="checked"
+      <Form.Item name="semanticEnabled" hidden={headroomOnly} label={t('llmSemanticCacheEnable')} valuePropName="checked"
         extra={t('llmSemanticCacheEgress')}>
         <Switch disabled={!ttl} />
       </Form.Item>
-      {semanticEnabled && !!ttl && <>
+      {!headroomOnly && semanticEnabled && !!ttl && <>
         <Form.Item name={['semantic', 'embedding_model_id']} label={t('llmSemanticCacheModel')}
           rules={[{ required: true }]}>
           <Select showSearch={{ optionFilterProp: 'label' }} loading={loadingModels}
@@ -468,13 +475,13 @@ export function LlmChatPolicy({
           <InputNumber min={minThreshold} max={1} step={0.005} precision={3} />
         </Form.Item>
       </>}
-      <Form.Item name="routingMode" label={t('llmChatRoutingMode')}
+      <Form.Item name="routingMode" hidden={headroomOnly} label={t('llmChatRoutingMode')}
         extra={customRouting ? t('llmChatRoutingCacheBypass') : undefined} rules={[{ required: true }]}>
         <Select options={options(routingModes)} />
       </Form.Item>
       {customRouting && routingError && <Alert type="error" showIcon title={routingError} />}
       {customRouting && fallbackIds === undefined && !routingError && <Skeleton active />}
-      {routingMode === 'semantic' && fallbackIds !== undefined && <>
+      {!headroomOnly && routingMode === 'semantic' && fallbackIds !== undefined && <>
         <Form.Item name={['semanticRouting', 'embedding_model_id']} label={t('llmSemanticCacheModel')}
           extra={t('llmChatRoutingEmbeddingEgress')} rules={[{ required: true }]}>
           <Select showSearch={{ optionFilterProp: 'label' }} loading={loadingModels} options={routingEmbeddingOptions} />
@@ -514,7 +521,7 @@ export function LlmChatPolicy({
           </Space>}
         </Form.List>
       </>}
-      {routingMode === 'ensemble' && fallbackIds !== undefined && <>
+      {!headroomOnly && routingMode === 'ensemble' && fallbackIds !== undefined && <>
         <Form.Item name={['ensemble', 'panel_provider_ids']} label={t('llmChatEnsemblePanel')}
           extra={t('llmChatEnsembleEgress')}
           rules={[{ required: true, type: 'array', min: 1, max: maxPanelSize }]}>

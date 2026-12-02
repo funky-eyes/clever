@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
 
 public final class LlmResourceTags {
     public static final String PROVIDER_CONDITION_PREFIX = "provider_key_tag:";
+    public static final String ACCOUNT_CONDITION_PREFIX = "provider_account_tag:";
     private static final int MAX_TAGS = 32;
     private static final int MAX_VALUE_LENGTH = 128;
     private static final Pattern KEY = Pattern.compile("[a-z][a-z0-9_]{0,62}");

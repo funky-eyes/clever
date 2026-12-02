@@ -20,9 +20,13 @@ import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
 final class BedrockLlm implements NativeLlmProvider {
+    static final String COHERE_RERANK = "cohere.rerank-v3-5:0";
     private static final String TITAN_G1 = "amazon.titan-embed-text-v1";
     private static final String TITAN_V2 = "amazon.titan-embed-text-v2:0";
     private static final Set<String> COHERE_V3 = Set.of("cohere.embed-english-v3", "cohere.embed-multilingual-v3");
+    private static final String COHERE_V4 = "cohere.embed-v4:0";
+    private static final Set<String> COHERE_V4_MODELS =
+            Set.of(COHERE_V4, "us." + COHERE_V4, "eu." + COHERE_V4, "global." + COHERE_V4);
     private static final Set<String> CREDENTIAL_FIELDS =
             Set.of("region", "access_key_id", "secret_access_key", "session_token");
     private static final Pattern REGION = Pattern.compile("[a-z]{2}(?:-[a-z0-9]+){1,4}-[1-9][0-9]?");
@@ -130,7 +134,9 @@ final class BedrockLlm implements NativeLlmProvider {
     static boolean supportsModel(LlmRegistry.Capability capability, String model) {
         if (model == null || model.isEmpty() || model.length() > 255) return false;
         if (capability == LlmRegistry.Capability.EMBEDDINGS) return embeddingModel(model);
+        if (capability == LlmRegistry.Capability.RERANK) return COHERE_RERANK.equals(model);
         return capability == LlmRegistry.Capability.CHAT
+                && !COHERE_RERANK.equals(model)
                 && !embeddingModel(model)
                 && !model.contains("embed-")
                 && (MODEL_ID.matcher(model).matches()
@@ -138,7 +144,11 @@ final class BedrockLlm implements NativeLlmProvider {
     }
 
     private static boolean embeddingModel(String model) {
-        return TITAN_G1.equals(model) || TITAN_V2.equals(model) || COHERE_V3.contains(model);
+        return TITAN_G1.equals(model) || TITAN_V2.equals(model) || cohereEmbeddingModel(model);
+    }
+
+    static boolean cohereEmbeddingModel(String model) {
+        return COHERE_V3.contains(model) || COHERE_V4_MODELS.contains(model);
     }
 
     @Override
@@ -174,14 +184,43 @@ final class BedrockLlm implements NativeLlmProvider {
                 ? BedrockConverse.request(chat)
                 : embeddingRequest(embeddings, model.providerModel());
 
+        String operation = embeddings != null ? "invoke" : streaming ? "converse-stream" : "converse";
+        return signedRequest(model.providerModel(), base, secret, deadline, abort, request, operation, streaming);
+    }
+
+    ApacheLlmTransport.Request prepareRerank(
+            OpenAiRerank.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            long deadline,
+            RequestAbortSignal abort)
+            throws InterruptedIOException, HttpTimeoutException {
+        if (!supportsModel(LlmRegistry.Capability.RERANK, model.providerModel()))
+            throw Failure.invalid("model", "The model is not supported by Bedrock reranking.");
+        var body = input.body().deepCopy();
+        body.remove("model");
+        body.put("api_version", 2);
+        return signedRequest(model.providerModel(), base, secret, deadline, abort, body, "invoke", false);
+    }
+
+    private ApacheLlmTransport.Request signedRequest(
+            String model,
+            URI base,
+            String secret,
+            long deadline,
+            RequestAbortSignal abort,
+            ObjectNode request,
+            String operation,
+            boolean streaming)
+            throws InterruptedIOException, HttpTimeoutException {
         validateBase(base);
         var credential = credential(secret);
         validateRegion(base, credential.region());
         var path = base.getRawPath();
         if (path.endsWith("/")) path = path.substring(0, path.length() - 1);
-        String operation = embeddings != null ? "invoke" : streaming ? "converse-stream" : "converse";
         var target = URI.create(base.getScheme() + "://" + base.getRawAuthority() + path + "/model/"
-                + BedrockSigV4.encode(model.providerModel(), false) + "/" + operation);
+                + BedrockSigV4.encode(model, false) + "/" + operation);
         byte[] body = JSON.writeValueAsBytes(request);
         if (abort.isAborted()) throw new InterruptedIOException("Bedrock request cancelled");
         if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Bedrock request timed out");
@@ -205,14 +244,25 @@ final class BedrockLlm implements NativeLlmProvider {
     private static ObjectNode embeddingRequest(OpenAiEmbeddings.Request input, String model) {
         var body = JSON.createObjectNode();
         var source = input.body().path("input");
-        if (COHERE_V3.contains(model)) {
-            if (input.dimensions() != 0 || input.count() > 96)
-                throw Failure.invalid("input", "Cohere Embed v3 accepts up to 96 text inputs and fixed dimensions.");
+        if (cohereEmbeddingModel(model)) {
+            boolean v4 = COHERE_V4_MODELS.contains(model);
+            int dimensions = input.dimensions();
+            if (dimensions != 0
+                    && !(v4 && (dimensions == 256 || dimensions == 512 || dimensions == 1024 || dimensions == 1536)))
+                throw Failure.invalid("dimensions", "Unsupported dimensions for this Cohere embedding model.");
+            if (input.count() > 96) throw Failure.invalid("input", "Cohere accepts up to 96 text inputs.");
+            int limit = v4 ? 50_000 : 2048;
             var texts = body.putArray("texts");
             if (source.isArray()) {
-                for (var item : source) texts.add(embeddingText(item, 2048));
-            } else texts.add(embeddingText(source, 2048));
-            return body.put("input_type", "search_document").put("truncate", "NONE");
+                for (var item : source) texts.add(embeddingText(item, limit));
+            } else texts.add(embeddingText(source, limit));
+            body.put("input_type", input.inputType() == null ? "search_document" : input.inputType())
+                    .put("truncate", "NONE");
+            if (v4) {
+                body.putArray("embedding_types").add("float");
+                if (dimensions != 0) body.put("output_dimension", dimensions);
+            }
+            return body;
         }
         if (!TITAN_G1.equals(model) && !TITAN_V2.equals(model))
             throw Failure.invalid("model", "Unsupported Bedrock embedding model.");
@@ -241,12 +291,18 @@ final class BedrockLlm implements NativeLlmProvider {
         ArrayNode data = result.putArray("data");
         var source = OpenAiChatJson.object(bytes);
         if (source == null) throw Failure.provider();
-        int dimensions = input.dimensions() != 0 ? input.dimensions() : TITAN_G1.equals(model) ? 1536 : 1024;
-        if (COHERE_V3.contains(model)) {
+        boolean cohereV4 = COHERE_V4_MODELS.contains(model);
+        int dimensions =
+                input.dimensions() != 0 ? input.dimensions() : TITAN_G1.equals(model) || cohereV4 ? 1536 : 1024;
+        if (cohereEmbeddingModel(model)) {
             var vectors = source.path("embeddings");
+            if (vectors.isObject() && cohereV4) vectors = vectors.path("float");
             if (!vectors.isArray() || vectors.size() != input.count()) throw Failure.provider();
             int index = 0;
             for (var vector : vectors) addEmbedding(data, input, vector, index++, dimensions);
+            var counts = OpenAiEmbeddings.cohereCounts(source);
+            if (counts != null)
+                result.putObject("usage").put("prompt_tokens", counts.input()).put("total_tokens", counts.total());
         } else {
             if (!TITAN_G1.equals(model) && !TITAN_V2.equals(model)) throw Failure.provider();
             addEmbedding(data, input, source.path("embedding"), 0, dimensions);

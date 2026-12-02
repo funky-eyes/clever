@@ -108,13 +108,14 @@ function readBudgetTerms(
 }
 
 export const maxConditionalBudgets = 32;
-export const conditionalBudgetSelectors = { caller_id: 64, model_id: 36, provider_id: 36 } as const;
+export const conditionalBudgetSelectors = { caller_id: 64, model_id: 36, provider_id: 36, provider_account_id: 36, member_id: 36 } as const;
 export type ConditionalBudgetSelector = keyof typeof conditionalBudgetSelectors;
 export const providerTagConditionPrefix = 'provider_key_tag:';
+export const accountTagConditionPrefix = 'provider_account_tag:';
 export const maxResourceTags = 32;
 export const resourceTagKey = /^[a-z][a-z0-9_]{0,62}$/;
 export type ResourceTagRow = { key: string; value: string };
-export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector | `${typeof providerTagConditionPrefix}${string}`, string>>;
+export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector | `${typeof providerTagConditionPrefix | typeof accountTagConditionPrefix}${string}`, string>>;
 
 export function validResourceTagValue(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || !value.isWellFormed()) return false;
@@ -131,9 +132,15 @@ export function resourceTagsFromRows(rows: ResourceTagRow[]) {
   return Object.fromEntries(rows.map(({ key, value }) => [key, value]));
 }
 
+export function tagConditionRows(
+  match: ConditionalBudgetMatch, prefix: typeof providerTagConditionPrefix | typeof accountTagConditionPrefix,
+): ResourceTagRow[] {
+  return Object.entries(match).filter(([key]) => key.startsWith(prefix))
+    .map(([key, value]) => ({ key: key.slice(prefix.length), value: value! }));
+}
+
 export function providerTagRows(match: ConditionalBudgetMatch): ResourceTagRow[] {
-  return Object.entries(match).filter(([key]) => key.startsWith(providerTagConditionPrefix))
-    .map(([key, value]) => ({ key: key.slice(providerTagConditionPrefix.length), value: value! }));
+  return tagConditionRows(match, providerTagConditionPrefix);
 }
 export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> & {
   id: string; period_start_ms: number; match: ConditionalBudgetMatch;
@@ -142,10 +149,12 @@ export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> 
 export function validConditionalBudgetMatch(raw: unknown): raw is ConditionalBudgetMatch {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const entries = Object.entries(raw);
-  const tags = entries.filter(([key]) => key.startsWith(providerTagConditionPrefix));
-  return entries.length > 0 && tags.length <= maxResourceTags && entries.every(([key, value]) => {
-    if (key.startsWith(providerTagConditionPrefix))
-      return resourceTagKey.test(key.slice(providerTagConditionPrefix.length)) && validResourceTagValue(value);
+  const prefixes = [providerTagConditionPrefix, accountTagConditionPrefix];
+  return entries.length > 0
+    && prefixes.every(prefix => entries.filter(([key]) => key.startsWith(prefix)).length <= maxResourceTags)
+    && entries.every(([key, value]) => {
+    const prefix = prefixes.find(prefix => key.startsWith(prefix));
+    if (prefix) return resourceTagKey.test(key.slice(prefix.length)) && validResourceTagValue(value);
     return Object.hasOwn(conditionalBudgetSelectors, key)
       && typeof value === 'string' && value.length <= conditionalBudgetSelectors[key as ConditionalBudgetSelector]
       && /^[A-Za-z0-9_-]+$/.test(value);

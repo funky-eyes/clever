@@ -272,6 +272,7 @@ class OpenAiRerankContractTest {
                             observed);
                     assertNativeAdapters(
                             registry, usage, gateway, session, team, base, observed, primaryReply, backupReply);
+                    assertCloudAdapters(registry, usage, gateway, session, team, base, observed, primaryReply);
                 }
             }
         } finally {
@@ -496,6 +497,160 @@ class OpenAiRerankContractTest {
         json(gateway.post(PATH, token, cohereRequest), 429);
         assertWire(observed.remove(), "/cohere/v2/rerank", "cohere-key", "rerank-v3.5", 1);
         assertThat(observed).isEmpty();
+    }
+
+    private static void assertCloudAdapters(
+            JdbcLlmRegistry registry,
+            JdbcLlmUsageStore usage,
+            NettyHttp1TestServer gateway,
+            String session,
+            String team,
+            String base,
+            ConcurrentLinkedQueue<Wire> observed,
+            AtomicReference<Reply> reply)
+            throws Exception {
+        String configPath = "/teams/" + team + "/llm";
+        String foundry =
+                nativeProvider(gateway, session, configPath, AzureCohere.ADAPTER, base + "/providers/cohere/v2/");
+        var aws = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", "aws-rerank")
+                .put("adapter", "bedrock")
+                .put("base_url", base)
+                .put(
+                        "secret",
+                        """
+                        {"region":"us-east-1","access_key_id":"AKIDEXAMPLE123456","secret_access_key":"0123456789012345678901234567890123456789"}
+                        """
+                                .trim());
+        String bedrock = json(gateway.post(configPath + "/providers", session, aws.toString()), 201)
+                .path("id")
+                .asText();
+
+        String rankFoundry =
+                cloudAlias(gateway, session, configPath, foundry, "foundry-rank", "Cohere-rerank", "rerank");
+        String rankBedrock =
+                cloudAlias(gateway, session, configPath, bedrock, "bedrock-rank", BedrockLlm.COHERE_RERANK, "rerank");
+        String embedFoundry =
+                cloudAlias(gateway, session, configPath, foundry, "foundry-embed", "Cohere-embed", "embeddings");
+        String embedBedrock =
+                cloudAlias(gateway, session, configPath, bedrock, "bedrock-embed", "cohere.embed-v4:0", "embeddings");
+
+        var tokenRequest = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", "cloud-search")
+                .put("team_id", team);
+        tokenRequest.putArray("permissions").add("llm.invoke");
+        tokenRequest
+                .putArray("allowed_model_ids")
+                .add(rankFoundry)
+                .add(rankBedrock)
+                .add(embedFoundry)
+                .add(embedBedrock);
+        var issued = json(gateway.post("/tokens", session, tokenRequest.toString()), 201);
+        String token = issued.path("access_token").asText();
+        String tokenId = issued.path("token").path("id").asText();
+        assertThat(registry.discover(tokenId, team))
+                .extracting(LlmCallerStore.Alias::name)
+                .containsExactlyInAnyOrder("foundry-rank", "bedrock-rank", "foundry-embed", "bedrock-embed");
+
+        reply.set(new Reply(200, ONE_RESULT));
+        String foundryRequest = REQUEST.replace("\"rank\"", "\"foundry-rank\"").replace("}", ",\"priority\":17}");
+        String bedrockRequest = REQUEST.replace("\"rank\"", "\"bedrock-rank\"");
+        json(gateway.post(PATH, token, bedrockRequest.replace("}", ",\"priority\":17}")), 400);
+        assertThat(observed).isEmpty();
+        assertThat(json(gateway.post(PATH, token, foundryRequest), 200)
+                        .path("model")
+                        .asText())
+                .isEqualTo("foundry-rank");
+        var foundryWire = observed.remove();
+        assertWire(foundryWire, "/providers/cohere/v2/rerank", "azure-cohere-key", "Cohere-rerank", 1);
+        assertThat(foundryWire.body().path("priority").intValue()).isEqualTo(17);
+
+        assertThat(json(gateway.post(PATH, token, bedrockRequest), 200)
+                        .path("model")
+                        .asText())
+                .isEqualTo("bedrock-rank");
+        var bedrockWire = observed.remove();
+        assertThat(bedrockWire.path()).isEqualTo("/model/cohere.rerank-v3-5:0/invoke");
+        assertThat(bedrockWire.authorization())
+                .singleElement()
+                .asString()
+                .matches("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE123456/[0-9]{8}/us-east-1/bedrock/aws4_request,.*");
+        assertThat(bedrockWire.body().propertyNames())
+                .containsExactlyInAnyOrder("query", "documents", "top_n", "api_version");
+        assertThat(bedrockWire.body().path("api_version").intValue()).isEqualTo(2);
+        assertThat(usage.aggregate(team, tokenId, rankFoundry).input()).isEqualByComparingTo("21");
+        assertThat(usage.aggregate(team, tokenId, rankBedrock).input()).isEqualByComparingTo("21");
+
+        reply.set(
+                new Reply(
+                        200,
+                        """
+                {"embeddings":{"float":[[0.5,-1.5]]},"meta":{"billed_units":{"input_tokens":7}}}
+                """));
+        String embed = "/v1/embeddings";
+        assertThat(json(
+                                gateway.post(
+                                        embed,
+                                        token,
+                                        """
+                {"model":"foundry-embed","input":"向量","input_type":"search_query","dimensions":2,"encoding_format":"base64"}
+                """),
+                                200)
+                        .at("/data/0/embedding")
+                        .asText())
+                .isEqualTo("AAAAPwAAwL8=");
+        var foundryEmbed = observed.remove();
+        assertThat(foundryEmbed.path()).isEqualTo("/providers/cohere/v2/embed");
+        assertThat(foundryEmbed.authorization()).containsExactly("Bearer azure-cohere-key");
+        assertThat(foundryEmbed.body().at("/texts/0").asText()).isEqualTo("向量");
+        assertThat(foundryEmbed.body().path("model").asText()).isEqualTo("Cohere-embed");
+        assertThat(foundryEmbed.body().path("input_type").asText()).isEqualTo("search_query");
+        assertThat(foundryEmbed.body().path("output_dimension").intValue()).isEqualTo(2);
+
+        json(gateway.post(embed, token, "{\"model\":\"foundry-embed\",\"input\":[1,2]}"), 400);
+        json(gateway.post(embed, token, "{\"model\":\"bedrock-embed\",\"input\":\"text\",\"dimensions\":2}"), 400);
+        assertThat(observed).isEmpty();
+        String row = "0.5,".repeat(255) + "0.5";
+        reply.set(new Reply(200, "{\"embeddings\":{\"float\":[[" + row + "]]}}"));
+        var result = json(
+                gateway.post(
+                        embed,
+                        token,
+                        """
+                {"model":"bedrock-embed","input":"text","input_type":"search_query","dimensions":256}
+                """),
+                200);
+        assertThat(result.at("/data/0/embedding").size()).isEqualTo(256);
+        var awsEmbed = observed.remove();
+        assertThat(awsEmbed.path()).isEqualTo("/model/cohere.embed-v4:0/invoke");
+        assertThat(awsEmbed.body().path("input_type").asText()).isEqualTo("search_query");
+        assertThat(awsEmbed.body().path("output_dimension").intValue()).isEqualTo(256);
+        assertThat(awsEmbed.body().at("/embedding_types/0").asText()).isEqualTo("float");
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).input()).isEqualByComparingTo("7");
+        assertThat(usage.aggregate(team, tokenId, embedBedrock).reported()).isZero();
+        assertThat(observed).isEmpty();
+    }
+
+    private static String cloudAlias(
+            NettyHttp1TestServer gateway,
+            String session,
+            String configPath,
+            String provider,
+            String alias,
+            String providerModel,
+            String capability)
+            throws Exception {
+        var body = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", alias)
+                .put("provider_id", provider)
+                .put("provider_model", providerModel)
+                .put("capability", capability);
+        return json(gateway.post(configPath + "/models", session, body.toString()), 201)
+                .path("id")
+                .asText();
     }
 
     private static String nativeProvider(

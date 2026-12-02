@@ -3,15 +3,23 @@ package icu.funkye.clever.llm;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LlmOidcCallers;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmProviderAccountStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
@@ -227,6 +235,7 @@ class LlmUsageContractTest {
             exerciseQuarterlyBudgets(db, writer, reader);
             exerciseConditionalBudgets(db, writer, reader, threads);
             exerciseProviderTagBudgets(db, replica, writer, reader);
+            exerciseAccountAndMemberBudgets(db, replica, writer, reader);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
         }
@@ -1167,6 +1176,181 @@ class LlmUsageContractTest {
                 assertThat(rows.getInt(1)).isEqualTo(4);
             }
         }
+    }
+
+    private static void exerciseAccountAndMemberBudgets(
+            HikariDataSource db, HikariDataSource replica, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        var identities = new JdbcIdentityStore(db);
+        identities.ensureBuiltInRoles();
+        var owner = identities.createUser("spend-owner-" + UUID.randomUUID(), null, null, "hash", true, List.of());
+        var outsider = identities.createUser("spend-other-" + UUID.randomUUID(), null, null, "hash", true, List.of());
+        var team = identities
+                .createTeam("member-spend-" + UUID.randomUUID(), "", owner.id(), List.of())
+                .id();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var catalog = new JdbcLlmRegistry(db, cipher);
+        var registry = new JdbcLlmRegistry(replica, cipher);
+        var accounts = new JdbcLlmProviderAccountStore(db, cipher);
+        String provider = UUID.randomUUID().toString();
+        String model = UUID.randomUUID().toString();
+        String alias = "credential-spend-" + UUID.randomUUID();
+        var registered = new LlmRegistry.Provider(
+                provider,
+                LlmRegistry.PLATFORM,
+                provider,
+                "http://127.0.0.1:21222/v1",
+                "openai",
+                true,
+                true,
+                0,
+                Map.of("region", "provider"));
+        catalog.createProvider(registered, "primary-fixture");
+        catalog.createModel(new LlmRegistry.Model(model, LlmRegistry.PLATFORM, alias, provider, "priced", true, 0));
+        catalog.grantModel(model, team);
+        var grant = catalog.models(team, "", 10).getFirst();
+        assertThat(accounts.replacePrimaryTags(provider, 0, Map.of("region", "CN"))
+                        .providerVersion())
+                .isEqualTo(1);
+        assertThatThrownBy(() -> accounts.replacePrimaryTags(provider, 0, Map.of()))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        var secondary = accounts.replaceSecondary(
+                        provider, 1, 0, true, true, "secondary-fixture", Map.of("region", "cn"))
+                .accounts()
+                .getLast();
+        var jwt = new LocalJwtService(Optional.of("llm-member-budget-test-only-signing-key"));
+        var auth = new AuthService(
+                CleverConfig.fromSystem(),
+                jwt,
+                new JdbcApiTokenStore(db),
+                identities,
+                new SessionTokenService(new JdbcSessionTokenStore(db)));
+        var access = new LlmCallerAccess(
+                auth,
+                registry,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                LlmOidcCallers.disabled(),
+                registry,
+                new JdbcLlmProviderAccountStore(replica, cipher));
+        var firstCaller = budgetCaller(catalog, access, jwt, team, owner.id(), grant.id());
+        var secondCaller = budgetCaller(catalog, access, jwt, team, owner.id(), grant.id());
+        var nonMember = budgetCaller(catalog, access, jwt, team, outsider.id(), grant.id());
+        var usd = LlmSpendStore.Currency.USD;
+        var day = LlmSpendStore.Period.DAY;
+        var terms = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ONE, day, "UTC");
+        var any = new LlmQuotaPolicy.Match(null, null, null);
+        var member = new LlmSpendStore.ConditionalSelectors(any, Map.of(), null, Map.of(), owner.id());
+        var memberBudget = writer.spend().createConditionalBudget(team, member, terms);
+        var selectors = new LlmSpendStore.ConditionalSelectors(
+                any, Map.of("region", "provider"), provider, Map.of("region", "CN"), owner.id());
+        var tagged = reader.spend().createConditionalBudget(team, selectors, terms);
+        assertThatThrownBy(() -> reader.spend()
+                        .createConditionalBudget(
+                                team,
+                                new LlmSpendStore.ConditionalSelectors(any, Map.of(), null, Map.of(), outsider.id()),
+                                terms))
+                .isInstanceOf(NoSuchElementException.class);
+        writer.spend()
+                .replacePricing(
+                        provider,
+                        "priced",
+                        0,
+                        new LlmSpendStore.Price(
+                                usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
+
+        var route = access.candidates(firstCaller, alias).getFirst();
+        var primarySelection = access.providerAccounts(route).choices().getFirst();
+        var primaryModel =
+                access.dispatchAccount(firstCaller, route, primarySelection, (id, picked, wire, uri, secret) -> {
+                    assertThat(secret).isEqualTo("primary-fixture");
+                    return picked;
+                });
+        assertThat(primaryModel.selectedAccountId()).isEqualTo(provider);
+        assertThat(primaryModel.selectedAccountTags()).containsExactly(Map.entry("region", "CN"));
+        assertThat(primaryModel.selectedMemberId()).isEqualTo(owner.id());
+        var first = budgetAttempt();
+        assertThat(writer.begin(first, firstCaller.credentialId(), primaryModel, false, 0))
+                .isTrue();
+        assertThat(reader.spend()
+                        .conditionalBudget(team, tagged.budget().id())
+                        .totals()
+                        .held())
+                .isEqualByComparingTo("1");
+
+        accounts.replacePrimaryTags(provider, 1, Map.of("region", "new"));
+        assertThat(reader.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 0, 0L, 1), 1, null))
+                .isTrue();
+        assertThat(reader.spend()
+                        .conditionalBudget(team, tagged.budget().id())
+                        .totals()
+                        .estimated())
+                .isEqualByComparingTo("1");
+
+        var fresh = access.candidates(secondCaller, alias).getFirst();
+        var backup = access.providerAccounts(fresh).choices().getLast();
+        var secondModel = access.dispatchAccount(secondCaller, fresh, backup, (id, picked, wire, uri, secret) -> {
+            assertThat(secret).isEqualTo("secondary-fixture");
+            return picked;
+        });
+        assertThat(secondModel.selectedAccountId()).isEqualTo(secondary.id());
+        assertThat(secondModel.selectedAccountTags()).containsExactly(Map.entry("region", "cn"));
+        assertThat(secondModel.selectedMemberId()).isEqualTo(owner.id());
+        assertSpendDenial(
+                reader, secondCaller.credentialId(), secondModel, "conditional", day, memberBudget.resetsAtMs());
+
+        var unrelated = access.dispatchAccount(nonMember, fresh, backup, (id, picked, wire, uri, secret) -> picked);
+        assertThat(unrelated.selectedMemberId()).isNull();
+        var unrelatedAttempt = budgetAttempt();
+        assertThat(reader.begin(unrelatedAttempt, nonMember.credentialId(), unrelated, false, 0))
+                .isTrue();
+        assertThat(writer.finish(unrelatedAttempt, SUCCESS, new LlmUsageStore.Counts(1, 0, 0L, 1), 1, null))
+                .isTrue();
+        var backupTags =
+                new LlmSpendStore.ConditionalSelectors(any, Map.of(), secondary.id(), Map.of("region", "cn"), null);
+        var backupBudget = writer.spend().createConditionalBudget(team, backupTags, terms);
+        assertThat(backupBudget.totals().estimated()).isEqualByComparingTo("1");
+        var caseVariant = reader.spend()
+                .createConditionalBudget(
+                        team,
+                        new LlmSpendStore.ConditionalSelectors(
+                                any, Map.of(), secondary.id(), Map.of("region", "CN"), null),
+                        terms);
+        assertThat(caseVariant.totals().estimated()).isZero();
+        assertThat(reader.spend()
+                        .conditionalBudget(team, memberBudget.budget().id())
+                        .totals()
+                        .estimated())
+                .isEqualByComparingTo("1");
+        assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(2);
+    }
+
+    private static AuthService.ApiCaller budgetCaller(
+            JdbcLlmRegistry registry,
+            LlmCallerAccess access,
+            LocalJwtService jwt,
+            String team,
+            String owner,
+            String model)
+            throws Exception {
+        long now = Instant.now().getEpochSecond();
+        var token = new ApiTokenRecord(
+                UUID.randomUUID().toString(),
+                owner,
+                "member-budget-fixture-" + UUID.randomUUID(),
+                Set.of("llm.invoke"),
+                Set.of(team),
+                false,
+                now,
+                now + 3600,
+                null);
+        registry.issue(token, Set.of(model));
+        return access.verify(new GatewayRequest(
+                "GET",
+                "/v1/models",
+                null,
+                Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                new byte[0],
+                null));
     }
 
     private static boolean beginConditionalAttempt(

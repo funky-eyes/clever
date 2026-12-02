@@ -32,7 +32,9 @@ final class OpenAiRerank {
     record Request(ObjectNode body, int documents, int topN, String nativeOption) {
         boolean supportedBy(String adapter) {
             return switch (nativeOption) {
-                case "max_tokens_per_doc", "priority", "relevant_spans" -> COHERE.equals(adapter);
+                case "max_tokens_per_doc" ->
+                    COHERE.equals(adapter) || AzureCohere.ADAPTER.equals(adapter) || "bedrock".equals(adapter);
+                case "priority", "relevant_spans" -> COHERE.equals(adapter) || AzureCohere.ADAPTER.equals(adapter);
                 case "return_documents", "documents" -> JINA.equals(adapter);
                 case null, default -> true;
             };

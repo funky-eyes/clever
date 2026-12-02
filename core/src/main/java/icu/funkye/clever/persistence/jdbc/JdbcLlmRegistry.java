@@ -84,9 +84,10 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter='openai' AND COALESCE(s.capability,m.capability)<>'video') OR"
             + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge')) OR"
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN ('chat','chat_audio_input','chat_audio_output','embeddings','realtime')) OR"
-            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings')) OR"
+            + " (p.adapter='azure-cohere' AND COALESCE(s.capability,m.capability) IN ('embeddings','rerank')) OR"
+            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank')) OR"
             + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate')) OR"
-            + " (p.adapter IN ('zhipuai','runwayml') AND COALESCE(s.capability,m.capability)='video') OR"
+            + " (p.adapter IN ('zhipuai','runwayml','alibaba','volcengine') AND COALESCE(s.capability,m.capability)='video') OR"
             + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
@@ -121,9 +122,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
     private static final String VERIFY_META =
             ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
-                    + PROMPT_CACHE + ",p.resource_tags";
+                    + PROMPT_CACHE + ",p.resource_tags,p.team_id,p.primary_account_tags";
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
-    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 14;
+    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 17;
+    private static final String VERIFIED_MEMBER =
+            """
+            ,(SELECT tm.user_id FROM clever_team_member tm JOIN clever_user owner ON owner.id=tm.user_id
+                WHERE tm.team_id=m.team_id AND tm.user_id=? AND owner.enabled=TRUE)
+            """;
 
     private final DataSource db;
     private final SecretCipher cipher;
@@ -488,15 +494,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         return "llm-chat-inspector:" + team + ":" + modelId + ":" + external.endpoint();
     }
 
-    private static Model readModel(ResultSet row) throws SQLException {
-        return readModel(row, null, row.getString(12), LlmResourceTags.fromStorage(row.getString(13)));
-    }
-
     private static Model readModelProjection(ResultSet row) throws SQLException {
-        return readModel(row, row.getString(9), row.getString(10), Map.of());
+        return readModel(row, row.getString(9), row.getString(10), Map.of(), null, Map.of(), null);
     }
 
-    private static Model readModel(ResultSet row, String catalogModelId, String cachePolicy, Map<String, String> tags)
+    private static Model readModel(
+            ResultSet row,
+            String catalogModelId,
+            String cachePolicy,
+            Map<String, String> tags,
+            String accountId,
+            Map<String, String> accountTags,
+            String memberId)
             throws SQLException {
         return new Model(
                 row.getString(1),
@@ -509,7 +518,10 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 Capability.fromWireName(row.getString(8)),
                 catalogModelId,
                 AnthropicPromptCache.fromStorage(cachePolicy),
-                tags);
+                tags,
+                accountId,
+                accountTags,
+                memberId);
     }
 
     private static String cacheValue(Model model) {
@@ -718,7 +730,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     @Override
     public <T> T dispatchCurrent(Route selected, UpstreamTargetPolicy policy, Dispatch<T> dispatch) throws Exception {
         URI endpoint = policy.validate(selected.baseUrl());
-        return dispatchVerified(null, selected, endpoint, null, dispatch);
+        return dispatchVerified(null, selected, endpoint, null, null, dispatch);
     }
 
     @Override
@@ -737,10 +749,23 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             Recheck caller,
             Dispatch<T> dispatch)
             throws Exception {
+        return dispatchGranted(tokenId, selected, account, null, targets, caller, dispatch);
+    }
+
+    @Override
+    public <T> T dispatchGranted(
+            String tokenId,
+            Route selected,
+            LlmProviderAccountStore.Selection account,
+            String localTokenOwner,
+            UpstreamTargetPolicy targets,
+            Recheck caller,
+            Dispatch<T> dispatch)
+            throws Exception {
         Objects.requireNonNull(tokenId);
         URI endpoint = targets.validate(selected.baseUrl());
         caller.run();
-        return dispatchVerified(tokenId, selected, endpoint, account, dispatch);
+        return dispatchVerified(tokenId, selected, endpoint, account, localTokenOwner, dispatch);
     }
 
     private <T> T dispatchVerified(
@@ -748,6 +773,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             Route selected,
             URI endpoint,
             LlmProviderAccountStore.Selection account,
+            String localTokenOwner,
             Dispatch<T> dispatch)
             throws Exception {
         // Verify the exact grant, registration and selected credential from one statement after DNS and caller checks.
@@ -755,43 +781,67 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         Model model;
         String adapter;
         String secret;
+        boolean member =
+                localTokenOwner != null && !"bootstrap".equals(localTokenOwner) && !PLATFORM.equals(selected.teamId());
         try (Connection c = db.getConnection();
                 var ps = c.prepareStatement(
-                        verificationQuery(c, selected.priority() == 0, tokenId != null, account != null))) {
-            ps.setString(1, selected.teamId());
-            ps.setString(2, selected.alias());
-            ps.setString(3, selected.modelId());
-            ps.setLong(4, selected.modelVersion());
-            ps.setString(5, selected.providerId());
-            ps.setLong(6, selected.providerVersion());
-            if (tokenId != null) bindGrant(ps, 7, tokenId);
+                        verificationQuery(c, selected.priority() == 0, tokenId != null, account != null, member))) {
+            int index = 1;
+            if (member) ps.setString(index++, localTokenOwner);
+            ps.setString(index++, selected.teamId());
+            ps.setString(index++, selected.alias());
+            ps.setString(index++, selected.modelId());
+            ps.setLong(index++, selected.modelVersion());
+            ps.setString(index++, selected.providerId());
+            ps.setLong(index++, selected.providerVersion());
+            if (tokenId != null) bindGrant(ps, index, tokenId);
             try (var rows = ps.executeQuery()) {
                 if (!rows.next()) throw new Conflict();
                 if (!selected.baseUrl().equals(rows.getString(11))) throw new Conflict();
-                model = readModel(rows);
+                adapter = rows.getString(9);
+                boolean platformAccount =
+                        PLATFORM.equals(rows.getString(14)) && LlmProviderAccountStore.supports(adapter);
+                String accountId = platformAccount ? selected.providerId() : null;
+                var accountTags =
+                        platformAccount ? LlmResourceTags.fromStorage(rows.getString(15)) : Map.<String, String>of();
+                if (account == null) {
+                    secret = cipher.decrypt(rows.getString(10));
+                } else {
+                    var credential = JdbcLlmProviderAccountStore.readCredential(
+                            rows, VERIFIED_ACCOUNT_FIRST_COLUMN, selected, account, cipher);
+                    secret = credential.secret();
+                    accountId = account.id();
+                    accountTags = credential.tags();
+                }
+                String memberId = rows.getString(16);
+                if (member && !localTokenOwner.equals(memberId)) memberId = null;
+                model = readModel(
+                        rows,
+                        null,
+                        rows.getString(12),
+                        LlmResourceTags.fromStorage(rows.getString(13)),
+                        accountId,
+                        accountTags,
+                        memberId);
                 if (selected.providerModel() != null
                         && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
                 if (!selected.teamId().equals(model.teamId())
                         || !selected.alias().equals(model.name())) throw new Conflict();
-                adapter = rows.getString(9);
                 if (!selected.adapter().equals(adapter)
                         || !LlmRegistry.supportsModel(adapter, model.capability(), model.providerModel()))
                     throw new Conflict();
-                secret = account == null
-                        ? cipher.decrypt(rows.getString(10))
-                        : JdbcLlmProviderAccountStore.readSecret(
-                                rows, VERIFIED_ACCOUNT_FIRST_COLUMN, selected, account, cipher);
                 if (secret == null) throw new Conflict();
             }
         }
         return dispatch.send(model, adapter, endpoint, secret);
     }
 
-    private static String verificationQuery(Connection c, boolean primary, boolean granted, boolean account)
-            throws SQLException {
+    private static String verificationQuery(
+            Connection c, boolean primary, boolean granted, boolean account, boolean member) throws SQLException {
         return VERIFY_COLUMNS
                 + (primary ? "COALESCE(s.provider_model,m.provider_model)" : "f.provider_model")
                 + VERIFY_META
+                + (member ? VERIFIED_MEMBER : ",NULL")
                 + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
                 + (primary ? PRIMARY : BACKUP)
                 + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
