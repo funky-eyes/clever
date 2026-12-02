@@ -8,16 +8,34 @@ on:
     # Native Image compilation remains reserved for exact release candidates.
     branches: [main, feat/dual-jvm-aot-distribution]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run after Spotless
+        type: choice
+        default: all
+        options: [all, jvm, storage]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.suite || 'all' }}
   cancel-in-progress: true
 
 jobs:
+  spotless:
+    name: Spotless Check
+    uses: ./.github/workflows/spotless-check.yml
+
+  storage:
+    name: Storage Matrix
+    needs: spotless
+    if: inputs.suite != 'jvm'
+    uses: ./.github/workflows/storage-matrix.yml
+
   jvm:
+    needs: spotless
+    if: inputs.suite != 'storage'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

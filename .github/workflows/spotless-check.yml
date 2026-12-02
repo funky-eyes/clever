@@ -1,16 +1,21 @@
 name: Spotless Check
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    # The routine CI workflow already runs this check for these PRs.
+    branches-ignore: [main, feat/dual-jvm-aot-distribution]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact candidate checkout when it differs from the triggering commit
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: spotless-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Set up GraalVM 25.4

@@ -149,6 +149,45 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                     options = checkout.split("\n      - name:", 1)[0]
                     self.assertIn("persist-credentials: false", options)
 
+    def test_build_and_test_jobs_wait_for_spotless(self):
+        entrypoints = {
+            "graalvm-jvm.yml": ("jvm", "storage"),
+            "jvm-release-candidate.yml": ("jvm-candidate",),
+            "native-image.yml": ("native-image",),
+            "release-candidate.yml": ("exact-candidate",),
+            "validate-resource-policy-041.yml": ("validate",),
+        }
+        for name, gated_jobs in entrypoints.items():
+            with self.subTest(workflow=name):
+                source = (WORKFLOWS / name).read_text()
+                job_list = re.split(r"^  ([\w-]+):\n", source.split("\njobs:\n", 1)[1], flags=re.M)
+                jobs = dict(zip(job_list[1::2], job_list[2::2]))
+                self.assertEqual({"spotless", *gated_jobs}, jobs.keys())
+                self.assertIn("    uses: ./.github/workflows/spotless-check.yml\n", jobs["spotless"])
+                self.assertNotRegex(jobs["spotless"], r"(?m)^    (if|continue-on-error):")
+                for job in gated_jobs:
+                    self.assertIn("    needs: spotless\n", jobs[job])
+                    self.assertNotRegex(jobs[job], r"(?m)^    if:.*\b(always|cancelled|failure)\(")
+                if name.endswith("release-candidate.yml"):
+                    ref = "ref: ${{ inputs.expected_sha || github.sha }}\n"
+                    self.assertIn(ref, jobs["spotless"])
+                    self.assertIn(ref, jobs[gated_jobs[0]])
+
+    def test_spotless_runs_once_on_the_routine_ci_triggers(self):
+        routine = (WORKFLOWS / "graalvm-jvm.yml").read_text()
+        spotless = (WORKFLOWS / "spotless-check.yml").read_text()
+        storage = (WORKFLOWS / "storage-matrix.yml").read_text()
+        bases = "[main, feat/dual-jvm-aot-distribution]"
+        self.assertIn(f"    branches: {bases}\n", routine)
+        self.assertIn(f"    branches-ignore: {bases}\n", spotless)
+        self.assertIn("  push:\n    branches: [main]\n", routine)
+        self.assertNotIn("\n  push:", spotless)
+        self.assertIn("    uses: ./.github/workflows/storage-matrix.yml\n", routine)
+        self.assertIn("\non:\n  workflow_call:\n\n", storage)
+        self.assertIn("  workflow_call:\n", spotless)
+        self.assertIn("          ref: ${{ inputs.ref }}\n", spotless)
+        self.assertIn("        run: mvn -B -ntp spotless:check\n", spotless)
+
     def test_only_reviewed_workflows_upload_artifacts(self):
         for name in ("native-image.yml", "graalvm-jvm.yml"):
             with self.subTest(workflow=name):

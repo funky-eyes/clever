@@ -1,20 +1,10 @@
 name: Storage Matrix
 
 on:
-  pull_request:
-    # Validate independent PRs stacked on the long-lived GA development branch too.
-    # Native Image compilation remains reserved for exact release candidates.
-    branches: [main, feat/dual-jvm-aot-distribution]
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   cross-database:
