@@ -1003,6 +1003,8 @@ An empty result allows the text. Valid spans trigger the configured block or red
 
 ### Semantic Chat response caching
 
+An eligible semantic hit also fills the exact layer for the paraphrased request. Its copy expires at the source entry's original deadline. Requests with `Cache-Control: no-store` skip this write.
+
 Keep a positive exact cache TTL and enable **Semantic cache** in the same Chat policy. Set `semantic_cache` to `{"embedding_model_id":"<same-scope-embedding-alias-id>","threshold":0.98}`. The embedding alias must have the Embeddings capability. The caller needs a current grant for it in the same scope, in addition to the Chat alias. Clever uses that alias's primary OpenAI-compatible `openai` target for one optional lookup. Provider eligibility, credentials, quota and spend checks are the same as for a normal embedding attempt. Set `semantic_cache` to `null` to disable semantic reuse. Setting the exact TTL to zero also clears semantic settings.
 
 Exact reuse is checked first. The semantic path accepts a single nonblank plain-text user message of up to 1,024 UTF-16 units. Media, tool and multi-message histories bypass it. Matching also requires the same caller, team, alias, output options and current Chat policy, Chat target and embedding target revisions. Choose a cosine threshold from 0.95 to 1.0 and calibrate it using prompts representative of the application. The route sends the checked user text to the configured embedding target on eligible exact misses.

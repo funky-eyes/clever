@@ -47,6 +47,8 @@ final class LlmExactChatCache {
 
     record Key(String digest) {}
 
+    record Hit(GatewayResponse response, Entry entry) {}
+
     private record Entry(byte[] replay, long expiresAt) {
         boolean expired(long now) {
             return now - expiresAt >= 0;
@@ -136,6 +138,11 @@ final class LlmExactChatCache {
     }
 
     GatewayResponse get(Key key) {
+        var hit = read(key);
+        return hit == null ? null : hit.response();
+    }
+
+    Hit read(Key key) {
         if (key == null) return null;
         var entry = lookup(key);
         if (entry == null) return null;
@@ -144,7 +151,12 @@ final class LlmExactChatCache {
         if (body == null) return null;
         body.put("id", "chatcmpl-" + UUID.randomUUID())
                 .put("created", Instant.now().getEpochSecond());
-        return OpenAiApi.json(200, body);
+        return new Hit(OpenAiApi.json(200, body), entry);
+    }
+
+    synchronized void promote(Key matched, Key requested, Hit served) {
+        if (matched.equals(requested) || lookup(matched) != served.entry() || lookup(requested) != null) return;
+        save(requested, served.entry());
     }
 
     private synchronized Entry lookup(Key key) {
@@ -168,14 +180,13 @@ final class LlmExactChatCache {
         replay.remove(List.of("id", "created"));
         byte[] encoded = JSON.writeValueAsBytes(replay);
         if (maxEntries < 1 || encoded.length > maxBytes) return false;
-        save(key, encoded, ttlSeconds);
+        save(key, new Entry(encoded, ticker.getAsLong() + TimeUnit.SECONDS.toNanos(ttlSeconds)));
         return true;
     }
 
-    private synchronized void save(Key key, byte[] replay, int ttlSeconds) {
-        var stored = new Entry(replay, ticker.getAsLong() + TimeUnit.SECONDS.toNanos(ttlSeconds));
-        var previous = entries.put(key, stored);
-        bytes += replay.length;
+    private synchronized void save(Key key, Entry entry) {
+        var previous = entries.put(key, entry);
+        bytes += entry.replay().length;
         if (previous != null) bytes -= previous.replay().length;
         while (entries.size() > maxEntries || bytes > maxBytes) {
             bytes -= entries.pollFirstEntry().getValue().replay().length;

@@ -607,7 +607,7 @@ public final class OpenAiApi {
                     embedding.vector(),
                     chatPolicy.semanticCache().threshold());
             if (similarKey != null) {
-                var similar = chatCache.get(similarKey);
+                var similar = chatCache.read(similarKey);
                 if (similar == null) semanticCache.remove(similarKey);
                 else {
                     var hit = serveChatCache(
@@ -617,14 +617,16 @@ public final class OpenAiApi {
                             body,
                             requestedTags,
                             cacheKey,
-                            similar,
+                            similar.response(),
                             "semantic-hit",
                             deadline,
                             abort,
                             guardRevision);
                     if (hit != null
-                            && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort))
+                            && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort)) {
+                        if (cacheControl.write()) chatCache.promote(similarKey, cacheKey, similar);
                         return projectGemini(gemini, hit);
+                    }
                 }
             }
         }
