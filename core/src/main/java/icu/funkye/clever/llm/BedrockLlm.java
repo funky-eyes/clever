@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -319,6 +320,53 @@ final class BedrockLlm implements NativeLlmProvider {
                 input.stream());
     }
 
+    ApacheLlmTransport.Request prepareMantleCount(
+            AnthropicMessages.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            long deadline,
+            RequestAbortSignal abort,
+            UpstreamTargetPolicy targets)
+            throws InterruptedIOException, HttpTimeoutException {
+        validateBase(base);
+        var credential = credential(secret);
+        validateRegion(base, credential.region());
+        if (credential.region().startsWith("cn-") || credential.region().startsWith("us-gov-")) return null;
+        String path = "/anthropic/v1/messages/count_tokens";
+        String endpoint;
+        if (loopback(base)) {
+            String prefix = base.getRawPath();
+            if (prefix.endsWith("/")) prefix = prefix.substring(0, prefix.length() - 1);
+            endpoint = base.getScheme() + "://" + base.getRawAuthority() + prefix + path;
+        } else {
+            endpoint = "https://bedrock-mantle." + credential.region() + ".api.aws" + path;
+        }
+        requireActive(deadline, abort);
+        URI target = targets.validate(endpoint);
+        var body = input.body().deepCopy();
+        body.retain("messages", "system", "tools", "thinking", "tool_choice", "output_config");
+        body.put("model", anthropicId(model.providerModel()));
+        if (body.path("thinking") instanceof ObjectNode thinking) thinking.remove("display");
+        byte[] payload = JSON.writeValueAsBytes(body);
+        requireActive(deadline, abort);
+        var headers = BedrockSigV4.mantleHeaders(
+                target,
+                payload,
+                credential.region(),
+                credential.access(),
+                credential.secret(),
+                credential.session(),
+                clock.instant());
+        return new ApacheLlmTransport.Request(target, headers, payload);
+    }
+
+    private static void requireActive(long deadline, RequestAbortSignal abort)
+            throws InterruptedIOException, HttpTimeoutException {
+        if (abort.isAborted()) throw new InterruptedIOException("Bedrock request cancelled");
+        if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Bedrock request timed out");
+    }
+
     private ApacheLlmTransport.Request signedRequest(
             String model,
             URI base,
@@ -337,8 +385,7 @@ final class BedrockLlm implements NativeLlmProvider {
         var target = URI.create(base.getScheme() + "://" + base.getRawAuthority() + path + "/model/"
                 + BedrockSigV4.encode(model, false) + "/" + operation);
         byte[] body = JSON.writeValueAsBytes(request);
-        if (abort.isAborted()) throw new InterruptedIOException("Bedrock request cancelled");
-        if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Bedrock request timed out");
+        requireActive(deadline, abort);
         var headers = BedrockSigV4.headers(
                 target,
                 body,

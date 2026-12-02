@@ -937,7 +937,8 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             deadline,
-                            currentProvider);
+                            currentProvider,
+                            callers.targetPolicy());
                 }
                 if (nativeProvider != null) {
                     return adapter.invokeNative(
