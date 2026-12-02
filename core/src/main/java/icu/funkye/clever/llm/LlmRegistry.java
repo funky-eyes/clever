@@ -566,14 +566,60 @@ public interface LlmRegistry {
             LlmRoutingTags routingTags,
             String registrationAlias,
             LlmTargetTimeouts timeouts,
-            LlmModelNetworks networks) {
+            LlmModelNetworks networks,
+            LlmResponsesSurface responsesSurface) {
         public Route {
+            java.util.Objects.requireNonNull(responsesSurface);
             java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(networks);
             java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier,
+                LlmRoutingTags routingTags,
+                String registrationAlias,
+                LlmTargetTimeouts timeouts) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    registrationAlias,
+                    timeouts,
+                    LlmModelNetworks.NONE,
+                    LlmResponsesSurface.AUTO);
         }
 
         public Route(
@@ -614,7 +660,8 @@ public interface LlmRegistry {
                     routingTags,
                     alias,
                     LlmTargetTimeouts.DEFAULT,
-                    LlmModelNetworks.NONE);
+                    LlmModelNetworks.NONE,
+                    LlmResponsesSurface.AUTO);
         }
 
         public boolean wildcard() {
@@ -866,14 +913,39 @@ public interface LlmRegistry {
             LlmHealthPolicy healthPolicy,
             int primaryPriorityTier,
             LlmRoutingTags routingTags,
-            LlmTargetTimeouts.Policy timeouts) {
+            LlmTargetTimeouts.Policy timeouts,
+            LlmResponsesSurface.Policy responsesSurfaces) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(responsesSurfaces);
             java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags,
+                LlmTargetTimeouts.Policy timeouts) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts,
+                    LlmResponsesSurface.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -966,7 +1038,8 @@ public interface LlmRegistry {
                         current.healthPolicy(),
                         current.primaryPriorityTier(),
                         current.routingTags(),
-                        current.timeouts().retain(targets)));
+                        current.timeouts().retain(targets),
+                        current.responsesSurfaces().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;

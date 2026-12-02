@@ -177,7 +177,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         37,
                         "Governed LLM passthrough mounts",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "passthrough_match", "TEXT")));
+                                connection, "clever_llm_model", "passthrough_match", "TEXT")),
+                new JdbcMigration(
+                        39,
+                        "LLM per-target Responses surfaces",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "responses_surfaces", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

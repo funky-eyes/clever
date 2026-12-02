@@ -898,6 +898,7 @@ public final class LlmManagementApi {
             if (!current.routingTags().primary().isEmpty())
                 current.routingTags().primary().forEach(result.putArray("primary_tags")::add);
             current.timeouts().primary().write(result, "primary_");
+            current.responsesSurfaces().primary().write(result, "primary_responses_surface");
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -920,6 +921,7 @@ public final class LlmManagementApi {
                 var tags = current.routingTags().targets().get(t.providerId());
                 if (tags != null) tags.forEach(item.putArray("tags")::add);
                 current.timeouts().get(t.providerId()).write(item, "");
+                current.responsesSurfaces().get(t.providerId()).write(item, "responses_surface");
             }
             return json(200, result);
         }));
@@ -1175,6 +1177,7 @@ public final class LlmManagementApi {
                 "primary_tags",
                 "primary_timeout_ms",
                 "primary_stream_timeout_ms",
+                "primary_responses_surface",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1212,6 +1215,13 @@ public final class LlmManagementApi {
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         var tagSets = new java.util.LinkedHashMap<String, List<String>>();
+        var primarySurface = responsesSurface(
+                b.get("primary_responses_surface"), current.responsesSurfaces().primary());
+        if (primarySurface != LlmResponsesSurface.AUTO) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            requireResponsesSurface(primarySurface, model.capability(), primary.adapter(), model.providerModel());
+        }
+        var surfacesByProvider = new java.util.LinkedHashMap<String, LlmResponsesSurface>();
         var timeoutsByProvider = new java.util.LinkedHashMap<String, LlmTargetTimeouts>();
         for (var item : input) {
             if (!(item instanceof ObjectNode o)
@@ -1222,7 +1232,8 @@ public final class LlmManagementApi {
                                     "priority",
                                     "tags",
                                     "timeout_ms",
-                                    "stream_timeout_ms")
+                                    "stream_timeout_ms",
+                                    "responses_surface")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1241,6 +1252,10 @@ public final class LlmManagementApi {
                     routingTags(o.get("tags"), current.routingTags().targets().getOrDefault(provider, List.of())));
             timeoutsByProvider.put(
                     provider, targetTimeouts(o, "", current.timeouts().get(provider)));
+            var surface = responsesSurface(
+                    o.get("responses_surface"), current.responsesSurfaces().get(provider));
+            requireResponsesSurface(surface, model.capability(), candidate.adapter(), deployment);
+            surfacesByProvider.put(provider, surface);
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
@@ -1264,8 +1279,23 @@ public final class LlmManagementApi {
                         health,
                         primaryPriority,
                         tagPolicy,
-                        timeoutPolicy));
+                        timeoutPolicy,
+                        new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider)));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static LlmResponsesSurface responsesSurface(JsonNode value, LlmResponsesSurface current) {
+        try {
+            return LlmResponsesSurface.read(value, current);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+    }
+
+    private static void requireResponsesSurface(
+            LlmResponsesSurface surface, LlmRegistry.Capability capability, String adapter, String providerModel) {
+        if (!surface.supports(capability, adapter, providerModel))
+            throw new BadInput("The Responses surface is unsupported for this alias capability and provider");
     }
 
     private static LlmTargetTimeouts targetTimeouts(ObjectNode value, String prefix, LlmTargetTimeouts current) {
@@ -1548,19 +1578,25 @@ public final class LlmManagementApi {
         }
         if (match != null && capability != LlmRegistry.Capability.PASSTHROUGH)
             throw new BadInput("A passthrough match requires a passthrough model capability");
-        if (!create && old.capability() != capability) {
+        if (!create && (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO || old.capability() != capability)) {
             var routing = registry.fallbacks(team(r), old.id());
-            requireTagRouting(capability, routing.routingTags());
-            requirePrimaryOnlyRouting(
-                    capability,
-                    routing.targets().isEmpty(),
-                    routing.strategy(),
-                    routing.primaryWeight(),
-                    routing.primaryPriorityTier(),
-                    routing.retryPolicy(),
-                    routing.healthPolicy());
-            for (var target : routing.targets())
-                requireCompatible(team(r), target.providerId(), capability, target.providerModel());
+            if (old.capability() != capability) {
+                if (!routing.responsesSurfaces().equals(LlmResponsesSurface.Policy.DEFAULT))
+                    throw new BadInput("Clear the Responses surface overrides before changing the model capability");
+                requireTagRouting(capability, routing.routingTags());
+                requirePrimaryOnlyRouting(
+                        capability,
+                        routing.targets().isEmpty(),
+                        routing.strategy(),
+                        routing.primaryWeight(),
+                        routing.primaryPriorityTier(),
+                        routing.retryPolicy(),
+                        routing.healthPolicy());
+                for (var target : routing.targets())
+                    requireCompatible(team(r), target.providerId(), capability, target.providerModel());
+            } else {
+                requireResponsesSurface(routing.responsesSurfaces().primary(), capability, selected.adapter(), probe);
+            }
         }
         LlmModelNetworks networks;
         try {

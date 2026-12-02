@@ -20,7 +20,7 @@ This audit compares Clever main [6bd6e40f](https://github.com/funky-eyes/clever/
 | Files, batch and fine-tuning | Tenant-owned handles and OpenAI-compatible or Azure routes, bound to the original alias/provider version. Azure supports Files, text Chat Batch, and supervised text fine-tuning. | Verify the live deployment matrix and broader file and job types. |
 | Realtime | OpenAI-compatible and Azure OpenAI WebSocket routing, including Azure dated and GA URLs, API key and Entra authorization. Browser subprotocol authentication and transcription-token usage are supported. | Verify live providers and configurable traffic policies. |
 | DashScope Fun-ASR | Binary audio and DashScope tasks over WebSocket. Reported audio duration is attributed to the caller, alias and provider and supports metered settlement. | Verify with an authorized live provider. |
-| Governed passthrough | Fixed registered method and upstream provider with managed Bearer credential. A mount matches a trusted request Host or path prefix after reserved gateway routes. | Extend permitted query handling and provider-specific usage extraction. |
+| Governed passthrough | Fixed registered method and upstream provider with managed Bearer credential. A mount matches the original request Host or path prefix after reserved gateway routes. | Extend permitted query handling and provider-specific usage extraction. |
 
 See [AISIX endpoint index](https://docs.api7.ai/ai-gateway/endpoints/overview), [provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility), [request parameter handling](https://docs.api7.ai/ai-gateway/endpoints/request-parameters), and [Clever operator contract](llm-registry.md).
 
