@@ -1363,7 +1363,8 @@ public final class LlmManagementApi {
         if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.FUN_ASR)
-                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK))
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.GEMINI_GENERATE))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
@@ -1401,6 +1402,7 @@ public final class LlmManagementApi {
                 case AzureOpenAi.ADAPTER, AzureCohere.ADAPTER -> AzureOpenAi.validateCredential(secret);
                 case "bedrock" -> BedrockLlm.validateCredential(URI.create(base), secret);
                 case "vertex" -> VertexLlm.validateCredential(URI.create(base), secret);
+                case GoogleGemini.ADAPTER -> GoogleGemini.validateCredential(secret);
                 default -> {
                     if (!secret.chars().allMatch(c -> c >= 33 && c <= 126))
                         throw new IllegalArgumentException("Invalid provider key");
@@ -1419,6 +1421,7 @@ public final class LlmManagementApi {
                 case AzureCohere.ADAPTER -> AzureCohere.validateBase(uri);
                 case "bedrock" -> BedrockLlm.validateBase(uri);
                 case "vertex" -> VertexLlm.validateBase(uri);
+                case GoogleGemini.ADAPTER -> GoogleGemini.validateBase(uri);
                 default -> {
                     if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
                         throw new BadInput("Invalid provider base URL");

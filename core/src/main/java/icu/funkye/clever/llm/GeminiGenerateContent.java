@@ -12,12 +12,40 @@ import java.util.Map;
 
 import static icu.funkye.clever.llm.OpenAiApi.Failure;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
 /** The public Gemini protocol, backed by the same authorization and dispatch path as Chat. */
 final class GeminiGenerateContent {
     private GeminiGenerateContent() {}
 
+    record Request(GatewayRequest caller, String alias, boolean stream, ObjectNode nativeBody) {
+        ObjectNode routingBody() {
+            var body = JSON.createObjectNode().put("model", alias).put("stream", stream);
+            var cap = nativeBody.path("generationConfig").path("maxOutputTokens");
+            if (whole(cap) && cap.canConvertToInt()) body.set("max_completion_tokens", cap);
+            return body;
+        }
+
+        byte[] bridge(int maxBytes) {
+            return GeminiGenerateRequest.translate(nativeBody, alias, stream, maxBytes);
+        }
+    }
+
     static GatewayRequest request(GatewayRequest request, int maxBytes) throws AuthenticationException {
+        var parsed = parse(request, maxBytes);
+        return new GatewayRequest(
+                request.method(),
+                request.path(),
+                null,
+                parsed.caller().headers(),
+                parsed.bridge(maxBytes),
+                request.remoteAddress(),
+                request.pathParams(),
+                request.principal(),
+                request.requestAborted());
+    }
+
+    static Request parse(GatewayRequest request, int maxBytes) throws AuthenticationException {
         String action = request.pathParam("action");
         int split = action == null ? -1 : action.lastIndexOf(':');
         if (split <= 0 || split > 128) throw unknownAction();
@@ -46,18 +74,9 @@ final class GeminiGenerateContent {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst()))
             throw new Failure(
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
-        var body =
-                GeminiGenerateRequest.translate(OpenAiChatJson.requestObject(request.body()), model, stream, maxBytes);
-        return new GatewayRequest(
-                request.method(),
-                request.path(),
-                null,
-                headers,
-                body,
-                request.remoteAddress(),
-                request.pathParams(),
-                request.principal(),
-                request.requestAborted());
+        var body = OpenAiChatJson.requestObject(request.body());
+        if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
+        return new Request(request.withHeaders(headers), model, stream, body);
     }
 
     private static Failure unknownAction() {
@@ -76,13 +95,7 @@ final class GeminiGenerateContent {
     }
 
     static GatewayResponse response(GatewayResponse response, int maxResponseBytes) {
-        if (response.status() >= 400) {
-            var body = OpenAiChatJson.object(response.body());
-            String message =
-                    body == null ? null : body.path("error").path("message").stringValue(null);
-            return OpenAiApi.json(response.status(), error(response.status(), message))
-                    .withHeaders(response.headers());
-        }
+        if (response.status() >= 400) return failureResponse(response);
         if (response.streaming()) return GeminiGenerateResponse.stream(response, maxResponseBytes);
         try {
             var body = GeminiGenerateResponse.buffered(OpenAiChatJson.object(response.body()));
@@ -92,6 +105,15 @@ final class GeminiGenerateContent {
         } catch (Failure invalid) {
             return OpenAiApi.json(502, error(502, null));
         }
+    }
+
+    static GatewayResponse failureResponse(GatewayResponse response) {
+        if (response.status() < 400) return response;
+        var body = OpenAiChatJson.object(response.body());
+        String message =
+                body == null ? null : body.path("error").path("message").stringValue(null);
+        return OpenAiApi.json(response.status(), error(response.status(), message))
+                .withHeaders(response.headers());
     }
 
     static ObjectNode error(int code, String message) {

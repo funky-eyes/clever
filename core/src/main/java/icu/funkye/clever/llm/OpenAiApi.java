@@ -155,10 +155,11 @@ public final class OpenAiApi {
             router.delete("/v1/files/{id}", correlated(guarded(files::delete)));
         }
         router.get("/v1/models", guarded(this::models));
-        var generateContent = guarded(request -> invoke(
-                GeminiGenerateContent.request(request, maxRequestBytes), LlmRegistry.Capability.GEMINI_GENERATE));
-        var gemini = correlated(
-                request -> GeminiGenerateContent.response(generateContent.handle(request), adapter.maxResponseBytes()));
+        var generateContent = guarded(request -> {
+            var parsed = GeminiGenerateContent.parse(request, maxRequestBytes);
+            return invoke(parsed.caller(), LlmRegistry.Capability.GEMINI_GENERATE, null, false, parsed);
+        });
+        var gemini = correlated(request -> GeminiGenerateContent.failureResponse(generateContent.handle(request)));
         router.post("/v1beta/models/{action}", gemini);
         router.post("/v1/models/{action}", gemini);
         if (adapter.usageStore() != null) router.get("/v1/request-explanations", guarded(this::ownExplanation));
@@ -268,6 +269,16 @@ public final class OpenAiApi {
     private GatewayResponse invoke(
             GatewayRequest request, LlmRegistry.Capability capability, AnthropicAction anthropic, boolean systemOne)
             throws Exception {
+        return invoke(request, capability, anthropic, systemOne, null);
+    }
+
+    private GatewayResponse invoke(
+            GatewayRequest request,
+            LlmRegistry.Capability capability,
+            AnthropicAction anthropic,
+            boolean systemOne,
+            GeminiGenerateContent.Request gemini)
+            throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
         var trace = LlmRequestExplanation.current();
@@ -303,9 +314,10 @@ public final class OpenAiApi {
                 capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.readRequest(request.body()) : null;
         var completions =
                 capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
-        ObjectNode body =
+        ObjectNode initial =
                 switch (capability) {
-                    case CHAT, GEMINI_GENERATE, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
+                    case GEMINI_GENERATE -> gemini.routingBody();
+                    case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
                         nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case DECISIONS -> decisions.body();
@@ -322,7 +334,7 @@ public final class OpenAiApi {
                 switch (capability) {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION -> audio.alias();
                     case IMAGE_EDITING -> imageEdit.alias();
-                    default -> body.get("model").textValue();
+                    default -> initial.get("model").textValue();
                 };
         var routes = callers.candidates(caller, alias);
         trace.alias(routes.getFirst().alias());
@@ -339,7 +351,7 @@ public final class OpenAiApi {
                 throw Failure.invalid(rerank.nativeOption(), "No configured target supports this rerank option.");
             }
         }
-        if (responses != null && body.hasNonNull("previous_response_id")) callers.recheck(caller, routes.getFirst());
+        if (responses != null && initial.hasNonNull("previous_response_id")) callers.recheck(caller, routes.getFirst());
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
         if (responses != null) {
@@ -349,8 +361,8 @@ public final class OpenAiApi {
                 throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
             OpenAiResponses.configure(responses, stateful);
         }
-        boolean stored = stateful && body.path("store").booleanValue();
-        String previousId = stateful ? body.path("previous_response_id").stringValue(null) : null;
+        boolean stored = stateful && initial.path("store").booleanValue();
+        String previousId = stateful ? initial.path("previous_response_id").stringValue(null) : null;
         if ((stored || previousId != null) && (affinity == null || !affinity.available()))
             throw new Failure(
                     503,
@@ -371,6 +383,22 @@ public final class OpenAiApi {
                 throw Failure.invalid(null, "No available routing target matches the request tags.");
             }
         }
+        var generationRoute = routes.getFirst();
+        boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        boolean headroomSurface =
+                plainChat || gemini != null || anthropic == AnthropicAction.GENERATE || responses != null && !stateful;
+        var generationPolicy = headroomSurface ? callers.chatPolicy(generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
+        var geminiBridge = gemini == null ? null : geminiBridge(gemini, routes, generationPolicy);
+        if (gemini != null) {
+            boolean nativeAvailable = !GoogleGemini.requiresChatPolicy(generationPolicy);
+            routes = trace.filter(
+                    routes,
+                    route -> GoogleGemini.ADAPTER.equals(route.adapter()) ? nativeAvailable : geminiBridge != null,
+                    "protocol_incompatible");
+            if (routes.isEmpty())
+                throw Failure.invalid("model", "No Gemini target can enforce the model's configured Chat policy.");
+        }
+        ObjectNode body = geminiBridge == null ? initial : geminiBridge;
         ObjectNode bridgeBody = null;
         if (responses != null
                 && routes.stream().anyMatch(route -> responsesBridge(route.capability(), route.adapter(), responses))) {
@@ -385,12 +413,8 @@ public final class OpenAiApi {
             }
         }
         var responsesChat = bridgeBody;
-        boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
-        boolean chat = plainChat || capability == LlmRegistry.Capability.GEMINI_GENERATE;
+        boolean chat = plainChat || geminiBridge != null;
         var chatRoute = chat ? routes.getFirst() : null;
-        boolean headroomSurface = chat || anthropic == AnthropicAction.GENERATE || responses != null && !stateful;
-        var generationPolicy =
-                headroomSurface ? callers.chatPolicy(routes.getFirst()) : LlmRegistry.ChatPolicy.DISABLED;
         var chatPolicy = chat ? generationPolicy : LlmRegistry.ChatPolicy.DISABLED;
         boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));
         boolean audioOutput = plainChat && body.has("audio");
@@ -436,8 +460,11 @@ public final class OpenAiApi {
         }
         String openAiParameter = chat ? openAiChatParameter(body) : null;
         if (openAiParameter != null) {
-            routes =
-                    trace.filter(routes, route -> LlmRegistry.openAiChatWire(route.adapter()), "protocol_incompatible");
+            routes = trace.filter(
+                    routes,
+                    route -> LlmRegistry.openAiChatWire(route.adapter())
+                            || gemini != null && GoogleGemini.ADAPTER.equals(route.adapter()),
+                    "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 String option =
@@ -530,7 +557,7 @@ public final class OpenAiApi {
                     },
                     (panelResponse, panelDeadline, panelAbort) ->
                             inspectEnsembleOutput(chatPolicy, panelResponse, panelDeadline, panelAbort, guardRevision));
-            return inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision);
+            return projectGemini(gemini, inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision));
         }
         var routingDecision = chatPolicy.semanticRouting() == null
                 ? null
@@ -565,7 +592,7 @@ public final class OpenAiApi {
                     deadline,
                     abort,
                     guardRevision);
-            if (hit != null) return hit;
+            if (hit != null) return projectGemini(gemini, hit);
         }
         var semanticAttempt = cached == null && cacheKey != null && (cacheControl.read() || cacheControl.write())
                 ? semanticProbe.lookup(
@@ -595,7 +622,7 @@ public final class OpenAiApi {
                             guardRevision);
                     if (hit != null
                             && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort))
-                        return hit;
+                        return projectGemini(gemini, hit);
                 }
             }
         }
@@ -768,7 +795,7 @@ public final class OpenAiApi {
                 health = new LlmHealthAttempt(store, permit, request.requestAborted(), accountPlan.pooled());
             }
             HeadroomSend send = (outboundBody, dispatchKey) -> (credentialId, model, wire, base, secret) -> {
-                if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                if (chat || gemini != null || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
                 boolean bridge = responsesBridge(model.capability(), wire, responses);
                 boolean autoResponses =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_AUTO;
@@ -787,6 +814,18 @@ public final class OpenAiApi {
                         || audioInput && !audioIn
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
+                if (gemini != null && GoogleGemini.ADAPTER.equals(wire)) {
+                    return adapter.invokeGoogleGemini(
+                            gemini,
+                            model,
+                            base,
+                            secret,
+                            abort,
+                            dispatchKey,
+                            credentialId,
+                            deadline,
+                            nativeRecheck(caller, route, model, wire, base, secret, generationPolicy, true));
+                }
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
                 if (speech != null || audio != null || imageEdit != null || image != null) {
                     var provider = new OpenAiChatAdapter.MediaProvider(
@@ -1152,10 +1191,10 @@ public final class OpenAiApi {
                         abort);
             }
             trace.skipRemaining(routes, index + 1, "fallback_not_required");
-            if (!chat) return response;
+            if (!chat || gemini != null && GoogleGemini.ADAPTER.equals(route.adapter())) return response;
             try {
                 requireCurrentChatPolicy(route, chatPolicy);
-                if (prepared.turn() != null) return response;
+                if (prepared.turn() != null) return projectGemini(gemini, response);
                 var inspected = guardrails.inspectOutput(
                         chatPolicy.guardrails(),
                         chatPolicy.externalGuardrails(),
@@ -1175,14 +1214,35 @@ public final class OpenAiApi {
                                 embedding.query(), embedding.vector(), cacheKey, chatPolicy.cacheTtlSeconds());
                     else if (!cacheControl.read()) semanticCache.remove(cacheKey);
                 }
-                if (cacheKey == null || cacheControl.read()) return inspected.response();
-                return chatCacheStatus(inspected.response(), "bypass");
+                var result = cacheKey == null || cacheControl.read()
+                        ? inspected.response()
+                        : chatCacheStatus(inspected.response(), "bypass");
+                return projectGemini(gemini, result);
             } catch (Exception e) {
                 response.abortStream();
                 throw e;
             }
         }
         throw new LlmCallerAccess.Denied();
+    }
+
+    private ObjectNode geminiBridge(
+            GeminiGenerateContent.Request gemini,
+            java.util.List<LlmRegistry.Route> routes,
+            LlmRegistry.ChatPolicy policy) {
+        if (routes.stream().allMatch(route -> GoogleGemini.ADAPTER.equals(route.adapter()))) return null;
+        try {
+            return OpenAiChatJson.request(gemini.bridge(maxRequestBytes));
+        } catch (Failure unsupported) {
+            if (GoogleGemini.requiresChatPolicy(policy)
+                    || routes.stream().noneMatch(route -> GoogleGemini.ADAPTER.equals(route.adapter())))
+                throw unsupported;
+            return null;
+        }
+    }
+
+    private GatewayResponse projectGemini(GeminiGenerateContent.Request gemini, GatewayResponse response) {
+        return gemini == null ? response : GeminiGenerateContent.response(response, adapter.maxResponseBytes());
     }
 
     private GatewayResponse continueHeadroom(

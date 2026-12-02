@@ -129,6 +129,13 @@ final class OpenAiStreams implements AutoCloseable {
         return dispatch(request, abort, deadline, new Attempt(chunks, null, usage, frames));
     }
 
+    GatewayResponse openGoogleGemini(
+            ApacheLlmTransport.Request request, RequestAbortSignal abort, LlmUsageAttempt usage, long deadline)
+            throws IOException, InterruptedException {
+        return dispatch(
+                request, abort, deadline, new Attempt(new GoogleGemini.Stream(responseLimit, usage), null, usage));
+    }
+
     GatewayResponse openSpeech(
             ApacheLlmTransport.Request request,
             OpenAiSpeech.Format format,
@@ -655,7 +662,12 @@ final class OpenAiStreams implements AutoCloseable {
                 if (anthropic != null && anthropic.donePending()) return OpenAiStreamChunks.DONE;
                 if (batch == null || !batch.hasRemaining()) {
                     batch = null;
-                    batch = input.read(deadline);
+                    if (chunks instanceof GoogleGemini.Stream gemini) {
+                        batch = input.readOrEnd(deadline);
+                        if (batch == null) return gemini.end(decoder.hasIncompleteEvent());
+                        gemini.readBatch(batch);
+                    } else {
+                        batch = input.read(deadline);
                     if (bedrockMessages != null) {
                         if (batch.remaining() > remainingBedrockBytes) throw OpenAiApi.Failure.provider();
                         remainingBedrockBytes -= batch.remaining();
@@ -670,7 +682,9 @@ final class OpenAiStreams implements AutoCloseable {
                     else if (responses != null) frame = responses.project(data);
                     else frame = anthropic == null ? chunks.project(data) : anthropic.project(data);
                     if (frame != null) {
-                        return responses != null || messages != null ? boundedFrame(frame) : frame;
+                        return responses != null || messages != null || chunks instanceof GoogleGemini.Stream
+                                ? boundedFrame(frame)
+                                : frame;
                     }
                 }
             }
@@ -699,6 +713,10 @@ final class OpenAiStreams implements AutoCloseable {
             try {
                 long idleDeadline = 0;
                 while (sink.isOpen()) {
+                    if (frame == GoogleGemini.Stream.END) {
+                        finish(SUCCESS);
+                        return;
+                    }
                     LlmStreamOutcome terminal;
                     if (messages != null) terminal = messages.terminal();
                     else if (responses != null) terminal = responses.terminal();
@@ -724,6 +742,7 @@ final class OpenAiStreams implements AutoCloseable {
                             byte[] error;
                             if (messages != null) error = messages.error(timeout);
                             else if (responses != null) error = responses.error(timeout);
+                            else if (chunks instanceof GoogleGemini.Stream) error = GoogleGemini.Stream.error(timeout);
                             else error = timeout ? TIMEOUT_FRAME : INVALID;
                             write(sink, error, timeout ? TIMEOUT : UPSTREAM_ERROR);
                         } else if (outcome == TIMEOUT) throw new IOException("Stream exceeded its overall deadline");

@@ -254,6 +254,7 @@ public interface LlmRegistry {
         if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);
         if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
+        if (GoogleGemini.ADAPTER.equals(adapter)) return capability == Capability.GEMINI_GENERATE;
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
@@ -296,6 +297,7 @@ public interface LlmRegistry {
             case RunwayVideoWire.ADAPTER -> RunwayVideoWire.supportsModel(providerModel);
             case WanVideoWire.ADAPTER -> WanVideoWire.supportsModel(providerModel);
             case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.supportsModel(providerModel);
+            case GoogleGemini.ADAPTER -> GoogleGemini.supportsModel(providerModel);
             case "vertex" ->
                 VertexLlm.supportsModel(
                         capability == Capability.GEMINI_GENERATE ? Capability.CHAT : capability, providerModel);

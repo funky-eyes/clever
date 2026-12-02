@@ -925,6 +925,43 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
     }
 
+    GatewayResponse invokeGoogleGemini(
+            GeminiGenerateContent.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        var request = GoogleGemini.prepare(input, model.providerModel(), base, secret);
+        remaining(deadline);
+        var usage = begin(key, credential, model, input.stream());
+        try {
+            recheck.run();
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+        } catch (Exception e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+        if (input.stream()) return streams.openGoogleGemini(request, abort, usage, deadline);
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
+            var types = upstream.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var counts = GoogleGemini.response(upstream.body(), usage);
+            if (usage != null) usage.finish(SUCCESS, counts, null);
+            return GatewayResponse.of(200, "application/json", upstream.body()).withNoStore();
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+    }
+
     NativeLlmProvider nativeProvider(String adapter) {
         return switch (adapter) {
             case "bedrock" -> bedrock;

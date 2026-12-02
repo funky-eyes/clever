@@ -8,6 +8,7 @@ export const adapterLabels = {
   'azure-cohere': 'llmAdapterAzureCohere',
   bedrock: 'llmAdapterBedrock',
   vertex: 'llmAdapterVertex',
+  google: 'llmAdapterGoogle',
   zhipuai: 'llmAdapterZhipuAi',
   runwayml: 'llmAdapterRunway',
   alibaba: 'llmAdapterAlibaba',
@@ -22,6 +23,7 @@ export const adapterEndpointHelp: Partial<Record<ProviderAdapter, MessageKey>> =
   'azure-cohere': 'llmAzureCohereEndpointHelp',
   bedrock: 'llmBedrockEndpointHelp',
   vertex: 'llmVertexEndpointHelp',
+  google: 'llmGoogleEndpointHelp',
   zhipuai: 'llmZhipuAiEndpointHelp',
   runwayml: 'llmRunwayEndpointHelp',
   alibaba: 'llmAlibabaEndpointHelp',
@@ -36,6 +38,7 @@ export const adapterCredentialHelp: Partial<Record<ProviderAdapter, MessageKey>>
   'azure-cohere': 'llmAzureCredentialHelp',
   bedrock: 'llmBedrockCredentialHelp',
   vertex: 'llmVertexCredentialHelp',
+  google: 'llmGoogleCredentialHelp',
 };
 
 export function upstreamModelHelp(adapter: ProviderAdapter | undefined, capability: ModelCapability): MessageKey | undefined {
@@ -46,5 +49,6 @@ export function upstreamModelHelp(adapter: ProviderAdapter | undefined, capabili
     if (capability === 'rerank') return 'llmBedrockRerankHelp';
     return 'llmBedrockChatHelp';
   }
+  if (adapter === 'google') return 'llmGoogleModelHelp';
   if (adapter === 'vertex') return capability === 'embeddings' ? 'llmVertexEmbeddingsHelp' : 'llmVertexChatHelp';
 }

@@ -1,5 +1,5 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'google', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
 const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
   providerAdapters.some(adapter => value === adapter);
@@ -26,6 +26,7 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
   if (capability === 'video' || videoAdapter) return capability === 'video' && videoAdapter;
   if (capability === 'realtime') return adapter === 'openai' || adapter === 'azure-openai';
   if (capability === 'passthrough') return adapter === 'openai';
+  if (adapter === 'google') return capability === 'gemini_generate';
   if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
   return adapter === 'openai' || capability === 'chat' ||
     ((capability === 'responses_bridge' || capability === 'responses_auto') && (adapter === 'anthropic' || adapter === 'bedrock' ||
