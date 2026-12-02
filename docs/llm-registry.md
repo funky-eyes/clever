@@ -479,7 +479,15 @@ Run `python3 scripts/smoke_llm_embeddings.py <first-installation> <second-instal
 
 ### Rerank
 
-Set an alias's **Capability** to **Rerank** under **LLM gateway → Model aliases**, or set `"capability":"rerank"` in the management API. Upgrade all serving replicas before enabling this capability. Select an **OpenAI-compatible** provider whose configured API prefix serves bearer-authenticated `POST /rerank`, such as `https://provider.example/v1/rerank` for the prefix `https://provider.example/v1`. Use the upstream model ID as the provider model and grant the alias to the caller's API token with `llm.invoke`. Each configured fallback must support the same wire contract. [AISIX Rerank API](https://docs.api7.ai/ai-gateway/endpoints/rerank)
+Set an alias's **Capability** to **Rerank** under **LLM gateway → Model aliases**, or set `"capability":"rerank"` in the management API. Use the upstream model ID and grant the alias to the caller's API token with `llm.invoke`. Configure a bearer credential for the provider. Upgrade all serving replicas before enabling the Cohere or Jina adapter. [AISIX Rerank API](https://docs.api7.ai/ai-gateway/endpoints/rerank)
+
+| Provider protocol | Management API adapter | Example base URL | Upstream route |
+| --- | --- | --- | --- |
+| OpenAI-compatible | `openai` | `https://provider.example/v1` | `POST /v1/rerank` |
+| Cohere Rerank | `cohere` | `https://api.cohere.com` | `POST /v2/rerank` |
+| Jina Rerank | `jina` | `https://api.jina.ai` | `POST /v1/rerank` |
+
+The native adapters also accept their versioned base URLs and preserve configured reverse proxy prefixes. A rerank alias may use compatible, Cohere and Jina targets together. The Cohere and Jina adapters serve only Rerank aliases. [Cohere Rerank](https://docs.cohere.com/reference/rerank) · [Jina Rerank](https://api.jina.ai/scalar)
 
 ```sh
 curl https://clever.example/v1/rerank \
@@ -492,9 +500,11 @@ curl https://clever.example/v1/rerank \
 {"model":"search-rerank","results":[{"index":1,"relevance_score":0.98}],"usage":{"prompt_tokens":14,"total_tokens":14}}
 ```
 
-Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text documents, each of up to 32,768 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Clever bounds the upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the shared request deadline. `top_n` is an integer between 1 and the number of documents and defaults to that number. Results contain unique zero-based document indices and finite relevance scores in descending order. The request supports plain text and buffered JSON responses. For the common text request, use the OpenAI-compatible adapter with the versioned base URL `https://api.cohere.com/v2` or `https://api.jina.ai/v1` and the provider’s registered model name. [Cohere Rerank](https://docs.cohere.com/reference/rerank) · [Jina Reranker](https://jina.ai/en-US/api-dashboard/reranker/)
+Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text documents, each of up to 32,768 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Clever bounds the upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the shared request deadline. `top_n` is an integer between 1 and the number of documents and defaults to that number. Results contain unique zero-based document indices and finite relevance scores in descending order.
 
-The usage ledger accepts consistent `usage.prompt_tokens`, `usage.input_tokens` and `usage.total_tokens` counts, or Cohere’s `meta.billed_units.input_tokens` when the response has no top-level token counts. A provider that supplies only `search_units` leaves token usage unknown. The caller sees the public alias, ranked indices, scores and recognized token counts.
+Use `max_tokens_per_doc` with Cohere to set the maximum tokens per document. Use `return_documents: true` with Jina to include each ranked document's original text at `results[].document.text`. Jina requests omit document text from the result by default. Requests with a native option use only targets that support that option and return HTTP 400 if none are eligible. Existing versioned bases such as `https://api.cohere.com/v2` and `https://api.jina.ai/v1` still support the common text request with the OpenAI-compatible adapter.
+
+The usage ledger accepts consistent `usage.prompt_tokens`, `usage.input_tokens` and `usage.total_tokens` counts, or Cohere’s `meta.billed_units.input_tokens` when the response has no top-level token counts. A provider that supplies only `search_units` leaves token usage unknown. The caller sees the public alias, ranked indices, scores and recognized token counts, plus the original document text when requested with Jina.
 
 Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
 

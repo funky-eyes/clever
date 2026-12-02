@@ -5,16 +5,31 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.exc.JsonNodeException;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
+import java.util.List;
 import java.util.Set;
 
-/** Buffered reranking for compatible upstreams accepting text documents and returning scored indices. */
+/** Buffered text reranking over OpenAI-compatible, Cohere and Jina HTTP APIs. */
 final class OpenAiRerank {
+    static final String COHERE = "cohere";
+    static final String JINA = "jina";
     private static final int MAX_QUERY_LENGTH = 4096;
     private static final int MAX_DOCUMENTS = 256;
     private static final int MAX_DOCUMENT_LENGTH = 32_768;
-    private static final Set<String> FIELDS = Set.of("model", "query", "documents", "top_n");
+    private static final Set<String> FIELDS =
+            Set.of("model", "query", "documents", "top_n", "max_tokens_per_doc", "return_documents");
+    private static final List<String> COHERE_SUFFIXES = List.of("/v2/rerank", "/compatibility/v1", "/v1", "/v2");
+    private static final List<String> JINA_SUFFIXES = List.of("/v1/rerank", "/v1");
 
-    record Request(ObjectNode body, int documents, int topN) {}
+    record Request(ObjectNode body, int documents, int topN, String nativeOption) {
+        boolean supportedBy(String adapter) {
+            return switch (nativeOption) {
+                case "max_tokens_per_doc" -> COHERE.equals(adapter);
+                case "return_documents" -> JINA.equals(adapter);
+                case null, default -> true;
+            };
+        }
+    }
 
     record Result(ObjectNode body, LlmUsageStore.Counts counts) implements OpenAiChatAdapter.JsonResult {}
 
@@ -39,7 +54,34 @@ final class OpenAiRerank {
             throw Failure.invalid("top_n", "Expected an integer from 1 through the document count.");
         int topN = body.has("top_n") ? limit.intValue() : documents.size();
         body.put("top_n", topN);
-        return new Request(body, documents.size(), topN);
+        var maxTokens = body.get("max_tokens_per_doc");
+        if (maxTokens != null
+                && (!maxTokens.isIntegralNumber() || !maxTokens.canConvertToInt() || maxTokens.intValue() <= 0))
+            throw Failure.invalid("max_tokens_per_doc", "Expected a positive integer.");
+        var returnDocuments = body.get("return_documents");
+        if (returnDocuments != null && !returnDocuments.isBoolean())
+            throw Failure.invalid("return_documents", "Expected a boolean.");
+        if (maxTokens != null && returnDocuments != null)
+            throw Failure.invalid("return_documents", "Cohere and Jina rerank options cannot be combined.");
+        String nativeOption =
+                maxTokens != null ? "max_tokens_per_doc" : returnDocuments != null ? "return_documents" : null;
+        return new Request(body, documents.size(), topN, nativeOption);
+    }
+
+    static URI endpoint(URI base, String adapter) {
+        if (!COHERE.equals(adapter) && !JINA.equals(adapter)) return OpenAiChatAdapter.endpoint(base, "rerank");
+        if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
+            throw Failure.provider();
+        boolean cohere = COHERE.equals(adapter);
+        String root = base.toASCIIString().replaceFirst("/+$", "");
+        String path = base.getRawPath().replaceFirst("/+$", "");
+        for (String suffix : cohere ? COHERE_SUFFIXES : JINA_SUFFIXES) {
+            if (path.endsWith(suffix)) {
+                root = root.substring(0, root.length() - suffix.length());
+                break;
+            }
+        }
+        return OpenAiChatAdapter.endpoint(URI.create(root), cohere ? "v2/rerank" : "v1/rerank");
     }
 
     static Result response(byte[] bytes, String alias, Request request) {
@@ -50,6 +92,8 @@ final class OpenAiRerank {
         var body = OpenAiChatJson.JSON.createObjectNode().put("model", alias);
         var output = body.putArray("results");
         var seen = new boolean[request.documents()];
+        boolean returnDocuments = request.body().path("return_documents").asBoolean(false);
+        var documents = request.body().path("documents");
         double previous = Double.POSITIVE_INFINITY;
         try {
             for (var item : results) {
@@ -62,7 +106,9 @@ final class OpenAiRerank {
                 if (seen[position] || !Double.isFinite(number) || number > previous) throw Failure.provider();
                 seen[position] = true;
                 previous = number;
-                output.addObject().put("index", position).set("relevance_score", score);
+                var result = output.addObject().put("index", position);
+                result.set("relevance_score", score);
+                if (returnDocuments) result.putObject("document").set("text", documents.get(position));
             }
         } catch (JsonNodeException e) {
             throw Failure.provider();

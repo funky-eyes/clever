@@ -83,7 +83,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN ('chat','chat_audio_input','chat_audio_output','embeddings','realtime')) OR"
             + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings')) OR"
             + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate')) OR"
-            + " (p.adapter='zhipuai' AND COALESCE(s.capability,m.capability)='video'))";
+            + " (p.adapter='zhipuai' AND COALESCE(s.capability,m.capability)='video') OR"
+            + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """

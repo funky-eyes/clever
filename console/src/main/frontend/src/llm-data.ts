@@ -1,5 +1,5 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'bedrock', 'vertex', 'zhipuai'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'bedrock', 'vertex', 'zhipuai', 'cohere', 'jina'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
 const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
   providerAdapters.some(adapter => value === adapter);
@@ -16,6 +16,7 @@ export type Provider = {
 };
 export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
+  if (adapter === 'cohere' || adapter === 'jina') return capability === 'rerank';
   if (capability === 'video' || adapter === 'zhipuai') return capability === 'video' && adapter === 'zhipuai';
   if (capability === 'realtime') return adapter === 'openai' || adapter === 'azure-openai';
   if (capability === 'passthrough') return adapter === 'openai';

@@ -1181,7 +1181,8 @@ public final class LlmManagementApi {
         String base = field(b, "base_url", 2048, create ? null : old.baseUrl());
         String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
         if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)
-                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO))
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");

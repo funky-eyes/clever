@@ -153,6 +153,8 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
+            return capability == Capability.RERANK;
         if (capability == Capability.VIDEO || "zhipuai".equals(adapter))
             return capability == Capability.VIDEO && "zhipuai".equals(adapter);
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);

@@ -330,6 +330,13 @@ public final class OpenAiApi {
             caller.current();
             throw new LlmCallerAccess.Denied();
         }
+        if (rerank != null && rerank.nativeOption() != null) {
+            routes = trace.filter(routes, route -> rerank.supportedBy(route.adapter()), "protocol_incompatible");
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid(rerank.nativeOption(), "No configured target supports this rerank option.");
+            }
+        }
         if (responses != null && body.hasNonNull("previous_response_id")) callers.recheck(caller, routes.getFirst());
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
@@ -753,7 +760,7 @@ public final class OpenAiApi {
                             decisions, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 if (rerank != null)
                     return adapter.rerank(
-                            rerank, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                            rerank, model, base, wire, secret, request.requestAborted(), key, credentialId, deadline);
                 if (bridge)
                     return adapter.respondFromChat(
                             responses,

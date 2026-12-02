@@ -396,14 +396,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiRerank.Request input,
             LlmRegistry.Model model,
             URI base,
+            String wire,
             String secret,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
             long deadline)
             throws IOException, InterruptedException {
-        var request = upstreamRequest(
-                endpoint(base, "rerank"), payload(modelPayload(input.body(), model)), secret, false, deadline);
+        if (!input.supportedBy(wire))
+            throw Failure.invalid(input.nativeOption(), "The target does not support this rerank option.");
+        var body = modelPayload(input.body(), model);
+        if (OpenAiRerank.JINA.equals(wire) && !body.has("return_documents")) body.put("return_documents", false);
+        var request = upstreamRequest(OpenAiRerank.endpoint(base, wire), payload(body), secret, false, deadline);
         return bufferedJsonResponse(
                 request,
                 bytes -> OpenAiRerank.response(bytes, model.name(), input),
