@@ -306,16 +306,22 @@ class ExperimentalHttp1TlsTransportTest {
     }
 
     @Test
-    void trustedTlsRetainsResponseLimitAndBodyDeadline() throws Exception {
+    void trustedTlsEnforcesResponseSizeLimit() throws Exception {
         try (TlsFixture server = new TlsFixture(false);
                 var transport = trustedTransport()) {
             assertThatThrownBy(() -> transport
                             .send(request(server.port(), "localhost", Duration.ofSeconds(3), 1), () -> {}, () -> {})
                             .get(4, TimeUnit.SECONDS))
                     .isInstanceOf(ExecutionException.class)
-                    .hasCauseInstanceOf(IOException.class);
+                    .cause()
+                    .isExactlyInstanceOf(IOException.class)
+                    .hasMessage("Experimental response exceeds limit");
             assertThat(server.requests).hasValue(1);
         }
+    }
+
+    @Test
+    void trustedTlsHonorsDeadlineAfterPartialResponse() throws Exception {
         try (TlsFixture server = new TlsFixture(true);
                 var transport = trustedTransport()) {
             assertThatThrownBy(() -> transport
@@ -324,6 +330,9 @@ class ExperimentalHttp1TlsTransportTest {
                     .isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(java.net.http.HttpTimeoutException.class);
             assertThat(server.requests).hasValue(1);
+            assertThat(server.partialResponseFlushed.getCount())
+                    .as("fixture flushed headers and a partial body before the deadline")
+                    .isZero();
         }
     }
 
@@ -617,6 +626,7 @@ class ExperimentalHttp1TlsTransportTest {
         private final AtomicInteger requests = new AtomicInteger();
         private final AtomicReference<String> sni = new AtomicReference<>();
         private final CountDownLatch handshakeSeen = new CountDownLatch(1);
+        private final CountDownLatch partialResponseFlushed = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final Thread acceptor;
 
@@ -662,7 +672,10 @@ class ExperimentalHttp1TlsTransportTest {
                 socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
                 socket.getOutputStream().write(body);
                 socket.getOutputStream().flush();
-                if (stallBody) release.await(3, TimeUnit.SECONDS);
+                if (stallBody) {
+                    partialResponseFlushed.countDown();
+                    release.await(3, TimeUnit.SECONDS);
+                }
             } catch (IOException ignored) {
                 // TLS rejection, cancellation and timeout close the fixture socket.
             } catch (InterruptedException interrupted) {
