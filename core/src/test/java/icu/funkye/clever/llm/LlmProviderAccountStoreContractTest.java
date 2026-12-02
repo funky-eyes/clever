@@ -3,7 +3,9 @@ package icu.funkye.clever.llm;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
@@ -24,8 +26,12 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -35,6 +41,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -62,11 +70,107 @@ class LlmProviderAccountStoreContractTest {
         external(StandardDatabaseDialect.MYSQL, "MYSQL");
     }
 
+    @Test
+    void finalDispatchReadsAccountAndGrantTogether() throws Exception {
+        finalDispatchReadsAccountAndGrantTogether(StandardDatabaseDialect.H2, memoryUrl(), "sa", "");
+    }
+
+    private static void finalDispatchReadsAccountAndGrantTogether(
+            StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
+        var beforeAccountRead = new AtomicReference<LlmCallerStore.Recheck>();
+        var verificationSql = new AtomicReference<String>();
+        var config = config(url, user, password);
+        try (var writer = new HikariDataSource(config);
+                var reader = new HikariDataSource(config) {
+                    @Override
+                    public Connection getConnection() throws SQLException {
+                        return observeAccountRead(super.getConnection(), beforeAccountRead, verificationSql);
+                    }
+                }) {
+            new JdbcSchemaMigrator(writer, dialect).migrate();
+            var cipher = cipher();
+            var registry = new JdbcLlmRegistry(writer, cipher);
+            var accountWriter = new JdbcLlmProviderAccountStore(writer, cipher);
+            var accountReader = new JdbcLlmProviderAccountStore(reader, cipher);
+            var identities = new JdbcIdentityStore(writer);
+            identities.ensureBuiltInRoles();
+            String suffix = id().substring(0, 12);
+            var owner = identities.createUser("fence-owner-" + suffix, null, null, "hash", true, List.of());
+            String team = identities.createTeam("fence-team-" + suffix, "", owner.id(), List.of()).id();
+            String provider = id(), model = id(), platform = LlmRegistry.PLATFORM;
+            String endpoint = "http://127.0.0.1:6011/v1";
+            String alias = "fenced-" + suffix;
+            registry.createProvider(new LlmRegistry.Provider(
+                    provider, platform, alias, endpoint, "openai", true, true, 0), PRIMARY);
+            registry.createModel(new LlmRegistry.Model(model, platform, alias, provider, "wire", true, 0));
+            registry.grantModel(model, team);
+            var granted = registry.models(team, "", 10).getFirst();
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(id(), owner.id(), "fenced", Set.of("llm.invoke"), Set.of(team), false,
+                    now, now + 3600, null);
+            registry.issue(token, Set.of(granted.id()));
+            var jwt = new LocalJwtService(Optional.of("local-test-only-signing-key-for-account-fence"));
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(writer), identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(writer)));
+            var caller = auth.verifyApiCaller(new GatewayRequest("GET", "/v1/models", null,
+                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))), new byte[0], null));
+            var readRegistry = new JdbcLlmRegistry(reader, cipher);
+            var access = new LlmCallerAccess(auth, readRegistry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    LlmOidcCallers.disabled(), readRegistry, accountReader);
+            var route = registry.resolveGranted(token.jti(), team, alias);
+            accountWriter.replaceSecondary(provider, 0, 0, true, true, SECONDARY);
+            var selected = accountReader.plan(route).choices().getLast();
+
+            var dispatched = new AtomicInteger();
+            LlmCallerAccess.Dispatch<String> send = (id, registration, adapter, uri, secret) -> {
+                dispatched.incrementAndGet();
+                return secret;
+            };
+            assertThat(access.dispatchAccount(caller, route, selected, send)).isEqualTo(SECONDARY);
+
+            beforeAccountRead.set(() -> accountWriter.replaceSecondary(
+                    provider, 0, selected.version(), true, true, ROTATED));
+            assertThatThrownBy(() -> access.dispatchAccount(caller, route, selected, send))
+                    .isInstanceOf(LlmProviderAccountStore.Unavailable.class);
+            var replacement = accountReader.plan(route).choices().getLast();
+            assertThat(replacement.id()).isEqualTo(selected.id());
+
+            beforeAccountRead.set(() -> registry.revokeModel(model, team));
+            assertThatThrownBy(() -> access.dispatchAccount(caller, route, replacement, send))
+                    .isInstanceOf(LlmRegistry.Conflict.class);
+            assertThat(verificationSql.get()).contains("clever_llm_token_model", "clever_llm_provider_account");
+            assertThat(dispatched.get()).isOne();
+        }
+    }
+
+    private static Connection observeAccountRead(
+            Connection connection, AtomicReference<LlmCallerStore.Recheck> beforeAccountRead,
+            AtomicReference<String> verificationSql) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName()) && args[0] instanceof String sql
+                            && sql.contains("LEFT JOIN clever_llm_provider_account a")) {
+                        var mutation = beforeAccountRead.getAndSet(null);
+                        if (mutation != null) {
+                            verificationSql.set(sql);
+                            mutation.run();
+                        }
+                    }
+                    try {
+                        return method.invoke(connection, args);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
+
     private static void external(StandardDatabaseDialect dialect, String database) throws Exception {
         String prefix = "CLEVER_TEST_" + database + "_";
         String url = System.getenv(prefix + "URL");
         assumeTrue(url != null && !url.isBlank());
-        contract(dialect, url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"));
+        String user = System.getenv(prefix + "USER"), password = System.getenv(prefix + "PASSWORD");
+        contract(dialect, url, user, password);
+        finalDispatchReadsAccountAndGrantTogether(dialect, url, user, password);
     }
 
     private static void contract(StandardDatabaseDialect dialect, String url, String user, String password)

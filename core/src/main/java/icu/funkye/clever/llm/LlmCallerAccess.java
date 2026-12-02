@@ -141,13 +141,15 @@ public final class LlmCallerAccess {
             Dispatch<T> transport)
             throws Exception {
         if (account == null) return dispatch(caller, route, transport);
-        return dispatch(caller, route, (credential, model, adapter, uri, primarySecret) -> {
-            var selectedSecret = providerAccounts.secret(route, account, primarySecret);
-            // The selected credential can have a separate revision from the authorized Provider registration.
-            recheck(caller, route);
-            return LlmProviderThrottle.inspectOpenAi(
-                    adapter, () -> transport.send(credential, model, adapter, uri, selectedSecret));
-        });
+        String id = caller.credentialId();
+        return store.dispatchGranted(
+                id,
+                route,
+                account,
+                targets,
+                () -> recheck(caller, route),
+                (model, adapter, uri, secret) -> LlmProviderThrottle.inspectOpenAi(
+                        adapter, () -> transport.send(id, model, adapter, uri, secret)));
     }
 
     void accountLimited(
