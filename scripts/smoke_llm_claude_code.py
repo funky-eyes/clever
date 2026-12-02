@@ -2,6 +2,7 @@
 """Run the installed Claude Code against Clever and a controlled Anthropic provider."""
 
 import argparse
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -10,10 +11,11 @@ import secrets
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from llm_tool_output_fixture import VARIANTS, fixture_text, observe_tool_text
+from llm_tool_output_fixture import VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage
 from smoke_llm_openai_sdk import api, gateway
 
 ALIAS = "team-claude"
@@ -141,26 +143,31 @@ def run(jar, executable, tool_output_variant=None):
             manage("PUT", f"/llm/models/{model}/teams/{team}", {}, 204)
             models = manage("GET", f"/teams/{team}/llm/models", expected=200)["items"]
             team_model = next(row["id"] for row in models if row["name"] == ALIAS)
-            token = manage("POST", "/tokens", dict(
+            caller = manage("POST", "/tokens", dict(
                 name="Claude Code smoke", team_id=team, permissions=["llm.invoke"],
-                allowed_model_ids=[team_model]))["access_token"]
+                allowed_model_ids=[team_model]))
+            token = caller["access_token"]
 
-            env = {name: value for name, value in os.environ.items()
-                   if not name.startswith(("ANTHROPIC_", "CLAUDE_CODE_")) and name != "CLAUDE_CONFIG_DIR"}
-            env.update(
-                CLAUDE_CONFIG_DIR=str(root / "claude"), ANTHROPIC_BASE_URL=base,
-                ANTHROPIC_AUTH_TOKEN=token, ANTHROPIC_MODEL=ALIAS, ANTHROPIC_CUSTOM_MODEL_OPTION=ALIAS,
-                ANTHROPIC_DEFAULT_HAIKU_MODEL=ALIAS, ANTHROPIC_DEFAULT_OPUS_MODEL=ALIAS,
-                ANTHROPIC_DEFAULT_SONNET_MODEL=ALIAS, CLAUDE_CODE_SUBAGENT_MODEL=ALIAS,
-                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_NONESSENTIAL_MODEL_CALLS="1",
-            )
-            result = subprocess.run(
-                [executable, "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-                 "--allowedTools", "Read", "--tools", "Read", "--max-turns", "3", "--verbose",
-                 "--output-format", "stream-json", "--include-partial-messages",
-                 f"Use the Read tool on {fixture}."],
-                cwd=root, env=env, capture_output=True, text=True, timeout=45, check=False,
-            )
+            observer = observe_inference(base, token) if tool_output_variant else nullcontext((base, ()))
+            with observer as (inference_base, requests):
+                env = {name: value for name, value in os.environ.items()
+                       if not name.startswith(("ANTHROPIC_", "CLAUDE_CODE_")) and name != "CLAUDE_CONFIG_DIR"}
+                env.update(
+                    CLAUDE_CONFIG_DIR=str(root / "claude"), ANTHROPIC_BASE_URL=inference_base,
+                    ANTHROPIC_AUTH_TOKEN=token, ANTHROPIC_MODEL=ALIAS, ANTHROPIC_CUSTOM_MODEL_OPTION=ALIAS,
+                    ANTHROPIC_DEFAULT_HAIKU_MODEL=ALIAS, ANTHROPIC_DEFAULT_OPUS_MODEL=ALIAS,
+                    ANTHROPIC_DEFAULT_SONNET_MODEL=ALIAS, CLAUDE_CODE_SUBAGENT_MODEL=ALIAS,
+                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_NONESSENTIAL_MODEL_CALLS="1",
+                )
+                started = time.monotonic()
+                result = subprocess.run(
+                    [executable, "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                     "--allowedTools", "Read", "--tools", "Read", "--max-turns", "3", "--verbose",
+                     "--output-format", "stream-json", "--include-partial-messages",
+                     f"Use the Read tool on {fixture}."],
+                    cwd=root, env=env, capture_output=True, text=True, timeout=45, check=False,
+                )
+                wall_ms = round((time.monotonic() - started) * 1000)
             events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
             final = next((event for event in reversed(events) if event["type"] == "result"), {})
             expected_evidence = tool_output_variant != "missing-fact"
@@ -179,8 +186,10 @@ def run(jar, executable, tool_output_variant=None):
             if tool_output_variant is not None:
                 assert provider.observation is not None, "Missing correlated plain-text Read result"
                 assert provider.observation["evidence_preserved"] is expected_evidence
-                print(json.dumps(dict(client="claude-code", variant=tool_output_variant,
-                                      task_success=final.get("result") == TEXT, **provider.observation)))
+                usage = settled_usage(api, base, admin, team, caller["token"]["id"], requests)
+                print(json.dumps(dict(client="claude-code", variant=tool_output_variant, wall_ms=wall_ms,
+                                      tool_calls=1, task_success=final.get("result") == TEXT, usage=usage,
+                                      **provider.observation)))
                 return
             history = calls[-1][1]["messages"]
             returned = [block for message in history if isinstance(message["content"], list)

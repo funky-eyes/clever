@@ -1,5 +1,13 @@
 """Synthetic plain-text evidence shared by the two CLI evaluation fixtures."""
 
+from contextlib import contextmanager
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+import time
+from urllib.parse import urlsplit
+from uuid import UUID
+
 VARIANTS = ("baseline", "collapsed", "missing-fact")
 REQUIRED_FACTS = (
     "ERROR src/build_fixture.py:17 decode failed (E042)",
@@ -22,4 +30,128 @@ def observe_tool_text(text):
     return {
         "tool_output_bytes": len(text.encode("utf-8")),
         "evidence_preserved": all(fact in text for fact in REQUIRED_FACTS),
+    }
+
+
+@contextmanager
+def observe_inference(gateway_url, token):
+    """Capture request IDs at the CLI boundary of the disposable gateway."""
+    origin = urlsplit(gateway_url)
+    if (origin.scheme != "http" or origin.hostname != "127.0.0.1" or not origin.port
+            or origin.username or origin.path or origin.query or origin.fragment):
+        raise ValueError("The measurement gateway must be local")
+    requests = []
+
+    class Observer(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.forward("/v1/models")
+
+        def do_POST(self):
+            self.forward("/v1/messages", "/v1/messages/count_tokens", "/v1/responses")
+
+        def forward(self, *routes):
+            path = urlsplit(self.path)
+            if path.scheme or path.netloc or path.path not in routes:
+                self.send_error(404)
+                return
+            if self.headers.get("Authorization") != "Bearer " + token and self.headers.get("X-Api-Key") != token:
+                self.send_error(401)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400)
+                return
+            if not 0 <= size <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
+                self.send_error(413)
+                return
+            connection = HTTPConnection("127.0.0.1", origin.port, timeout=10)
+            started = False
+            try:
+                connection.putrequest(self.command, self.path)
+                for name, value in self.headers.items():
+                    key = name.lower()
+                    if key in {"accept", "authorization", "content-length", "content-type", "x-api-key"} or key.startswith("anthropic-"):
+                        connection.putheader(name, value)
+                connection.endheaders(self.rfile.read(size) if size else None)
+                with connection.getresponse() as response:
+                    if path.path in {"/v1/messages", "/v1/responses"}:
+                        requests.append((response.getheader("X-Clever-Request-ID"), response.status))
+                    self.send_response(response.status)
+                    for name, value in response.getheaders():
+                        if name.lower() in {"content-type", "request-id", "x-request-id", "x-clever-request-id"}:
+                            self.send_header(name, value)
+                    self.end_headers()
+                    started = True
+                    while chunk := response.read1(16384):
+                        self.wfile.write(chunk)
+            except (OSError, HTTPException):
+                if not started:
+                    self.send_error(502)
+            finally:
+                connection.close()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Observer) as observer:
+        threading.Thread(target=observer.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{observer.server_port}", requests
+        finally:
+            observer.shutdown()
+
+
+def settled_usage(api, base, admin, team, caller, requests):
+    """Read inference attempts and the dedicated caller's cache usage from Clever."""
+    if len(requests) != 2:
+        raise RuntimeError("Expected two observed inference requests")
+    ids = [request_id for request_id, _ in requests]
+    if len(set(ids)) != 2 or any(status != 200 for _, status in requests):
+        raise RuntimeError("Inference request capture failed")
+    try:
+        if not all(isinstance(value, str) and str(UUID(value)) == value for value in ids):
+            raise ValueError()
+    except ValueError:
+        raise RuntimeError("Inference response did not provide valid Clever request IDs") from None
+    root = f"/teams/{team}/llm/usage"
+    terminal = []
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        terminal.clear()
+        for request_id in ids:
+            status, data = api(base, "GET", f"{root}/attempts?request_id={request_id}", bearer=admin)
+            if status != 200 or data["request_id"] != request_id:
+                raise RuntimeError("Clever attempt lookup failed")
+            rows = data["attempts"]
+            if not rows or any(row["usage_state"] == "pending" for row in rows):
+                break
+            if len(rows) != 1 or rows[0]["attempt"] != 1 or rows[0]["outcome"] != "success":
+                raise RuntimeError("Expected one successful attempt per inference request")
+            row = rows[0]
+            terminal.append({"request_id": request_id, **{key: row[key] for key in
+                             ("attempt", "alias", "provider_model", "operation", "outcome", "usage_state", "tokens")}})
+        if len(terminal) == len(ids):
+            break
+        time.sleep(0.05)
+    else:
+        raise TimeoutError("Clever usage did not settle")
+
+    status, aggregate = api(base, "GET", f"{root}?caller_id={caller}", bearer=admin)
+    if status != 200 or aggregate["usage_states"]["pending"]:
+        raise RuntimeError("Clever caller usage lookup did not show settled usage")
+    # Token-count requests can also be present in caller usage. They contribute no inference tokens.
+    tokens = {key: aggregate["tokens"][key] for key in ("input", "output", "cached", "total")}
+    for key in ("input", "output", "total"):
+        known = [row["tokens"][key] for row in terminal if row["tokens"][key] is not None]
+        if tokens[key] != (sum(known) if known else None):
+            raise RuntimeError("Clever caller usage did not match the observed inference attempts")
+    states = [row["usage_state"] for row in terminal]
+    return {
+        "source": "loopback_mock",
+        "attempts": terminal,
+        "tokens": tokens,
+        "provider_reported_attempts": states.count("provider_reported"),
     }

@@ -12,8 +12,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
-from llm_tool_output_fixture import VARIANTS, fixture_text, observe_tool_text
+from llm_tool_output_fixture import VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage
 from smoke_llm_openai_sdk import api, gateway
 
 
@@ -217,17 +218,23 @@ def verify(jar, codex, capabilities, output_variant=None):
             manage("PUT", f"/llm/models/{platform_model}/teams/{team}", 204, {})
             model = next(item for item in manage("GET", f"/teams/{team}/llm/models", 200)["items"]
                          if item["name"] == alias)
-            token = manage("POST", "/tokens", 201, {"name": alias, "team_id": team, "permissions": ["llm.invoke"],
-                                                    "allowed_model_ids": [model["id"]]})["access_token"]
+            caller = manage("POST", "/tokens", 201, {"name": alias, "team_id": team, "permissions": ["llm.invoke"],
+                                                     "allowed_model_ids": [model["id"]]})
+            token = caller["access_token"]
             if output_variant:
                 expected_success = output_variant != "missing-fact"
-                run_codex(codex, root, base, alias, token,
-                          prompt="Read fixture.log with the local command tool and verify its build evidence.",
-                          expected_output=EVIDENCE_OK if expected_success else EVIDENCE_MISSING)
+                with observe_inference(base, token) as (inference_base, requests):
+                    started = time.monotonic()
+                    run_codex(codex, root, inference_base, alias, token,
+                              prompt="Read fixture.log with the local command tool and verify its build evidence.",
+                              expected_output=EVIDENCE_OK if expected_success else EVIDENCE_MISSING)
+                    wall_ms = round((time.monotonic() - started) * 1000)
                 assert origin.calls.get(capability) == 2 and origin.observation is not None
                 assert origin.observation["evidence_preserved"] == expected_success
+                usage = settled_usage(api, base, admin, team, caller["token"]["id"], requests)
                 print(json.dumps({"client": "codex", "variant": output_variant, **origin.observation,
-                                  "task_success": expected_success}))
+                                  "wall_ms": wall_ms, "tool_calls": 1, "task_success": expected_success,
+                                  "usage": usage}))
             else:
                 run_codex(codex, root, base, alias, token)
                 assert origin.calls.get(capability) == 3, capability
