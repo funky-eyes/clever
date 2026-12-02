@@ -186,35 +186,53 @@ class ReplicaRateLimitStoreTest {
 
     @Test
     void concurrentDenialsShareTheAbsoluteResetTime() throws Exception {
+        assertConcurrentResetTimes(1);
+    }
+
+    @Test
+    void concurrentLastTokenConsumptionPreservesTheAbsoluteResetTimes() throws Exception {
+        assertConcurrentResetTimes(2);
+    }
+
+    private static void assertConcurrentResetTimes(int burst) throws Exception {
         try (var store = new ReplicaRateLimitStore();
                 var callers = Executors.newFixedThreadPool(2)) {
             var scopes = new String[25_000];
             for (int i = 0; i < scopes.length; i++) {
                 scopes[i] = "reset-" + i;
-                acquireSlowBucket(store, scopes[i], 1_000);
+                assertThat(acquireSlowBucket(store, scopes[i], 1_000, burst))
+                        .isEqualTo(new RateLimitResult(true, burst - 1, 61));
             }
             var start = new CyclicBarrier(2);
-            var expected = new RateLimitResult(false, 0, 61);
-            var early = callers.submit(() -> firstDenialMismatch(store, start, scopes, 2_000, expected));
-            var late = callers.submit(() -> firstDenialMismatch(store, start, scopes, 3_000, expected));
-            assertThat(early.get(15, TimeUnit.SECONDS)).isNull();
-            assertThat(late.get(15, TimeUnit.SECONDS)).isNull();
+            var early = callers.submit(() -> concurrentResults(store, start, scopes, 2_000, burst));
+            var late = callers.submit(() -> concurrentResults(store, start, scopes, 3_000, burst));
+            var earlyResults = early.get(15, TimeUnit.SECONDS);
+            var lateResults = late.get(15, TimeUnit.SECONDS);
+            for (int i = 0; i < scopes.length; i++) {
+                assertResetTime(earlyResults[i]);
+                assertResetTime(lateResults[i]);
+                int admissions = (earlyResults[i].allowed() ? 1 : 0) + (lateResults[i].allowed() ? 1 : 0);
+                assertThat(admissions).isEqualTo(burst - 1);
+            }
         }
     }
 
-    private static RateLimitResult firstDenialMismatch(
-            ReplicaRateLimitStore store, CyclicBarrier start, String[] scopes, long now, RateLimitResult expected)
-            throws Exception {
-        RateLimitResult firstMismatch = null;
-        for (String scope : scopes) {
+    private static void assertResetTime(RateLimitResult result) {
+        long expected = result.allowed() ? 121 : 61;
+        assertThat(result).isEqualTo(new RateLimitResult(result.allowed(), 0, expected));
+    }
+
+    private static RateLimitResult[] concurrentResults(
+            ReplicaRateLimitStore store, CyclicBarrier start, String[] scopes, long now, int burst) throws Exception {
+        var results = new RateLimitResult[scopes.length];
+        for (int i = 0; i < scopes.length; i++) {
             start.await(5, TimeUnit.SECONDS);
-            var result = acquireSlowBucket(store, scope, now);
-            if (!result.equals(expected) && firstMismatch == null) firstMismatch = result;
+            results[i] = acquireSlowBucket(store, scopes[i], now, burst);
         }
-        return firstMismatch;
+        return results;
     }
 
-    private static RateLimitResult acquireSlowBucket(ReplicaRateLimitStore store, String scope, long now) {
-        return store.acquire("p", scope, now, 1, 60_000, 1, RateLimitAlgorithm.TOKEN_BUCKET);
+    private static RateLimitResult acquireSlowBucket(ReplicaRateLimitStore store, String scope, long now, int burst) {
+        return store.acquire("reset", scope, now, 1, 60_000, burst, RateLimitAlgorithm.TOKEN_BUCKET);
     }
 }
