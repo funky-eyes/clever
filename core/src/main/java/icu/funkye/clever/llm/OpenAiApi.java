@@ -362,6 +362,22 @@ public final class OpenAiApi {
                     && aliasCapability != LlmRegistry.Capability.RESPONSES_AUTO)
                 throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
             OpenAiResponses.configure(responses, stateful);
+            if (responses.media().audio() || responses.media().pdf()) {
+                routes = trace.filter(
+                        routes,
+                        route -> responses
+                                .media()
+                                .supports(
+                                        route.adapter(),
+                                        route.providerModel(),
+                                        route.baseUrl(),
+                                        responsesBridge(route.capability(), route.adapter(), responses)),
+                        "protocol_incompatible");
+                if (routes.isEmpty()) {
+                    caller.current();
+                    throw Failure.invalid("input", "No configured target supports these Responses media inputs.");
+                }
+            }
         }
         boolean stored = stateful && initial.path("store").booleanValue();
         String previousId = stateful ? initial.path("previous_response_id").stringValue(null) : null;
@@ -390,7 +406,7 @@ public final class OpenAiApi {
         boolean headroomSurface = plainChat
                 || gemini != null
                 || anthropic == AnthropicAction.GENERATE
-                || responses != null && !stateful && !OpenAiResponses.hasImages(initial.path("input"));
+                || responses != null && !stateful && !responses.media().any();
         var generationPolicy = headroomSurface ? callers.chatPolicy(generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
         var geminiBridge = gemini == null ? null : geminiBridge(gemini, routes, generationPolicy);
         if (gemini != null) {
@@ -818,6 +834,8 @@ public final class OpenAiApi {
                                 || audioOut
                                 || model.capability() == capability)
                         || !LlmRegistry.supports(wire, model.capability())
+                        || responses != null
+                                && !responses.media().supports(wire, model.providerModel(), base.toString(), bridge)
                         || audioInput && !audioIn
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
@@ -1359,7 +1377,11 @@ public final class OpenAiApi {
         try {
             var compressed = OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
             return new OpenAiResponses.Request(
-                    compressed.body(), compressed.stream(), compressed.tools(), original.bridgeTools());
+                    compressed.body(),
+                    compressed.stream(),
+                    compressed.tools(),
+                    original.bridgeTools(),
+                    compressed.media());
         } catch (Failure invalid) {
             throw LlmHeadroom.error();
         }
@@ -1380,7 +1402,9 @@ public final class OpenAiApi {
         return responses != null
                 && (capability == LlmRegistry.Capability.RESPONSES_BRIDGE
                         || capability == LlmRegistry.Capability.RESPONSES_AUTO
-                                && (!"openai".equals(adapter) || responses.bridgeTools() != null));
+                                && (!"openai".equals(adapter)
+                                        || responses.bridgeTools() != null
+                                        || responses.media().audio()));
     }
 
     private boolean supportsNativeRequest(

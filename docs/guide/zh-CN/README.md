@@ -341,6 +341,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 如果原生上游支持保存 Responses，请选择 **有状态 Responses API**，并在同一别名的下一次请求中将返回的 ID 作为 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
+Responses 可通过兼容的 Chat 目标接收内联 WAV 或 MP3 音频，并通过兼容的 OpenAI 目标接收内联 PDF。[内联音频与 PDF](../../llm-registry.md#inline-audio-and-pdfs)
+
 为支持旧版补全的 OpenAI 兼容供应商配置别名，将**模型能力**设为**文本补全**，并授权给调用令牌。使用 `client.completions.create(model="text", prompt="写一句话。")` 获取 JSON，或添加 `stream=True` 使用 SSE。[旧版文本补全](../../llm-registry.md#legacy-text-completions)
 
 将**供应商协议**选为 **Anthropic Messages**，填写 Anthropic API 前缀和密钥。为 Claude 配置 Chat 别名后，可用 `client.chat.completions` 调用。网关转换 JSON、SSE、函数工具和用量。 [Anthropic Messages](../../llm-registry.md#anthropic-messages-provider)

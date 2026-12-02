@@ -669,7 +669,7 @@ with client.responses.stream(model="respond", input="Summarize this request.") a
 
 Requests accept one UTF-8 JSON object with `model` and `input`. Input is a string or up to 128 items. Message items accept system, developer, user and assistant roles, with strings or `input_text` parts. Replayed assistant messages can include `output_text` or `refusal` parts. Replay a `function_call` and a later `function_call_output` with the same `call_id` to continue a turn. Each function result is a string. Preserve the tool's argument string and validate it in the application before executing the function.
 
-The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Stateless native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs are outside the supported request shape.
+The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Stateless native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true` and built-in tools are outside the stateless native request shape.
 
 In stateless native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal, function-call and supported reasoning items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
 
@@ -717,7 +717,7 @@ Set the model alias capability to **Responses API via Chat adapter** (`responses
 | `tools`, `tool_choice`, `parallel_tool_calls`, `additional_tools` | Alongside ordinary functions, stateless bridge aliases support Codex Lite namespaces, custom tools and client-side `tool_search`. Tools with deferred loading become callable after an authorized search result loads their definitions. Anthropic retains its adapter restrictions on tool arguments and instruction placement. |
 | `max_output_tokens`, `temperature`, `top_p`, `stream` | Map to the Chat output limit, sampling controls and streaming flag. The Anthropic adapter applies its own temperature range. |
 | JSON and SSE results | Serve text, refusal, function, custom and client tool-search items with the public alias, gateway-generated response/item IDs and the original provider call IDs. Normalize provider usage including cached input when reported. A length limit or content filter yields `incomplete`. |
-| Other features | The stateless request validator rejects unsupported fields, including stored continuation, background mode, images and hosted tools. Explicit native reasoning effort and reasoning history require a native Responses alias. |
+| Other features | The stateless request validator rejects stored continuation, background mode and hosted tools. Explicit native reasoning effort and reasoning history require a native Responses alias. |
 
 The stream emits Responses events as Chat chunks arrive. It completes only after a valid upstream finish and terminator. If the upstream fails after SSE is committed, Clever sends a Responses error event when the downstream connection is still writable. Authorization, attempt routing, quotas, budgets and usage settlement follow the same path as native Responses.
 
@@ -726,6 +726,14 @@ Select **Responses API with automatic provider routing** (`responses_auto`) to c
 Chat adapters that report `reasoning_content` return it as a bounded `reasoning` item, with matching SSE events. Any provider-reported reasoning token count remains a breakdown of output tokens.
 
 Run `python3 scripts/smoke_llm_responses_bridge.py --jar <shaded-jar>` to verify both adapters through two JVMs and the console. Use the same disposable PostgreSQL variables as the native probe. The script also uses Node.js with Playwright and Chromium. Set `CLEVER_PLAYWRIGHT_MODULE` or `CLEVER_CHROMIUM_EXECUTABLE` if using an existing installation.
+
+#### Inline audio and PDFs
+
+User messages can include an `input_audio` part containing `input_audio: {"data":"<Base64>","format":"wav"}`. The format can also be `mp3`. Use a bridge or automatic alias backed by a documented Chat audio model ID, such as `gpt-audio-1.5` or `gpt-audio-mini`. Azure OpenAI audio targets use `?api-version=v1` on the resource URL and a deployment named for a supported audio model. Audio inputs can accompany text and produce a text response. [OpenAI Chat audio](https://developers.openai.com/api/docs/guides/audio-chat-completions) · [Azure Chat audio](https://learn.microsoft.com/en-us/azure/foundry/openai/audio-completions-quickstart)
+
+For a PDF, send `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,<Base64>"}`. Use an OpenAI-compatible native or Chat target with a recognized vision model ID, such as `gpt-4o` or `gpt-5`. The optional filename is a PDF name without a directory. Native Responses preserves the optional PDF `detail` value (`auto`, `low` or `high`). The Chat bridge accepts files with no explicit `detail` and sends a Chat `file` content part. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
+
+Clever validates Base64 before dispatch, applies the configured request size limit and accepts up to 16 inline audio and PDF parts combined. Only compatible targets participate in routing. Inline media skips Headroom. PDF URLs and provider file IDs are unsupported on this path.
 
 ### Azure OpenAI provider
 
