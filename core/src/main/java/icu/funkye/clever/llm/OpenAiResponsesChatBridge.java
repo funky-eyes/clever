@@ -16,6 +16,10 @@ final class OpenAiResponsesChatBridge {
 
     static ObjectNode request(OpenAiResponses.Request input) {
         var source = input.body();
+        if (source.has("reasoning"))
+            throw Failure.invalid("reasoning", "Reasoning effort requires a native Responses model alias.");
+        if (OpenAiResponses.hasReasoningHistory(source.path("input")))
+            throw Failure.invalid("input", "Reasoning history requires a native Responses model alias.");
         var chat = JSON.createObjectNode();
         copy(source, chat, "model", "stream", "temperature", "top_p", "parallel_tool_calls");
         if (source.has("max_output_tokens")) chat.set("max_completion_tokens", source.get("max_output_tokens"));

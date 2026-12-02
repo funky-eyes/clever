@@ -11,10 +11,11 @@ import java.util.function.UnaryOperator;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
-/** Validates and projects text and function items on the OpenAI Responses wire protocol. */
+/** Validates and projects items on the OpenAI Responses wire protocol. */
 final class OpenAiResponses {
     static final int MAX_ITEMS = 128;
     static final int MAX_ARGUMENT_CHARS = 128 * 1024;
+    static final int MAX_REASONING_CHARS = 128 * 1024;
     private static final Set<String> FIELDS = Set.of(
             "model",
             "input",
@@ -37,10 +38,14 @@ final class OpenAiResponses {
     private static final Set<String> MESSAGE = Set.of("id", "type", "role", "content", "status");
     private static final Set<String> FUNCTION = Set.of("id", "type", "name", "call_id", "arguments", "status");
     private static final Set<String> RESULT = Set.of("id", "type", "call_id", "output", "status");
+    private static final Set<String> REASONING_ITEM = Set.of("id", "type", "status", "content", "summary");
+    private static final Set<String> REASONING_PART = Set.of("type", "text");
     private static final Set<String> DEFINITION = Set.of("type", "name", "description", "parameters", "strict");
     private static final Set<String> CHOICE = Set.of("type", "name");
     private static final Set<String> CHOICES = Set.of("auto", "none", "required");
     private static final Set<String> REASONING_HINTS = Set.of("summary", "effort");
+    private static final Set<String> REASONING_EFFORTS =
+            Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
     private static final Set<String> ITEM_STATUSES = Set.of("in_progress", "completed", "incomplete");
 
     private OpenAiResponses() {}
@@ -51,7 +56,14 @@ final class OpenAiResponses {
         private static final Selection NONE = new Selection(Set.of(), 0, false);
     }
 
-    record Response(ObjectNode body, LlmUsageStore.Counts counts) {}
+    record Response(ObjectNode body, LlmUsageStore.Counts counts) {
+        boolean hasAnswerContent() {
+            for (var item : body.path("output")) {
+                if (!matches(item.path("type"), "reasoning")) return true;
+            }
+            return false;
+        }
+    }
 
     record NativeIds(String upstreamPrevious, UnaryOperator<String> expose) {
         static final NativeIds UNCHANGED = new NativeIds(null, UnaryOperator.identity());
@@ -98,8 +110,7 @@ final class OpenAiResponses {
         return new Request(body, body.path("stream").asBoolean(false), tools);
     }
 
-    // Codex sends these hints alongside ordinary text and function tools. Keep client identifiers local
-    // and keep provider-specific reasoning state outside the supported text/function replay contract.
+    // Codex sends these hints alongside ordinary text and function tools. Keep its local identifiers private.
     private static void discardClientHints(ObjectNode body) {
         var metadata = body.remove("client_metadata");
         if (metadata != null) {
@@ -130,8 +141,11 @@ final class OpenAiResponses {
         var effort = reasoning.path("effort");
         if (!fields(reasoning, REASONING_HINTS)
                 || !(summary.isMissingNode() || matches(summary, "auto") || matches(summary, "none"))
-                || !(effort.isMissingNode() || matches(effort, "none")))
+                || !(effort.isMissingNode() || effort.isTextual() && REASONING_EFFORTS.contains(effort.textValue())))
             throw Failure.invalid("reasoning", "Unsupported Responses reasoning option.");
+        // The function-only client profile uses none as a local hint. MiniMax Flash rejects it on the wire.
+        if (effort.isTextual() && !matches(effort, "none"))
+            body.putObject("reasoning").set("effort", effort);
     }
 
     static void configure(Request request, boolean stateful) {
@@ -177,13 +191,27 @@ final class OpenAiResponses {
                         && (continuation || (calls != null && calls.contains(call.textValue())))
                         && answered.add(call.textValue())
                         && item.path("output").isTextual();
+            } else if (matches(type, "reasoning")) {
+                var content = item.path("content");
+                valid = fields(item, REASONING_ITEM)
+                        && optionalId(item.path("id"))
+                        && completedOrAbsent(item.path("status"))
+                        && reasoningParts(item.path("summary"), content, true);
             } else {
                 valid = inputMessage(item);
             }
-            if (!valid) throw Failure.invalid("input", "Invalid message, function call or matching function result.");
+            if (!valid)
+                throw Failure.invalid("input", "Invalid message, reasoning item, function call or matching result.");
         }
         if (calls != null && (answered == null || !answered.containsAll(calls)))
             throw Failure.invalid("input", "Each function call requires one result identified by call_id.");
+    }
+
+    static boolean hasReasoningHistory(JsonNode input) {
+        for (var item : input) {
+            if (matches(item.path("type"), "reasoning")) return true;
+        }
+        return false;
     }
 
     private static boolean inputMessage(JsonNode item) {
@@ -343,12 +371,50 @@ final class OpenAiResponses {
             return body;
         }
         var content = item.path("content");
+        if (matches(type, "reasoning")) {
+            var summary = item.path("summary");
+            if (!reasoningParts(summary, content, false)) throw Failure.provider();
+            body.put("type", "reasoning").set("summary", summary);
+            body.set("content", content);
+            return body;
+        }
         if (!matches(type, "message") || !matches(item.path("role"), "assistant") || !array(content))
             throw Failure.provider();
         body.put("type", "message").put("role", "assistant");
         var parts = body.putArray("content");
         for (var part : content) parts.add(part(part));
         return body;
+    }
+
+    private static boolean reasoningParts(JsonNode summary, JsonNode content, boolean history) {
+        if (history && summary.isMissingNode() && content.isMissingNode()) return false;
+        int summaryLength = history && summary.isMissingNode() ? 0 : reasoningLength(summary, "summary_text");
+        int contentLength = history && content.isMissingNode() ? 0 : reasoningLength(content, "reasoning_text");
+        return summaryLength >= 0 && contentLength >= 0 && summaryLength + contentLength <= MAX_REASONING_CHARS;
+    }
+
+    private static int reasoningLength(JsonNode parts, String type) {
+        if (!array(parts)) return -1;
+        int length = 0;
+        for (var part : parts) {
+            if (!validReasoningPart(part, type)) return -1;
+            int chars = part.get("text").textValue().length();
+            if (chars > MAX_REASONING_CHARS - length) return -1;
+            length += chars;
+        }
+        return length;
+    }
+
+    private static boolean validReasoningPart(JsonNode part, String type) {
+        return fields(part, REASONING_PART)
+                && matches(part.path("type"), type)
+                && part.path("text").isTextual();
+    }
+
+    static JsonNode reasoningPart(JsonNode source) {
+        if (!validReasoningPart(source, "reasoning_text")
+                || source.get("text").textValue().length() > MAX_REASONING_CHARS) throw Failure.provider();
+        return source;
     }
 
     static ObjectNode part(JsonNode source) {

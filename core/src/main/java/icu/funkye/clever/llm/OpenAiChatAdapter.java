@@ -164,7 +164,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             var output = OpenAiApi.json(200, result.body());
             if (output.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
-                if (!result.body().path("output").isEmpty()) usage.content();
+                if (result.hasAnswerContent()) usage.content();
                 usage.finish(SUCCESS, result.counts(), null);
             }
             return output;
