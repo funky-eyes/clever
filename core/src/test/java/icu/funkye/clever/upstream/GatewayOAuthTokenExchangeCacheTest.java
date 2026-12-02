@@ -1,8 +1,10 @@
 package icu.funkye.clever.upstream;
 
+import icu.funkye.clever.observability.OAuthRuntimeMetrics;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -193,6 +195,51 @@ class GatewayOAuthTokenExchangeCacheTest {
     }
 
     @Test
+    void delayedMissReusesTheTokenPublishedBeforeItClaimsTheFlight() throws Exception {
+        var metrics = new OAuthRuntimeMetrics();
+        var cache = new GatewayOAuthTokenExchangeCache(16, metrics);
+        var key = GatewayOAuthTokenExchangeCache.key("gateway", "user", "audience", "subject", "config");
+        var missed = new CountDownLatch(1);
+        var allowClaim = new CompletableFuture<Void>();
+        var releasedGuards = new AtomicInteger();
+        var exchanges = new AtomicInteger();
+        var minted = new GatewayOAuthTokenExchangeCache.Value(
+                "shared-token", Instant.now().plusSeconds(300).getEpochSecond());
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var delayed = executor.submit(() -> cache.getOrExchange(
+                    key,
+                    () -> {
+                        throw new AssertionError("The delayed caller must reuse the published token");
+                    },
+                    () -> {
+                        missed.countDown();
+                        allowClaim.orTimeout(5, TimeUnit.SECONDS).join();
+                        return releasedGuards::incrementAndGet;
+                    }));
+
+            try {
+                assertThat(missed.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(cache.getOrExchange(key, () -> {
+                            exchanges.incrementAndGet();
+                            return minted;
+                        }))
+                        .isSameAs(minted);
+            } finally {
+                allowClaim.complete(null);
+            }
+
+            assertThat(delayed.get(5, TimeUnit.SECONDS)).isSameAs(minted);
+        }
+
+        assertThat(exchanges).hasValue(1);
+        assertThat(releasedGuards).hasValue(1);
+        assertThat(metrics.snapshot().localCacheHit()).isEqualTo(1);
+        assertThat(metrics.snapshot().localCacheMiss()).isEqualTo(2);
+        assertThat(metrics.snapshot().localSingleFlightWait()).isZero();
+    }
+
+    @Test
     void interruptedExchangeAllowsTheNextAttempt() throws Exception {
         GatewayOAuthTokenExchangeCache cache = new GatewayOAuthTokenExchangeCache(16);
         GatewayOAuthTokenExchangeCache.Key key = GatewayOAuthTokenExchangeCache.key(
@@ -219,7 +266,7 @@ class GatewayOAuthTokenExchangeCacheTest {
 
     @Test
     void cancellingTheFirstWaiterDoesNotCancelSharedExchangeOrReleaseItsGuard() throws Exception {
-        var metrics = new icu.funkye.clever.observability.OAuthRuntimeMetrics();
+        var metrics = new OAuthRuntimeMetrics();
         var cache = new GatewayOAuthTokenExchangeCache(16, metrics);
         var key = GatewayOAuthTokenExchangeCache.key("gateway", "user", "audience", "subject", "config");
         var started = new CountDownLatch(1);

@@ -3,6 +3,7 @@ package icu.funkye.clever.ratelimit;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -84,6 +85,64 @@ class ReplicaRateLimitStoreTest {
             assertThat(store.acquire("p", "s", 2_000, 2, 1_000, 1, token).allowed())
                     .isTrue();
         }
+    }
+
+    @Test
+    void sharedTokensAreScopedToBothPolicyAndCaller() {
+        try (var store = new ReplicaRateLimitStore()) {
+            var token = RateLimitAlgorithm.TOKEN_BUCKET;
+            var consumed = new RateLimitResult(true, 0, 2);
+            var exhausted = new RateLimitResult(false, 0, 2);
+            assertThat(store.acquire("team-policy", "same-caller", 1_000, 1, 1_000, 1, token))
+                    .isEqualTo(consumed);
+            assertThat(store.acquire("team-policy", "same-caller", 1_000, 1, 1_000, 1, token))
+                    .isEqualTo(exhausted);
+            assertThat(store.acquire("team-policy", "other-caller", 1_000, 1, 1_000, 1, token))
+                    .isEqualTo(consumed);
+            assertThat(store.acquire("tool-policy", "same-caller", 1_000, 1, 1_000, 1, token))
+                    .isEqualTo(consumed);
+        }
+    }
+
+    @Test
+    void fractionalRefillReportsTheNextAvailableWholeSecond() {
+        try (var store = new ReplicaRateLimitStore()) {
+            var token = RateLimitAlgorithm.TOKEN_BUCKET;
+            assertThat(store.acquire("p", "s", 1_667, 3, 1_000, 1, token)).isEqualTo(new RateLimitResult(true, 0, 3));
+            assertThat(store.acquire("p", "s", 2_000, 3, 1_000, 1, token)).isEqualTo(new RateLimitResult(false, 0, 3));
+            assertThat(store.acquire("p", "s", 2_001, 3, 1_000, 1, token).allowed())
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void cleanupWaitsForTheFullRefillHorizonAndIdleGrace() {
+        var store = new ReplicaTokenBucketStore();
+        assertThat(store.acquire("p", "s", 2_000, 3, 1_000, 4).remaining()).isEqualTo(3);
+        assertThat(store.acquire("p", "s", 1_000, 3, 1_000, 4).remaining()).isEqualTo(2);
+
+        // Replenishing a burst of four takes 1,334 ms at three tokens per second.
+        assertThat(store.cleanup(123_334)).isZero();
+        assertThat(store.cleanup(123_335)).isOne();
+        assertThat(store.acquire("p", "s", 123_335, 3, 1_000, 4).remaining()).isEqualTo(3);
+    }
+
+    @Test
+    void orderedPolicyChangesShareAvailableTokensAcrossCallers() throws Exception {
+        try (var store = new ReplicaRateLimitStore();
+                var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            assertThat(acquireOnCaller(callers, store, 1_000, 1, 4).remaining()).isEqualTo(3);
+            assertThat(acquireOnCaller(callers, store, 1_000, 2, 2).remaining()).isOne();
+            assertThat(acquireOnCaller(callers, store, 1_000, 1, 4).allowed()).isTrue();
+            assertThat(acquireOnCaller(callers, store, 1_999, 1, 4).allowed()).isFalse();
+            assertThat(acquireOnCaller(callers, store, 2_000, 1, 4).allowed()).isTrue();
+        }
+    }
+
+    private static RateLimitResult acquireOnCaller(
+            ExecutorService callers, ReplicaRateLimitStore store, long now, int limit, int burst) throws Exception {
+        return callers.submit(() -> store.acquire("p", "s", now, limit, 1_000, burst, RateLimitAlgorithm.TOKEN_BUCKET))
+                .get(10, TimeUnit.SECONDS);
     }
 
     @Test
