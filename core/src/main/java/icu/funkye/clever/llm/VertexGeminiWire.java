@@ -38,9 +38,16 @@ final class VertexGeminiWire {
 
     static ObjectNode request(ObjectNode input, boolean functions, boolean structuredToolResults) {
         if (input == null) throw Failure.invalid("messages", "Expected a Vertex Chat request.");
-        for (var field : Set.of("audio", "modalities", "reasoning_effort", "response_format")) {
+        for (var field : Set.of("audio", "reasoning_effort", "response_format")) {
             if (input.has(field)) throw Failure.invalid(field, "Unsupported Vertex Chat option.");
         }
+        var modalities = input.path("modalities");
+        if (input.has("modalities")
+                && (!modalities.isArray()
+                        || modalities.size() != 1
+                        || !textEquals(modalities.path(0), "text")
+                        || !OpenAiChatContent.hasAudio(input.path("messages"))))
+            throw Failure.invalid("modalities", "Unsupported Vertex Chat option.");
         if (!functions && input.has("tools"))
             throw Failure.invalid("tools", "This Vertex model requires native tool history.");
         if (input.has("tools")
@@ -83,7 +90,7 @@ final class VertexGeminiWire {
                     var parts = reminderParts != null
                             ? reminderParts
                             : contents.addObject().put("role", "user").putArray("parts");
-                    addText(parts, content);
+                    addUserContent(parts, content);
                     reminderParts = null;
                 }
                 case "assistant" -> {
@@ -121,6 +128,25 @@ final class VertexGeminiWire {
             if (!textEquals(part.path("type"), "text") || !part.path("text").isTextual())
                 throw Failure.invalid("messages", "Vertex Chat accepts text content.");
             parts.addObject().set("text", part.get("text"));
+        }
+    }
+
+    private static void addUserContent(ArrayNode parts, JsonNode content) {
+        if (!content.isArray() || content.isEmpty()) {
+            addText(parts, content);
+            return;
+        }
+        for (var part : content) {
+            var audio = part.path("input_audio");
+            if (textEquals(part.path("type"), "input_audio") && OpenAiChatContent.validAudio(audio)) {
+                String mime = textEquals(audio.path("format"), "wav") ? "audio/wav" : "audio/mpeg";
+                parts.addObject().putObject("inlineData").put("mimeType", mime).set("data", audio.get("data"));
+            } else if (textEquals(part.path("type"), "text")
+                    && part.path("text").isTextual()) {
+                parts.addObject().set("text", part.get("text"));
+            } else {
+                throw Failure.invalid("messages", "Vertex Chat expects supported text or audio content.");
+            }
         }
     }
 

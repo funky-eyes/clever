@@ -751,9 +751,11 @@ Set `CLEVER_LLM_RESPONSES_REMOTE_IMAGE_HOSTS` on each gateway replica to opt in 
 
 OpenAI-compatible native and Chat targets and Azure OpenAI Chat targets support this path. Access to the selected alias and its quota must allow the attempt before Clever downloads an image. A request can contain up to four remote PNG, JPEG, WebP or GIF images. Each download is limited to 512 KiB. Downloads share a three-second deadline bounded by the request deadline, and the encoded payload still has to fit the normal request limit. Remote images skip Headroom.
 
-#### Remote PDFs
+#### Remote PDFs and audio
 
-Set `CLEVER_LLM_RESPONSES_REMOTE_FILE_HOSTS` to enable downloads from exact public HTTPS hostnames. This allowlist is separate from remote images and empty by default. Send `{"type":"input_file","file_id":"https://media.example/report.pdf","filename":"report.pdf"}` on an OpenAI-compatible native or Chat target with a supported PDF model. Clever verifies the PDF's media type and signature, then sends the bytes inline. A `file_id` without a URL remains a team-owned Files handle and requires its existing Files and provider grants. Remote images and PDFs share the per-request download count and deadline.
+Set `CLEVER_LLM_RESPONSES_REMOTE_FILE_HOSTS` to enable downloads from exact public HTTPS hostnames. This allowlist is separate from remote images and empty by default. Send `{"type":"input_file","file_id":"https://media.example/report.pdf","filename":"report.pdf"}` on an OpenAI-compatible native or Chat target with a supported PDF model. Clever verifies the PDF's media type and signature, then sends the bytes inline. Using a team-owned Files handle in `file_id` requires the corresponding Files and provider grants. Remote images and files share the per-request download count and deadline.
+
+An automatic or bridge Responses alias targeting a supported Gemini 2.5 or 3 model on Vertex AI can also use an `input_file` whose `file_id` is a public HTTPS URL ending in `.wav` or `.mp3`. Clever uses the remote file allowlist, verifies the audio type and signature, and sends `inlineData` to Vertex AI. A request using remote audio can include text and audio. Use `input_audio` for inline Base64 audio. [Vertex AI audio input](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/audio-understanding)
 
 #### Inline audio and PDFs
 

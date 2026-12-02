@@ -117,7 +117,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiResponses.NativeIds ids,
             LlmCallerStore.Recheck recheck)
             throws Exception {
-        if (downloads == null || usageStore == null || !LlmRegistry.openAiChatWire(wire)) throw Failure.provider();
+        if (downloads == null
+                || usageStore == null
+                || !LlmRegistry.openAiChatWire(wire) && !(bridge && VertexLlm.ADAPTER.equals(wire)))
+            throw Failure.provider();
         var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
         try {
             var hydrated = OpenAiResponsesMedia.hydrate(input, downloads, maxRequestBytes, deadline, abort, recheck);
@@ -125,6 +128,20 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (abort.isAborted()) throw new IOException("Request aborted");
             return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
                 if (!bridge) return respond(hydrated, model, base, secret, abort, key, credential, deadline, ids);
+                if (VertexLlm.ADAPTER.equals(wire))
+                    return invokeNative(
+                            vertex,
+                            OpenAiResponsesChatBridge.request(hydrated, acceptsEffort),
+                            null,
+                            model,
+                            base,
+                            secret,
+                            abort,
+                            key,
+                            credential,
+                            deadline,
+                            recheck,
+                            hydrated);
                 if (AzureOpenAi.ADAPTER.equals(wire))
                     return invokeAzure(
                             OpenAiResponsesChatBridge.request(hydrated, acceptsEffort),

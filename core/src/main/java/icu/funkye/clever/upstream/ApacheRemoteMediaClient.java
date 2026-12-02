@@ -29,7 +29,9 @@ public final class ApacheRemoteMediaClient implements AutoCloseable {
 
     public enum Kind {
         IMAGE("image/png, image/jpeg, image/webp, image/gif"),
-        PDF("application/pdf");
+        PDF("application/pdf"),
+        WAV("audio/wav, audio/x-wav"),
+        MP3("audio/mpeg, audio/mp3");
 
         final String accept;
 
@@ -140,6 +142,15 @@ public final class ApacheRemoteMediaClient implements AutoCloseable {
 
     public record Media(String type, byte[] bytes) {}
 
+    private static boolean validType(Kind kind, String type) {
+        return switch (kind) {
+            case IMAGE -> TYPES.contains(type);
+            case PDF -> "application/pdf".equals(type);
+            case WAV -> "audio/wav".equals(type) || "audio/x-wav".equals(type);
+            case MP3 -> "audio/mpeg".equals(type) || "audio/mp3".equals(type);
+        };
+    }
+
     public Media fetch(
             String value,
             Kind kind,
@@ -189,7 +200,7 @@ public final class ApacheRemoteMediaClient implements AutoCloseable {
             var encoding = response.headers().allValues("content-encoding");
             String type = types.size() == 1 ? types.getFirst().toLowerCase(Locale.ROOT) : "";
             if (response.statusCode() != 200
-                    || !(kind == Kind.IMAGE ? TYPES.contains(type) : kind.accept.equals(type))
+                    || !validType(kind, type)
                     || !encoding.isEmpty() && !encoding.equals(java.util.List.of("identity"))
                     || !matches(type, response.body())) throw failed();
             return new Media(type, response.body());
@@ -201,6 +212,15 @@ public final class ApacheRemoteMediaClient implements AutoCloseable {
     private static boolean matches(String type, byte[] bytes) {
         return switch (type) {
             case "application/pdf" -> prefix(bytes, 0, '%', 'P', 'D', 'F', '-');
+            case "audio/wav", "audio/x-wav" ->
+                prefix(bytes, 0, 'R', 'I', 'F', 'F') && prefix(bytes, 8, 'W', 'A', 'V', 'E');
+            case "audio/mpeg", "audio/mp3" ->
+                prefix(bytes, 0, 'I', 'D', '3')
+                        || bytes.length >= 4
+                                && (bytes[0] & 255) == 255
+                                && (bytes[1] & 0xe0) == 0xe0
+                                && (bytes[1] & 0x18) != 0x08
+                                && (bytes[1] & 0x06) != 0;
             case "image/png" -> prefix(bytes, 0, 0x89, 'P', 'N', 'G', 13, 10, 26, 10);
             case "image/jpeg" -> prefix(bytes, 0, 0xff, 0xd8, 0xff);
             case "image/webp" -> prefix(bytes, 0, 'R', 'I', 'F', 'F') && prefix(bytes, 8, 'W', 'E', 'B', 'P');

@@ -65,6 +65,8 @@ class ApacheRemoteMediaClientTest {
     private static final String PNG =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPxQAAAAASUVORK5CYII=";
     private static final byte[] IMAGE = Base64.getDecoder().decode(PNG);
+    private static final byte[] WAVE = {'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'A', 'V', 'E'};
+    private static final byte[] MPEG = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0};
     private static final String CERT = "/icu/funkye/clever/localcatalog/tls/dns-cert.pem";
     private static final String KEY = "/icu/funkye/clever/localcatalog/tls/dns-key.pem";
 
@@ -168,6 +170,21 @@ class ApacheRemoteMediaClientTest {
         var calls = new AtomicInteger();
         var received = new AtomicReference<String>();
         var azureKey = new AtomicReference<String>();
+        var vertexBearer = new AtomicReference<String>();
+        var tokenCalls = new AtomicInteger();
+        upstream.createContext("/token", exchange -> {
+            try (exchange) {
+                tokenCalls.incrementAndGet();
+                byte[] bytes =
+                        """
+                        {"access_token":"vertex-fixture","token_type":"Bearer","expires_in":1800}
+                        """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
         upstream.createContext("/", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
@@ -186,6 +203,14 @@ class ApacheRemoteMediaClientTest {
                          "choices":[{"index":0,"message":{"role":"assistant","content":"Seen"},"finish_reason":"stop"}],
                          "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
                         """;
+                if (exchange.getRequestURI().getPath().endsWith(":generateContent")) {
+                    vertexBearer.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                    body =
+                            """
+                            {"candidates":[{"content":{"role":"model","parts":[{"text":"Heard"}]},"finishReason":"STOP"}],
+                             "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                            """;
+                }
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, bytes.length);
@@ -220,12 +245,20 @@ class ApacheRemoteMediaClientTest {
                     registry, team, "openai", url + "/pdf-native", "pdf-native", LlmRegistry.Capability.RESPONSES);
             var chatPdf = model(
                     registry, team, "openai", url + "/pdf-chat", "pdf-chat", LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var vertexAudio = vertexModel(registry, team, url);
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
             var caller = new ApiTokenRecord(
                     id(), owner.id(), "authorized", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(
-                    caller, Set.of(nativeModel.id(), bridgeModel.id(), azureModel.id(), nativePdf.id(), chatPdf.id()));
+                    caller,
+                    Set.of(
+                            nativeModel.id(),
+                            bridgeModel.id(),
+                            azureModel.id(),
+                            nativePdf.id(),
+                            chatPdf.id(),
+                            vertexAudio.id()));
             var other = new ApiTokenRecord(
                     id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(other, Set.of(bridgeModel.id()));
@@ -314,6 +347,23 @@ class ApacheRemoteMediaClientTest {
                 assertThat(bad.body()).contains("remote_file_unavailable").doesNotContain(badPdf);
                 assertThat(calls).hasValue(5);
                 assertThat(fixture.calls).hasValue(6);
+                String wav = fixture.url("localhost", "/sample.wav");
+                assertThat(gateway.post(endpoint, jwt.issueApiToken(other), audioRequest(vertexAudio.name(), wav))
+                                .statusCode())
+                        .isEqualTo(403);
+                assertThat(gateway.post(endpoint, bearer, audioRequest(chatPdf.name(), wav))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(tokenCalls).hasValue(0);
+                assertThat(fixture.calls).hasValue(6);
+                String mp3 = fixture.url("localhost", "/sample.mp3");
+                verifyAudio(gateway, endpoint, bearer, vertexAudio.name(), wav, "audio/wav", WAVE, received);
+                verifyAudio(gateway, endpoint, bearer, vertexAudio.name(), mp3, "audio/mpeg", MPEG, received);
+                assertThat(vertexBearer.get()).isEqualTo("Bearer vertex-fixture");
+                assertThat(tokenCalls).hasValue(1);
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(fixture.calls).hasValue(8);
+                assertThat(calls).hasValue(7);
             }
         } finally {
             upstream.stop(0);
@@ -351,6 +401,59 @@ class ApacheRemoteMediaClientTest {
                 {"model":"%s","input":[{"role":"user","content":[{"type":"input_file","file_id":"%s","filename":"manual.pdf"}]}]}
                 """
                 .formatted(alias, url);
+    }
+
+    private static void verifyAudio(
+            NettyHttp1TestServer gateway,
+            String endpoint,
+            String bearer,
+            String alias,
+            String url,
+            String mime,
+            byte[] data,
+            AtomicReference<String> received)
+            throws Exception {
+        var response = gateway.post(endpoint, bearer, audioRequest(alias, url));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(response.body()).contains("Heard");
+        assertThat(received.get())
+                .contains("inlineData", mime, Base64.getEncoder().encodeToString(data))
+                .doesNotContain(url, "fileUri", "file_id");
+    }
+
+    private static String audioRequest(String alias, String url) {
+        return """
+                {"model":"%s","input":[{"role":"user","content":[{"type":"input_text","text":"Transcribe"},
+                    {"type":"input_file","file_id":"%s"}]}]}
+                """
+                .formatted(alias, url);
+    }
+
+    private static LlmRegistry.Model vertexModel(JdbcLlmRegistry registry, String team, String origin)
+            throws Exception {
+        String base = origin + "/v1/projects/fixture-project/locations/us-central1";
+        String key;
+        try (var input = ApacheRemoteMediaClientTest.class.getResourceAsStream(KEY)) {
+            key = new String(input.readAllBytes(), StandardCharsets.US_ASCII).replace("\n", "\\n");
+        }
+        String secret =
+                """
+                {"client_email":"fixture@example.iam.gserviceaccount.com","private_key":"%s","token_uri":"%s/token"}
+                """
+                        .formatted(key, origin);
+        var provider = new LlmRegistry.Provider(id(), team, "vertex", base, "vertex", true, true, 0);
+        registry.createProvider(provider, secret);
+        var model = new LlmRegistry.Model(
+                id(),
+                team,
+                "vertex-audio",
+                provider.id(),
+                "gemini-2.5-flash",
+                true,
+                0,
+                LlmRegistry.Capability.RESPONSES_BRIDGE);
+        registry.createModel(model);
+        return model;
     }
 
     private static LlmRegistry.Model model(
@@ -430,8 +533,16 @@ class ApacheRemoteMediaClientTest {
                             ? new byte[256]
                             : "/invalid".equals(path) ? new byte[] {0, 1, 2} : IMAGE;
                     if ("/document.pdf".equals(path)) body = "%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII);
-                    exchange.getResponseHeaders()
-                            .add("Content-Type", path.endsWith(".pdf") ? "application/pdf" : "image/png");
+                    String mime = path.endsWith(".pdf") ? "application/pdf" : "image/png";
+                    if ("/sample.wav".equals(path)) {
+                        body = WAVE;
+                        mime = "audio/wav";
+                    }
+                    if ("/sample.mp3".equals(path)) {
+                        body = MPEG;
+                        mime = "audio/mp3";
+                    }
+                    exchange.getResponseHeaders().add("Content-Type", mime);
                     exchange.sendResponseHeaders(200, body.length);
                     exchange.getResponseBody().write(body);
                 }

@@ -516,7 +516,7 @@ public final class OpenAiApi {
         ObjectNode bridgeBody = null;
         if (responses != null && routes.stream().anyMatch(route -> responsesBridge(route, responses))) {
             try {
-                bridgeBody = OpenAiResponsesChatBridge.request(responses, true);
+                bridgeBody = OpenAiResponsesChatBridge.request(OpenAiResponsesMedia.bridgeProbe(responses), true);
             } catch (Failure incompatible) {
                 routes = trace.filter(routes, route -> !responsesBridge(route, responses), "protocol_incompatible");
                 if (routes.isEmpty()) throw incompatible;
