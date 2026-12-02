@@ -54,6 +54,7 @@ public interface LlmRegistry {
         RESPONSES_AUTO("responses_auto"),
         RESPONSES_STATE("responses_state"),
         DECISIONS("decisions"),
+        SEMANTIC_CLASSIFIER("semantic_classifier"),
         FILES("files"),
         BATCH("batch"),
         FINE_TUNING("fine_tuning"),
@@ -85,6 +86,7 @@ public interface LlmRegistry {
         boolean dedicatedEndpoint() {
             return switch (this) {
                 case DECISIONS,
+                        SEMANTIC_CLASSIFIER,
                         GEMINI_GENERATE,
                         VIDEO,
                         REALTIME,
@@ -119,6 +121,7 @@ public interface LlmRegistry {
                 case "responses_auto" -> RESPONSES_AUTO;
                 case "responses_state" -> RESPONSES_STATE;
                 case "decisions" -> DECISIONS;
+                case "semantic_classifier" -> SEMANTIC_CLASSIFIER;
                 case "files" -> FILES;
                 case "batch" -> BATCH;
                 case "fine_tuning" -> FINE_TUNING;
@@ -315,6 +318,8 @@ public interface LlmRegistry {
 
     static boolean supports(String adapter, Capability capability) {
         if (capability == Capability.RESPONSES_AUTO) return supports(adapter, Capability.RESPONSES_BRIDGE);
+        if (capability == Capability.SEMANTIC_CLASSIFIER) return LlmNativeClassifier.adapter(adapter);
+        if (LlmNativeClassifier.TYPESAFE.equals(adapter)) return false;
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.supports(adapter);
         if (LlmFunAsrWire.CHINA_ADAPTER.equals(adapter)) return false;
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
@@ -362,6 +367,8 @@ public interface LlmRegistry {
         if (capability == Capability.RESPONSES_AUTO)
             return supportsModel(adapter, Capability.RESPONSES_BRIDGE, providerModel);
         if (!supports(adapter, capability)) return false;
+        if (capability == Capability.SEMANTIC_CLASSIFIER)
+            return LlmNativeClassifier.supportsModel(adapter, providerModel);
         if (capability == Capability.PASSTHROUGH) return LlmPassthrough.validOperation(providerModel);
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.model(providerModel);
         if (capability == Capability.REALTIME)

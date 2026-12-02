@@ -161,21 +161,43 @@ public final class LlmCallerAccess {
     }
 
     LlmRegistry.Route semanticEmbeddingRoute(Caller caller, String team, String modelId) throws Exception {
+        return semanticAuxiliaryRoute(
+                caller, team, modelId, LlmRegistry.Capability.EMBEDDINGS, route -> "openai".equals(route.adapter()));
+    }
+
+    LlmRegistry.Route semanticClassifierRoute(Caller caller, String team, LlmNativeClassifier.Settings input)
+            throws Exception {
+        return semanticAuxiliaryRoute(
+                caller,
+                team,
+                input.modelId(),
+                LlmRegistry.Capability.SEMANTIC_CLASSIFIER,
+                route -> input.backend().adapter.equals(route.adapter())
+                        && LlmNativeClassifier.supportsModel(route.adapter(), route.providerModel()));
+    }
+
+    private LlmRegistry.Route semanticAuxiliaryRoute(
+            Caller caller,
+            String team,
+            String modelId,
+            LlmRegistry.Capability capability,
+            java.util.function.Predicate<LlmRegistry.Route> allowed)
+            throws Exception {
         if (registry == null || !team.equals(singleTeam(caller.teams()))) return null;
-        var embedding = registry.model(team, modelId).orElse(null);
-        if (embedding == null
-                || !team.equals(embedding.teamId())
-                || !modelId.equals(embedding.id())
-                || !embedding.enabled()
-                || embedding.capability() != LlmRegistry.Capability.EMBEDDINGS) return null;
+        var model = registry.model(team, modelId).orElse(null);
+        if (model == null
+                || !team.equals(model.teamId())
+                || !modelId.equals(model.id())
+                || !model.enabled()
+                || model.capability() != capability) return null;
         try {
-            return candidates(caller, embedding.name()).stream()
+            return candidates(caller, model.name()).stream()
                     .filter(route -> modelId.equals(route.modelId())
-                            && route.capability() == LlmRegistry.Capability.EMBEDDINGS
+                            && route.capability() == capability
                             && route.priority() == 0
-                            && "openai".equals(route.adapter())
                             && (route.health() == null
                                     || !route.health().phase().blocked()))
+                    .filter(allowed)
                     .findFirst()
                     .orElse(null);
         } catch (IpRestricted restricted) {

@@ -99,6 +99,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter='google' AND COALESCE(s.capability,m.capability)='gemini_generate') OR"
             + " (p.adapter IN ('zhipuai','runwayml','alibaba','volcengine') AND COALESCE(s.capability,m.capability)='video') OR"
             + " (p.adapter IN ('alibaba','alibaba-cn') AND COALESCE(s.capability,m.capability)='fun_asr') OR"
+            + " (p.adapter IN ('google','typesafe') AND COALESCE(s.capability,m.capability)='semantic_classifier') OR"
             + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =

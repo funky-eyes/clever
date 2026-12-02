@@ -1452,6 +1452,53 @@ public class LlmRegistryContractTest {
         assertThat(refreshed.headers().firstValue("x-clever-cache")).isEmpty();
         assertThat(primaryCalls).hasValue(primaryBefore + 3);
         assertThat(backupCalls).hasValue(7);
+
+        var googleProvider = JSON.createObjectNode()
+                .put("name", "semantic-google")
+                .put("adapter", "google")
+                .put("base_url", baseHost + "/v1beta")
+                .put("secret", "google-fixture");
+        String googleId = call(router, "POST", providers, owner, googleProvider.toString(), 201)
+                .path("id")
+                .asText();
+        var classifier = JSON.createObjectNode()
+                .put("name", "gemini-classifier")
+                .put("provider_id", googleId)
+                .put("provider_model", "gemini-decision-1")
+                .put("capability", "semantic_classifier");
+        var classifierId = call(router, "POST", root + "models", owner, classifier.toString(), 201)
+                .path("id")
+                .asText();
+        var chatPolicy =
+                JSON.createObjectNode().put("version", 2).putNull("guardrails").put("cache_ttl_seconds", 0);
+        var semantic = chatPolicy
+                .putObject("semantic_routing")
+                .put("default_provider_id", primaryId)
+                .put("failure_mode", "default");
+        var nativeClassifier =
+                semantic.putObject("classifier").put("type", "jev").put("model_id", classifierId);
+        var classifierRoutes = semantic.putArray("routes");
+        classifierRoutes
+                .addObject()
+                .put("name", "first")
+                .put("description", "First route")
+                .put("provider_id", primaryId);
+        var alternate = classifierRoutes
+                .addObject()
+                .put("name", "other")
+                .put("description", "Second route")
+                .put("provider_id", googleId);
+        String chatPath = root + "models/" + modelId + "/chat-policy";
+        call(router, "PUT", chatPath, owner, chatPolicy.toString(), 400);
+        nativeClassifier.put("type", "gemini_decision");
+        call(router, "PUT", chatPath, owner, chatPolicy.toString(), 400);
+        alternate.put("provider_id", backupId);
+        var saved = call(router, "PUT", chatPath, owner, chatPolicy.toString(), 200);
+        assertThat(saved.at("/semantic_routing/classifier/type").textValue()).isEqualTo("gemini_decision");
+        assertThat(saved.at("/semantic_routing/classifier/timeout_ms").intValue())
+                .isEqualTo(3000);
+        assertThat(call(router, "GET", chatPath, owner, "", 200).path("semantic_routing"))
+                .isEqualTo(saved.path("semantic_routing"));
     }
 
     private static void taggedReply(HttpExchange exchange, String answer) throws IOException {

@@ -1010,13 +1010,26 @@ public final class LlmManagementApi {
             throws SQLException {
         var selectedProviders = new HashSet<String>();
         if (routing != null) {
-            var embedding = requireEmbeddingModel(model.teamId(), routing.embeddingModelId());
-            if (registry.provider(model.teamId(), embedding.providerId())
-                    .filter(provider ->
-                            embedding.providerId().equals(provider.id()) && ADAPTER.equals(provider.adapter()))
-                    .isEmpty()) throw new BadInput("Select an OpenAI embedding model alias in this scope");
             selectedProviders.add(routing.defaultProviderId());
-            for (var example : routing.examples()) selectedProviders.add(example.providerId());
+            if (routing.classifier() == null) {
+                var embedding = requireEmbeddingModel(model.teamId(), routing.embeddingModelId());
+                if (registry.provider(model.teamId(), embedding.providerId())
+                        .filter(provider ->
+                                embedding.providerId().equals(provider.id()) && ADAPTER.equals(provider.adapter()))
+                        .isEmpty()) throw new BadInput("Select an OpenAI embedding model alias in this scope");
+                for (var example : routing.examples()) selectedProviders.add(example.providerId());
+            } else {
+                var settings = routing.classifier();
+                var classifier = registry.model(model.teamId(), settings.modelId())
+                        .orElseThrow(() -> new BadInput("Select a classifier model alias in this scope"));
+                if (classifier.capability() != LlmRegistry.Capability.SEMANTIC_CLASSIFIER
+                        || !LlmNativeClassifier.supportsModel(settings.backend().adapter, classifier.providerModel())
+                        || registry.provider(model.teamId(), classifier.providerId())
+                                .filter(provider -> settings.backend().adapter.equals(provider.adapter()))
+                                .isEmpty())
+                    throw new BadInput("Select a compatible classifier model alias in this scope");
+                for (var rule : settings.rules()) selectedProviders.add(rule.providerId());
+            }
         }
         if (ensemble != null) {
             selectedProviders.addAll(ensemble.panelProviderIds());
@@ -1271,7 +1284,8 @@ public final class LlmManagementApi {
             int primaryPriority,
             LlmRetryPolicy retry,
             LlmHealthPolicy health) {
-        if ((capability == LlmRegistry.Capability.REALTIME
+        if ((capability == LlmRegistry.Capability.SEMANTIC_CLASSIFIER
+                        || capability == LlmRegistry.Capability.REALTIME
                         || capability == LlmRegistry.Capability.FUN_ASR
                         || capability == LlmRegistry.Capability.PASSTHROUGH)
                 && (!noFallbacks
@@ -1286,7 +1300,7 @@ public final class LlmManagementApi {
     private static void requireTagRouting(LlmRegistry.Capability capability, LlmRoutingTags policy) {
         if (policy.isEmpty()) return;
         switch (capability) {
-            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
+            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH, SEMANTIC_CLASSIFIER ->
                 throw new BadInput("This model capability does not support request routing tags");
             default -> {}
         }
@@ -1410,7 +1424,8 @@ public final class LlmManagementApi {
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.FUN_ASR)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK)
-                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.GEMINI_GENERATE))
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.GEMINI_GENERATE)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.SEMANTIC_CLASSIFIER))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
@@ -1449,6 +1464,7 @@ public final class LlmManagementApi {
                 case "bedrock" -> BedrockLlm.validateCredential(URI.create(base), secret);
                 case "vertex" -> VertexLlm.validateCredential(URI.create(base), secret);
                 case GoogleGemini.ADAPTER -> GoogleGemini.validateCredential(secret);
+                case LlmNativeClassifier.TYPESAFE -> LlmNativeClassifier.validateKey(secret);
                 default -> {
                     if (!secret.chars().allMatch(c -> c >= 33 && c <= 126))
                         throw new IllegalArgumentException("Invalid provider key");
@@ -1468,6 +1484,7 @@ public final class LlmManagementApi {
                 case "bedrock" -> BedrockLlm.validateBase(uri);
                 case "vertex" -> VertexLlm.validateBase(uri);
                 case GoogleGemini.ADAPTER -> GoogleGemini.validateBase(uri);
+                case LlmNativeClassifier.TYPESAFE -> LlmNativeClassifier.validateBase(adapter, uri);
                 default -> {
                     if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
                         throw new BadInput("Invalid provider base URL");
@@ -1503,7 +1520,7 @@ public final class LlmManagementApi {
         LlmRegistry.Capability capability;
         try {
             capability = LlmRegistry.Capability.fromWireName(field(
-                    b, "capability", 17, create ? "chat" : old.capability().wireName()));
+                    b, "capability", 24, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
             throw new BadInput("Unsupported model capability");
         }

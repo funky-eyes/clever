@@ -547,6 +547,28 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline);
     }
 
+    GatewayResponse classify(
+            LlmNativeClassifier.Input input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = LlmNativeClassifier.prepare(input, model, base, secret);
+        if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+        return bufferedJsonResponse(
+                request,
+                bytes -> LlmNativeClassifier.response(input.backend(), bytes),
+                model,
+                abort,
+                key,
+                credential,
+                deadline);
+    }
+
     GatewayResponse messages(
             AnthropicMessages.Request input,
             LlmRegistry.Model model,

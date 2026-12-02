@@ -1038,6 +1038,14 @@ The gateway checks Chat input first and sends one batched embedding request with
 
 The selected Chat provider is the only candidate for this request. Its existing safe same-target retry policy still applies. The embedding and Chat attempts have independent authorization, quotas, and usage entries under the same request ID. Chat response caches are bypassed while semantic routing is active.
 
+### Native semantic classifiers
+
+Create a provider with adapter `google` at `https://generativelanguage.googleapis.com/v1beta`, or with adapter `typesafe` at `https://api.typesafe.ai`. Register a **Semantic classifier** alias with upstream model `gemini-decision-1` or a Jev model such as `jev-latest`. Grant callers access to that classifier alias and to the Chat alias. In the Chat policy, select **Semantic routing** and choose the classifier backend. Configure the default provider and route descriptions using providers already registered on the Chat alias.
+
+The versioned Chat policy accepts a `semantic_routing` object with `default_provider_id`, `failure_mode`, `classifier` and `routes`. The classifier object takes `type` of `gemini_decision` or `jev`, `model_id`, optional `min_confidence` defaulting to 0.5, and optional `timeout_ms` defaulting to 3,000 milliseconds. Add two to eight Gemini routes or one to eight Jev routes. Each route has a unique `name`, a `description` of up to 512 UTF-16 units, and a `provider_id` from the Chat alias. For embedding similarity, use the embedding fields described above.
+
+The classifier receives only the latest user text of up to 1,024 UTF-16 units and descriptions of eligible routes. Routing tags and provider eligibility are applied first. With no eligible route or usable text, the configured default applies if it is eligible. Low confidence also selects the default. A denied, failed or invalid classification follows `failure_mode`, which accepts `default` or `error`. Clever records classifier and Chat attempts separately under the same request ID. [Gemini Decision routing](https://docs.api7.ai/ai-gateway/routing/semantic-routing-gemini-decision) · [TypeSafe Jev routing](https://docs.api7.ai/ai-gateway/routing/semantic-routing-typesafe-jev)
+
 ### Multi-model ensemble and judge
 
 Use **Chat policy → Ensemble** to choose one or two panel providers and a distinct judge from the same alias's registered primary and fallback providers. Set how many panel replies must succeed. The Chat policy can enable either semantic routing or ensemble. Both modes take precedence over the alias’s standard target ordering and session affinity. Set `ensemble` to `null` when switching away from the panel. [AISIX ensemble models](https://docs.api7.ai/ai-gateway/routing/ensemble-models)

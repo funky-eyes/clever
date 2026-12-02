@@ -24,6 +24,12 @@ const maxPanelSize = 2;
 const routingModes = {
   standard: 'llmChatRoutingStandard', semantic: 'llmChatRoutingSemantic', ensemble: 'llmChatRoutingEnsemble',
 } as const;
+const decisionBackends = {
+  embeddings: 'llmRoutingBackendEmbeddings',
+  gemini_decision: 'llmRoutingBackendGemini',
+  jev: 'llmRoutingBackendJev',
+} as const;
+type ClassifierType = 'gemini_decision' | 'jev';
 const routingFailures = { default: 'llmChatRoutingUseDefault', error: 'llmChatRoutingReturnError' } as const;
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,36}$/.test(value);
 
@@ -38,10 +44,14 @@ type External = {
 };
 type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean; ccr_retrieval?: boolean };
 type Semantic = { embedding_model_id: string; threshold: number };
-type SemanticRouting = Semantic & {
+type SemanticRouting = {
   default_provider_id: string;
   failure_mode: keyof typeof routingFailures;
-  examples: { text: string; provider_id: string }[];
+  embedding_model_id?: string;
+  threshold?: number;
+  examples?: { text: string; provider_id: string }[];
+  classifier?: { type: ClassifierType; model_id: string; min_confidence: number; timeout_ms: number };
+  routes?: { name: string; description: string; provider_id: string }[];
 };
 type Ensemble = { panel_provider_ids: string[]; judge_provider_id: string; min_successful: number };
 type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string };
@@ -72,6 +82,7 @@ type Fields = {
   semantic: Semantic;
   routingMode: keyof typeof routingModes;
   semanticRouting: SemanticRouting;
+  routingBackend: keyof typeof decisionBackends;
   ensemble: Ensemble;
 };
 type Props = {
@@ -120,12 +131,7 @@ function policyView(raw: unknown, invalid: string): Policy {
     || value.cache_ttl_seconds === 0)) throw new Error(invalid);
   const routing = value.semantic_routing;
   const ensemble = value.ensemble;
-  if (routing != null && (ensemble != null || !validId(routing.embedding_model_id)
-    || !validId(routing.default_provider_id) || !Number.isFinite(routing.threshold)
-    || routing.threshold < 0 || routing.threshold > 1 || !Object.hasOwn(routingFailures, routing.failure_mode)
-    || !Array.isArray(routing.examples) || routing.examples.length < 1 || routing.examples.length > maxRoutingExamples
-    || routing.examples.some((example) => !example || typeof example.text !== 'string' || !example.text
-      || example.text.length > maxExampleLength || !validId(example.provider_id)))) throw new Error(invalid);
+  if (routing != null && (ensemble != null || !validRoutingPolicy(routing))) throw new Error(invalid);
   if (ensemble != null && (!Array.isArray(ensemble.panel_provider_ids)
     || ensemble.panel_provider_ids.length < 1 || ensemble.panel_provider_ids.length > maxPanelSize
     || !ensemble.panel_provider_ids.every(validId)
@@ -134,6 +140,28 @@ function policyView(raw: unknown, invalid: string): Policy {
     || !Number.isInteger(ensemble.min_successful) || ensemble.min_successful < 1
     || ensemble.min_successful > ensemble.panel_provider_ids.length)) throw new Error(invalid);
   return value;
+}
+
+function validRoutingPolicy(routing: SemanticRouting): boolean {
+  const probability = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && 0 <= value && value <= 1;
+  if (!validId(routing.default_provider_id) || !Object.hasOwn(routingFailures, routing.failure_mode)) return false;
+  const { classifier, routes } = routing;
+  if (classifier != null) {
+    return (classifier.type === 'gemini_decision' || classifier.type === 'jev')
+      && validId(classifier.model_id) && probability(classifier.min_confidence)
+      && Number.isInteger(classifier.timeout_ms) && classifier.timeout_ms >= 1 && classifier.timeout_ms <= 30000
+      && Array.isArray(routes) && routes.length >= (classifier.type === 'gemini_decision' ? 2 : 1)
+      && routes.length <= maxRoutingExamples
+      && routes.every(route => !!route && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(route.name)
+        && typeof route.description === 'string' && !!route.description.trim()
+        && route.description.length <= maxExampleLength && validId(route.provider_id))
+      && new Set(routes.map(route => route.name)).size === routes.length;
+  }
+  return validId(routing.embedding_model_id) && probability(routing.threshold)
+    && Array.isArray(routing.examples) && routing.examples.length >= 1 && routing.examples.length <= maxRoutingExamples
+    && routing.examples.every(example => !!example && typeof example.text === 'string' && !!example.text
+      && example.text.length <= maxExampleLength && validId(example.provider_id));
 }
 
 function validEntities(entities: unknown[]): boolean {
@@ -157,6 +185,7 @@ export function LlmChatPolicy({
   const semanticEnabled = Form.useWatch('semanticEnabled', form);
   const ttl = Form.useWatch('cache_ttl_seconds', form);
   const routingMode = Form.useWatch('routingMode', form);
+  const routingBackend = Form.useWatch('routingBackend', form) ?? 'embeddings';
   const customRouting = !headroomOnly && (routingMode === 'semantic' || routingMode === 'ensemble');
   const panelIds = Form.useWatch(['ensemble', 'panel_provider_ids'], form) ?? [];
   const judgeId = Form.useWatch(['ensemble', 'judge_provider_id'], form);
@@ -175,6 +204,10 @@ export function LlmChatPolicy({
   const embeddingOptions = models.filter((model) => model.capability === 'embeddings').map((model) => ({
     value: model.id, label: model.name,
   }));
+  const classifierOptions = models.filter(model => model.capability === 'semantic_classifier'
+    && providers.some(provider => provider.id === model.provider_id
+      && provider.adapter === (routingBackend === 'jev' ? 'typesafe' : 'google')))
+    .map(model => ({ value: model.id, label: model.name }));
   const routingEmbeddingOptions = embeddingOptions.filter(({ value }) => {
     const model = models.find((entry) => entry.id === value);
     const provider = providers.find((entry) => entry.id === model?.provider_id);
@@ -221,6 +254,7 @@ export function LlmChatPolicy({
         semanticEnabled: !!value.semantic_cache,
         semantic: value.semantic_cache ?? { embedding_model_id: '', threshold: 0.98 },
         routingMode: value.semantic_routing ? 'semantic' : value.ensemble ? 'ensemble' : 'standard',
+        routingBackend: value.semantic_routing?.classifier?.type ?? 'embeddings',
         semanticRouting: value.semantic_routing ?? {
           embedding_model_id: '', default_provider_id: primaryProviderId, failure_mode: 'default',
           threshold: 0.8, examples: [],
@@ -298,6 +332,10 @@ export function LlmChatPolicy({
       ...(values.inspectorCredentialMode === 'replace' ? { credential: values.inspectorCredential } : {}),
       ...(values.inspectorCredentialMode === 'clear' ? { credential: null } : {}),
     };
+    const { default_provider_id, failure_mode, embedding_model_id, threshold, examples, classifier, routes } = values.semanticRouting ?? {};
+    const semanticRouting = values.routingBackend === 'embeddings'
+      ? { default_provider_id, failure_mode, embedding_model_id, threshold, examples }
+      : { default_provider_id, failure_mode, classifier: { ...classifier, type: values.routingBackend }, routes };
     const payload = {
       version,
       guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules } : null,
@@ -309,7 +347,7 @@ export function LlmChatPolicy({
         ...(values.headroomCredentialMode === 'clear' ? { credential: null } : {}),
       },
       semantic_cache: !headroomOnly && values.cache_ttl_seconds > 0 && values.semanticEnabled ? values.semantic : null,
-      semantic_routing: !headroomOnly && values.routingMode === 'semantic' ? values.semanticRouting : null,
+      semantic_routing: !headroomOnly && values.routingMode === 'semantic' ? semanticRouting : null,
       ensemble: !headroomOnly && values.routingMode === 'ensemble' ? values.ensemble : null,
     };
     try {
@@ -482,6 +520,11 @@ export function LlmChatPolicy({
       {customRouting && routingError && <Alert type="error" showIcon title={routingError} />}
       {customRouting && fallbackIds === undefined && !routingError && <Skeleton active />}
       {!headroomOnly && routingMode === 'semantic' && fallbackIds !== undefined && <>
+        <Form.Item name="routingBackend" label={t('llmRoutingBackend')} rules={[{ required: true }]}>
+          <Select options={options(decisionBackends)} onChange={() =>
+            form.setFieldValue(['semanticRouting', 'classifier', 'model_id'], undefined)} />
+        </Form.Item>
+        {routingBackend === 'embeddings' ? <>
         <Form.Item name={['semanticRouting', 'embedding_model_id']} label={t('llmSemanticCacheModel')}
           extra={t('llmChatRoutingEmbeddingEgress')} rules={[{ required: true }]}>
           <Select showSearch={{ optionFilterProp: 'label' }} loading={loadingModels} options={routingEmbeddingOptions} />
@@ -491,6 +534,21 @@ export function LlmChatPolicy({
           rules={[{ required: true, type: 'number', min: 0, max: 1 }]}>
           <InputNumber min={0} max={1} step={0.01} />
         </Form.Item>
+        </> : <>
+          <Form.Item name={['semanticRouting', 'classifier', 'model_id']} label={t('llmCapabilitySemanticClassifier')}
+            extra={t('llmRoutingClassifierEgress')} rules={[{ required: true }]}>
+            <Select showSearch={{ optionFilterProp: 'label' }} loading={loadingModels} options={classifierOptions} />
+          </Form.Item>
+          {moreModels && <Button loading={loadingModels} onClick={moreModels}>{t('llmMore')}</Button>}
+          <Form.Item name={['semanticRouting', 'classifier', 'min_confidence']} label={t('llmRoutingClassifierConfidence')}
+            initialValue={0.5} rules={[{ required: true, type: 'number', min: 0, max: 1 }]}>
+            <InputNumber min={0} max={1} step={0.01} />
+          </Form.Item>
+          <Form.Item name={['semanticRouting', 'classifier', 'timeout_ms']} label={t('llmRoutingClassifierTimeout')}
+            initialValue={3000} rules={[{ required: true, type: 'integer', min: 1, max: 30000 }]}>
+            <InputNumber min={1} max={30000} precision={0} />
+          </Form.Item>
+        </>}
         <Form.Item name={['semanticRouting', 'default_provider_id']} label={t('llmChatRoutingDefaultProvider')}
           rules={[{ required: true }]}>
           <Select options={providerOptions} />
@@ -499,7 +557,7 @@ export function LlmChatPolicy({
           rules={[{ required: true }]}>
           <Select options={options(routingFailures)} />
         </Form.Item>
-        <Form.List name={['semanticRouting', 'examples']} rules={[{ validator: async (_, examples: unknown[]) => {
+        {routingBackend === 'embeddings' ?         <Form.List name={['semanticRouting', 'examples']} rules={[{ validator: async (_, examples: unknown[]) => {
           if (!Array.isArray(examples) || examples.length < 1 || examples.length > maxRoutingExamples)
             throw new Error(t('llmChatRoutingRequireExample'));
         } }]}>
@@ -520,6 +578,27 @@ export function LlmChatPolicy({
             <Form.ErrorList errors={errors} />
           </Space>}
         </Form.List>
+ : <Form.List name={['semanticRouting', 'routes']}>
+          {(fields, { add, remove }) => <Space orientation="vertical" style={{ width: '100%' }}>
+            {fields.map(({ key, name }) => <Card key={key} size="small">
+              <Form.Item name={[name, 'name']} label={t('llmRoutingClassifierRouteName')}
+                rules={[{ required: true, pattern: /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/ }]}>
+                <Input maxLength={64} />
+              </Form.Item>
+              <Form.Item name={[name, 'description']} label={t('llmRoutingClassifierDescription')}
+                rules={[{ required: true, whitespace: true, max: maxExampleLength }]}>
+                <Input.TextArea rows={2} maxLength={maxExampleLength} />
+              </Form.Item>
+              <Form.Item name={[name, 'provider_id']} label={t('llmProvider')} rules={[{ required: true }]}>
+                <Select options={providerOptions} />
+              </Form.Item>
+              <Button danger onClick={() => remove(name)}>{t('llmDelete')}</Button>
+            </Card>)}
+            <Button disabled={fields.length >= maxRoutingExamples} onClick={() => add({ name: '', description: '' })}>
+              {t('llmRoutingClassifierAddRoute')}
+            </Button>
+          </Space>}
+        </Form.List>}
       </>}
       {!headroomOnly && routingMode === 'ensemble' && fallbackIds !== undefined && <>
         <Form.Item name={['ensemble', 'panel_provider_ids']} label={t('llmChatEnsemblePanel')}

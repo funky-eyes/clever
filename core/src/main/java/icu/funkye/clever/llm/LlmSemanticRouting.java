@@ -23,6 +23,8 @@ public final class LlmSemanticRouting {
     private static final int MAX_DIMENSIONS = 8192;
     private static final Set<String> SETTINGS_FIELDS =
             Set.of("embedding_model_id", "threshold", "default_provider_id", "failure_mode", "examples");
+    private static final Set<String> CLASSIFIER_FIELDS =
+            Set.of("default_provider_id", "failure_mode", "classifier", "routes");
     private static final Set<String> EXAMPLE_FIELDS = Set.of("text", "provider_id");
 
     public enum FailureMode {
@@ -64,24 +66,44 @@ public final class LlmSemanticRouting {
             double threshold,
             String defaultProviderId,
             FailureMode failureMode,
-            List<Example> examples) {
+            List<Example> examples,
+            LlmNativeClassifier.Settings classifier) {
         public Settings {
-            if (!validId(embeddingModelId)
-                    || !Double.isFinite(threshold)
-                    || threshold < 0
-                    || threshold > 1
-                    || !validId(defaultProviderId)
-                    || failureMode == null
-                    || examples == null
-                    || examples.isEmpty()
-                    || examples.size() > MAX_EXAMPLES
-                    || examples.stream().anyMatch(Objects::isNull)) throw invalidSettings();
+            if (!validId(defaultProviderId) || failureMode == null || examples == null) throw invalidSettings();
+            if (classifier == null) {
+                if (!validId(embeddingModelId)
+                        || !Double.isFinite(threshold)
+                        || threshold < 0
+                        || threshold > 1
+                        || examples.isEmpty()
+                        || examples.size() > MAX_EXAMPLES
+                        || examples.stream().anyMatch(Objects::isNull)) throw invalidSettings();
+            } else if (embeddingModelId != null || threshold != 0 || !examples.isEmpty()) {
+                throw invalidSettings();
+            }
             examples = List.copyOf(examples);
         }
 
+        public Settings(
+                String embeddingModelId,
+                double threshold,
+                String defaultProviderId,
+                FailureMode failureMode,
+                List<Example> examples) {
+            this(embeddingModelId, threshold, defaultProviderId, failureMode, examples, null);
+        }
+
         public static Settings parse(JsonNode body) {
-            if (body == null || !body.isObject() || !body.propertyNames().equals(SETTINGS_FIELDS))
-                throw invalidSettings();
+            if (body == null || !body.isObject()) throw invalidSettings();
+            if (body.propertyNames().equals(CLASSIFIER_FIELDS))
+                return new Settings(
+                        null,
+                        0,
+                        requiredText(body, "default_provider_id"),
+                        FailureMode.fromWire(requiredText(body, "failure_mode")),
+                        List.of(),
+                        LlmNativeClassifier.Settings.parse(body.path("classifier"), body.path("routes")));
+            if (!body.propertyNames().equals(SETTINGS_FIELDS)) throw invalidSettings();
             var examples = body.path("examples");
             var threshold = body.path("threshold");
             if (!examples.isArray() || examples.isEmpty() || examples.size() > MAX_EXAMPLES || !threshold.isNumber())
@@ -106,10 +128,13 @@ public final class LlmSemanticRouting {
         public ObjectNode toJson() {
             var result = OpenAiChatJson.JSON
                     .createObjectNode()
-                    .put("embedding_model_id", embeddingModelId)
-                    .put("threshold", threshold)
                     .put("default_provider_id", defaultProviderId)
                     .put("failure_mode", failureMode.wireName());
+            if (classifier != null) {
+                classifier.write(result);
+                return result;
+            }
+            result.put("embedding_model_id", embeddingModelId).put("threshold", threshold);
             var rules = result.putArray("examples");
             for (var example : examples)
                 rules.addObject().put("text", example.text()).put("provider_id", example.providerId());
@@ -152,19 +177,34 @@ public final class LlmSemanticRouting {
         String text = latestUserText(body);
         if (text == null) return new Decision(defaultRoute(settings, routes), false);
 
-        var inputs = new ArrayList<String>(settings.examples().size() + 1);
-        inputs.add(text);
-        for (var example : settings.examples()) inputs.add(example.text());
-        var attempt = probe.lookupBatch(
-                caller,
-                routes.getFirst().teamId(),
-                settings.embeddingModelId(),
-                inputs,
-                requestId,
-                abort,
-                deadline,
-                guardRevision,
-                response -> rank(settings, routes, response));
+        LlmSemanticProbe.BatchAttempt<Rank> attempt;
+        var classifier = settings.classifier();
+        String teamId = routes.getFirst().teamId();
+        if (classifier != null) {
+            var eligible = new java.util.LinkedHashMap<String, LlmRegistry.Route>();
+            for (var rule : classifier.rules()) {
+                var route = target(rule.providerId(), routes);
+                if (route != null) eligible.put(rule.providerId(), route);
+            }
+            if (eligible.isEmpty()) return new Decision(defaultRoute(settings, routes), false);
+            var input = LlmNativeClassifier.input(classifier, text, eligible);
+            attempt = probe.lookupClassifier(
+                    caller, teamId, classifier, input, requestId, abort, deadline, guardRevision);
+        } else {
+            var inputs = new ArrayList<String>(settings.examples().size() + 1);
+            inputs.add(text);
+            for (var example : settings.examples()) inputs.add(example.text());
+            attempt = probe.lookupBatch(
+                    caller,
+                    teamId,
+                    settings.embeddingModelId(),
+                    inputs,
+                    requestId,
+                    abort,
+                    deadline,
+                    guardRevision,
+                    response -> rank(settings, routes, response));
+        }
         if (abort.isAborted()) throw new IOException("Request aborted");
         var ranked = attempt == null ? null : attempt.result();
         if (ranked == null && settings.failureMode() == FailureMode.ERROR) {
@@ -286,11 +326,11 @@ public final class LlmSemanticRouting {
         return null;
     }
 
-    private static boolean validId(String text) {
+    static boolean validId(String text) {
         return text != null && text.matches("[A-Za-z0-9_-]{1,36}");
     }
 
-    private static boolean validText(String text, int limit) {
+    static boolean validText(String text, int limit) {
         return text != null
                 && text.length() <= limit
                 && !text.isBlank()

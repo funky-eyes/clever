@@ -329,7 +329,7 @@ public final class OpenAiApi {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_AUTO, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
-                    case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
+                    case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH, SEMANTIC_CLASSIFIER ->
                         throw new IllegalStateException("Capability uses a dedicated route");
                 };
         String alias =
@@ -1604,7 +1604,7 @@ public final class OpenAiApi {
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
                 throw new IllegalStateException("Capability uses a dedicated route");
-            case DECISIONS -> LlmRoutingSignal.Kind.DECISIONS;
+            case DECISIONS, SEMANTIC_CLASSIFIER -> LlmRoutingSignal.Kind.DECISIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case SPEECH -> LlmRoutingSignal.Kind.SPEECH;
             case IMAGE_GENERATION -> LlmRoutingSignal.Kind.IMAGE_GENERATION;

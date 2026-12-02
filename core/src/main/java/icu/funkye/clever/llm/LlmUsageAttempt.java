@@ -144,6 +144,7 @@ final class LlmUsageAttempt {
                     case "bedrock" -> "aws.bedrock";
                     case "vertex" -> "gcp.vertex_ai";
                     case GoogleGemini.ADAPTER -> "google";
+                    case LlmNativeClassifier.TYPESAFE -> route.adapter();
                     case OpenAiVideoWire.ADAPTER,
                             RunwayVideoWire.ADAPTER,
                             WanVideoWire.ADAPTER,
