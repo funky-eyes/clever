@@ -451,6 +451,23 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     }
 
     @Override
+    public void finishGuardedStreamExplanation(String scope, String requestId, GuardedStreamOutcome outcome)
+            throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        UPDATE clever_llm_route_explanation SET response_reason=?
+                        WHERE team_id=? AND request_id=? AND response_reason=?
+                        """)) {
+            s.setString(1, outcome.reason());
+            s.setString(2, scope);
+            s.setString(3, requestId);
+            s.setString(4, GUARDED_STREAM_PENDING);
+            s.executeUpdate();
+        }
+    }
+
+    @Override
     public RouteExplanation explanation(String scope, String requestId, String identityKey, String sessionSubject)
             throws SQLException {
         try (var c = db.getConnection();

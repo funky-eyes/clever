@@ -9,21 +9,27 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tempfile
 import threading
 
+from llm_tool_output_fixture import VARIANTS, fixture_text, observe_tool_text
 from smoke_llm_openai_sdk import api, gateway
 
 
 FINAL_TEXT = "CLEVER_CODEX_TOOL_LOOP_COMPLETE"
 TOOL_NAME = "get_goal"
+READ_TOOL_NAME = "exec_command"
+READ_ARGUMENTS = json.dumps({"cmd": "/bin/cat fixture.log", "login": False})
+EVIDENCE_OK = "CLEVER_CODEX_TOOL_EVIDENCE_PRESERVED"
+EVIDENCE_MISSING = "CLEVER_CODEX_TOOL_EVIDENCE_MISSING"
 CAPABILITIES = ("responses", "responses_state", "responses_bridge")
 CLIENT_HINTS = {"client_metadata", "prompt_cache_key", "include", "reasoning"}
 
 
-def tool_item(step):
+def tool_item(step, name, arguments):
     return {"id": f"fc_{step}", "type": "function_call", "status": "completed",
-            "call_id": f"call_{step}", "name": TOOL_NAME, "arguments": "{}"}
+            "call_id": f"call_{step}", "name": name, "arguments": arguments}
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -46,21 +52,44 @@ class Provider(BaseHTTPRequestHandler):
             tools = [tool["name"] for tool in body["tools"]]
             replay = [(item["call_id"], item["output"]) for item in body["input"]
                       if item.get("type") == "function_call_output"]
-        assert TOOL_NAME in tools
         step = self.server.calls.get(capability, 0) + 1
-        assert step <= 3
-        assert [call for call, _ in replay] == [f"call_{i}" for i in range(1, step)]
-        for _, output in replay:
-            assert json.loads(output)["goal"] is None, "the actual CLI tool must return its local thread state"
+        if self.server.output_variant:
+            assert capability == "responses"
+            frames = self.tool_output_frames(step, tools, replay)
+        else:
+            assert TOOL_NAME in tools
+            assert step <= 3
+            assert [call for call, _ in replay] == [f"call_{i}" for i in range(1, step)]
+            for _, output in replay:
+                assert json.loads(output)["goal"] is None, "the actual CLI tool must return its local thread state"
+            frames = self.chat_frames(step) if bridge else self.responses_frames(step, capability)
         self.server.calls[capability] = step
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
-        for frame in self.chat_frames(step) if bridge else self.responses_frames(step, capability):
+        for frame in frames:
             self.wfile.write(frame.encode())
             self.wfile.flush()
+
+    def tool_output_frames(self, step, tools, replay):
+        assert READ_TOOL_NAME in tools
+        if step == 1:
+            assert not replay
+            return self.responses_frames(step, "responses", tool_name=READ_TOOL_NAME,
+                                         arguments=READ_ARGUMENTS, final_step=2)
+
+        assert step == 2 and len(replay) == 1 and replay[0][0] == "call_1"
+        output = replay[0][1]
+        assert isinstance(output, str)
+        header, separator, stdout = output.partition("\nOutput:\n")
+        assert separator and "\nProcess exited with code 0\n" in header, "Codex fixture read failed"
+        assert stdout == fixture_text(self.server.output_variant), "Codex fixture output differs from the local file"
+        observation = observe_tool_text(stdout)
+        self.server.observation = observation
+        final_text = EVIDENCE_OK if observation["evidence_preserved"] else EVIDENCE_MISSING
+        return self.responses_frames(step, "responses", final_step=2, final_text=final_text)
 
     @staticmethod
     def chat_frames(step):
@@ -86,7 +115,7 @@ class Provider(BaseHTTPRequestHandler):
         yield "data: [DONE]\n\n"
 
     @staticmethod
-    def responses_frames(step, model):
+    def responses_frames(step, model, *, tool_name=TOOL_NAME, arguments="{}", final_step=3, final_text=FINAL_TEXT):
         sequence = 0
 
         def frame(event, **fields):
@@ -98,31 +127,32 @@ class Provider(BaseHTTPRequestHandler):
         response = {"id": f"resp_{step}", "object": "response", "created_at": step,
                     "model": model, "status": "in_progress", "output": []}
         yield frame("response.created", response=response)
-        if step < 3:
-            item = tool_item(step)
+        if step < final_step:
+            item = tool_item(step, tool_name, arguments)
             yield frame("response.output_item.added", output_index=0,
                         item=dict(item, status="in_progress", arguments=""))
             address = {"output_index": 0, "item_id": item["id"]}
-            yield frame("response.function_call_arguments.delta", delta="{", **address)
-            yield frame("response.function_call_arguments.delta", delta="}", **address)
-            yield frame("response.function_call_arguments.done", arguments="{}", name=TOOL_NAME, **address)
+            yield frame("response.function_call_arguments.delta", delta=arguments[:1], **address)
+            yield frame("response.function_call_arguments.delta", delta=arguments[1:], **address)
+            yield frame("response.function_call_arguments.done", arguments=arguments, name=tool_name, **address)
         else:
-            part = {"type": "output_text", "text": FINAL_TEXT}
+            part = {"type": "output_text", "text": final_text}
             item = {"id": "msg_final", "type": "message", "role": "assistant", "status": "completed",
                     "content": [part]}
             yield frame("response.output_item.added", output_index=0, item=dict(item, status="in_progress", content=[]))
             address = {"output_index": 0, "item_id": item["id"], "content_index": 0}
             yield frame("response.content_part.added", part=dict(part, text=""), **address)
-            yield frame("response.output_text.delta", delta=FINAL_TEXT[:11], **address)
-            yield frame("response.output_text.delta", delta=FINAL_TEXT[11:], **address)
-            yield frame("response.output_text.done", text=FINAL_TEXT, **address)
+            yield frame("response.output_text.delta", delta=final_text[:11], **address)
+            yield frame("response.output_text.delta", delta=final_text[11:], **address)
+            yield frame("response.output_text.done", text=final_text, **address)
             yield frame("response.content_part.done", part=part, **address)
         yield frame("response.output_item.done", output_index=0, item=item)
         yield frame("response.completed", response=dict(response, status="completed", output=[item], usage={
             "input_tokens": 5, "output_tokens": 2, "total_tokens": 7}))
 
 
-def run_codex(binary, root, gateway_url, alias, token):
+def run_codex(binary, root, gateway_url, alias, token, *,
+              prompt="Call the local goal reader twice, then output " + FINAL_TEXT, expected_output=FINAL_TEXT):
     # Isolate client state and supply only the fresh team token for the custom provider.
     codex_state = root / (alias + "-state")
     codex_state.mkdir()
@@ -151,17 +181,20 @@ def run_codex(binary, root, gateway_url, alias, token):
     )
     for option in options:
         command.extend(("-c", option))
-    command.append("Call the local goal reader twice, then output " + FINAL_TEXT)
+    command.append(prompt)
     result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     error = result.stderr.replace(token, "[token]").splitlines()[-8:]
-    assert result.returncode == 0 and result.stdout.strip() == FINAL_TEXT, (alias, result.returncode, error)
+    assert result.returncode == 0 and result.stdout.strip() == expected_output, (alias, result.returncode, error)
 
 
-def verify(jar, codex, capabilities):
+def verify(jar, codex, capabilities, output_variant=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clever-codex-cli-")))
+        if output_variant:
+            (root / "fixture.log").write_text(fixture_text(output_variant), encoding="utf-8")
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
         origin.key, origin.calls = secrets.token_urlsafe(20), {}
+        origin.output_variant, origin.observation = output_variant, None
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         stack.callback(origin.shutdown)
         base, admin, _ = stack.enter_context(gateway(jar, root, {}))
@@ -186,9 +219,19 @@ def verify(jar, codex, capabilities):
                          if item["name"] == alias)
             token = manage("POST", "/tokens", 201, {"name": alias, "team_id": team, "permissions": ["llm.invoke"],
                                                     "allowed_model_ids": [model["id"]]})["access_token"]
-            run_codex(codex, root, base, alias, token)
-            assert origin.calls.get(capability) == 3, capability
-            print(f"PASS {capability}: real Codex CLI streamed two executed tool calls and final text")
+            if output_variant:
+                expected_success = output_variant != "missing-fact"
+                run_codex(codex, root, base, alias, token,
+                          prompt="Read fixture.log with the local command tool and verify its build evidence.",
+                          expected_output=EVIDENCE_OK if expected_success else EVIDENCE_MISSING)
+                assert origin.calls.get(capability) == 2 and origin.observation is not None
+                assert origin.observation["evidence_preserved"] == expected_success
+                print(json.dumps({"client": "codex", "variant": output_variant, **origin.observation,
+                                  "task_success": expected_success}))
+            else:
+                run_codex(codex, root, base, alias, token)
+                assert origin.calls.get(capability) == 3, capability
+                print(f"PASS {capability}: real Codex CLI streamed two executed tool calls and final text")
 
 
 if __name__ == "__main__":
@@ -196,6 +239,11 @@ if __name__ == "__main__":
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--codex", default="codex")
     parser.add_argument("--capability", choices=CAPABILITIES, action="append")
+    parser.add_argument("--tool-output-variant", choices=VARIANTS)
     args = parser.parse_args()
-    print(subprocess.check_output([args.codex, "--version"], text=True).strip())
-    verify(args.jar.resolve(), args.codex, args.capability or CAPABILITIES)
+    if args.tool_output_variant and args.capability not in (None, ["responses"]):
+        parser.error("--tool-output-variant requires the native stateless responses capability")
+    capabilities = ("responses",) if args.tool_output_variant else args.capability or CAPABILITIES
+    print(subprocess.check_output([args.codex, "--version"], text=True).strip(),
+          file=sys.stderr if args.tool_output_variant else sys.stdout)
+    verify(args.jar.resolve(), args.codex, capabilities, args.tool_output_variant)

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -191,19 +192,24 @@ public final class LlmManagementApi {
         boolean streaming = "stream_opened".equals(explanation.reason());
         if (operator || streaming) {
             var attempts = usage.explanationAttempts(scope, id);
-            var last = attempts.isEmpty() ? null : attempts.getLast();
-            if (streaming && last != null)
-                view.put("attempt_outcome", last.outcome().toLowerCase(Locale.ROOT));
+            // Semantic probes use a separately registered embedding alias, but share the request ID.
+            var inference = attempts.reversed().stream()
+                    .filter(attempt -> !LlmRoutingSignal.Kind.EMBEDDINGS.name().equals(attempt.operation())
+                            || Objects.equals(explanation.alias(), attempt.alias()))
+                    .findFirst()
+                    .orElse(null);
+            if (streaming && inference != null)
+                view.put("attempt_outcome", inference.outcome().toLowerCase(Locale.ROOT));
             if (operator) {
                 String reason = explanation.reason();
                 view.put(
                         "selected_provider_id",
-                        last == null
+                        inference == null
                                         || "cache_hit".equals(reason)
                                         || "semantic_cache_hit".equals(reason)
                                         || "ensemble".equals(explanation.strategy())
                                 ? null
-                                : last.providerId());
+                                : inference.providerId());
                 var failures = new java.util.HashMap<Integer, String>();
                 explanation.attemptFailures().forEach(failure -> failures.put(failure.ordinal(), failure.reason()));
                 appendAttempts(view.putArray("attempts"), attempts, failures, LlmRegistry.PLATFORM.equals(scope));

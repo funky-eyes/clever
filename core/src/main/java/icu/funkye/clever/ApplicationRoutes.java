@@ -536,7 +536,8 @@ final class ApplicationRoutes {
                     llm,
                     targets,
                     oidcCallers,
-                    stores.find(LlmRegistry.class).orElse(null));
+                    stores.find(LlmRegistry.class).orElse(null),
+                    stores.find(LlmProviderAccountStore.class).orElse(null));
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));

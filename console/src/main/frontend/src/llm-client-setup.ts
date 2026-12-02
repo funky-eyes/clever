@@ -16,6 +16,7 @@ function shellQuote(value: string) {
 export function clientSetupCommand(client: LlmClient, origin: string, alias: string, tokenPrompt: string) {
   const prompt = [
     '(',
+    '  set +x',
     `  printf '%s ' ${shellQuote(tokenPrompt)}`,
     '  IFS= read -rs CLEVER_LLM_TOKEN || exit',
     "  printf '\\n'",
@@ -23,16 +24,18 @@ export function clientSetupCommand(client: LlmClient, origin: string, alias: str
   ];
   if (client === 'claude-code') {
     return [...prompt,
-      '  unset ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS',
-      `  export ANTHROPIC_BASE_URL=${shellQuote(origin)}`,
-      '  export ANTHROPIC_AUTH_TOKEN="$CLEVER_LLM_TOKEN"',
+      '  unset ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS || exit',
+      '  unset CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY || exit',
+      '  unset CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_MANTLE || exit',
+      `  export ANTHROPIC_BASE_URL=${shellQuote(origin)} || exit`,
+      '  export ANTHROPIC_AUTH_TOKEN="$CLEVER_LLM_TOKEN" || exit',
       '  unset CLEVER_LLM_TOKEN',
-      `  export ANTHROPIC_MODEL=${shellQuote(alias)}`,
-      '  export ANTHROPIC_CUSTOM_MODEL_OPTION="$ANTHROPIC_MODEL"',
-      '  export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"',
-      '  export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL"',
-      '  export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_MODEL"',
-      '  export CLAUDE_CODE_SUBAGENT_MODEL="$ANTHROPIC_MODEL"',
+      `  export ANTHROPIC_MODEL=${shellQuote(alias)} || exit`,
+      '  export ANTHROPIC_CUSTOM_MODEL_OPTION="$ANTHROPIC_MODEL" || exit',
+      '  export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL" || exit',
+      '  export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL" || exit',
+      '  export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_MODEL" || exit',
+      '  export CLAUDE_CODE_SUBAGENT_MODEL="$ANTHROPIC_MODEL" || exit',
       '  claude',
       ')',
     ].join('\n');
