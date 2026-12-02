@@ -228,6 +228,16 @@ Codex uses the Responses protocol over HTTP SSE. The guided configuration suppor
 
 [Claude Code gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol) · [Codex client configuration](https://developers.openai.com/codex/config-reference/)
 
+### Run the tool-output comparison
+
+Use an existing GraalVM 25 JVM package and the installed Claude Code and Codex binaries.
+
+```sh
+python3 scripts/measure_llm_tool_output.py /path/to/clever-core.jar --pairs 2
+```
+
+Each CLI runs baseline and collapsed versions of the same synthetic build log, with the order reversed in alternating pairs. A separate control removes a required error line and must fail the fixture's evidence check. The JSON report includes CLI versions, UTF-8 bytes, wall time, tool calls, task outcomes and the matched route. The runner correlates the two inference responses in each arm with their settled Clever request and attempt records. The reported token counts come from the loopback mock. A null cache count means the fixture supplied no cache usage. Real-model success and provider token savings are tracked separately. [Tool-output experiment](https://github.com/funky-eyes/clever/issues/295)
+
 ## Authenticate an inference caller with OIDC
 
 Set `CLEVER_LLM_OIDC_ISSUERS` or `clever.llm.oidc.issuers` in the operator properties file to a JSON array. Use a single-line JSON value in a properties file. With the setting absent or empty, inference continues to use Clever API tokens. Set the same configuration on each serving replica.
