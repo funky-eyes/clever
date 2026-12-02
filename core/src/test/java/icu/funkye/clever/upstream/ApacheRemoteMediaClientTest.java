@@ -47,15 +47,27 @@ import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind.IMAGE;
+import static icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind.MP3;
+import static icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind.PDF;
+import static icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind.WAV;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -64,7 +76,7 @@ class ApacheRemoteMediaClientTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final String PNG =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPxQAAAAASUVORK5CYII=";
-    private static final byte[] IMAGE = Base64.getDecoder().decode(PNG);
+    private static final byte[] PNG_BYTES = Base64.getDecoder().decode(PNG);
     private static final byte[] WAVE = {'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'A', 'V', 'E'};
     private static final byte[] MPEG = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0};
     private static final String CERT = "/icu/funkye/clever/localcatalog/tls/dns-cert.pem";
@@ -84,7 +96,7 @@ class ApacheRemoteMediaClientTest {
                     RequestAbortSignal.NONE,
                     approved::incrementAndGet);
             assertThat(image.type()).isEqualTo("image/png");
-            assertThat(image.bytes()).isEqualTo(IMAGE);
+            assertThat(image.bytes()).isEqualTo(PNG_BYTES);
             assertThat(fixture.host.get()).isEqualTo("localhost:" + fixture.port());
             assertThat(fixture.receivedCredential.get()).isFalse();
             assertThat(fixture.lookups).hasValue(1);
@@ -162,6 +174,195 @@ class ApacheRemoteMediaClientTest {
     }
 
     @Test
+    void separatesFileAndImageHostsAndRejectsAmbiguousUrlsBeforeDns() throws Exception {
+        try (var runtime = new ApacheHttpRuntime(1);
+                var client = new ApacheRemoteMediaClient(
+                        runtime,
+                        TIMEOUT,
+                        Set.of("image.example.test"),
+                        Set.of("file.example.test"),
+                        tls(false),
+                        hostname -> {
+                            throw new AssertionError("Rejected URL reached DNS");
+                        },
+                        false)) {
+            for (String host : List.of("127.0.0.1", "*.example.test", "a".repeat(254), "")) {
+                assertThatThrownBy(() -> new ApacheRemoteMediaClient(
+                                runtime, TIMEOUT, Set.of(), Set.of(host), tls(false), InetAddress::getByName, false))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("exact hostname");
+            }
+            var tooMany = java.util.stream.IntStream.range(0, 101)
+                    .mapToObj(i -> "host" + i + ".example.test")
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            assertThatThrownBy(() -> new ApacheRemoteMediaClient(
+                            runtime, TIMEOUT, tooMany, Set.of(), tls(false), InetAddress::getByName, false))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("exact hostname");
+            assertThat(client.allows("https://IMAGE.example.test:443/a", IMAGE)).isTrue();
+            assertThat(client.allows("https://file.example.test/a", PDF)).isTrue();
+            assertThat(client.allows("https://file.example.test/a", IMAGE)).isFalse();
+            assertThat(client.allows("https://image.example.test/a", WAV)).isFalse();
+            for (String url : List.of(
+                    "/path",
+                    "https:///path",
+                    "https://image.example.test/a b",
+                    "https://image.example.test:444/a",
+                    "https://image.example.test:0/a",
+                    "https://image.example.test:65536/a",
+                    "https://user@image.example.test/a",
+                    "https://image.example.test/a#anchor",
+                    "https://image.example.test/" + "a".repeat(2048))) {
+                assertThat(client.allows(url, IMAGE)).as(url).isFalse();
+                assertThatThrownBy(() -> client.fetch(url, IMAGE, deadline(), 128, RequestAbortSignal.NONE, () -> {}))
+                        .isInstanceOf(IOException.class);
+            }
+            String allowed = "https://image.example.test/a";
+            assertThatThrownBy(() -> client.fetch(allowed, IMAGE, deadline(), 0, RequestAbortSignal.NONE, () -> {}))
+                    .isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> client.fetch(
+                            allowed, IMAGE, System.nanoTime() - 1L, 128, RequestAbortSignal.NONE, () -> {}))
+                    .isInstanceOf(IOException.class);
+            var alreadyAborted = new Abort();
+            alreadyAborted.cancel();
+            assertThatThrownBy(() -> client.fetch(allowed, IMAGE, deadline(), 128, alreadyAborted, () -> {}))
+                    .isInstanceOf(IOException.class);
+        }
+    }
+
+    @Test
+    void requiresOneMatchingMimeTypeAndAValidSignatureOnRealTls() throws Exception {
+        try (var fixture = new ImageServer();
+                var runtime = new ApacheHttpRuntime(1);
+                var client = client(runtime, fixture, Set.of("localhost"))) {
+            var cases = List.of(
+                    new MediaFixture(IMAGE, "image/jpeg", new byte[] {(byte) 255, (byte) 216, (byte) 255}),
+                    new MediaFixture(IMAGE, "image/webp", header("RIFF0000WEBP")),
+                    new MediaFixture(IMAGE, "image/gif", header("GIF87a")),
+                    new MediaFixture(IMAGE, "image/gif", header("GIF89a")),
+                    new MediaFixture(WAV, "audio/x-wav", WAVE),
+                    new MediaFixture(MP3, "audio/mpeg", new byte[] {(byte) 255, (byte) 251, (byte) 144, 0}));
+            for (var media : cases) {
+                fixture.override.set(new MediaReply(List.of(media.type()), "identity", media.body()));
+                var response = client.fetch(
+                        fixture.url("localhost", "/fixture"),
+                        media.kind(),
+                        deadline(),
+                        128,
+                        RequestAbortSignal.NONE,
+                        () -> {});
+                assertThat(response.type()).isEqualTo(media.type());
+                assertThat(response.bytes()).containsExactly(media.body());
+            }
+            var rejected = List.of(
+                    new MediaReply(List.of("image/png", "image/png"), null, PNG_BYTES),
+                    new MediaReply(List.of(), null, PNG_BYTES),
+                    new MediaReply(List.of("image/png"), "gzip", PNG_BYTES),
+                    new MediaReply(List.of("application/pdf"), null, PNG_BYTES),
+                    new MediaReply(List.of("image/gif"), null, header("GIF00a")),
+                    new MediaReply(List.of("image/webp"), null, header("RIFF0000WAVE")));
+            for (var media : rejected) {
+                fixture.override.set(media);
+                assertThatThrownBy(() -> client.fetch(
+                                fixture.url("localhost", "/fixture"),
+                                IMAGE,
+                                deadline(),
+                                128,
+                                RequestAbortSignal.NONE,
+                                () -> {}))
+                        .isInstanceOf(IOException.class)
+                        .hasMessage("Remote media download failed");
+            }
+            assertThat(fixture.calls).hasValue(cases.size() + rejected.size());
+        }
+    }
+
+    @Test
+    void cancellationStopsTheActiveDownloadAndAnAbortAtTheFenceWritesNothing() throws Exception {
+        try (var fixture = new ImageServer();
+                var runtime = new ApacheHttpRuntime(1);
+                var client = client(runtime, fixture, Set.of("localhost"));
+                var requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            String url = fixture.url("localhost", "/image");
+            var fenceAbort = new Abort();
+            assertThatThrownBy(() -> client.fetch(url, IMAGE, deadline(), 128, fenceAbort, fenceAbort::cancel))
+                    .isInstanceOf(IOException.class);
+            assertThat(fixture.calls).hasValue(0);
+
+            var bodyGate = new CountDownLatch(1);
+            var started = new CountDownLatch(1);
+            fixture.beforeBody.set(() -> {
+                started.countDown();
+                awaitUninterruptibly(bodyGate);
+            });
+            try {
+                var signal = new Abort();
+                var fetching = requests.submit(() -> client.fetch(url, IMAGE, deadline(), 128, signal, () -> {}));
+                assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+                signal.cancel();
+                assertThatThrownBy(() -> fetching.get(2, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class)
+                        .hasCauseInstanceOf(IOException.class);
+                assertThat(fixture.calls).hasValue(1);
+            } finally {
+                fixture.beforeBody.set(null);
+                bodyGate.countDown();
+            }
+            assertThat(client.fetch(url, IMAGE, deadline(), 128, RequestAbortSignal.NONE, () -> {})
+                            .bytes())
+                    .containsExactly(PNG_BYTES);
+        }
+    }
+
+    @Test
+    void boundsConcurrentDownloadsAndLookupsEvenAfterClientsCancel() throws Exception {
+        String url = "https://image.example.test/fixture";
+        var started = new CountDownLatch(16);
+        var release = new CountDownLatch(1);
+        var lookups = new AtomicInteger();
+        try (var runtime = new ApacheHttpRuntime(1);
+                var client = new ApacheRemoteMediaClient(
+                        runtime,
+                        TIMEOUT,
+                        Set.of("image.example.test"),
+                        Set.of(),
+                        tls(false),
+                        host -> {
+                            lookups.incrementAndGet();
+                            started.countDown();
+                            awaitUninterruptibly(release);
+                            throw new IOException("fixture lookup stopped");
+                        },
+                        false);
+                var requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var aborts = new ArrayList<Abort>();
+                var fetching = new ArrayList<Future<ApacheRemoteMediaClient.Media>>();
+                for (int i = 0; i < 16; i++) {
+                    var abort = new Abort();
+                    aborts.add(abort);
+                    fetching.add(requests.submit(() -> client.fetch(url, IMAGE, deadline(), 128, abort, () -> {})));
+                }
+                assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> client.fetch(url, IMAGE, deadline(), 128, RequestAbortSignal.NONE, () -> {}))
+                        .isInstanceOf(IOException.class);
+                assertThat(lookups).hasValue(16);
+                aborts.forEach(Abort::cancel);
+                for (var request : fetching) {
+                    assertThatThrownBy(() -> request.get(2, TimeUnit.SECONDS))
+                            .isInstanceOf(ExecutionException.class)
+                            .hasCauseInstanceOf(IOException.class);
+                }
+                assertThatThrownBy(() -> client.fetch(url, IMAGE, deadline(), 128, RequestAbortSignal.NONE, () -> {}))
+                        .isInstanceOf(IOException.class);
+                assertThat(lookups).hasValue(16);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     void fetchesOnlyAfterResponsesGrantAndQuotaThenInlinesOnNativeAndChatWires() throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
@@ -170,6 +371,7 @@ class ApacheRemoteMediaClientTest {
         var calls = new AtomicInteger();
         var received = new AtomicReference<String>();
         var azureKey = new AtomicReference<String>();
+        var modelAuthorization = new AtomicReference<String>();
         var vertexBearer = new AtomicReference<String>();
         var claudeKey = new AtomicReference<String>();
         var bedrockAuthorization = new AtomicReference<String>();
@@ -190,6 +392,7 @@ class ApacheRemoteMediaClientTest {
         upstream.createContext("/", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
+                modelAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
                 if (exchange.getRequestURI().getPath().startsWith("/openai/deployments/"))
                     azureKey.set(exchange.getRequestHeaders().getFirst("api-key"));
                 received.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
@@ -497,6 +700,59 @@ class ApacheRemoteMediaClientTest {
                 assertThat(gateway.post(endpoint, bearer, tooMany).statusCode()).isEqualTo(400);
                 assertThat(fixture.calls).hasValue(13);
                 assertThat(calls).hasValue(12);
+
+                String imagePart = "{\"type\":\"input_image\",\"image_url\":\"" + mediaUrl + "\"}";
+                String fiveImages = "{\"model\":\"chat-response\",\"input\":[{\"role\":\"user\",\"content\":["
+                        + (imagePart + ",").repeat(4) + imagePart + "]}]}";
+                assertThat(gateway.post(endpoint, bearer, fiveImages).statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(endpoint, bearer, nativePdfInput.replace("manual.pdf", "folder/manual.pdf"))
+                                .statusCode())
+                        .isEqualTo(400);
+                String missingHandle =
+                        "{\"type\":\"input_file\",\"file_id\":\"file-0123456789abcdef0123456789abcdef\"}";
+                String mixHandles = nativePdfInput.replace("\"content\":[", "\"content\":[" + missingHandle + ",");
+                assertThat(gateway.post(endpoint, bearer, mixHandles).statusCode())
+                        .isEqualTo(404);
+                String paddedInput = imageRequest(bridgeModel.name(), mediaUrl)
+                        .replace("\"content\":[", "\"content\":[{\"type\":\"input_text\",\"text\":\"PADDING\"},");
+                String nearLimit = paddedInput.replace("PADDING", "x".repeat(4096 - paddedInput.length() - 20));
+                assertThat(gateway.post(endpoint, bearer, nearLimit).statusCode())
+                        .isEqualTo(413);
+                assertThat(fixture.calls).hasValue(13);
+                assertThat(calls).hasValue(12);
+                var invalidImage = gateway.post(
+                        endpoint, bearer, imageRequest(bridgeModel.name(), fixture.url("localhost", "/invalid")));
+                assertThat(invalidImage.statusCode()).isEqualTo(502);
+                assertThat(invalidImage.body()).contains("remote_image_unavailable");
+                assertThat(fixture.calls).hasValue(14);
+                assertThat(calls).hasValue(12);
+
+                var bridgeProvider =
+                        registry.provider(team, bridgeModel.providerId()).orElseThrow();
+                fixture.beforeBody.set(() -> {
+                    fixture.beforeBody.set(null);
+                    try {
+                        registry.updateProvider(bridgeProvider, true, "rotated-fixture-credential");
+                    } catch (java.sql.SQLException failed) {
+                        throw new AssertionError(failed);
+                    }
+                });
+                var stale = gateway.post(endpoint, bearer, imageRequest(bridgeModel.name(), mediaUrl));
+                assertThat(stale.statusCode()).as(stale.body()).isEqualTo(403);
+                String audited =
+                        stale.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(new JdbcLlmUsageStore(db).diagnostics(team, audited))
+                        .singleElement()
+                        .satisfies(attempt -> assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR"));
+                assertThat(fixture.calls).hasValue(15);
+                assertThat(calls).hasValue(12);
+                var retried = gateway.post(endpoint, bearer, imageRequest(bridgeModel.name(), mediaUrl));
+                assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
+                assertThat(modelAuthorization).hasValue("Bearer rotated-fixture-credential");
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(fixture.calls).hasValue(16);
+                assertThat(calls).hasValue(13);
             }
         } finally {
             upstream.stop(0);
@@ -653,12 +909,53 @@ class ApacheRemoteMediaClientTest {
         return tls;
     }
 
+    private record MediaFixture(ApacheRemoteMediaClient.Kind kind, String type, byte[] body) {}
+
+    private record MediaReply(List<String> types, String encoding, byte[] body) {}
+
+    private static byte[] header(String value) {
+        return value.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException cancelled) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    private static final class Abort implements RequestAbortSignal {
+        private final CompletableFuture<Void> stopped = new CompletableFuture<>();
+
+        void cancel() {
+            stopped.complete(null);
+        }
+
+        @Override
+        public boolean isAborted() {
+            return stopped.isDone();
+        }
+
+        @Override
+        public CompletionStage<Void> whenAborted() {
+            return stopped;
+        }
+    }
+
     private static final class ImageServer implements AutoCloseable {
         private final HttpsServer server;
         private final AtomicInteger calls = new AtomicInteger();
         private final AtomicInteger lookups = new AtomicInteger();
         private final AtomicReference<InetAddress> resolvedAddress = new AtomicReference<>();
         private final AtomicReference<String> host = new AtomicReference<>();
+        private final AtomicReference<MediaReply> override = new AtomicReference<>();
+        private final AtomicReference<Runnable> beforeBody = new AtomicReference<>();
         private final AtomicReference<Boolean> receivedCredential = new AtomicReference<>(false);
 
         ImageServer() throws Exception {
@@ -681,7 +978,7 @@ class ApacheRemoteMediaClientTest {
                     }
                     byte[] body = "/oversize".equals(path)
                             ? new byte[256]
-                            : "/invalid".equals(path) ? new byte[] {0, 1, 2} : IMAGE;
+                            : "/invalid".equals(path) ? new byte[] {0, 1, 2} : PNG_BYTES;
                     if ("/document.pdf".equals(path)) body = "%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII);
                     String mime = path.endsWith(".pdf") ? "application/pdf" : "image/png";
                     if ("/sample.wav".equals(path)) {
@@ -692,8 +989,17 @@ class ApacheRemoteMediaClientTest {
                         body = MPEG;
                         mime = "audio/mp3";
                     }
-                    exchange.getResponseHeaders().add("Content-Type", mime);
+                    var reply = override.get();
+                    var outgoing = exchange.getResponseHeaders();
+                    if (reply == null) outgoing.add("Content-Type", mime);
+                    else {
+                        for (String type : reply.types()) outgoing.add("Content-Type", type);
+                        if (reply.encoding() != null) outgoing.add("Content-Encoding", reply.encoding());
+                        body = reply.body();
+                    }
                     exchange.sendResponseHeaders(200, body.length);
+                    var gate = beforeBody.get();
+                    if (gate != null) gate.run();
                     exchange.getResponseBody().write(body);
                 }
             });
