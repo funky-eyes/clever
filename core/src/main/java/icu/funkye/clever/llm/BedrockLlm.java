@@ -29,6 +29,14 @@ final class BedrockLlm implements NativeLlmProvider {
     private static final String COHERE_V4 = "cohere.embed-v4:0";
     private static final Set<String> COHERE_V4_MODELS =
             Set.of(COHERE_V4, "us." + COHERE_V4, "eu." + COHERE_V4, "global." + COHERE_V4);
+    private static final Set<String> CONVERSE_PDF_MODELS = Set.of(
+            "amazon.nova-lite-v1:0",
+            "amazon.nova-pro-v1:0",
+            "amazon.nova-premier-v1:0",
+            "amazon.nova-2-lite-v1:0",
+            "anthropic.claude-haiku-4-5-20251001-v1:0",
+            "anthropic.claude-sonnet-4-20250514-v1:0");
+    private static final Set<String> PDF_PROFILE_PREFIXES = Set.of("us", "eu", "apac", "global", "au", "jp", "ca");
     private static final Set<String> CREDENTIAL_FIELDS =
             Set.of("region", "access_key_id", "secret_access_key", "session_token");
     private static final Pattern REGION = Pattern.compile("[a-z]{2}(?:-[a-z0-9]+){1,4}-[1-9][0-9]?");
@@ -161,12 +169,26 @@ final class BedrockLlm implements NativeLlmProvider {
         if (model == null || model.isEmpty() || model.length() > 255) return false;
         if (capability == LlmRegistry.Capability.EMBEDDINGS) return embeddingModel(model);
         if (capability == LlmRegistry.Capability.RERANK) return COHERE_RERANK.equals(model);
-        return (capability == LlmRegistry.Capability.CHAT || capability == LlmRegistry.Capability.RESPONSES_BRIDGE)
+        return (capability == LlmRegistry.Capability.CHAT
+                        || capability == LlmRegistry.Capability.RESPONSES_BRIDGE
+                        || capability == LlmRegistry.Capability.RESPONSES_AUTO)
                 && !COHERE_RERANK.equals(model)
                 && !embeddingModel(model)
                 && !model.contains("embed-")
                 && (MODEL_ID.matcher(model).matches()
                         || MODEL_ARN.matcher(model).matches());
+    }
+
+    static boolean supportsConversePdf(String model) {
+        if (!supportsModel(LlmRegistry.Capability.RESPONSES_BRIDGE, model)) return false;
+        if (model.startsWith("arn:")) {
+            int slash = model.lastIndexOf('/');
+            if (slash < 0 || !model.substring(0, slash).endsWith(":inference-profile")) return false;
+            model = model.substring(slash + 1);
+        }
+        int dot = model.indexOf('.');
+        if (dot > 0 && PDF_PROFILE_PREFIXES.contains(model.substring(0, dot))) model = model.substring(dot + 1);
+        return CONVERSE_PDF_MODELS.contains(model);
     }
 
     private static boolean embeddingModel(String model) {
@@ -184,7 +206,7 @@ final class BedrockLlm implements NativeLlmProvider {
         if (embeddings == null && chat == null) return false;
         try {
             if (embeddings != null) embeddingRequest(embeddings, model);
-            else BedrockConverse.request(chat);
+            else BedrockConverse.request(chat, supportsConversePdf(model));
             return true;
         } catch (Failure e) {
             return false;
@@ -207,7 +229,7 @@ final class BedrockLlm implements NativeLlmProvider {
             throw Failure.invalid("model", "The model is not supported by this Bedrock operation.");
         boolean streaming = embeddings == null && chat.path("stream").asBoolean(false);
         var request = embeddings == null
-                ? BedrockConverse.request(chat)
+                ? BedrockConverse.request(chat, supportsConversePdf(model.providerModel()))
                 : embeddingRequest(embeddings, model.providerModel());
 
         String operation = embeddings != null ? "invoke" : streaming ? "converse-stream" : "converse";

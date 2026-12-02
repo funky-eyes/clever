@@ -5,6 +5,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -105,15 +106,13 @@ final class OpenAiResponsesBridgeTools {
                 body.putObject("tool_choice").put("type", "function").put("name", selected);
             }
         }
-        var nativeInput = nativeSubset(input, definitions, choice, active) ? input : null;
+        var nativeInput = nativeSubset(input, definitions, choice, active, search) ? input : null;
         return new OpenAiResponsesBridgeTools(active, definitions, choice, nativeInput, false);
     }
 
     private static boolean nativeSubset(
-            JsonNode input, JsonNode definitions, JsonNode choice, Map<String, Tool> active) {
-        if (!input.isArray()
-                || active.values().stream().anyMatch(tool -> tool.kind() == Kind.SEARCH || tool.deferred()))
-            return false;
+            JsonNode input, JsonNode definitions, JsonNode choice, Map<String, Tool> active, boolean search) {
+        if (!input.isArray() && !(search && input.isTextual())) return false;
         if (choice != null && choice.isObject()) {
             String kind = choice.path("type").stringValue("");
             if (!Set.of("function", "custom").contains(kind)) return false;
@@ -121,16 +120,25 @@ final class OpenAiResponsesBridgeTools {
             if (selected == null || selected.kind() != ("custom".equals(kind) ? Kind.CUSTOM : Kind.FUNCTION))
                 return false;
         }
-        int count = definitions == null ? 0 : nativeDeclarations(definitions);
-        if (count < 0) return false;
+        var names = new HashSet<String>();
+        if (definitions != null && !nativeDeclarations(definitions, null, names, search)) return false;
         boolean additional = false;
         for (var item : input) {
             switch (item.path("type").stringValue("message")) {
                 case "additional_tools" -> {
-                    int next = nativeDeclarations(item.path("tools"));
-                    if (next < 0) return false;
-                    count += next;
-                    additional |= next > 0;
+                    int previous = names.size();
+                    if (!nativeDeclarations(item.path("tools"), null, names, search)) return false;
+                    additional |= names.size() > previous;
+                }
+                case "tool_search_call" -> {
+                    if (!search
+                            || !OpenAiResponses.name(item.path("call_id"))
+                            || OpenAiResponses.searchArgumentBytes(item.path("arguments")) < 0) return false;
+                }
+                case "tool_search_output" -> {
+                    if (!search
+                            || !OpenAiResponses.name(item.path("call_id"))
+                            || !nativeDeclarations(item.path("tools"), null, names, false)) return false;
                 }
                 case "custom_tool_call", "custom_tool_call_output" -> {
                     if (item.has("status")
@@ -149,25 +157,28 @@ final class OpenAiResponsesBridgeTools {
                 }
             }
         }
-        return additional && count == active.size();
+        return additional || search;
     }
 
-    private static int nativeDeclarations(JsonNode declarations) {
-        int count = 0;
+    private static boolean nativeDeclarations(
+            JsonNode declarations, String namespace, Set<String> names, boolean allowDeferred) {
         for (var tool : declarations) {
             if (OpenAiResponses.matches(tool.path("type"), "namespace")) {
-                int nested = nativeDeclarations(tool.path("tools"));
-                if (nested < 0) return -1;
-                count += nested;
+                if (!nativeDeclarations(tool.path("tools"), tool.path("name").textValue(), names, allowDeferred))
+                    return false;
             } else {
                 var format = tool.path("format");
                 if (OpenAiResponses.matches(format.path("type"), "grammar")
                         && !Set.of("lark", "regex")
-                                .contains(format.path("syntax").stringValue(""))) return -1;
-                count++;
+                                .contains(format.path("syntax").stringValue(""))) return false;
+                if (!allowDeferred && tool.path("defer_loading").asBoolean(false)) return false;
+                String name = OpenAiResponses.matches(tool.path("type"), SEARCH)
+                        ? SEARCH
+                        : tool.path("name").textValue();
+                if (!names.add(flatName(namespace, name)) || names.size() > MAX_ITEMS) return false;
             }
         }
-        return count;
+        return true;
     }
 
     boolean canUseNative() {
@@ -176,6 +187,14 @@ final class OpenAiResponsesBridgeTools {
 
     boolean nativeWire() {
         return nativeWire;
+    }
+
+    boolean allowsSearch(OpenAiResponses.Selection selection) {
+        var search = tools.get(SEARCH);
+        return nativeWire
+                && search != null
+                && search.kind() == Kind.SEARCH
+                && selection.names().contains(SEARCH);
     }
 
     OpenAiResponses.Request nativeRequest(OpenAiResponses.Request request) {

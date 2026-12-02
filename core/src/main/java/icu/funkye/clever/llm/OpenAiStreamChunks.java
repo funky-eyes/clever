@@ -17,12 +17,12 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private final boolean azure;
     private final boolean logprobs;
     private final OpenAiChatAudio.Stream audio;
+    private final Choice[] states;
     private String id;
     private long created;
-    private boolean finished;
+    private int unfinished;
     private boolean sawContent;
     private final OpenAiTools.Selection tools;
-    private OpenAiTools.Stream toolCalls;
     private final LlmUsageAttempt attempt;
     volatile LlmUsageStore.Counts counts;
 
@@ -36,7 +36,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     OpenAiStreamChunks(
             String alias, boolean includeUsage, LlmUsageAttempt attempt, OpenAiTools.Selection tools, boolean azure) {
-        this(alias, includeUsage, attempt, tools, azure, null, false);
+        this(alias, includeUsage, attempt, tools, azure, null, false, 1);
     }
 
     OpenAiStreamChunks(
@@ -46,7 +46,12 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
             OpenAiTools.Selection tools,
             boolean azure,
             OpenAiChatAudio.Stream audio,
-            boolean logprobs) {
+            boolean logprobs,
+            int expectedChoices) {
+        if (expectedChoices < 1
+                || expectedChoices > OpenAiChatJson.MAX_CHOICES
+                || expectedChoices > 1 && (audio != null || azure))
+            throw new IllegalArgumentException("Unsupported Chat stream choice count");
         this.audio = audio;
         this.tools = tools;
         this.attempt = attempt;
@@ -54,6 +59,9 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         this.includeUsage = includeUsage;
         this.azure = azure;
         this.logprobs = logprobs;
+        states = new Choice[expectedChoices];
+        Arrays.setAll(states, index -> new Choice());
+        unfinished = expectedChoices;
     }
 
     @Override
@@ -70,7 +78,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     boolean done(byte[] data) {
         if (!Arrays.equals(data, MARKER)) return false;
-        if (!finished) throw OpenAiApi.Failure.provider();
+        if (unfinished != 0) throw OpenAiApi.Failure.provider();
         return true;
     }
 
@@ -136,69 +144,89 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         var choices = src.get("choices");
         var usage = src.get("usage");
         boolean hasUsage = usage != null && !usage.isNull();
-        if (choices.isEmpty()) {
-            if (!finished || !hasUsage) throw OpenAiApi.Failure.provider();
-        } else {
-            if (finished || choices.size() != 1) throw OpenAiApi.Failure.provider();
-            var choice = choices.get(0);
-            var delta = choice.path("delta");
-            if (!OpenAiChatJson.whole(choice.path("index"))
-                    || choice.get("index").longValue() != 0
-                    || !delta.isObject()
-                    || delta.has("function_call")) throw OpenAiApi.Failure.provider();
-            var item = output.addObject().put("index", 0);
-            if (logprobs) OpenAiChatLogprobs.copy(choice, item);
-            var target = item.putObject("delta");
-            var role = delta.get("role");
-            if (role != null && !role.isNull()) {
-                if (!OpenAiChatJson.textEquals(role, "assistant")) throw OpenAiApi.Failure.provider();
-                target.set("role", role);
-            }
-            for (String key : DELTA_TEXT) {
-                JsonNode value = delta.get(key);
-                if (value == null) continue;
-                if (!value.isNull() && !value.isTextual()) throw OpenAiApi.Failure.provider();
-                target.set(key, value);
-            }
-            if (audio != null) audio.accept(delta, target);
-            var reasoning = OpenAiChatJson.reasoningText(delta);
-            if (reasoning != null) target.set("reasoning_content", reasoning);
-            var calls = delta.path("tool_calls");
-            if (!OpenAiTools.absent(calls)) {
-                if (toolCalls == null) toolCalls = new OpenAiTools.Stream(tools);
-                toolCalls.accept(calls);
-                target.set("tool_calls", calls);
-            }
-            var finish = choice.get("finish_reason");
-            if (finish == null || finish.isNull()) item.putNull("finish_reason");
-            else {
-                if (!finish.isTextual() || !OpenAiChatJson.FINISH.contains(finish.textValue()))
-                    throw OpenAiApi.Failure.provider();
-                if ("tool_calls".equals(finish.textValue()) && (toolCalls == null || !toolCalls.complete())
-                        || "stop".equals(finish.textValue()) && toolCalls != null) throw OpenAiApi.Failure.provider();
-                if (audio != null) audio.finish(finish);
-                item.set("finish_reason", finish);
-                toolCalls = null;
-                finished = true;
-            }
+        if (choices.size() > states.length || choices.isEmpty() && (unfinished != 0 || !hasUsage))
+            throw OpenAiApi.Failure.provider();
+        int seen = 0;
+        for (var choice : choices) {
+            var index = choice.path("index");
+            if (!OpenAiChatJson.whole(index) || index.longValue() >= states.length) throw OpenAiApi.Failure.provider();
+            int position = index.intValue();
+            int bit = 1 << position;
+            if (states[position].finished || (seen & bit) != 0) throw OpenAiApi.Failure.provider();
+            seen |= bit;
+            projectChoice(choice, output.addObject().put("index", position), states[position]);
         }
         if (hasUsage) {
+            if (states.length > 1 && (unfinished != 0 || counts != null)) throw OpenAiApi.Failure.provider();
             OpenAiChatJson.copyUsage(usage, result, audio != null);
-            if (finished) counts = OpenAiChatJson.reported(result.get("usage"));
+            if (unfinished == 0) {
+                var reported = OpenAiChatJson.reported(result.get("usage"));
+                if (states.length > 1 && reported.total() - reported.input() != reported.output())
+                    throw OpenAiApi.Failure.provider();
+                counts = reported;
+            }
             if (!includeUsage) {
                 if (choices.isEmpty()) return null;
                 result.remove("usage");
             }
         } else if (includeUsage && usage != null) result.putNull("usage");
-        if (attempt != null && !output.isEmpty()) {
-            var delta = output.get(0).path("delta");
-            attempt.observedChat(delta);
-            if (!sawContent && OpenAiChatJson.hasContent(delta)) {
-                sawContent = true;
-                attempt.content();
+        if (attempt != null) {
+            for (var item : output) {
+                var delta = item.path("delta");
+                attempt.observedChat(delta);
+                if (!sawContent && OpenAiChatJson.hasContent(delta)) {
+                    sawContent = true;
+                    attempt.content();
+                }
             }
         }
         return result;
+    }
+
+    private void projectChoice(JsonNode choice, ObjectNode item, Choice state) {
+        var delta = choice.path("delta");
+        if (!delta.isObject() || delta.has("function_call")) throw OpenAiApi.Failure.provider();
+        if (logprobs) OpenAiChatLogprobs.copy(choice, item);
+        var target = item.putObject("delta");
+        var role = delta.get("role");
+        if (role != null && !role.isNull()) {
+            if (!OpenAiChatJson.textEquals(role, "assistant")) throw OpenAiApi.Failure.provider();
+            target.set("role", role);
+        }
+        for (String key : DELTA_TEXT) {
+            JsonNode value = delta.get(key);
+            if (value == null) continue;
+            if (!value.isNull() && !value.isTextual()) throw OpenAiApi.Failure.provider();
+            target.set(key, value);
+        }
+        if (audio != null) audio.accept(delta, target);
+        var reasoning = OpenAiChatJson.reasoningText(delta);
+        if (reasoning != null) target.set("reasoning_content", reasoning);
+        var calls = delta.path("tool_calls");
+        if (!OpenAiTools.absent(calls)) {
+            if (state.toolCalls == null) state.toolCalls = new OpenAiTools.Stream(tools);
+            state.toolCalls.accept(calls);
+            target.set("tool_calls", calls);
+        }
+        var finish = choice.get("finish_reason");
+        if (finish == null || finish.isNull()) {
+            item.putNull("finish_reason");
+            return;
+        }
+        if (!finish.isTextual() || !OpenAiChatJson.FINISH.contains(finish.textValue()))
+            throw OpenAiApi.Failure.provider();
+        if ("tool_calls".equals(finish.textValue()) && (state.toolCalls == null || !state.toolCalls.complete())
+                || "stop".equals(finish.textValue()) && state.toolCalls != null) throw OpenAiApi.Failure.provider();
+        if (audio != null) audio.finish(finish);
+        item.set("finish_reason", finish);
+        state.toolCalls = null;
+        state.finished = true;
+        unfinished--;
+    }
+
+    private static final class Choice {
+        private boolean finished;
+        private OpenAiTools.Stream toolCalls;
     }
 
     private static final List<String> DELTA_TEXT = List.of("content", "refusal");
