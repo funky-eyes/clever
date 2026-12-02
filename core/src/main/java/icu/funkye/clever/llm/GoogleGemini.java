@@ -77,6 +77,19 @@ final class GoogleGemini {
                 input.caller().body());
     }
 
+    static ApacheLlmTransport.Request prepareEmbeddings(
+            OpenAiEmbeddings.Request input, String providerModel, URI base, String secret) {
+        if (!supportsModel(providerModel)) throw Failure.invalid("model", "Invalid Google model ID.");
+        if (!input.textInput()) throw Failure.invalid("input", "Google embeddings require text.");
+        validateBase(base);
+        validateCredential(secret);
+        var body = JSON.createObjectNode().setAll(input.body()).put("model", providerModel);
+        return new ApacheLlmTransport.Request(
+                base.resolve("/v1beta/openai/embeddings"),
+                Map.of("Authorization", "Bearer " + secret, "Accept", "application/json"),
+                JSON.writeValueAsBytes(body));
+    }
+
     static LlmUsageStore.Counts response(byte[] body, LlmUsageAttempt usage) {
         var root = read(body);
         var candidates = root.path("candidates");

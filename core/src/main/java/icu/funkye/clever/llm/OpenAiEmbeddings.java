@@ -86,6 +86,10 @@ final class OpenAiEmbeddings {
     }
 
     static ObjectNode response(ObjectNode src, String alias, Request request) {
+        return response(src, alias, request, false);
+    }
+
+    static ObjectNode response(ObjectNode src, String alias, Request request, boolean omittedZeroIndex) {
         if (src == null || !matches(src.path("object"), "list") || !text(src.path("model"), 255))
             throw Failure.provider();
         var data = src.path("data");
@@ -94,9 +98,10 @@ final class OpenAiEmbeddings {
         int dimensions = request.dimensions();
         for (var item : data) {
             var position = item.path("index");
-            if (!matches(item.path("object"), "embedding") || !index(position, vectors.length))
+            if (!matches(item.path("object"), "embedding")) throw Failure.provider();
+            if (!index(position, vectors.length) && !(omittedZeroIndex && position.isMissingNode()))
                 throw Failure.provider();
-            int i = position.intValue();
+            int i = position.isMissingNode() ? 0 : position.intValue();
             if (vectors[i] != null) throw Failure.provider();
             var vector = item.path("embedding");
             int size = request.base64() ? base64Dimensions(vector) : floatDimensions(vector);

@@ -363,6 +363,28 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return embed(input, model, request, abort, deadline, begin(key, credential, model, false));
     }
 
+    GatewayResponse embedGoogle(
+            OpenAiEmbeddings.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck beforeSend)
+            throws Exception {
+        var request = GoogleGemini.prepareEmbeddings(input, model.providerModel(), base, secret);
+        var usage = begin(key, credential, model, false);
+        try {
+            beforeSend.run();
+        } catch (Exception failure) {
+            finishFailure(usage, abort, failure, deadline);
+            throw failure;
+        }
+        return embed(input, model, request, abort, deadline, usage, true);
+    }
+
     private GatewayResponse embed(
             OpenAiEmbeddings.Request input,
             LlmRegistry.Model model,
@@ -371,15 +393,36 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline,
             LlmUsageAttempt usage)
             throws IOException, InterruptedException {
+        return embed(input, model, request, abort, deadline, usage, false);
+    }
+
+    private GatewayResponse embed(
+            OpenAiEmbeddings.Request input,
+            LlmRegistry.Model model,
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmUsageAttempt usage,
+            boolean google)
+            throws IOException, InterruptedException {
         try {
             var upstreamResponse = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(upstreamResponse.statusCode(), upstreamResponse.headers(), upstreamResponse.body());
             var types = upstreamResponse.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var result = OpenAiEmbeddings.response(upstreamResponse.body(), model.name(), input);
-            var response = OpenAiApi.json(200, result);
-            finishEmbedding(result, usage);
-            return response;
+            var result = OpenAiEmbeddings.response(
+                    OpenAiChatJson.object(upstreamResponse.body()), model.name(), input, google);
+            var estimate = google && !result.has("usage") ? LlmUsageEstimator.embedding(input) : null;
+            if (estimate != null) {
+                result.putObject("usage").put("prompt_tokens", estimate.input()).put("total_tokens", estimate.total());
+                if (usage != null) {
+                    usage.content();
+                    usage.finish(SUCCESS, estimate, null);
+                }
+            } else {
+                finishEmbedding(result, usage);
+            }
+            return OpenAiApi.json(200, result);
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e, deadline);
             throw e;

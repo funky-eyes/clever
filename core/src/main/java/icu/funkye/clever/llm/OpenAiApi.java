@@ -1204,6 +1204,17 @@ public final class OpenAiApi {
                             credentialId,
                             attemptDeadline);
                 }
+                if (embeddings != null && GoogleGemini.ADAPTER.equals(wire))
+                    return adapter.embedGoogle(
+                            embeddings,
+                            model,
+                            base,
+                            secret,
+                            abort,
+                            dispatchKey,
+                            credentialId,
+                            attemptDeadline,
+                            nativeRecheck(caller, route, model, wire, base, secret, generationPolicy, false));
                 if (embeddings != null)
                     return adapter.embed(
                             embeddings,
@@ -1641,6 +1652,8 @@ public final class OpenAiApi {
     private boolean supportsNativeRequest(
             LlmRegistry.Route route, ObjectNode body, OpenAiEmbeddings.Request embeddings) {
         if (embeddings != null) {
+            if (GoogleGemini.ADAPTER.equals(route.adapter()))
+                return embeddings.textInput() && embeddings.inputType() == null;
             if (AzureCohere.ADAPTER.equals(route.adapter())) return AzureCohere.supports(embeddings);
             if (embeddings.inputType() != null
                     && !("bedrock".equals(route.adapter()) && BedrockLlm.cohereEmbeddingModel(route.providerModel())))
