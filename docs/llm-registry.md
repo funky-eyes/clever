@@ -684,13 +684,15 @@ Replicas use the same `CLEVER_ENCRYPTION_KEY` and matching rotation keyrings. `C
 
 #### Responses through a Chat adapter
 
-Set the model alias capability to **Responses API via Chat adapter** (`responses_bridge`) when the upstream serves Chat Completions or Anthropic Messages. Select **Responses API** (`responses`) for an OpenAI-compatible upstream that serves native Responses. Both modes use `POST /v1/responses` and the same caller grant. An owned alias can switch modes with its current version. Its primary and fallback targets must support the selected mode. Upgrade every serving replica before enabling the new capability.
+Set the model alias capability to **Responses API via Chat adapter** (`responses_bridge`) when the upstream is connected through a supported Chat adapter. Select **Responses API** (`responses`) for an OpenAI-compatible upstream that serves native Responses. Both modes use `POST /v1/responses` and the same caller grant. An owned alias can switch modes with its current version. Its primary and fallback targets must support the selected mode. Upgrade every serving replica before enabling the new capability.
 
 | Provider adapter | `responses` | `responses_state` | `responses_bridge` |
 | --- | --- | --- | --- |
 | OpenAI-compatible | `POST /responses` | `POST /responses` with provider storage | `POST /chat/completions` |
 | Anthropic | Unavailable | Unavailable | `POST /messages` via the existing Chat adapter |
-| Azure OpenAI | Unavailable | Unavailable | Unavailable |
+| Azure OpenAI | Unavailable | Unavailable | Azure Chat deployment |
+| Bedrock | Unavailable | Unavailable | Bedrock Converse, using the selected model's supported request shape |
+| Vertex Gemini | Unavailable | Unavailable | Vertex GenerateContent, using the selected model's supported request shape |
 
 | Responses field or result | Bridge behavior |
 | --- | --- |
@@ -715,7 +717,7 @@ In **Platform catalog → Providers**, choose **Azure OpenAI** (`adapter: "azure
 | Add `?api-version=2025-01-01-preview` or a supported dated version | Deployment path with that version in its query. |
 | Add `?api-version=v1` | `/openai/v1/{operation}` with the deployment name in the request's `model`. |
 
-Supported Azure inference includes Chat Completions (JSON and SSE), Embeddings, image generation and editing, speech synthesis, audio transcription and translation, and Realtime. Dated Azure image requests use the deployment from the URL. For audio uploads, Clever rewrites only the multipart model field and preserves the media and other fields. A Chat alias also supports translated Anthropic Messages requests using the existing Chat translation. Use a deployment that supports the operation and its chosen API version. Responses and native Anthropic token counting require their existing compatible adapters. [AISIX Azure OpenAI](https://docs.api7.ai/ai-gateway/providers/azure-openai) · [Microsoft Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
+Supported Azure inference includes Chat Completions (JSON and SSE), Embeddings, image generation and editing, speech synthesis, audio transcription and translation, and Realtime. Dated Azure image requests use the deployment from the URL. For audio uploads, Clever rewrites only the multipart model field and preserves the media and other fields. A Chat alias also supports translated Anthropic Messages requests using the existing Chat translation. Use a deployment that supports the operation and its chosen API version. Responses bridge aliases can use an Azure Chat deployment. Native Responses and native Anthropic token counting use their own compatible adapters. [AISIX Azure OpenAI](https://docs.api7.ai/ai-gateway/providers/azure-openai) · [Microsoft Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
 
 Azure may start SSE with a prompt-filter annotation and empty choices. The adapter consumes filter metadata without answer content and preserves a terminal `content_filter` reason. Dated versions before September 2024 and image-input streams omit the upstream usage request for Azure compatibility. [Microsoft Azure streaming](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming)
 
