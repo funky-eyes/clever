@@ -238,7 +238,8 @@ public final class JdbcLlmJobStore implements LlmJobStore {
 
     private static String withInputs(String jobs) {
         return "SELECT j.*, i.field_name, i.public_id, i.upstream_id AS file_native, i.alias_name AS file_alias, "
-                + "i.model_id AS file_model FROM (" + jobs + ") j JOIN clever_llm_job_input i ON i.job_id=j.id "
+                + "i.model_id AS file_model FROM (" + jobs + ") j LEFT JOIN clever_llm_job_input i ON i.job_id=j.id "
+                + "WHERE (i.job_id IS NOT NULL OR j.kind='video') "
                 + "ORDER BY j.created_at DESC,j.id DESC";
     }
 
@@ -256,7 +257,8 @@ public final class JdbcLlmJobStore implements LlmJobStore {
                 JOIN clever_api_token t ON t.jti=g.token_id
                 WHERE %s AND g.token_id=? AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
                   AND m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE) AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
-                  AND p.adapter='openai' AND COALESCE(s.capability,m.capability)=j.kind AND
+                  AND ((j.kind='video' AND p.adapter='zhipuai') OR (j.kind<>'video' AND p.adapter='openai'))
+                  AND COALESCE(s.capability,m.capability)=j.kind AND
                 """
                         .formatted(scope)
                 + exact(mysql, "m.name", "j.alias_name") + " AND "
@@ -339,13 +341,15 @@ public final class JdbcLlmJobStore implements LlmJobStore {
             while (row.next()) {
                 String id = row.getString("id");
                 if (!jobs.containsKey(id)) inputs.clear();
-                inputs.put(
-                        row.getString("field_name"),
-                        new Input(
-                                row.getString("public_id"),
-                                row.getString("file_native"),
-                                row.getString("file_alias"),
-                                row.getString("file_model")));
+                String field = row.getString("field_name");
+                if (field != null)
+                    inputs.put(
+                            field,
+                            new Input(
+                                    row.getString("public_id"),
+                                    row.getString("file_native"),
+                                    row.getString("file_alias"),
+                                    row.getString("file_model")));
                 var snapshot = new Snapshot(
                         row.getString("public_snapshot"),
                         row.getString("job_status"),

@@ -77,10 +77,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " ON f.team_id=COALESCE(s.team_id,m.team_id) AND f.model_id=COALESCE(s.id,m.id) JOIN clever_llm_provider p"
             + " ON p.team_id=f.team_id AND p.id=f.provider_id";
     private static final String ELIGIBLE = " WHERE m.team_id=? AND " + MODEL_ENABLED + " AND p.enabled=TRUE"
-            + " AND p.secret_enc IS NOT NULL AND (p.adapter='openai' OR"
+            + " AND p.secret_enc IS NOT NULL AND ("
+            + " (p.adapter='openai' AND COALESCE(s.capability,m.capability)<>'video') OR"
             + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge')) OR"
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN ('chat','chat_audio_input','chat_audio_output','embeddings')) OR"
-            + " (p.adapter IN ('bedrock','vertex') AND COALESCE(s.capability,m.capability) IN ('chat','embeddings')))";
+            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings')) OR"
+            + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate')) OR"
+            + " (p.adapter='zhipuai' AND COALESCE(s.capability,m.capability)='video'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """

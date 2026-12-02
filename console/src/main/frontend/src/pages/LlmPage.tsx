@@ -448,6 +448,8 @@ function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
 
 const capabilityLabels = {
   chat: 'llmCapabilityChat',
+  gemini_generate: 'llmCapabilityGeminiGenerate',
+  video: 'llmCapabilityVideo',
   chat_audio_input: 'llmCapabilityChatAudioInput',
   chat_audio_output: 'llmCapabilityChatAudioOutput',
   embeddings: 'llmCapabilityEmbeddings',
@@ -773,6 +775,8 @@ function RegistryPanel({
                   }}
                   options={[
                     { value: 'chat', label: t('llmCapabilityChat') },
+                    { value: 'gemini_generate', label: t('llmCapabilityGeminiGenerate') },
+                    { value: 'video', label: t('llmCapabilityVideo') },
                     { value: 'chat_audio_input', label: t('llmCapabilityChatAudioInput') },
                     { value: 'chat_audio_output', label: t('llmCapabilityChatAudioOutput') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },

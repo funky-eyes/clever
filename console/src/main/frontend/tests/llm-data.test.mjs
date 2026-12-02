@@ -30,15 +30,19 @@ test('registry pages check team scope and retain only display metadata', () => {
 
 test('native cloud providers limit alias and fallback selection to chat and embeddings', () => {
   const supported = [
-    'chat', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
+    'chat', 'gemini_generate', 'video', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
     'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
     'image_editing', 'transcription', 'translation', 'completions', 'files', 'batch', 'fine_tuning', 'decisions',
   ];
   for (const capability of ['files', 'batch', 'fine_tuning']) assert.ok(supportsModelCapability('openai', capability));
   assert.ok(supportsModelCapability('openai', 'decisions'));
+  assert.ok(supportsModelCapability('openai', 'gemini_generate'));
+  assert.equal(supportsModelCapability('openai', 'video'), false);
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('zhipuai', capability)), ['video']);
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));
-    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['chat', 'embeddings']);
+    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)),
+      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings'] : ['chat', 'embeddings']);
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),

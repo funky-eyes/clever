@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Verify the OpenAI video SDK against a disposable CogVideoX API and a separate TLS asset server."""
+
+import argparse
+import base64
+from contextlib import ExitStack
+from pathlib import Path
+import json
+import os
+import secrets
+import ssl
+import subprocess
+import tempfile
+import time
+
+import httpx
+from openai import APIConnectionError, APIStatusError, OpenAI
+
+from smoke_llm_batch_jobs import start_provider
+from smoke_llm_files import Provider as HttpFixture
+from smoke_llm_openai_sdk import api, gateway
+
+
+MP4 = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
+LIMIT = 65536
+MODEL = "cogvideox-3"
+API = "/api/paas/v4"
+AUTH_HEADERS = ("Authorization", "Cookie", "X-Caller-Private")
+
+
+class Provider(HttpFixture):
+    def do_POST(self):
+        if not self.authorized() or self.path != API + "/videos/generations":
+            self.reply(403, {})
+            return
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert set(payload) == {"model", "prompt", "duration", "size", "request_id"}
+        assert payload["model"] == MODEL
+        key = "native-" + secrets.token_hex(12)
+        self.server.jobs[key] = dict(model=MODEL, task_status="PROCESSING",
+                                     request_id=payload["request_id"], id=key)
+        self.server.submissions.append(payload)
+        self.reply(200, self.server.jobs[key])
+
+    def do_GET(self):
+        if not self.authorized() or not self.path.startswith(API + "/async-result/"):
+            self.reply(403, {})
+            return
+        response = self.server.jobs.get(self.path.rsplit("/", 1)[1])
+        if response is None:
+            self.reply(404, {})
+        else:
+            # The documented Z.AI status shape can omit the native ID.
+            self.reply(200, {key: value for key, value in response.items() if key != "id"})
+
+
+class Asset(HttpFixture):
+    def do_GET(self):
+        self.server.calls.append((self.command, self.path))
+        if any(self.headers.get_all(name) for name in AUTH_HEADERS):
+            self.server.credentials_forwarded = True
+            self.reply(403, {})
+            return
+        mode = self.path.split("/", 2)[1]
+        if mode == "large":
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(LIMIT + 1))
+            self.end_headers()
+        elif mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "/ok/asset.mp4")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif mode in ("slow", "unbounded", "chunked"):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            if mode == "unbounded":
+                chunks = [MP4] + [bytes(8192)] * 9
+            else:
+                chunks = [MP4]
+            try:
+                for chunk in chunks:
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.flush()
+                if mode == "slow":
+                    self.connection.settimeout(8)
+                    if self.connection.recv(1) == b"":
+                        self.server.cancelled.set()
+                    self.close_connection = True
+                else:
+                    self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                if mode == "slow":
+                    self.server.cancelled.set()
+                self.close_connection = True
+        elif mode == "invalid_type":
+            self.reply(200, MP4, "application/octet-stream")
+        else:
+            self.reply(200, MP4, "video/mp4")
+
+
+def cert_files(directory):
+    cert, key, trust = (directory / name for name in ("cert.pem", "key.pem", "fixture.p12"))
+    java_home = Path(os.environ["JAVA_HOME"])
+    commands = (
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+        [java_home / "bin/keytool", "-importcert", "-noprompt", "-alias", "video-fixture", "-file", cert,
+         "-storetype", "PKCS12", "-keystore", trust, "-storepass", "fixture-only"],
+    )
+    for command in commands:
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert, key, trust
+
+
+def expect_error(action, status, code=None):
+    try:
+        action()
+    except APIStatusError as error:
+        assert error.status_code == status and (code is None or error.code == code), (
+            status, code, error.status_code, error.code)
+        return
+    raise AssertionError(f"Expected HTTP {status}")
+
+
+def verify(jar, engine):
+    with ExitStack() as stack:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clever-video-")))
+        cert, key, trust = cert_files(directory)
+        asset = start_provider(stack, Asset)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        asset.socket = context.wrap_socket(asset.socket, server_side=True)
+        asset.credentials_forwarded = False
+        origin = f"https://127.0.0.1:{asset.server_port}"
+        upstream = start_provider(stack, Provider)
+        upstream.submissions = []
+        settings = {
+            "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
+            "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
+            "CLEVER_LLM_VIDEO_ASSET_ORIGINS": origin,
+            "CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES": str(LIMIT),
+            "JAVA_TOOL_OPTIONS": f"-Djavax.net.ssl.trustStore={trust} -Djavax.net.ssl.trustStorePassword=fixture-only",
+        }
+        if engine != "h2":
+            env = "CLEVER_TEST_" + engine.upper() + "_"
+            settings.update(CLEVER_DB_DIALECT="postgresql" if engine == "postgres" else "mysql",
+                            CLEVER_DB_URL=os.environ[env + "URL"], CLEVER_DB_USER=os.environ[env + "USER"],
+                            CLEVER_DB_PASSWORD=os.environ[env + "PASSWORD"])
+        if engine == "mysql":
+            settings["CLEVER_MYSQL_DRIVER_JAR"] = os.environ["CLEVER_MYSQL_DRIVER_JAR"]
+
+        def replica(lifetime=86400, stack=stack):
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+            return stack.enter_context(gateway(jar, root, dict(settings, CLEVER_LLM_VIDEO_JOB_TTL_SECONDS=str(lifetime)),
+                                               startup_timeout=150))
+
+        with ExitStack() as peer:
+            first, admin, _ = replica(60 if engine == "h2" else 86400)
+            if engine == "h2":
+                second = first
+            else:
+                second, _, _ = replica(4, stack=peer)
+
+            def manage(method, path, data, expected=201):
+                status, value = api(first, method, path, data, admin)
+                assert status == expected, (method, path, status)
+                return value
+
+            def tenant(label):
+                team = manage("POST", "/teams", {"name": "video-" + label + "-" + secrets.token_hex(5)})["id"]
+                root = "/teams/" + team + "/llm/"
+                provider = manage("POST", root + "providers", {
+                    "name": "cogvideo", "adapter": "zhipuai", "secret": upstream.key,
+                    "base_url": f"http://127.0.0.1:{upstream.server_port}{API}"})
+                aliases = {}
+                for name in ("clip", "limited"):
+                    aliases[name] = manage("POST", root + "models", {
+                        "provider_id": provider["id"], "name": name, "capability": "video",
+                        "provider_model": MODEL})["id"]
+
+                def issue(*names):
+                    return manage("POST", "/tokens", {"name": "video-" + secrets.token_hex(5), "team_id": team,
+                                  "permissions": ["llm.invoke"],
+                                  "allowed_model_ids": [aliases[name] for name in names]})["access_token"]
+                return root, provider, aliases, issue
+
+            def sdk(base, token):
+                return stack.enter_context(OpenAI(api_key=token, base_url=base + "/v1", max_retries=0, timeout=15))
+
+            def create(client, model="clip", **fields):
+                return client.videos.create(model=model, prompt="一朵花在阳光下绽放。", **fields)
+
+            root, provider, aliases, own = tenant("own")
+            _, _, _, stranger = tenant("stranger")
+            a = sdk(first, own("clip", "limited"))
+            b = sdk(second, own("clip", "limited"))
+            foreign = sdk(second, stranger("clip"))
+            no_grant = sdk(second, own("limited"))
+            assert {model.id for model in b.models.list()} == {"clip", "limited"}
+            assert {model.id for model in no_grant.models.list()} == {"limited"}
+
+            expect_error(lambda: create(a, seconds="4"), 400)
+            expect_error(lambda: create(a, input_reference=("image.png", b"x", "image/png")), 400)
+            assert upstream.calls == []
+            queued = create(a, seconds="5")
+            assert queued.id.startswith("video_") and queued.status == "queued"
+            assert queued.size == "1280x720" and queued.model == "clip" and queued.seconds == "5"
+            assert upstream.submissions[-1]["duration"] == 5 and upstream.submissions[-1]["prompt"] == "一朵花在阳光下绽放。"
+            assert queued.id not in upstream.jobs and upstream.submissions[-1]["request_id"] != queued.id
+            calls = len(upstream.calls)
+            expect_error(lambda: foreign.videos.retrieve(queued.id), 404, "video_not_found")
+            expect_error(lambda: foreign.videos.download_content(queued.id), 404, "video_not_found")
+            expect_error(lambda: no_grant.videos.download_content(queued.id), 403)
+            assert len(upstream.calls) == calls and asset.calls == []
+            expect_error(lambda: b.videos.download_content(queued.id, variant="thumbnail"), 400)
+            assert len(upstream.calls) == calls
+
+            native = next(iter(upstream.jobs.values()))
+            assert b.videos.retrieve(queued.id).status == "in_progress"
+            expect_error(lambda: b.videos.download_content(queued.id), 409, "video_not_ready")
+            native["task_status"] = "SUCCESS"
+
+            def rendition(mode):
+                native["video_result"] = [{"url": origin + f"/{mode}/asset.mp4?sig=fixture-private",
+                                           "cover_image_url": origin + "/private-cover.png"}]
+
+            rendition("ok")
+            original = native["request_id"]
+            native["request_id"] = "wrong"
+            expect_error(lambda: b.videos.retrieve(queued.id), 502)
+            native["request_id"] = original
+            state = b.videos.retrieve(queued.id)
+            assert state.status == "completed" and state.progress == 100
+            assert "fixture-private" not in state.model_dump_json() and native["id"] not in state.model_dump_json()
+
+            assert b.videos.download_content(queued.id, variant="video",
+                extra_headers={"X-Caller-Private": "never forward"}).content == MP4
+            rendition("chunked")
+            assert b.videos.download_content(queued.id).content == MP4
+            for mode in ("large", "redirect", "invalid_type"):
+                rendition(mode)
+                baseline = len(asset.calls)
+                expect_error(lambda: b.videos.download_content(queued.id), 502)
+                assert len(asset.calls) == baseline + 1
+            rendition("unbounded")
+            try:
+                b.videos.download_content(queued.id)
+            except APIConnectionError as error:
+                assert isinstance(error.__cause__, (httpx.RemoteProtocolError, httpx.ReadError)), error
+            else:
+                raise AssertionError("Oversized streamed video was delivered")
+
+            native["video_result"][0]["url"] = "http://127.0.0.1:" + str(asset.server_port) + "/ok/asset.mp4"
+            baseline = len(asset.calls)
+            expect_error(lambda: b.videos.download_content(queued.id), 502)
+            assert len(asset.calls) == baseline
+            rendition("slow")
+            with b.videos.with_streaming_response.download_content(queued.id) as download:
+                assert next(download.iter_bytes()) == MP4
+            assert asset.cancelled.wait(8), "Upstream video transfer did not close after the SDK disconnected"
+            assert not asset.credentials_forwarded
+
+            quota = root + "quotas/models/" + aliases["limited"]
+            manage("PUT", quota, {"version": 0, "rpm": 1}, expected=200)
+            create(a, model="limited")
+            calls = len(upstream.calls)
+            expect_error(lambda: create(b, model="limited"), 429, "quota_exceeded")
+            assert len(upstream.calls) == calls
+            issued = own("clip")
+            if engine != "h2":
+                expiring = create(b)
+                time.sleep(max(0, expiring.expires_at - time.time()) + 1)
+                calls = len(upstream.calls)
+                expect_error(lambda: a.videos.retrieve(expiring.id), 404, "video_not_found")
+                expect_error(lambda: a.videos.download_content(expiring.id), 404, "video_not_found")
+                assert len(upstream.calls) == calls
+
+        if engine != "h2":
+            restart, _, _ = replica()
+            assert sdk(restart, issued).videos.retrieve(queued.id).status == "completed"
+        manage("PUT", root + "providers/" + provider["id"], {"version": provider["version"], "secret": "rotated"},
+               expected=200)
+        calls = len(upstream.calls)
+        expect_error(lambda: a.videos.retrieve(queued.id), 409, "video_provider_changed")
+        assert len(upstream.calls) == calls
+        print(f"PASS {engine}: SDK video submit/status/content, quotas, foreign isolation, TLS, download cap/abort, "
+              f"terminal binding and provider rotation" + (", expiry and replica restart" if engine != "h2" else ""))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jar", type=Path)
+    parser.add_argument("engines", nargs="*")
+    args = parser.parse_args()
+    for engine in args.engines or ["h2"]:
+        if engine not in {"h2", "postgres", "mysql"}:
+            parser.error("Expected h2, postgres, or mysql")
+        verify(args.jar.resolve(strict=True), engine)

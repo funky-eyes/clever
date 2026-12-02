@@ -1,0 +1,117 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.JsonContentType;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static icu.funkye.clever.llm.OpenAiApi.Failure;
+import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+
+/** The public Gemini protocol, backed by the same authorization and dispatch path as Chat. */
+final class GeminiGenerateContent {
+    private GeminiGenerateContent() {}
+
+    static GatewayRequest request(GatewayRequest request, int maxBytes) throws AuthenticationException {
+        String action = request.pathParam("action");
+        int split = action == null ? -1 : action.lastIndexOf(':');
+        if (split <= 0 || split > 128) throw unknownAction();
+        String model = action.substring(0, split);
+        if (model.isBlank() || model.indexOf(':') >= 0 || model.indexOf('%') >= 0)
+            throw Failure.invalid("model", "Invalid Gemini model alias.");
+        boolean stream =
+                switch (action.substring(split + 1)) {
+                    case "generateContent" -> false;
+                    case "streamGenerateContent" -> true;
+                    default -> throw unknownAction();
+                };
+        validateQuery(request, stream);
+        var headers = new HashMap<>(request.headers());
+        var keys = headers.remove("x-goog-api-key");
+        if (keys != null) {
+            if (keys.size() != 1
+                    || headers.containsKey("authorization")
+                    || keys.getFirst().isEmpty()
+                    || !keys.getFirst().chars().allMatch(c -> c >= 33 && c <= 126 && c != ','))
+                throw new AuthenticationException("Expected one caller credential");
+            headers.put("authorization", List.of("Bearer " + keys.getFirst()));
+        }
+        if (request.body().length > maxBytes) throw Failure.tooLarge();
+        var types = request.headerValues("content-type");
+        if (types.size() != 1 || !JsonContentType.matches(types.getFirst()))
+            throw new Failure(
+                    415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
+        var body =
+                GeminiGenerateRequest.translate(OpenAiChatJson.requestObject(request.body()), model, stream, maxBytes);
+        return new GatewayRequest(
+                request.method(),
+                request.path(),
+                null,
+                headers,
+                body,
+                request.remoteAddress(),
+                request.pathParams(),
+                request.principal(),
+                request.requestAborted());
+    }
+
+    private static Failure unknownAction() {
+        return new Failure(404, "invalid_request_error", "operation_not_found", null, "Gemini operation not found.");
+    }
+
+    private static void validateQuery(GatewayRequest request, boolean stream) {
+        Map<String, List<String>> query;
+        try {
+            query = request.queryParams();
+        } catch (IllegalArgumentException invalid) {
+            throw Failure.invalid(null, "Invalid Gemini query.");
+        }
+        if (!query.isEmpty() && !(stream && query.equals(Map.of("alt", List.of("sse")))))
+            throw Failure.invalid(null, "Only the alt=sse streaming query is supported.");
+    }
+
+    static GatewayResponse response(GatewayResponse response, int maxResponseBytes) {
+        if (response.status() >= 400) {
+            var body = OpenAiChatJson.object(response.body());
+            String message =
+                    body == null ? null : body.path("error").path("message").stringValue(null);
+            return OpenAiApi.json(response.status(), error(response.status(), message))
+                    .withHeaders(response.headers());
+        }
+        if (response.streaming()) return GeminiGenerateResponse.stream(response, maxResponseBytes);
+        try {
+            var body = GeminiGenerateResponse.buffered(OpenAiChatJson.object(response.body()));
+            var projected = OpenAiApi.json(response.status(), body);
+            if (projected.body().length > maxResponseBytes) throw Failure.provider();
+            return projected.withHeaders(response.headers());
+        } catch (Failure invalid) {
+            return OpenAiApi.json(502, error(502, null));
+        }
+    }
+
+    static ObjectNode error(int code, String message) {
+        String status =
+                switch (code) {
+                    case 400, 413, 415, 422 -> "INVALID_ARGUMENT";
+                    case 401 -> "UNAUTHENTICATED";
+                    case 403 -> "PERMISSION_DENIED";
+                    case 404 -> "NOT_FOUND";
+                    case 409 -> "ABORTED";
+                    case 429 -> "RESOURCE_EXHAUSTED";
+                    case 502, 503 -> "UNAVAILABLE";
+                    case 504 -> "DEADLINE_EXCEEDED";
+                    default -> "INTERNAL";
+                };
+        var root = JSON.createObjectNode();
+        root.putObject("error")
+                .put("code", code)
+                .put("status", status)
+                .put("message", message == null ? "The model request could not be completed." : message);
+        return root;
+    }
+}

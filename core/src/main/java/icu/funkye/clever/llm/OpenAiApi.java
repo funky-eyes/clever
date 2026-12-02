@@ -11,6 +11,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -103,6 +104,18 @@ public final class OpenAiApi {
     }
 
     public void register(Router router, LlmFileStore fileStore, LlmJobStore jobStore) {
+        register(router, fileStore, jobStore, null);
+    }
+
+    public void register(Router router, LlmFileStore fileStore, LlmJobStore jobStore, UpstreamTargetPolicy targets) {
+        if (jobStore != null && targets != null) {
+            var video = adapter.videoJobs(callers, jobStore, maxUploadBytes, targets, telemetry);
+            router.post(
+                    "/v1/videos",
+                    correlated(guarded(request -> video.create(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));
+            router.get("/v1/videos/{id}", correlated(guarded(video::get)));
+            router.get("/v1/videos/{id}/content", correlated(guarded(video::content)));
+        }
         if (fileStore != null && jobStore != null) {
             for (var capability : java.util.List.of(LlmRegistry.Capability.BATCH, LlmRegistry.Capability.FINE_TUNING)) {
                 var jobs = adapter.jobs(callers, fileStore, jobStore, capability);
@@ -124,6 +137,12 @@ public final class OpenAiApi {
             router.delete("/v1/files/{id}", correlated(guarded(files::delete)));
         }
         router.get("/v1/models", guarded(this::models));
+        var generateContent = guarded(request -> invoke(
+                GeminiGenerateContent.request(request, maxRequestBytes), LlmRegistry.Capability.GEMINI_GENERATE));
+        var gemini = correlated(
+                request -> GeminiGenerateContent.response(generateContent.handle(request), adapter.maxResponseBytes()));
+        router.post("/v1beta/models/{action}", gemini);
+        router.post("/v1/models/{action}", gemini);
         if (adapter.usageStore() != null) router.get("/v1/request-explanations", guarded(this::ownExplanation));
         router.post("/v1/chat/completions", correlated(guarded(this::chat)));
         router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
@@ -268,7 +287,7 @@ public final class OpenAiApi {
                 capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
         ObjectNode body =
                 switch (capability) {
-                    case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
+                    case CHAT, GEMINI_GENERATE, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
                         nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case DECISIONS -> decisions.body();
@@ -278,7 +297,7 @@ public final class OpenAiApi {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
-                    case FILES, BATCH, FINE_TUNING ->
+                    case FILES, BATCH, FINE_TUNING, VIDEO ->
                         throw new IllegalStateException("Capability uses a dedicated route");
                 };
         String alias =
@@ -313,11 +332,12 @@ public final class OpenAiApi {
             routes = trace.filter(routes, binding::matches, "session_target_mismatch");
             if (routes.isEmpty()) throw LlmResponsesAffinity.notFound();
         }
-        boolean chat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        boolean chat = plainChat || capability == LlmRegistry.Capability.GEMINI_GENERATE;
         var chatRoute = chat ? routes.getFirst() : null;
         var chatPolicy = chat ? callers.chatPolicy(chatRoute) : LlmRegistry.ChatPolicy.DISABLED;
-        boolean audioInput = chat && OpenAiChatContent.hasAudio(body.path("messages"));
-        boolean audioOutput = chat && body.has("audio");
+        boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));
+        boolean audioOutput = plainChat && body.has("audio");
         if (audioOutput) {
             routes = trace.filter(
                     routes,
@@ -622,8 +642,8 @@ public final class OpenAiApi {
                 boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
                 boolean verifiedStateful =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_STATE;
-                boolean audioIn = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
-                boolean audioOut = chat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT;
+                boolean audioIn = plainChat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
+                boolean audioOut = plainChat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT;
                 if (verifiedStateful != stateful
                         || !(bridge || stateful || audioIn || audioOut || model.capability() == capability)
                         || !LlmRegistry.supports(wire, model.capability())
@@ -1065,10 +1085,11 @@ public final class OpenAiApi {
         if (action == AnthropicAction.COUNT) return LlmRoutingSignal.Kind.COUNT;
         if (action == AnthropicAction.GENERATE) return LlmRoutingSignal.Kind.MESSAGES;
         return switch (capability) {
-            case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
+            case CHAT, GEMINI_GENERATE, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
-            case FILES, BATCH, FINE_TUNING -> throw new IllegalStateException("Capability uses a dedicated route");
+            case FILES, BATCH, FINE_TUNING, VIDEO ->
+                throw new IllegalStateException("Capability uses a dedicated route");
             case DECISIONS -> LlmRoutingSignal.Kind.DECISIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case SPEECH -> LlmRoutingSignal.Kind.SPEECH;

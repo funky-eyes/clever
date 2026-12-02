@@ -227,6 +227,21 @@ jobs:
             trap - EXIT
           done
 
+      - name: Exercise video jobs with the OpenAI SDK across two replicas
+        env:
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_video_acceptance
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_video_acceptance
+          trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_video_acceptance' EXIT
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_video_jobs.py core/target/clever-core-*.jar postgres
+
+      - name: Exercise Gemini GenerateContent JSON and SSE with the Google SDK
+        run: |
+          set -euo pipefail
+          "$CLEVER_SMOKE_PYTHON" -m pip install --disable-pip-version-check 'google-genai==1.52.0'
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_gemini.py core/target/clever-core-*.jar h2
+
       - name: Exercise LLM image edits and audio uploads with the OpenAI SDK
         run: |
           set -euo pipefail

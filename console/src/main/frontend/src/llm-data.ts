@@ -1,5 +1,5 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'bedrock', 'vertex'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'bedrock', 'vertex', 'zhipuai'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
 const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
   providerAdapters.some(adapter => value === adapter);
@@ -14,12 +14,15 @@ export type Provider = {
   version: number;
   shared?: boolean;
 };
-export type ModelCapability = 'chat' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
-export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability) =>
-  adapter === 'openai' || capability === 'chat' ||
-  (adapter === 'anthropic' && capability === 'responses_bridge') ||
-  ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
-  (adapter === 'azure-openai' && (capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output'));
+export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
+export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
+  if (capability === 'video' || adapter === 'zhipuai') return capability === 'video' && adapter === 'zhipuai';
+  if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
+  return adapter === 'openai' || capability === 'chat' ||
+    (adapter === 'anthropic' && capability === 'responses_bridge') ||
+    ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
+    (adapter === 'azure-openai' && (capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output'));
+};
 export type AnthropicPromptCache = { ttl: "5m" | "1h"; max_breakpoints: 1 | 2 };
 export type Model = {
   id: string;
@@ -103,7 +106,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       kind === 'models' &&
       typeof v.provider_model === 'string' &&
       typeof v.provider_id === 'string' &&
-      (v.capability === undefined || v.capability === 'chat' || v.capability === 'chat_audio_input' || v.capability === 'chat_audio_output' ||
+      (v.capability === undefined || v.capability === 'chat' || v.capability === 'gemini_generate' || v.capability === 'video' || v.capability === 'chat_audio_input' || v.capability === 'chat_audio_output' ||
         v.capability === 'embeddings' ||
         v.capability === 'responses' || v.capability === 'responses_bridge' ||
         v.capability === 'responses_state' || v.capability === 'decisions' || v.capability === 'files' || v.capability === 'batch' || v.capability === 'fine_tuning' || v.capability === 'rerank' || v.capability === 'speech' || v.capability === 'image_generation' || v.capability === 'image_editing' || v.capability === 'transcription' || v.capability === 'translation' || v.capability === 'completions') &&
