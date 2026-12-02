@@ -376,7 +376,8 @@ final class ExperimentalHttp1SingleAttemptTransport implements AutoCloseable {
                 }
                 handler.handshakeFuture().addListener(handshake -> {
                     if (!handshake.isSuccess()) {
-                        result.completeExceptionally(new IOException("Experimental TLS handshake failed"));
+                        result.completeExceptionally(
+                                new IOException("Experimental TLS handshake failed", handshake.cause()));
                     } else {
                         startFence.run();
                     }
