@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -172,6 +173,68 @@ class JvmRuntimeSmokeLaunchTest(unittest.TestCase):
         self.assertIn("set -- java -jar \"$EXE\"", SMOKE.read_text())
         self.assertIn('set -- "$EXE" -XX:MissingRegistrationReportingMode=Exit',
                       SMOKE.read_text())
+
+
+    def test_mysql_matrix_smoke_uses_only_the_packaged_jar(self):
+        step = MATRIX.read_text().split("      - name: Smoke packaged JVM JAR on real MySQL", 1)[1]
+        step = step.split("\n      # Two independent JVM processes", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        target = self.work / "core" / "target"
+        target.mkdir(parents=True)
+        launcher = self.work / "distribution" / "bin" / "clever"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/sh\nexit 0\n")
+        fake_smoke = self.work / "scripts" / "smoke-native.sh"
+        fake_smoke.parent.mkdir()
+        fake_smoke.write_text(
+            "#!/bin/sh\nset -eu\n"
+            'test "$CLEVER_SMOKE_DISTRIBUTION" = true\n'
+            'test "${CLEVER_MYSQL_DRIVER_JAR-unset}" = unset\n'
+            'test -s "$1"\n'
+            'cat "$(dirname "$1")/../lib/clever-core.jar" > "$SMOKE_TEST_LAUNCH_ARGS"\n'
+            'exit "$FAKE_SMOKE_STATUS"\n'
+        )
+        fake_maven = self.work / "bin" / "mvn"
+        fake_maven.write_text("#!/bin/sh\necho 'Maven must not run during smoke' >&2\nexit 97\n")
+        for executable in (fake_smoke, fake_maven):
+            executable.chmod(0o755)
+        driver = self.work / "mysql.jar"
+        driver.write_bytes(b"mock driver")
+        summary = self.work / "summary.txt"
+        env = dict(self.env, RUNNER_TEMP=str(self.work), GITHUB_STEP_SUMMARY=str(summary),
+                   CLEVER_MYSQL_DRIVER_JAR=str(driver), FAKE_SMOKE_STATUS="0")
+
+        def run_smoke():
+            return subprocess.run(["bash", "-c", script], cwd=self.work, env=env,
+                                  capture_output=True, text=True, timeout=5)
+
+        jar = target / "clever-core-mock.jar"
+        decoy = target / "clever-core-other.jar"
+        for artifacts in ({}, {jar: b""}, {jar: b"test bytes", decoy: b"other bytes"}):
+            with self.subTest(artifacts=list(artifacts)):
+                for artifact, contents in artifacts.items():
+                    artifact.write_bytes(contents)
+                result = run_smoke()
+                self.assertEqual(1, result.returncode, result)
+                self.assertIn("Expected exactly one nonempty packaged Clever JAR", result.stderr)
+                self.assertFalse(self.marker.exists())
+                self.assertFalse(summary.exists())
+                for artifact in artifacts:
+                    artifact.unlink()
+
+        jar.write_bytes(b"candidate bytes")
+        env["FAKE_SMOKE_STATUS"] = "19"
+        failure = run_smoke()
+        self.assertEqual(1, failure.returncode, failure)
+        self.assertIn("Starting installed JVM MySQL smoke", failure.stdout)
+        self.assertIn("Installed JVM MySQL smoke failed", failure.stderr)
+        self.assertFalse(summary.exists())
+
+        env["FAKE_SMOKE_STATUS"] = "0"
+        success = run_smoke()
+        self.assertEqual(0, success.returncode, success)
+        self.assertEqual(b"candidate bytes", self.marker.read_bytes())
+        self.assertIn("PASSED real MySQL", summary.read_text())
 
 
 if __name__ == "__main__":
