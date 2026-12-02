@@ -34,6 +34,7 @@ import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.SslOptions;
 import redis.clients.jedis.exceptions.JedisException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -129,6 +130,14 @@ class LlmChatExtensionsHttpTest {
                                     guardrails)
                             .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
+                        var many = (ObjectNode) JSON.readTree(prompt("clear question"));
+                        many.put("n", 2);
+                        var blocked = gateway.post(CHAT, caller, many.toString());
+                        assertThat(blocked.statusCode()).isEqualTo(400);
+                        assertThat(json(blocked).at("/error/param").stringValue(null))
+                                .isEqualTo("n");
+                        assertThat(fixture.chatCalls).hasValue(0);
+                        assertThat(fixture.embeddingCalls).hasValue(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
                     }
                 }

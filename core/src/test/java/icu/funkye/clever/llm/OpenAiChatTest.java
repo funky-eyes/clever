@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -40,7 +41,8 @@ class OpenAiChatTest {
                 "\"stream_options\":{}",
                 "\"stream\":true,\"stream_options\":{\"include_usage\":3}",
                 "\"stream\":null",
-                "\"n\":2",
+                "\"n\":5",
+                "\"n\":2,\"stream\":true",
                 "\"tools\":[]",
                 "\"temperature\":2.1",
                 "\"temperature\":\"1\"",
@@ -93,6 +95,50 @@ class OpenAiChatTest {
                 REPLY.replace("\"stop\"", "\"tool_calls\""))) {
             assertThatThrownBy(() -> OpenAiChatJson.response(bytes(bad), "chat", OpenAiTools.Selection.NONE))
                     .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
+    void preservesAllBufferedChoicesAndRejectsDuplicateOrMissingIndices() throws Exception {
+        var seen = new AtomicReference<ObjectNode>();
+        var providerResponse = new AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                seen.set(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
+                byte[] response = bytes(providerResponse.get());
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        try (var http = new ApacheLlmTransport(1, Duration.ofSeconds(3));
+                var adapter = new OpenAiChatAdapter(http, Duration.ofSeconds(3), 4096, 4096)) {
+            var request = OpenAiChatJson.request(bytes(REQUEST.replace("{\"model\"", "{\"n\":2,\"model\"")));
+            var reply = OpenAiChatJson.object(bytes(REPLY));
+            var choices = reply.withArrayProperty("choices");
+            var second = ((ObjectNode) choices.get(0)).deepCopy().put("index", 1);
+            second.withObjectProperty("message").put("content", "second");
+            choices.insert(0, second);
+            providerResponse.set(reply.toString());
+            var base = base(server, "/v1/");
+            var outcome = adapter.complete(request, MODEL, base, "managed-key", RequestAbortSignal.NONE);
+            assertThat(outcome.status()).isEqualTo(200);
+            assertThat(seen.get().path("n").intValue()).isEqualTo(2);
+            var body = OpenAiChatJson.object(outcome.body());
+            assertThat(body.at("/choices/0/message/content").stringValue(null)).isEqualTo("答え");
+            assertThat(body.at("/choices/1/message/content").stringValue(null)).isEqualTo("second");
+            assertThat(body.at("/usage/total_tokens").longValue()).isEqualTo(3);
+            second.put("index", 0);
+            providerResponse.set(reply.toString());
+            assertThatThrownBy(() -> adapter.complete(request, MODEL, base, "managed-key", RequestAbortSignal.NONE))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+            providerResponse.set(REPLY);
+            assertThatThrownBy(() -> adapter.complete(request, MODEL, base, "managed-key", RequestAbortSignal.NONE))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        } finally {
+            server.stop(0);
         }
     }
 

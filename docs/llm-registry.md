@@ -354,7 +354,7 @@ with OpenAI(base_url="http://localhost:6011/v1", api_key=os.environ["CLEVER_CALL
     print(reply.model, reply.choices[0].message.content)
 ```
 
-Set a provider's base URL to its API prefix, for example `https://api.openai.com/v1`. The adapter appends `/chat/completions`, sets the managed bearer and JSON headers, and sends the configured provider model ID. Caller authorization, cookies and other client headers are excluded. Redirects are disabled. Success returns the public alias, completion ID, creation time, one assistant message with text or function calls, finish reason, and the three standard token counts when supplied by the provider.
+Set a provider's base URL to its API prefix, for example `https://api.openai.com/v1`. The adapter appends `/chat/completions`, sets the managed bearer and JSON headers, and sends the configured provider model ID. Caller authorization, cookies and other client headers are excluded. Redirects are disabled. Success returns the public alias, completion ID, creation time, indexed choices with assistant messages and finish reasons, and the three standard token counts when supplied by the provider.
 
 | Request field | Supported values |
 | --- | --- |
@@ -363,7 +363,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
-| `n` | One choice (default). |
+| `n` | One choice by default. Buffered OpenAI-compatible Chat calls without audio or Chat policies accept two to four choices. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
 | `response_format` | `text`, `json_object` or `json_schema` in the OpenAI object form. |
 | `reasoning_effort` | Optional effort level for a reasoning-capable OpenAI-compatible target. |
