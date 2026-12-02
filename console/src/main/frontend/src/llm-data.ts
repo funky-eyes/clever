@@ -17,7 +17,8 @@ export type Provider = {
 export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
   if (capability === 'video' || adapter === 'zhipuai') return capability === 'video' && adapter === 'zhipuai';
-  if (capability === 'realtime' || capability === 'passthrough') return adapter === 'openai';
+  if (capability === 'realtime') return adapter === 'openai' || adapter === 'azure-openai';
+  if (capability === 'passthrough') return adapter === 'openai';
   if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
   return adapter === 'openai' || capability === 'chat' ||
     (adapter === 'anthropic' && capability === 'responses_bridge') ||

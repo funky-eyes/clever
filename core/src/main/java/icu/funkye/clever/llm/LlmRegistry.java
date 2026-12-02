@@ -155,7 +155,8 @@ public interface LlmRegistry {
     static boolean supports(String adapter, Capability capability) {
         if (capability == Capability.VIDEO || "zhipuai".equals(adapter))
             return capability == Capability.VIDEO && "zhipuai".equals(adapter);
-        if (capability == Capability.REALTIME || capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
+        if (capability == Capability.REALTIME) return openAiChatWire(adapter);
+        if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);

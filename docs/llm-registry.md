@@ -983,7 +983,9 @@ Video creation consumes request and concurrency quota, and the usage ledger reco
 
 ## Realtime WebSocket
 
-Create an OpenAI-compatible model alias with capability `realtime`, enter its upstream Realtime model ID, and grant the alias to the caller. Use the gateway URL `wss://clever.example/v1/realtime?model=voice-alias` with a bearer token and an HTTP/1.1 WebSocket upgrade. The upstream base URL uses HTTPS. For reverse-proxy deployments, enable the HTTP/1.1 upgrade on this path.
+Create a model alias with capability `realtime` on an OpenAI-compatible or Azure OpenAI provider. Enter the upstream Realtime model ID or Azure deployment name and grant the alias to the caller. Use the gateway URL `wss://clever.example/v1/realtime?model=voice-alias` with a bearer token and an HTTP/1.1 WebSocket upgrade. The upstream base URL uses HTTPS. For reverse-proxy deployments, enable the HTTP/1.1 upgrade on this path.
+
+For Azure GA, configure the Azure resource URL with `?api-version=v1`. The upstream handshake uses `/openai/v1/realtime?model=<deployment>`. A dated Azure version uses `/openai/realtime?api-version=<version>&deployment=<deployment>`. Omitting the Azure version selects `2024-10-01-preview` for this operation. The handshake uses the configured Azure resource key or an Entra access token exchanged from the configured client credentials. Clever rechecks the caller grant and provider binding after preparing the Azure credential. [Microsoft Azure Realtime WebSockets](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/realtime-audio-websockets) · [AISIX Realtime](https://docs.api7.ai/ai-gateway/endpoints/realtime)
 
 The gateway opens one upstream session for the alias’s provider and model. Text and audio use Realtime JSON events. Audio chunks carry Base64 in the protocol event. Session updates cannot switch models. The bridge allows up to 32 concurrent or pending sessions per JVM. It limits messages to 1 MiB, idle sessions to 5 minutes, and total session length to 60 minutes. It closes the peer on disconnect, revocation or provider change. Established sessions use one upstream connection for their lifetime.
 

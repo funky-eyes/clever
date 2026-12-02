@@ -26,6 +26,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -39,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class LlmRealtimeSocketTest {
     static final UpstreamTargetPolicy POLICY = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
     static final String SECRET = "fixture-provider-key";
+    private static final Map<String, String> HEADERS = Map.of("Authorization", "Bearer " + SECRET);
     static final String CREATED = "{\"type\":\"session.created\",\"session\":{\"model\":\"supplier\"}}";
 
     @Test
@@ -62,7 +64,7 @@ class LlmRealtimeSocketTest {
             });
             try {
                 var target = LlmRealtimeWire.target(upstream.base(), "supplier", POLICY);
-                socket.connect(eventLoops, null, target, SECRET, 3_000, RequestAbortSignal.NONE);
+                socket.connect(eventLoops, null, target, HEADERS, 3_000, RequestAbortSignal.NONE);
                 var handshake = take(upstream.opened);
                 assertThat(handshake.requestUri()).isEqualTo("/v1/realtime?model=supplier");
                 assertThat(handshake.requestHeaders().getAll("Authorization")).containsExactly("Bearer " + SECRET);
@@ -125,7 +127,7 @@ class LlmRealtimeSocketTest {
                         eventLoops,
                         null,
                         LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
-                        SECRET,
+                        HEADERS,
                         3_000,
                         abort);
                 take(upstream.opened);
@@ -137,7 +139,7 @@ class LlmRealtimeSocketTest {
                                 eventLoops,
                                 null,
                                 LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
-                                SECRET,
+                                HEADERS,
                                 3_000,
                                 abort))
                         .isInstanceOf(IOException.class);
@@ -173,7 +175,7 @@ class LlmRealtimeSocketTest {
                             eventLoops,
                             null,
                             LlmRealtimeWire.target(base, "supplier", POLICY),
-                            SECRET,
+                            HEADERS,
                             150,
                             RequestAbortSignal.NONE))
                     .isInstanceOf(HttpTimeoutException.class);
@@ -182,7 +184,7 @@ class LlmRealtimeSocketTest {
                     eventLoops,
                     null,
                     LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
-                    SECRET,
+                    HEADERS,
                     3_000,
                     RequestAbortSignal.NONE);
             take(upstream.opened);
@@ -212,6 +214,10 @@ class LlmRealtimeSocketTest {
         final BlockingQueue<Boolean> disconnected = new LinkedBlockingQueue<>();
 
         Supplier() throws InterruptedException {
+            this("/v1/realtime");
+        }
+
+        Supplier(String path) throws InterruptedException {
             listener = new ServerBootstrap()
                     .group(loops)
                     .channelFactory(NioServerSocketChannel::new)
@@ -219,7 +225,7 @@ class LlmRealtimeSocketTest {
                         @Override
                         protected void initChannel(SocketChannel socket) {
                             var config = WebSocketServerProtocolConfig.newBuilder()
-                                    .websocketPath("/v1/realtime")
+                                    .websocketPath(path)
                                     .checkStartsWith(true)
                                     .maxFramePayloadLength(WebSocketEndpoint.MAX_MESSAGE_BYTES)
                                     .build();

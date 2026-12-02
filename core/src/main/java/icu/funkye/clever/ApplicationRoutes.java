@@ -539,7 +539,7 @@ final class ApplicationRoutes {
                     stores.find(LlmRegistry.class).orElse(null));
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
-                    new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout()));
+                    new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));
             new OpenAiApi(
                             callers,
                             adapter,

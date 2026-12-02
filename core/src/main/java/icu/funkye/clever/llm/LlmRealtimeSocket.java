@@ -16,7 +16,6 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpClientCodec;
-import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CorruptedWebSocketFrameException;
@@ -33,6 +32,7 @@ import io.netty.handler.ssl.SslHandshakeTimeoutException;
 import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import java.util.ArrayDeque;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -63,12 +63,13 @@ final class LlmRealtimeSocket {
             EventLoopGroup loops,
             SslContext tls,
             LlmRealtimeWire.Target target,
-            String secret,
+            Map<String, String> authorization,
             long timeoutMillis,
             RequestAbortSignal abort)
             throws IOException, InterruptedException {
         if (abort.isAborted()) throw new IOException("Realtime upgrade cancelled");
-        var headers = new DefaultHttpHeaders().set(HttpHeaderNames.AUTHORIZATION, "Bearer " + secret);
+        var headers = new DefaultHttpHeaders();
+        authorization.forEach(headers::set);
         var handshake = WebSocketClientProtocolConfig.newBuilder()
                 .webSocketUri(target.uri())
                 .version(WebSocketVersion.V13)

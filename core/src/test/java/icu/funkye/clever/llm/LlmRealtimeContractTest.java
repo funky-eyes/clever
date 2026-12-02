@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
@@ -19,10 +20,14 @@ import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -36,6 +41,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.llm.LlmRealtimeSocketTest.take;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,6 +49,81 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmRealtimeContractTest {
     private static final LocalJwtService JWT = new LocalJwtService(Optional.of("fixture-only-realtime-caller-auth"));
+    private static final Duration MINUTE = Duration.ofMinutes(1);
+
+    @Test
+    void dialsAzureGaAndDatedRealtimeUsingTheProviderApiKey() throws Exception {
+        var endpoints = Map.of(
+                "?api-version=v1", "/openai/v1/realtime?model=supplier",
+                "?api-version=2025-04-01-preview",
+                        "/openai/realtime?api-version=2025-04-01-preview&deployment=supplier",
+                "", "/openai/realtime?api-version=2024-10-01-preview&deployment=supplier");
+        for (var entry : endpoints.entrySet()) {
+            try (var fixture = new Fixture(MINUTE, MINUTE, entry.getKey(), LlmRealtimeSocketTest.SECRET, null)) {
+                var session = fixture.connect(new Peer());
+                var handshake = take(fixture.supplier.opened);
+                assertThat(handshake.requestUri()).isEqualTo(entry.getValue());
+                assertThat(handshake.requestHeaders().getAll("api-key")).containsExactly(LlmRealtimeSocketTest.SECRET);
+                assertThat(handshake.requestHeaders().getAll("Authorization")).isEmpty();
+                assertThat(handshake.requestHeaders().getAll("Cookie")).isEmpty();
+                session.close(1000, "");
+                take(fixture.supplier.disconnected);
+            }
+        }
+    }
+
+    @Test
+    void exchangesAzureEntraCredentialAndRechecksBeforeOpeningTheWebSocket() throws Exception {
+        var forms = new LinkedBlockingQueue<String>();
+        var beforeReply = new AtomicReference<Runnable>();
+        var service = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        service.createContext("/00000000-0000-0000-0000-000000000001/oauth2/v2.0/token", exchange -> {
+            try (exchange) {
+                forms.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                Runnable change = beforeReply.getAndSet(null);
+                if (change != null) change.run();
+                byte[] token = "{\"token_type\":\"Bearer\",\"access_token\":\"exchanged\",\"expires_in\":600}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, token.length);
+                exchange.getResponseBody().write(token);
+            }
+        });
+        service.start();
+        URI authority = URI.create("http://127.0.0.1:" + service.getAddress().getPort());
+        String secret =
+                """
+                {"tenant_id":"00000000-0000-0000-0000-000000000001","client_id":"00000000-0000-0000-0000-000000000002","client_secret":"fixture-secret"}
+                """;
+        try (var fixture = new Fixture(MINUTE, MINUTE, "?api-version=v1", secret, authority)) {
+            var session = fixture.connect(new Peer());
+            var handshake = take(fixture.supplier.opened);
+            assertThat(take(forms))
+                    .contains("scope=https%3A%2F%2Fai.azure.com%2F.default", "client_secret=fixture-secret");
+            assertThat(handshake.requestHeaders().getAll("Authorization")).containsExactly("Bearer exchanged");
+            assertThat(handshake.requestHeaders().getAll("api-key")).isEmpty();
+            session.close(1000, "");
+            take(fixture.supplier.disconnected);
+            fixture.settled();
+            beforeReply.set(() -> {
+                try {
+                    fixture.tokens.revoke(
+                            fixture.token.jti(),
+                            fixture.token.subject(),
+                            false,
+                            Instant.now().getEpochSecond());
+                } catch (Exception error) {
+                    throw new IllegalStateException(error);
+                }
+            });
+            var denied = fixture.realtime.open(request(fixture.bearer, "model=alias"), new Peer());
+            assertThat(denied.rejection().status()).isEqualTo(401);
+            assertThat(forms).hasSize(1);
+            assertThat(fixture.supplier.opened).isEmpty();
+        } finally {
+            service.stop(0);
+        }
+    }
 
     @Test
     void gatesAdmissionAndSettlesMeasuredUsageOnceAcrossRealUpstreamFrames() throws Exception {
@@ -222,7 +303,8 @@ class LlmRealtimeContractTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        final LlmRealtimeSocketTest.Supplier supplier = new LlmRealtimeSocketTest.Supplier();
+        final LlmRealtimeSocketTest.Supplier supplier;
+        final ApacheLlmTransport http = new ApacheLlmTransport(1, Duration.ofSeconds(3));
         final HikariDataSource db;
         final JdbcApiTokenStore tokens;
         final ApiTokenRecord token;
@@ -233,6 +315,14 @@ class LlmRealtimeContractTest {
         final LlmRealtime realtime;
 
         Fixture(Duration sessionLimit, Duration idleLimit) throws Exception {
+            this(sessionLimit, idleLimit, null, LlmRealtimeSocketTest.SECRET, null);
+        }
+
+        Fixture(Duration sessionLimit, Duration idleLimit, String azureQuery, String secret, URI authority)
+                throws Exception {
+            supplier = azureQuery == null
+                    ? new LlmRealtimeSocketTest.Supplier()
+                    : new LlmRealtimeSocketTest.Supplier("/openai");
             var config = new HikariConfig();
             config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
             config.setUsername("sa");
@@ -253,9 +343,13 @@ class LlmRealtimeContractTest {
             var owner = identity.createUser("realtime-owner", null, null, "hash", false, List.of());
             team = identity.createTeam("realtime-fixture", "", owner.id(), List.of())
                     .id();
-            var provider = new LlmRegistry.Provider(
-                    UUID.randomUUID().toString(), team, "mock", supplier.base().toString(), "openai", true, true, 0);
-            registry.createProvider(provider, LlmRealtimeSocketTest.SECRET);
+            String wire = azureQuery == null ? "openai" : AzureOpenAi.ADAPTER;
+            String base = azureQuery == null
+                    ? supplier.base().toString()
+                    : supplier.base().resolve("/") + azureQuery;
+            var provider =
+                    new LlmRegistry.Provider(UUID.randomUUID().toString(), team, "mock", base, wire, true, true, 0);
+            registry.createProvider(provider, secret);
             model = new LlmRegistry.Model(
                     UUID.randomUUID().toString(),
                     team,
@@ -299,12 +393,17 @@ class LlmRealtimeContractTest {
                     sessionLimit,
                     idleLimit,
                     Duration.ofSeconds(3),
-                    1);
+                    1,
+                    authority == null ? new AzureOpenAi(http) : new AzureOpenAi(http, authority));
         }
 
         WebSocketEndpoint.Session connect(Peer peer) {
             var result = realtime.open(request(bearer, "model=alias"), peer);
-            assertThat(result.rejection()).isNull();
+            if (result.rejection() != null) {
+                var failure = result.rejection();
+                throw new AssertionError("Realtime upgrade returned HTTP " + failure.status() + " "
+                        + new String(failure.body(), StandardCharsets.UTF_8));
+            }
             return result.session();
         }
 
@@ -327,6 +426,7 @@ class LlmRealtimeContractTest {
         public void close() throws Exception {
             try (supplier;
                     db;
+                    http;
                     realtime) {
                 // Release the gateway before closing its usage store and supplier fixture.
             }

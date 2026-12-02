@@ -28,7 +28,7 @@ test('registry pages check team scope and retain only display metadata', () => {
   assert.equal(registryPayload('providers', fields, p).version, 3);
 });
 
-test('native cloud providers limit alias and fallback selection to chat and embeddings', () => {
+test('native cloud providers restrict aliases to supported model capabilities', () => {
   const supported = [
     'chat', 'gemini_generate', 'video', 'realtime', 'passthrough', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
     'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
@@ -47,7 +47,7 @@ test('native cloud providers limit alias and fallback selection to chat and embe
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
-    ['chat', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
+    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
 });
 
 test('native cloud credentials are write-only and replaced or cleared explicitly', () => {
