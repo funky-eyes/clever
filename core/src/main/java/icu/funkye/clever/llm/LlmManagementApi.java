@@ -34,8 +34,10 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 public final class LlmManagementApi {
@@ -348,7 +350,9 @@ public final class LlmManagementApi {
             var input = body(r, "match", "currency", "period", "timezone", "limit");
             var match = conditionalBudgetMatch(team(r), input.get("match"));
             return json(
-                    201, conditionalBudgetView(spend.createConditionalBudget(team(r), match, conditionalTerms(input))));
+                    201,
+                    conditionalBudgetView(spend.createConditionalBudget(
+                            team(r), match.ids(), match.providerTags(), conditionalTerms(input))));
         }));
         router.put(item, secure(resource, AuditAction.UPDATE, r -> {
             var input = body(r, "version", "currency", "period", "timezone", "limit");
@@ -371,17 +375,28 @@ public final class LlmManagementApi {
         return id;
     }
 
-    private LlmQuotaPolicy.Match conditionalBudgetMatch(String team, JsonNode value) throws SQLException {
-        if (!(value instanceof ObjectNode object)
-                || !Set.of("caller_id", "model_id", "provider_id").containsAll(object.propertyNames())
-                || object.isEmpty())
-            throw new BadInput("Expected one or more caller_id, model_id or provider_id selectors");
+    private record ConditionalMatch(LlmQuotaPolicy.Match ids, Map<String, String> providerTags) {}
+
+    private ConditionalMatch conditionalBudgetMatch(String team, JsonNode value) throws SQLException {
+        if (!(value instanceof ObjectNode object) || object.isEmpty())
+            throw new BadInput("Expected at least one conditional spend selector");
+        var providerTags = new TreeMap<String, String>();
+        for (var entry : object.properties()) {
+            String key = entry.getKey();
+            if (key.equals("caller_id") || key.equals("model_id") || key.equals("provider_id")) continue;
+            if (!key.startsWith(LlmResourceTags.PROVIDER_CONDITION_PREFIX)
+                    || !entry.getValue().isTextual()) throw new BadInput("Invalid conditional spend selector");
+            providerTags.put(
+                    key.substring(LlmResourceTags.PROVIDER_CONDITION_PREFIX.length()),
+                    entry.getValue().textValue());
+        }
         String caller = object.has("caller_id") ? field(object, "caller_id", 64, null) : null;
         String model = object.has("model_id") ? field(object, "model_id", 36, null) : null;
         String provider = object.has("provider_id") ? field(object, "provider_id", 36, null) : null;
-        LlmQuotaPolicy.Match match;
+        ConditionalMatch match;
         try {
-            match = new LlmQuotaPolicy.Match(caller, model, provider);
+            match = new ConditionalMatch(
+                    new LlmQuotaPolicy.Match(caller, model, provider), LlmResourceTags.immutable(providerTags));
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -423,6 +438,8 @@ public final class LlmManagementApi {
             match.put("model_id", budget.match().modelId());
         if (budget.match().providerId() != null)
             match.put("provider_id", budget.match().providerId());
+        budget.providerTags()
+                .forEach((key, value) -> match.put(LlmResourceTags.PROVIDER_CONDITION_PREFIX + key, value));
         return result;
     }
 
@@ -1172,7 +1189,7 @@ public final class LlmManagementApi {
 
     private GatewayResponse saveProvider(GatewayRequest r) throws Exception {
         boolean create = id(r) == null;
-        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version");
+        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version", "tags");
         LlmRegistry.Provider old =
                 create ? null : registry.provider(team(r), id(r)).orElseThrow();
         long version = version(b, create);
@@ -1193,6 +1210,12 @@ public final class LlmManagementApi {
         if (!create && changedUrl && old.hasSecret() && !replace)
             throw new BadInput("Changing base_url requires a replacement secret or an explicit clear");
         boolean hasSecret = replace ? secret != null : !create && old.hasSecret();
+        Map<String, String> tags;
+        try {
+            tags = b.has("tags") ? LlmResourceTags.read(b.get("tags")) : create ? Map.of() : old.tags();
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
         var p = new LlmRegistry.Provider(
                 create ? newId() : old.id(),
                 team(r),
@@ -1201,7 +1224,8 @@ public final class LlmManagementApi {
                 adapter,
                 enabled(b, create || old.enabled()),
                 hasSecret,
-                version);
+                version,
+                tags);
         if (create) registry.createProvider(p, secret);
         else registry.updateProvider(p, replace, secret);
         return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
@@ -1354,6 +1378,10 @@ public final class LlmManagementApi {
                 .put("enabled", p.enabled())
                 .put("has_secret", !shared && p.hasSecret())
                 .put("version", p.version());
+        if (!p.tags().isEmpty()) {
+            var tags = view.putObject("tags");
+            p.tags().forEach(tags::put);
+        }
         return shared ? view.put("shared", true) : view;
     }
 

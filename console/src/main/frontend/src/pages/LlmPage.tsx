@@ -18,6 +18,8 @@ import {
   Typography,
 } from 'antd';
 import type { MessageKey } from '../i18n';
+import { resourceTagsFromRows } from '../llm-spend-data';
+import { LlmResourceTagFields } from './LlmResourceTagFields';
 import { readTeams, type TeamRecord } from '../identity-data';
 import { ApiHttpError } from '../api-error';
 import {
@@ -531,6 +533,7 @@ function RegistryPanel({
       secretMode: !row && isProvider ? 'replace' : 'keep',
       base_url: row && 'base_url' in row ? row.base_url : undefined,
       adapter: row && 'adapter' in row ? row.adapter : 'openai',
+      tagRows: row && 'adapter' in row ? Object.entries(row.tags ?? {}).map(([key, value]) => ({ key, value })) : [],
       provider_id: row && 'provider_id' in row ? row.provider_id : undefined,
       provider_model: row && 'provider_model' in row ? row.provider_model : undefined,
       capability: !isProvider && row && 'capability' in row ? row.capability : 'chat',
@@ -545,10 +548,15 @@ function RegistryPanel({
     try {
       const path =
         root + kind + (row ? '/' + enc(row.id) : '') + (method === 'DELETE' ? '?version=' + row!.version : '');
+      let payload = values;
+      if (values && isProvider) {
+        const tags = resourceTagsFromRows(values.tagRows ?? []);
+        if (Object.keys(tags).length || (row && 'adapter' in row && row.tags)) payload = { ...values, tags };
+      }
       await api(path, {
         method,
         signal: c.signal,
-        body: values ? JSON.stringify(registryPayload(kind, values, row)) : undefined,
+        body: payload ? JSON.stringify(registryPayload(kind, payload, row)) : undefined,
       });
       if (!c.signal.aborted) {
         close();
@@ -596,6 +604,9 @@ function RegistryPanel({
                 <Space orientation="vertical" size={0}>
                   {row.base_url}
                   <Typography.Text type="secondary">{t(adapterLabels[row.adapter])}</Typography.Text>
+                  {Object.entries(row.tags ?? {}).map(([key, value]) => (
+                    <Typography.Text key={key} type="secondary">{key} = {value}</Typography.Text>
+                  ))}
                 </Space>
               ) : (
                 <Space direction="vertical" size={0}>
@@ -741,6 +752,7 @@ function RegistryPanel({
                 extra={endpointHelp && t(endpointHelp)}>
                 <Input maxLength={2048} placeholder={adapter === 'anthropic' ? 'https://api.anthropic.com/v1' : undefined} />
               </Form.Item>
+              <LlmResourceTagFields name="tagRows" t={t} />
               <Form.Item label={t('llmCredential')} name="secretMode">
                 <Select
                   options={(['keep', 'replace', 'clear'] as const).map((value) => ({

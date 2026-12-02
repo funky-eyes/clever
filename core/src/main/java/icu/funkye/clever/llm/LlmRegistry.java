@@ -5,6 +5,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.net.URI;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** LLM catalog and team grants. Management projections never contain credential material. */
@@ -19,7 +20,24 @@ public interface LlmRegistry {
             String adapter,
             boolean enabled,
             boolean hasSecret,
-            long version) {}
+            long version,
+            Map<String, String> tags) {
+        public Provider {
+            tags = LlmResourceTags.immutable(tags);
+        }
+
+        public Provider(
+                String id,
+                String teamId,
+                String name,
+                String baseUrl,
+                String adapter,
+                boolean enabled,
+                boolean hasSecret,
+                long version) {
+            this(id, teamId, name, baseUrl, adapter, enabled, hasSecret, version, Map.of());
+        }
+    }
 
     enum Capability {
         CHAT("chat"),
@@ -114,7 +132,37 @@ public interface LlmRegistry {
             long version,
             Capability capability,
             String catalogModelId,
-            AnthropicPromptCache anthropicPromptCache) {
+            AnthropicPromptCache anthropicPromptCache,
+            Map<String, String> selectedProviderTags) {
+        public Model {
+            selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    Map.of());
+        }
+
         public Model(
                 String id,
                 String teamId,

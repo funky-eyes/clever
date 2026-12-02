@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.stream.Collectors;
 
@@ -259,8 +260,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
 
     @Override
     public ConditionalBudgetState createConditionalBudget(
-            String team, LlmQuotaPolicy.Match match, ConditionalTerms terms) throws SQLException {
-        return conditional.create(team, match, terms);
+            String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
+            throws SQLException {
+        return conditional.create(team, match, providerTags, terms);
     }
 
     @Override

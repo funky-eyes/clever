@@ -342,6 +342,7 @@ public class LlmRegistryContractTest {
                 exercisePromptCache(router, replica, team, token, providers, models, base, suffix);
                 exerciseChatAudio(router, netty, replica, usage, upstream, sent, base, team, token);
                 exerciseNativeCloud(router, db, replica, base, team, token);
+                exerciseTaggedFallback(router, netty, usage, upstream, base, team, token, viewerToken);
             } finally {
                 upstream.stop(0);
             }
@@ -1059,6 +1060,142 @@ public class LlmRegistryContractTest {
         assertThat(replica.fallbacks(team, model.path("id").asText()).targets())
                 .extracting(LlmRegistry.Target::providerId)
                 .containsExactly(vertexId);
+    }
+
+    private static void exerciseTaggedFallback(
+            Router router,
+            NettyHttp1TestServer netty,
+            LlmUsageStore usage,
+            HttpServer upstream,
+            String base,
+            String team,
+            String owner,
+            String viewer)
+            throws Exception {
+        var primaryCalls = new AtomicInteger();
+        var backupCalls = new AtomicInteger();
+        upstream.createContext("/tags-a/v1/chat/completions", exchange -> {
+            try (exchange) {
+                primaryCalls.incrementAndGet();
+                exchange.sendResponseHeaders(429, -1);
+            }
+        });
+        upstream.createContext("/tags-b/v1/chat/completions", exchange -> {
+            try (exchange) {
+                backupCalls.incrementAndGet();
+                byte[] reply =
+                        """
+                        {"id":"tagged","object":"chat.completion","created":1,"model":"internal",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}
+                        """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, reply.length);
+                exchange.getResponseBody().write(reply);
+            }
+        });
+        String root = "/teams/" + team + "/llm/";
+        String providers = root + "providers";
+        String baseHost = base.substring(0, base.length() - 3);
+        var primaryInput = JSON.createObjectNode()
+                .put("name", "tagged-primary")
+                .put("base_url", baseHost + "/tags-a/v1")
+                .put("secret", "fixture");
+        primaryInput.putObject("tags").put("route", "a");
+        call(router, "POST", providers, owner, primaryInput.toString().replace("\"route\"", "\"Route\""), 400);
+        call(
+                router,
+                "POST",
+                providers,
+                owner,
+                primaryInput.toString().replace("\"route\":\"a\"", "\"route\":null"),
+                400);
+        var primary = call(router, "POST", providers, owner, primaryInput.toString(), 201);
+        assertThat(primary.path("tags").path("route").asText()).isEqualTo("a");
+        String primaryId = primary.path("id").asText();
+        String primaryUrl = providers + "/" + primaryId;
+        assertThat(call(router, "PUT", primaryUrl, owner, "{\"version\":0,\"name\":\"tagged kept\"}", 200)
+                        .path("tags")
+                        .path("route")
+                        .asText())
+                .isEqualTo("a");
+        call(router, "PUT", primaryUrl, owner, "{\"version\":0,\"tags\":{}}", 409);
+        call(router, "PUT", primaryUrl, viewer, "{\"version\":1,\"tags\":{}}", 403);
+
+        var backupInput = primaryInput.deepCopy().put("name", "tagged-backup").put("base_url", baseHost + "/tags-b/v1");
+        backupInput.putObject("tags").put("route", "b");
+        String backupId = call(router, "POST", providers, owner, backupInput.toString(), 201)
+                .path("id")
+                .asText();
+        var alias = JSON.createObjectNode()
+                .put("name", "tagged-fallback")
+                .put("provider_id", primaryId)
+                .put("provider_model", "primary");
+        String modelId = call(router, "POST", root + "models", owner, alias.toString(), 201)
+                .path("id")
+                .asText();
+        var fallback = JSON.createObjectNode().put("version", 0);
+        fallback.putArray("targets").addObject().put("provider_id", backupId).put("provider_model", "backup");
+        call(router, "PUT", root + "models/" + modelId + "/fallbacks", owner, fallback.toString(), 200);
+        String token = call(
+                        router,
+                        "POST",
+                        "/tokens",
+                        owner,
+                        """
+                {"name":"tagged-fallback","team_id":"%s","permissions":["llm.invoke"],"allowed_model_ids":["%s"]}
+                """
+                                .formatted(team, modelId),
+                        201)
+                .path("access_token")
+                .asText();
+        usage.spend()
+                .replacePricing(
+                        backupId,
+                        "backup",
+                        0,
+                        new LlmSpendStore.Price(
+                                LlmSpendStore.Currency.USD,
+                                java.math.BigDecimal.valueOf(1_000_000),
+                                null,
+                                java.math.BigDecimal.ZERO,
+                                java.math.BigDecimal.ONE));
+        String conditional = root + "conditional-budgets";
+        var limits = JSON.createObjectNode()
+                .put("currency", "USD")
+                .put("period", "day")
+                .put("limit", "1");
+        limits.putObject("match").put("provider_key_tag:route", "b");
+        var budget = call(router, "POST", conditional, owner, limits.toString(), 201);
+        assertThat(budget.path("match").path("provider_key_tag:route").asText()).isEqualTo("b");
+        String budgetUrl = conditional + "/" + budget.path("id").asText();
+        String chat =
+                """
+                {"model":"tagged-fallback","messages":[{"role":"user","content":"hello"}]}
+                """;
+        assertThat(netty.post("/v1/chat/completions", token, chat).statusCode()).isEqualTo(200);
+        assertThat(primaryCalls).hasValue(1);
+        assertThat(backupCalls).hasValue(1);
+        assertThat(call(router, "GET", budgetUrl, owner, "", 200)
+                        .path("estimated")
+                        .asText())
+                .isEqualTo("1");
+        assertThat(netty.post("/v1/chat/completions", token, chat).statusCode()).isEqualTo(429);
+        assertThat(primaryCalls).hasValue(2);
+        assertThat(backupCalls).hasValue(1);
+
+        call(router, "PUT", providers + "/" + backupId, owner, "{\"version\":0,\"tags\":{}}", 200);
+        assertThat(call(router, "GET", budgetUrl, owner, "", 200)
+                        .path("estimated")
+                        .asText())
+                .isEqualTo("1");
+        assertThat(netty.post("/v1/chat/completions", token, chat).statusCode()).isEqualTo(200);
+        assertThat(backupCalls).hasValue(2);
+        assertThat(call(router, "GET", budgetUrl, owner, "", 200)
+                        .path("estimated")
+                        .asText())
+                .isEqualTo("1");
     }
 
     private static void exerciseChatAudio(

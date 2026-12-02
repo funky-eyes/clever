@@ -110,7 +110,31 @@ function readBudgetTerms(
 export const maxConditionalBudgets = 32;
 export const conditionalBudgetSelectors = { caller_id: 64, model_id: 36, provider_id: 36 } as const;
 export type ConditionalBudgetSelector = keyof typeof conditionalBudgetSelectors;
-export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector, string>>;
+export const providerTagConditionPrefix = 'provider_key_tag:';
+export const maxResourceTags = 32;
+export const resourceTagKey = /^[a-z][a-z0-9_]{0,62}$/;
+export type ResourceTagRow = { key: string; value: string };
+export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector | `${typeof providerTagConditionPrefix}${string}`, string>>;
+
+export function validResourceTagValue(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || !value.isWellFormed()) return false;
+  return [...value].length <= 128 && !/\p{Cc}|^\p{White_Space}|\p{White_Space}$/u.test(value);
+}
+
+export function resourceTagsFromRows(rows: ResourceTagRow[]) {
+  const seen = new Set<string>();
+  if (rows.length > maxResourceTags || !rows.every(({ key, value }) => {
+    if (!resourceTagKey.test(key) || !validResourceTagValue(value) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })) throw new Error('invalid_llm_resource_tags');
+  return Object.fromEntries(rows.map(({ key, value }) => [key, value]));
+}
+
+export function providerTagRows(match: ConditionalBudgetMatch): ResourceTagRow[] {
+  return Object.entries(match).filter(([key]) => key.startsWith(providerTagConditionPrefix))
+    .map(([key, value]) => ({ key: key.slice(providerTagConditionPrefix.length), value: value! }));
+}
 export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> & {
   id: string; period_start_ms: number; match: ConditionalBudgetMatch;
 };
@@ -118,9 +142,14 @@ export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> 
 export function validConditionalBudgetMatch(raw: unknown): raw is ConditionalBudgetMatch {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const entries = Object.entries(raw);
-  return entries.length > 0 && entries.every(([key, value]) => Object.hasOwn(conditionalBudgetSelectors, key)
-    && typeof value === 'string' && value.length <= conditionalBudgetSelectors[key as ConditionalBudgetSelector]
-    && /^[A-Za-z0-9_-]+$/.test(value));
+  const tags = entries.filter(([key]) => key.startsWith(providerTagConditionPrefix));
+  return entries.length > 0 && tags.length <= maxResourceTags && entries.every(([key, value]) => {
+    if (key.startsWith(providerTagConditionPrefix))
+      return resourceTagKey.test(key.slice(providerTagConditionPrefix.length)) && validResourceTagValue(value);
+    return Object.hasOwn(conditionalBudgetSelectors, key)
+      && typeof value === 'string' && value.length <= conditionalBudgetSelectors[key as ConditionalBudgetSelector]
+      && /^[A-Za-z0-9_-]+$/.test(value);
+  });
 }
 
 export function readConditionalBudgets(raw: unknown): ConditionalBudget[] {

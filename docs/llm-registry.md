@@ -153,11 +153,11 @@ Configure the same `CLEVER_LLM_BUDGET_WEBHOOK_URL` on every replica to deliver e
 
 ### Conditional spend budgets
 
-Open **Spend & budgets** and select **Add conditional budget** to cap spend for a subset of a team's requests. The same policies are available at `/teams/{team}/llm/conditional-budgets`. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`: `caller_id` (a managed LLM caller token), `model_id` (a team-visible model alias ID) and `provider_id` (an eligible provider ID). All supplied selectors must match. The provider selector follows the selected target, including fallback attempts.
+Open **Spend & budgets** and select **Add conditional budget** to cap spend for a subset of a team's requests. The same policies are available at `/teams/{team}/llm/conditional-budgets`. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`: `caller_id` (a managed LLM caller token), `model_id` (a team-visible model alias ID) and `provider_id` (an eligible provider ID). The `provider_key_tag:<key>` selector matches a resource tag on the selected provider registration. All supplied selectors must match. Provider conditions follow the selected target, including fallback attempts.
 
 ```json
 {
-  "match": {"caller_id": "caller-token-id", "provider_id": "provider-id"},
+  "match": {"caller_id": "caller-token-id", "provider_key_tag:region": "us-east"},
   "currency": "USD",
   "period": "day",
   "timezone": "Asia/Shanghai",
@@ -165,9 +165,13 @@ Open **Spend & budgets** and select **Add conditional budget** to cap spend for 
 }
 ```
 
+Use **Providers → Edit → Add provider tag**, or include a `tags` object in a versioned provider management request. A PUT without `tags` keeps the configured map. An explicit empty object clears it. Keys use lowercase ASCII letters, digits and underscores, start with a letter, and have at most 63 characters. Each registration accepts up to 32 tags with nonempty, case-sensitive string values of at most 128 Unicode characters. Values must have no control characters or surrounding whitespace. Provider tags are non-secret metadata and are visible to authorized teams with a grant for the provider.
+
+A tagged attempt records the tags from the same authorized provider version that supplied its credentials. Spend uses that recorded snapshot for the pending hold and later settlement. Tag edits affect fresh dispatches and preserve earlier attribution. Attempts recorded without tags remain unattributed. A budget denial stops the request under the existing spend rules.
+
 An individual policy is available at `GET /teams/{team}/llm/conditional-budgets/{id}`. Its response includes the selectors, version, current window and matched estimated, held and uncertain spend. Update the currency, period, timezone and limit with a versioned `PUT`; the selectors are immutable. Create a policy with the new selectors to change which requests it covers. Remove a policy with `DELETE .../{id}?version={version}`; deleting it preserves usage and spend history. A new policy includes matching attempt costs already recorded in its current window. Changing currency requires no charges or holds in the union of the existing and replacement windows.
 
-Conditional policies are blocking caps. Use a zero limit to block every match before dispatch or `limit: null` to disable enforcement and keep reporting matched totals. A positive cap requires a matching price and uses the same JDBC reservation and settlement rules as team and scoped budgets. Every matching cap must admit the request. Conditional alerting, tag selectors and member selectors are outside this policy contract. [AISIX budgets](https://docs.api7.ai/ai-gateway/traffic-controls/budgets) · [AISIX conditional policy change](https://github.com/api7/aisix/pull/1486)
+Conditional policies are blocking caps. Use a zero limit to block every match before dispatch or `limit: null` to disable enforcement and keep reporting matched totals. A positive cap requires a matching price and uses the same JDBC reservation and settlement rules as team and scoped budgets. Every matching cap must admit the request. Conditional alerting, member selectors, model tags, caller tags, and per-account tags are outside this policy contract. [AISIX budgets](https://docs.api7.ai/ai-gateway/traffic-controls/budgets) · [AISIX conditional policy change](https://github.com/api7/aisix/pull/1486)
 
 ## Replica consistency
 

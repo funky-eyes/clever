@@ -13,14 +13,17 @@ import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
@@ -223,6 +226,7 @@ class LlmUsageContractTest {
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseQuarterlyBudgets(db, writer, reader);
             exerciseConditionalBudgets(db, writer, reader, threads);
+            exerciseProviderTagBudgets(db, replica, writer, reader);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
         }
@@ -1074,6 +1078,95 @@ class LlmUsageContractTest {
         assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(4);
         assertThat(peer.createConditionalBudget(team, match, one).totals().estimated())
                 .isEqualByComparingTo("1");
+    }
+
+    private static void exerciseProviderTagBudgets(
+            HikariDataSource db, HikariDataSource replica, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("tagged-spend-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String caller = issueBudgetCaller(db, team);
+        String providerId = UUID.randomUUID().toString();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var owningRegistry = new JdbcLlmRegistry(db, cipher);
+        var servingRegistry = new JdbcLlmRegistry(replica, cipher);
+        var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        String base = "http://127.0.0.1:21222/v1";
+        var original = new LlmRegistry.Provider(providerId, team, "tag fixture", base, "openai", true, true, 0);
+        owningRegistry.createProvider(original, "test-key");
+        var alias = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "tagged", providerId, "priced", true, 0);
+        owningRegistry.createModel(alias);
+        var usd = LlmSpendStore.Currency.USD;
+        var day = LlmSpendStore.Period.DAY;
+        writer.spend()
+                .replacePricing(
+                        providerId,
+                        "priced",
+                        0,
+                        new LlmSpendStore.Price(
+                                usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
+        var counted = new LlmUsageStore.Counts(1, 0, 0L, 1);
+        var legacy = budgetAttempt();
+        assertThat(writer.begin(legacy, caller, alias, false, 0)).isTrue();
+        assertThat(reader.finish(legacy, SUCCESS, counted, 1, null)).isTrue();
+        var firstTags = Map.of("region", "CN", "tier", "沙盒");
+        var secondTags = Map.of("region", "cn", "tier", "沙盒");
+        var any = new LlmQuotaPolicy.Match(null, alias.id(), null);
+        var terms = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ONE, day, "UTC");
+        var firstBudget = reader.spend().createConditionalBudget(team, any, firstTags, terms);
+        String firstId = firstBudget.budget().id();
+        assertThat(firstBudget.totals().charged()).isZero();
+        owningRegistry.updateProvider(
+                new LlmRegistry.Provider(
+                        providerId, team, original.name(), base, original.adapter(), true, true, 0, firstTags),
+                false,
+                null);
+        var firstRoute = servingRegistry.resolve(team, "tagged");
+        var firstModel = servingRegistry.dispatchCurrent(firstRoute, policy, (model, wire, endpoint, secret) -> model);
+        assertThat(firstModel.selectedProviderTags()).isEqualTo(firstTags);
+        var firstKey = budgetAttempt();
+        assertThat(writer.begin(firstKey, caller, firstModel, true, 0)).isTrue();
+        assertThat(reader.spend().conditionalBudget(team, firstId).totals().held())
+                .isEqualByComparingTo("1");
+
+        servingRegistry.updateProvider(
+                new LlmRegistry.Provider(
+                        providerId, team, original.name(), base, original.adapter(), true, true, 1, secondTags),
+                false,
+                null);
+        assertThatThrownBy(() ->
+                        servingRegistry.dispatchCurrent(firstRoute, policy, (model, wire, endpoint, secret) -> model))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(reader.finish(firstKey, SUCCESS, counted, 1, null)).isTrue();
+        assertThat(reader.spend().conditionalBudget(team, firstId).totals().estimated())
+                .isEqualByComparingTo("1");
+
+        var secondModel = servingRegistry.dispatchCurrent(
+                servingRegistry.resolve(team, "tagged"), policy, (model, wire, endpoint, secret) -> model);
+        assertThat(secondModel.selectedProviderTags()).isEqualTo(secondTags);
+        var secondBudget = writer.spend().createConditionalBudget(team, any, secondTags, terms);
+        String secondId = secondBudget.budget().id();
+        assertThat(secondBudget.totals().charged()).isZero();
+        var secondKey = budgetAttempt();
+        assertThat(reader.begin(secondKey, caller, secondModel, false, 0)).isTrue();
+        assertThat(writer.finish(secondKey, SUCCESS, counted, 1, null)).isTrue();
+        assertThat(writer.spend().conditionalBudget(team, secondId).totals().estimated())
+                .isEqualByComparingTo("1");
+        assertThat(writer.spend().conditionalBudget(team, firstId).totals().estimated())
+                .isEqualByComparingTo("1");
+        assertSpendDenial(reader, caller, secondModel, "conditional", day, secondBudget.resetsAtMs());
+        assertThat(writer.aggregate(team, null, null).attempts()).isEqualTo(3);
+        try (var c = db.getConnection();
+                var select = c.prepareStatement(
+                        "SELECT COUNT(*) FROM clever_llm_usage_provider_tag WHERE request_id IN (?,?)")) {
+            select.setString(1, firstKey.requestId());
+            select.setString(2, secondKey.requestId());
+            try (var rows = select.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(4);
+            }
+        }
     }
 
     private static boolean beginConditionalAttempt(

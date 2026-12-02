@@ -11,6 +11,7 @@ import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSemanticChatCache;
@@ -32,6 +33,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,7 +49,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final String PROVIDER =
             """
-            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version
+            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version,p.resource_tags
             FROM clever_llm_provider p WHERE
             """;
     static final String TEAM_PROVIDER =
@@ -116,10 +118,11 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
-    private static final String VERIFY_META = ",m.enabled," + MODEL_VERSION
-            + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url," + PROMPT_CACHE;
+    private static final String VERIFY_META =
+            ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
+                    + PROMPT_CACHE + ",p.resource_tags";
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
-    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 13;
+    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 14;
 
     private final DataSource db;
     private final SecretCipher cipher;
@@ -167,7 +170,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getString(5),
                 row.getBoolean(6),
                 row.getBoolean(7),
-                row.getLong(8));
+                row.getLong(8),
+                LlmResourceTags.fromStorage(row.getString(9)));
     }
 
     @Override
@@ -179,8 +183,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 try (var s = prepare(
                         c,
                         """
-                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version)
-                        VALUES(?,?,?,?,?,?,?,0)
+                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version,resource_tags)
+                        VALUES(?,?,?,?,?,?,?,0,?)
                         """,
                         p.id(),
                         p.teamId(),
@@ -188,7 +192,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         p.baseUrl(),
                         p.adapter(),
                         p.enabled(),
-                        cipher.encrypt(secret))) {
+                        cipher.encrypt(secret),
+                        LlmResourceTags.toStorage(p.tags()))) {
                     s.executeUpdate();
                 }
                 c.commit();
@@ -205,13 +210,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         if (replaceSecret) {
             write(
                     """
-                    UPDATE clever_llm_provider SET name=?,base_url=?,enabled=?,secret_enc=?,version=version+1
+                    UPDATE clever_llm_provider SET name=?,base_url=?,enabled=?,secret_enc=?,resource_tags=?,version=version+1
                     WHERE team_id=? AND id=? AND version=?
                     """,
                     p.name(),
                     p.baseUrl(),
                     p.enabled(),
                     cipher.encrypt(secret),
+                    LlmResourceTags.toStorage(p.tags()),
                     p.teamId(),
                     p.id(),
                     p.version());
@@ -219,12 +225,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             // A retained credential may only be sent to its original configured endpoint.
             write(
                     """
-                    UPDATE clever_llm_provider SET name=?,base_url=CASE WHEN secret_enc IS NULL THEN ? ELSE base_url END,enabled=?,version=version+1
+                    UPDATE clever_llm_provider SET name=?,base_url=CASE WHEN secret_enc IS NULL THEN ? ELSE base_url END,enabled=?,resource_tags=?,version=version+1
                     WHERE team_id=? AND id=? AND version=? AND (base_url=? OR secret_enc IS NULL)
                     """,
                     p.name(),
                     p.baseUrl(),
                     p.enabled(),
+                    LlmResourceTags.toStorage(p.tags()),
                     p.teamId(),
                     p.id(),
                     p.version(),
@@ -446,14 +453,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private static Model readModel(ResultSet row) throws SQLException {
-        return readModel(row, null, row.getString(12));
+        return readModel(row, null, row.getString(12), LlmResourceTags.fromStorage(row.getString(13)));
     }
 
     private static Model readModelProjection(ResultSet row) throws SQLException {
-        return readModel(row, row.getString(9), row.getString(10));
+        return readModel(row, row.getString(9), row.getString(10), Map.of());
     }
 
-    private static Model readModel(ResultSet row, String catalogModelId, String cachePolicy) throws SQLException {
+    private static Model readModel(ResultSet row, String catalogModelId, String cachePolicy, Map<String, String> tags)
+            throws SQLException {
         return new Model(
                 row.getString(1),
                 row.getString(2),
@@ -464,7 +472,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getLong(7),
                 Capability.fromWireName(row.getString(8)),
                 catalogModelId,
-                AnthropicPromptCache.fromStorage(cachePolicy));
+                AnthropicPromptCache.fromStorage(cachePolicy),
+                tags);
     }
 
     private static String cacheValue(Model model) {

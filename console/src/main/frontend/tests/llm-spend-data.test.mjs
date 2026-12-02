@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBudgetThresholds, readBudget, readBudgetAlerts, readConditionalBudgets, readScopedBudget } from '../src/llm-spend-data.ts';
-import { registryPage, supportsModelCapability } from '../src/llm-data.ts';
+import { parseBudgetThresholds, readBudget, readBudgetAlerts, providerTagRows, readConditionalBudgets, readScopedBudget, resourceTagsFromRows, validConditionalBudgetMatch } from '../src/llm-spend-data.ts';
+import { registryPage, registryPayload, supportsModelCapability } from '../src/llm-data.ts';
 
 test('scoped budget settings retain exact monetary values and require the expected subject', () => {
   const value = {
@@ -109,4 +109,25 @@ test('conditional budgets keep exact AND selector IDs and support a disabled or 
   for (const match of [{}, { caller_id: null }, { provider_id: 'a/b' }, { team_id: 'a' }, ['Caller-a']]) {
     assert.throws(() => readConditionalBudgets({ items: [{ ...policy, match }] }));
   }
+});
+
+test('provider tags preserve case-sensitive values and validate exact AND conditions', () => {
+  const tags = resourceTagsFromRows([{ key: 'region', value: 'CN' }, { key: 'tier', value: '沙盒' }]);
+  assert.deepEqual(tags, { region: 'CN', tier: '沙盒' });
+  assert.throws(() => resourceTagsFromRows([{ key: 'region', value: 'CN' }, { key: 'region', value: 'cn' }]));
+  assert.throws(() => resourceTagsFromRows([{ key: 'Region', value: 'CN' }]));
+  assert.throws(() => resourceTagsFromRows([{ key: 'region', value: 'CN\u00a0' }]));
+
+  const match = { provider_id: 'p1', 'provider_key_tag:region': 'CN', 'provider_key_tag:tier': '沙盒' };
+  assert.ok(validConditionalBudgetMatch(match));
+  assert.deepEqual(providerTagRows(match), [{ key: 'region', value: 'CN' }, { key: 'tier', value: '沙盒' }]);
+  assert.ok(!validConditionalBudgetMatch({ 'provider_key_tag:Region': 'CN' }));
+  assert.ok(!validConditionalBudgetMatch({ 'provider_key_tag:region': 1 }));
+
+  const provider = {
+    id: 'p1', team_id: 'team', name: 'provider', base_url: 'https://example.com/v1', enabled: true,
+    has_secret: true, version: 1, adapter: 'openai', tags,
+  };
+  assert.deepEqual(registryPage('providers', 'team', { items: [provider] }).rows[0].tags, tags);
+  assert.deepEqual(registryPayload('providers', { ...provider, tags: {} }, provider).tags, {});
 });

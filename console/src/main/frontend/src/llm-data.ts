@@ -13,6 +13,7 @@ export type Provider = {
   has_secret: boolean;
   version: number;
   shared?: boolean;
+  tags?: Record<string, string>;
 };
 export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
@@ -52,6 +53,8 @@ export type RegistryFields = {
   enabled: boolean;
   secretMode?: 'keep' | 'replace' | 'clear';
   secret?: string;
+  tags?: Record<string, string>;
+  tagRows?: { key: string; value: string }[];
   promptCacheEnabled?: boolean;
   promptCacheTtl?: AnthropicPromptCache['ttl'];
   promptCacheBreakpoints?: AnthropicPromptCache['max_breakpoints'];
@@ -100,11 +103,14 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       kind === 'providers' &&
       typeof v.base_url === 'string' &&
       typeof v.has_secret === 'boolean' &&
-      (v.adapter === undefined || isProviderAdapter(v.adapter))
+      (v.adapter === undefined || isProviderAdapter(v.adapter)) &&
+      (v.tags === undefined || (record(v.tags) && Object.keys(v.tags).length <= 32
+        && Object.values(v.tags).every(value => typeof value === 'string')))
     )
       return {
         ...common, base_url: v.base_url, has_secret: v.has_secret, adapter: v.adapter ?? 'openai',
         ...(v.shared === true ? { shared: true } : {}),
+        ...(v.tags ? { tags: v.tags as Record<string, string> } : {}),
       };
     if (
       kind === 'models' &&
@@ -157,7 +163,9 @@ export function registryPayload(kind: Collection, values: RegistryFields, old?: 
       : values.secretMode === 'clear'
         ? { secret: null }
         : {};
-  return { ...common, base_url: values.base_url, adapter: values.adapter, ...secret };
+  return { ...common, base_url: values.base_url, adapter: values.adapter, ...secret,
+    ...(values.tags !== undefined ? { tags: values.tags } : {}),
+  };
 }
 
 // Database BIGINT limits and DECIMAL usage totals must survive JSON parsing without rounding.

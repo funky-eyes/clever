@@ -132,7 +132,9 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations),
                 new JdbcMigration(25, "LLM provider key accounts", LlmJdbcModule::createProviderAccounts),
                 new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods),
-                new JdbcMigration(27, "Conditional LLM spend budgets", LlmJdbcModule::createConditionalBudgets));
+                new JdbcMigration(27, "Conditional LLM spend budgets", LlmJdbcModule::createConditionalBudgets),
+                new JdbcMigration(
+                        28, "LLM provider resource tags and spend attribution", LlmJdbcModule::createProviderTags));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -576,6 +578,23 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
             JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", lease, "BIGINT");
             JdbcSchemaMigrator.ensureIndex(
                     c, "idx_llm_lease_" + scope, "clever_llm_usage", false, "team_id", scope + "_id", "outcome", lease);
+        }
+    }
+
+    private static void createProviderTags(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_provider", "resource_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "provider_tags", "TEXT");
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_usage_provider_tag (
+                      request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL,
+                      tag_key VARCHAR(63) NOT NULL, tag_value VARCHAR(256) NOT NULL,
+                      PRIMARY KEY (request_id,attempt_no,tag_key),
+                      FOREIGN KEY (request_id,attempt_no)
+                        REFERENCES clever_llm_usage(request_id,attempt_no) ON DELETE CASCADE
+                    )
+                    """);
         }
     }
 

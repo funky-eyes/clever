@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.llm.LlmSpendStore.ConditionalBudget;
 import icu.funkye.clever.llm.LlmSpendStore.ConditionalBudgetState;
 import icu.funkye.clever.llm.LlmSpendStore.ConditionalTerms;
@@ -21,6 +22,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 
@@ -32,7 +34,7 @@ import static icu.funkye.clever.persistence.jdbc.JdbcLlmSpendStore.union;
 final class JdbcLlmConditionalBudgets {
     private static final String SELECT =
             """
-            SELECT id,version,caller_id,model_id,provider_id,currency,spend_limit,budget_period,budget_timezone
+            SELECT id,version,caller_id,model_id,provider_id,currency,spend_limit,budget_period,budget_timezone,provider_tags
             FROM clever_llm_conditional_budget WHERE team_id=?
             """;
     private final DataSource db;
@@ -58,8 +60,10 @@ final class JdbcLlmConditionalBudgets {
         }
     }
 
-    ConditionalBudgetState create(String team, LlmQuotaPolicy.Match match, ConditionalTerms terms) throws SQLException {
-        var policy = new ConditionalBudget(UUID.randomUUID().toString(), 1, match, terms);
+    ConditionalBudgetState create(
+            String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
+            throws SQLException {
+        var policy = new ConditionalBudget(UUID.randomUUID().toString(), 1, match, providerTags, terms);
         return write(team, c -> {
             if (match.callerId() != null) JdbcLlmSpendStore.verifyCaller(c, team, Scope.CALLER, match.callerId());
             try (var s = statement(c, "SELECT COUNT(*) FROM clever_llm_conditional_budget WHERE team_id=?", team);
@@ -70,8 +74,8 @@ final class JdbcLlmConditionalBudgets {
                     c,
                     """
                     INSERT INTO clever_llm_conditional_budget
-                      (team_id,id,version,caller_id,model_id,provider_id,currency,spend_limit,budget_period,budget_timezone)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                      (team_id,id,version,caller_id,model_id,provider_id,currency,spend_limit,budget_period,budget_timezone,provider_tags)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     team,
                     policy.id(),
@@ -82,7 +86,8 @@ final class JdbcLlmConditionalBudgets {
                     terms.currency().name(),
                     terms.limit(),
                     terms.period().name(),
-                    terms.timezone())) {
+                    terms.timezone(),
+                    LlmResourceTags.toStorage(policy.providerTags()))) {
                 s.executeUpdate();
             }
             return state(c, team, policy, JdbcLlmQuotaStore.now(c));
@@ -99,12 +104,12 @@ final class JdbcLlmConditionalBudgets {
                 var window = union(
                         former.period().window(now, former.timezone()),
                         terms.period().window(now, terms.timezone()));
-                if (charged(c, team, old.match(), former.currency(), window, now)
+                if (charged(c, team, old, former.currency(), window, now)
                                 .charged()
                                 .signum()
                         > 0) throw new LlmRegistry.Conflict();
             }
-            var next = new ConditionalBudget(id, version + 1, old.match(), terms);
+            var next = new ConditionalBudget(id, version + 1, old.match(), old.providerTags(), terms);
             try (var s = statement(
                     c,
                     """
@@ -163,7 +168,10 @@ final class JdbcLlmConditionalBudgets {
     static List<ConditionalBudget> matching(Connection c, String caller, LlmRegistry.Model model) throws SQLException {
         if (LlmRegistry.PLATFORM.equals(model.teamId())) return List.of();
         return list(c, model.teamId(), true).stream()
-                .filter(policy -> policy.match().includes(caller, model))
+                .filter(policy -> policy.match().includes(caller, model)
+                        && model.selectedProviderTags()
+                                .entrySet()
+                                .containsAll(policy.providerTags().entrySet()))
                 .toList();
     }
 
@@ -176,8 +184,7 @@ final class JdbcLlmConditionalBudgets {
         var terms = budget.terms();
         if (price == null || price.currency() != terms.currency()) throw PriceRequired.conditional();
         var window = terms.period().window(now, terms.timezone());
-        var used =
-                charged(c, team, budget.match(), terms.currency(), window, now).charged();
+        var used = charged(c, team, budget, terms.currency(), window, now).charged();
         if (used.compareTo(terms.limit()) >= 0 || used.add(price.hold()).compareTo(terms.limit()) > 0)
             throw exceeded(terms.period(), window, now);
     }
@@ -208,6 +215,7 @@ final class JdbcLlmConditionalBudgets {
                 row.getString(1),
                 row.getLong(2),
                 new LlmQuotaPolicy.Match(row.getString(3), row.getString(4), row.getString(5)),
+                LlmResourceTags.fromStorage(row.getString(10)),
                 new ConditionalTerms(
                         Currency.valueOf(row.getString(6)),
                         row.getBigDecimal(7),
@@ -223,12 +231,13 @@ final class JdbcLlmConditionalBudgets {
                 budget,
                 window.startsAtMs(),
                 window.resetsAtMs(),
-                charged(c, team, budget.match(), terms.currency(), window, now));
+                charged(c, team, budget, terms.currency(), window, now));
     }
 
     private static Totals charged(
-            Connection c, String team, LlmQuotaPolicy.Match match, Currency currency, Window window, long now)
+            Connection c, String team, ConditionalBudget budget, Currency currency, Window window, long now)
             throws SQLException {
+        var match = budget.match();
         var args = new ArrayList<Object>(
                 List.of(now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs()));
         var sql = new StringBuilder(SUMS).append(" AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<?");
@@ -236,6 +245,13 @@ final class JdbcLlmConditionalBudgets {
         equality(sql, args, "u.caller_id", match.callerId(), mysql);
         equality(sql, args, "u.model_id", match.modelId(), mysql);
         equality(sql, args, "u.provider_id", match.providerId(), mysql);
+        for (var tag : budget.providerTags().entrySet()) {
+            sql.append(" AND EXISTS (SELECT 1 FROM clever_llm_usage_provider_tag t"
+                    + " WHERE t.request_id=u.request_id AND t.attempt_no=u.attempt_no AND t.tag_key=?");
+            args.add(tag.getKey());
+            equality(sql, args, "t.tag_value", tag.getValue(), mysql);
+            sql.append(')');
+        }
         sql.append(" GROUP BY s.currency");
         try (var s = statement(c, sql.toString(), args.toArray());
                 var row = s.executeQuery()) {

@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -212,13 +213,22 @@ public interface LlmSpendStore {
         }
     }
 
-    record ConditionalBudget(String id, long version, LlmQuotaPolicy.Match match, ConditionalTerms terms) {
+    record ConditionalBudget(
+            String id,
+            long version,
+            LlmQuotaPolicy.Match match,
+            Map<String, String> providerTags,
+            ConditionalTerms terms) {
         public static final int MAX_PER_TEAM = 32;
 
         public ConditionalBudget {
             Objects.requireNonNull(match);
             Objects.requireNonNull(terms);
-            if (match.callerId() == null && match.modelId() == null && match.providerId() == null)
+            providerTags = LlmResourceTags.immutable(providerTags);
+            if (match.callerId() == null
+                    && match.modelId() == null
+                    && match.providerId() == null
+                    && providerTags.isEmpty())
                 throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
         }
     }
@@ -298,7 +308,13 @@ public interface LlmSpendStore {
 
     ConditionalBudgetState conditionalBudget(String team, String id) throws SQLException;
 
-    ConditionalBudgetState createConditionalBudget(String team, LlmQuotaPolicy.Match match, ConditionalTerms terms)
+    default ConditionalBudgetState createConditionalBudget(
+            String team, LlmQuotaPolicy.Match match, ConditionalTerms terms) throws SQLException {
+        return createConditionalBudget(team, match, Map.of(), terms);
+    }
+
+    ConditionalBudgetState createConditionalBudget(
+            String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
             throws SQLException;
 
     ConditionalBudgetState replaceConditionalBudget(String team, String id, long version, ConditionalTerms terms)

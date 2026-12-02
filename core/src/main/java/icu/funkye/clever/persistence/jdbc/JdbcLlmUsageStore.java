@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 
@@ -61,7 +62,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                   WHERE team_id=? AND daily_limit IS NOT NULL AND enforcement='BLOCK'
                     AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?)))
               AND NOT EXISTS (SELECT 1 FROM clever_llm_conditional_budget
-                  WHERE team_id=? AND spend_limit IS NOT NULL
+                  WHERE team_id=? AND spend_limit IS NOT NULL AND provider_tags IS NULL
                     AND (caller_id IS NULL OR caller_id=?) AND (model_id IS NULL OR model_id=?)
                     AND (provider_id IS NULL OR provider_id=?))
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
@@ -143,6 +144,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
         try (var c = db.getConnection()) {
             if (expectedPriceVersion == null
+                    && model.selectedProviderTags().isEmpty()
                     && insert(
                             c,
                             key,
@@ -199,6 +201,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         meteredTokens,
                         attempt,
                         accountId);
+                recordProviderTags(c, key, model.selectedProviderTags());
                 if (meteredTokens)
                     JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
                 c.commit();
@@ -310,6 +313,24 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 s.setString(index, modelKey);
             }
             return s.executeUpdate() == 1;
+        }
+    }
+
+    private static void recordProviderTags(Connection c, Key key, Map<String, String> tags) throws SQLException {
+        if (tags.isEmpty()) return;
+        try (var statement = c.prepareStatement(
+                """
+                INSERT INTO clever_llm_usage_provider_tag(request_id,attempt_no,tag_key,tag_value)
+                VALUES (?,?,?,?)
+                """)) {
+            statement.setString(1, key.requestId());
+            statement.setInt(2, key.attempt());
+            for (var tag : tags.entrySet()) {
+                statement.setString(3, tag.getKey());
+                statement.setString(4, tag.getValue());
+                statement.addBatch();
+            }
+            statement.executeBatch();
         }
     }
 
