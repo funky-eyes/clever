@@ -60,6 +60,20 @@ public interface LlmUsageStore {
                 : begin(key, credentialId, model, streaming, startedMillis, leaseMillis);
     }
 
+    default boolean beginRouted(
+            Key key,
+            String credentialId,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long startedMillis,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
+            throws SQLException {
+        return beginRouted(key, credentialId, model, streaming, startedMillis, leaseMillis, countOnly, attempt);
+    }
+
     boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
             throws SQLException;
 
@@ -89,7 +103,8 @@ public interface LlmUsageStore {
             Long firstContentNanos,
             Long inputTokens,
             Long outputTokens,
-            Long totalTokens) {}
+            Long totalTokens,
+            String accountId) {}
 
     default List<Attempt> diagnostics(String scope, String requestId) throws SQLException {
         return List.of();

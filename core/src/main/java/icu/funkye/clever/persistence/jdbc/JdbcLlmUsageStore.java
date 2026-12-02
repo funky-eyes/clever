@@ -47,11 +47,11 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
             provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
-            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback)
+            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id)
             """;
     private static final String UNMETERED = INSERT
             + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,? WHERE NOT EXISTS (
+            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,? WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
             AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE)
@@ -63,7 +63,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
     private static final String METERED =
-            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?)";
+            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?,?)";
     private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
     private static final String FINISH =
             """
@@ -86,13 +86,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null);
+        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null, null);
     }
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, false, started, leaseMillis, false, false, null);
+        return begin(key, credential, model, false, started, leaseMillis, false, false, null, null);
     }
 
     @Override
@@ -106,7 +106,22 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean countOnly,
             LlmRoutingSignal.Attempt attempt)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, !countOnly, false, attempt);
+        return beginRouted(key, credential, model, streaming, started, leaseMillis, countOnly, attempt, null);
+    }
+
+    @Override
+    public boolean beginRouted(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
+            throws SQLException {
+        return begin(key, credential, model, streaming, started, leaseMillis, !countOnly, false, attempt, accountId);
     }
 
     private boolean begin(
@@ -118,7 +133,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             long leaseMillis,
             boolean meteredTokens,
             boolean retriedScope,
-            LlmRoutingSignal.Attempt attempt)
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
             throws SQLException {
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
         try (var c = db.getConnection()) {
@@ -135,7 +151,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                             null,
                             true,
                             meteredTokens,
-                            attempt)) return true;
+                            attempt,
+                            accountId)) return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
@@ -176,7 +193,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         target == null ? null : expires,
                         false,
                         meteredTokens,
-                        attempt);
+                        attempt,
+                        accountId);
                 if (meteredTokens)
                     JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
                 c.commit();
@@ -203,7 +221,17 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         throw e;
                     }
                 }
-                return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, true, attempt);
+                return begin(
+                        key,
+                        credential,
+                        model,
+                        streaming,
+                        started,
+                        leaseMillis,
+                        meteredTokens,
+                        true,
+                        attempt,
+                        accountId);
             }
             throw e;
         }
@@ -231,7 +259,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long targetLease,
             boolean unmetered,
             boolean meteredTokens,
-            LlmRoutingSignal.Attempt attempt)
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
             throws SQLException {
         String clock = JdbcLlmQuotaStore.clockMillis(c);
         String modelKey = StableKeyHash.sha256(model.providerModel());
@@ -257,6 +286,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setString(index++, attempt == null ? null : modelKey);
             s.setLong(index++, attempt == null ? 0 : attempt.leaseMillis());
             s.setObject(index++, attempt == null ? null : attempt.fallback(), Types.BOOLEAN);
+            s.setString(index++, accountId);
             if (unmetered) {
                 s.setString(index++, model.teamId());
                 s.setString(index++, credential);
@@ -461,7 +491,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         """
                         SELECT attempt_no,route_kind,alias_name,provider_id,provider_model,route_fallback,streaming,
                         COALESCE(route_started_ms,started_ms),outcome,usage_state,duration_ns,first_content_ns,
-                        input_tokens,output_tokens,total_tokens
+                        input_tokens,output_tokens,total_tokens,account_id
                         FROM clever_llm_usage
                         WHERE request_id=? AND team_id=?
                           AND COALESCE(route_started_ms,started_ms) >= (%s)-%d
@@ -488,7 +518,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                             r.getObject(12, Long.class),
                             r.getObject(13, Long.class),
                             r.getObject(14, Long.class),
-                            r.getObject(15, Long.class)));
+                            r.getObject(15, Long.class),
+                            r.getString(16)));
                 }
                 return List.copyOf(items);
             }

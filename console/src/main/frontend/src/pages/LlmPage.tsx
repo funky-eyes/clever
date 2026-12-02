@@ -36,12 +36,14 @@ import {
 } from '../llm-data';
 import { adapterCredentialHelp, adapterEndpointHelp, adapterLabels, upstreamModelHelp } from '../llm-provider-help';
 import { clientForAlias } from '../llm-client-setup';
+import { supportsProviderAccounts } from '../llm-provider-accounts';
 import { TokensPage } from './TokensPage';
 import { LlmClientSetup } from './LlmClientSetup';
 import { LlmFallbacks } from './LlmFallbacks';
 import { LlmChatPolicy } from './LlmChatPolicy';
 import { LlmQuotaPanel, LlmUsagePanel } from './LlmReports';
 import { LlmRequestExplanation } from './LlmRequestExplanation';
+import { LlmProviderAccounts } from './LlmProviderAccounts';
 import { LlmSpendPanel } from './LlmSpend';
 
 export type LlmProps = { api: LlmApi; t: (key: MessageKey) => string };
@@ -471,11 +473,16 @@ function RegistryPanel({
 }: RegistryProps) {
   const [routing, setRouting] = useState<Model>();
   const [clientModel, setClientModel] = useState<Model>();
+  const [accountProvider, setAccountProvider] = useState<Provider>();
   const [chatPolicy, setChatPolicy] = useState<Model>();
   const closeChatPolicy = useCallback(() => setChatPolicy(undefined), []);
   const [granting, setGranting] = useState<Model>();
   const handleGrantAccessDenied = useCallback((message: string) => {
     setGranting(undefined);
+    refresh(message);
+  }, [refresh]);
+  const handleAccountAccessDenied = useCallback((message: string) => {
+    setAccountProvider(undefined);
     refresh(message);
   }, [refresh]);
   const isProvider = kind === 'providers';
@@ -607,11 +614,15 @@ function RegistryPanel({
             title: t('actions'),
             render: (_, row) => {
               const model = 'provider_id' in row ? row : undefined;
+              const provider = 'adapter' in row ? row : undefined;
               const primary = model && providers.find(({ id }) => id === model.provider_id);
               const canLookupPrimary = !primary && moreProvidersAvailable && model?.enabled && model.capability === 'chat';
               return <Space wrap>
                 {model && openClientCallers && (clientForAlias(model, primary) || canLookupPrimary) && (
                   <Button onClick={() => setClientModel(model)}>{t('llmClientSetup')}</Button>
+                )}
+                {provider && platform && manage && supportsProviderAccounts(provider) && (
+                  <Button onClick={() => setAccountProvider(provider)}>{t('llmProviderAccounts')}</Button>
                 )}
                 {'catalog_model_id' in row && row.catalog_model_id ? (
                   <Typography.Text type="secondary">{t('llmPlatformManaged')}</Typography.Text>
@@ -643,6 +654,11 @@ function RegistryPanel({
         <LlmClientSetup key={clientModel.id} model={clientModel}
           provider={providers.find(({ id }) => id === clientModel.provider_id)} api={api} root={root} t={t}
           close={() => setClientModel(undefined)} openCallers={() => openClientCallers(clientModel.id)} />
+      )}
+      {platform && manage && accountProvider && (
+        <LlmProviderAccounts key={accountProvider.id} api={api} provider={accountProvider} t={t}
+          close={() => setAccountProvider(undefined)} refreshAccess={handleAccountAccessDenied}
+          editPrimary={() => { setAccountProvider(undefined); open(accountProvider); }} />
       )}
       {granting && (
         <ModelTeamGrants api={api} t={t} model={granting} close={() => setGranting(undefined)}

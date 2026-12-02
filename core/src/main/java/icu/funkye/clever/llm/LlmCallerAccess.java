@@ -17,6 +17,7 @@ public final class LlmCallerAccess {
     private final AuthService auth;
     private final LlmCallerStore store;
     private final LlmRegistry registry;
+    private final LlmProviderAccountStore providerAccounts;
     private final LlmOidcCallers oidcCallers;
     private final UpstreamTargetPolicy targets;
 
@@ -35,7 +36,18 @@ public final class LlmCallerAccess {
             UpstreamTargetPolicy targets,
             LlmOidcCallers oidcCallers,
             LlmRegistry registry) {
+        this(auth, store, targets, oidcCallers, registry, null);
+    }
+
+    public LlmCallerAccess(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry,
+            LlmProviderAccountStore providerAccounts) {
         this.auth = auth;
+        this.providerAccounts = providerAccounts;
         this.oidcCallers = oidcCallers;
         this.store = store;
         this.registry = registry;
@@ -114,6 +126,41 @@ public final class LlmCallerAccess {
                 targets,
                 () -> recheck(caller, route),
                 (model, adapter, uri, key) -> transport.send(id, model, adapter, uri, key));
+    }
+
+    LlmProviderAccountStore.Plan providerAccounts(LlmRegistry.Route route) throws SQLException {
+        return providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
+                ? new LlmProviderAccountStore.Plan(false, List.of())
+                : providerAccounts.plan(route);
+    }
+
+    <T> T dispatchAccount(
+            AuthService.ApiCaller caller,
+            LlmRegistry.Route route,
+            LlmProviderAccountStore.Selection account,
+            Dispatch<T> transport)
+            throws Exception {
+        if (account == null) return dispatch(caller, route, transport);
+        String id = caller.credentialId();
+        return store.dispatchGranted(
+                id,
+                route,
+                account,
+                targets,
+                () -> recheck(caller, route),
+                (model, adapter, uri, secret) -> LlmProviderThrottle.inspectOpenAi(
+                        adapter, () -> transport.send(id, model, adapter, uri, secret)));
+    }
+
+    void accountLimited(
+            LlmRegistry.Route route,
+            LlmProviderAccountStore.Selection account,
+            OpenAiApi.Failure failure,
+            boolean pooled)
+            throws SQLException {
+        if (account == null) return;
+        long cooldown = pooled ? Math.clamp(failure.retryAfterMs, 1_000, 300_000) : 0;
+        providerAccounts.limited(route, account, cooldown, failure.quotaExhausted ? "quota_exhausted" : "rate_limited");
     }
 
     void recheck(AuthService.ApiCaller caller, LlmRegistry.Route route) throws AuthenticationException {

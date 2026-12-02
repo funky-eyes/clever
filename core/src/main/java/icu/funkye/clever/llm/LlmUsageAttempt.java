@@ -18,7 +18,8 @@ final class LlmUsageAttempt {
     private static final ScopedValue<RoutedAttempt> ROUTE = ScopedValue.newInstance();
     private static final Pattern TRACE_MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,254}");
 
-    private record RoutedAttempt(LlmRoutingSignal.Attempt observation, TelemetryTracer telemetry, String adapter) {}
+    private record RoutedAttempt(
+            LlmRoutingSignal.Attempt observation, TelemetryTracer telemetry, String adapter, String accountId) {}
 
     private final LlmUsageStore store;
     private final LlmUsageStore.Key key;
@@ -46,7 +47,17 @@ final class LlmUsageAttempt {
             String adapter,
             ScopedValue.CallableOp<T, Exception> dispatch)
             throws Exception {
-        return ScopedValue.where(ROUTE, new RoutedAttempt(attempt, telemetry, adapter))
+        return withRoute(attempt, telemetry, adapter, null, dispatch);
+    }
+
+    static <T> T withRoute(
+            LlmRoutingSignal.Attempt attempt,
+            TelemetryTracer telemetry,
+            String adapter,
+            String accountId,
+            ScopedValue.CallableOp<T, Exception> dispatch)
+            throws Exception {
+        return ScopedValue.where(ROUTE, new RoutedAttempt(attempt, telemetry, adapter, accountId))
                 .call(dispatch);
     }
 
@@ -85,7 +96,15 @@ final class LlmUsageAttempt {
             long started = System.currentTimeMillis();
             boolean admitted = route != null
                     ? store.beginRouted(
-                            key, credential, model, stream, started, leaseMillis, countOnly, route.observation())
+                            key,
+                            credential,
+                            model,
+                            stream,
+                            started,
+                            leaseMillis,
+                            countOnly,
+                            route.observation(),
+                            route.accountId())
                     : countOnly
                             ? store.beginCount(key, credential, model, started, leaseMillis)
                             : store.begin(key, credential, model, stream, started, leaseMillis);

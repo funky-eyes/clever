@@ -115,6 +115,17 @@ public record LlmRetryPolicy(
             if (f.retryAfterMs > maxRetryAfterMs) return false;
             delay = Math.max(delay, f.retryAfterMs);
         }
+        return pause(delay, remaining, abort);
+    }
+
+    boolean pauseWithoutProviderHint(Duration remaining, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        return pause(delayMs, remaining, abort);
+    }
+
+    private static boolean pause(long delay, Duration remaining, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        if (abort.isAborted()) throw new IOException("Request aborted");
         if (delay == 0) return true;
         if (Duration.ofMillis(delay).compareTo(remaining) >= 0) return false;
         try {

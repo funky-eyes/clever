@@ -333,7 +333,8 @@ class JdbcCrossDatabaseIntegrationTest {
             assertThat(reencryption.verifyDecryptable().encryptedValuesChecked())
                     .isGreaterThanOrEqualTo(1);
             assertThat(reencryption.widenWriteFenceToConfiguredKeyring().protectedColumns())
-                    .isEqualTo(22);
+                    .as("write fence includes the secondary LLM provider credential")
+                    .isEqualTo(23);
             try (PreparedStatement legacyWrite = connection.prepareStatement(
                     "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
                 legacyWrite.setString(1, legacyV1(encryptionKey, "portable-access-secret"));
