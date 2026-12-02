@@ -1,5 +1,9 @@
 # Clever
 
+[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
+[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
+[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+
 **语言:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
 Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供统一的资源发现、访问控制、可观测性和管理控制台。控制面使用 JDBC，运行时无需 Redis。

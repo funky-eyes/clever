@@ -16,11 +16,13 @@ CHECKOUT = "d23441a48e516b6c34aea4fa41551a30e30af803"
 UPLOAD = "b7c566a772e6b6bfb58ed0dc250532a479d7789f"
 DOWNLOAD = "37930b1c2abaa49bbe596cd826c3c89aef350131"
 GRAALVM = "27b360dbb857524eaf0b4c4cef364d38e5b4f173"
+CODECOV = "303a32d7a59b442fa8d48b6a1cc6825c09c847a5"
 EXPECTED_ACTIONS = {
     "actions/checkout": CHECKOUT,
     "actions/upload-artifact": UPLOAD,
     "actions/download-artifact": DOWNLOAD,
     "graalvm/setup-graalvm": GRAALVM,
+    "codecov/codecov-action": CODECOV,
 }
 USE = re.compile(r"^\s*uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([^\s#]+)", re.M)
 
@@ -125,7 +127,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
 
     def test_all_action_uses_are_pinned_to_reviewed_full_commit(self):
         paths = self.workflows()
-        self.assertEqual(6, len(paths), "review new/removed workflows before extending action policy")
+        self.assertEqual(7, len(paths), "review new/removed workflows before extending action policy")
         for path in paths:
             content = path.read_text()
             uses = list(USE.findall(content))

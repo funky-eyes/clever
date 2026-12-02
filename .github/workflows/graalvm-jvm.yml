@@ -20,6 +20,9 @@ jobs:
   jvm:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # Authenticate the Codecov upload with GitHub OIDC.
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
@@ -121,6 +124,20 @@ jobs:
         run: |
           echo '::warning::Coverage artifact upload failed; package counters remain in the job summary and log.'
           echo 'Coverage artifact upload failed; package counters remain in this summary and the job log.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload JVM coverage to Codecov
+        id: codecov_upload
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: core/target/site/jacoco/jacoco.xml
+          disable_search: true
+          # The action uses tokenless uploads for fork PRs against this public repository.
+          use_oidc: true
+          fail_ci_if_error: true
+      - name: Note unavailable Codecov upload
+        if: steps.codecov_upload.outcome == 'failure'
+        run: |
+          echo '::warning::Codecov upload failed; the JVM coverage report remains available in the job summary.'
       - name: Package JVM JAR and verify embedded legal bytes
         run: |
           set -euo pipefail
