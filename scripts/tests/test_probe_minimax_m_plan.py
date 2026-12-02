@@ -2,8 +2,11 @@
 
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -104,6 +107,59 @@ class MiniMaxQuotaProbeTest(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertFalse(report["authenticated_request"])
         self.assertEqual(1004, report["provider_status"])
+
+
+    def test_cli_captures_mock_quota_windows_and_redacts_credits(self):
+        quota = {"model_name": "general", "start_time": 1_000, "end_time": 18_001_000,
+                 "weekly_end_time": 604_801_000, "current_interval_remaining_percent": 91.25,
+                 "current_weekly_remaining_percent": 40, "current_interval_status": 1}
+        exhausted = {**quota, "current_interval_remaining_percent": 0, "current_interval_status": 2}
+        reset = {**quota, "start_time": 18_001_100, "end_time": 36_001_100,
+                 "current_interval_remaining_percent": 100}
+        outside_plan = {"model_name": "video", "current_interval_total_count": 0,
+                        "current_weekly_total_count": 0, "current_interval_remaining_percent": 100,
+                        "current_weekly_remaining_percent": 100, "current_interval_status": 3,
+                        "current_weekly_status": 3}
+        cases = {
+            "active": (quota, {}),
+            "exhausted": (exhausted, {}),
+            "reset": (reset, {}),
+            "outside_plan": (outside_plan, {}),
+            "credits_present": (exhausted, {"credits": {"balance": 79_187, "record": "private-account-marker"}}),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            mock = Path(directory) / "curl"
+            mock.write_text(f"#!{sys.executable}\n" + r"""
+import os
+import sys
+
+assert sys.argv[-1] == "https://www.minimax.io/v1/token_plan/remains"
+assert sys.argv[1] == "--disable"
+assert "--no-location" in sys.argv
+assert "CLEVER_MINIMAX_M_PLAN_TEST_KEY" not in os.environ
+assert sys.stdin.buffer.read().endswith(b"Authorization: Bearer mock-m-plan-key\n")
+sys.stdout.buffer.write(os.environ["MOCK_MINIMAX_RESPONSE"].encode("utf-8"))
+sys.stdout.buffer.write(b"\n200\napplication/json; charset=utf-8")
+""", encoding="utf-8")
+            mock.chmod(0o700)
+            cli = Path(__file__).resolve().parents[1] / "probe_minimax_m_plan.py"
+            for state, (row, fields) in cases.items():
+                with self.subTest(state=state):
+                    payload = {"base_resp": {"status_code": 0}, "model_remains": [row], **fields}
+                    env = {**os.environ, "PATH": directory,
+                           KEY_ENV: "mock-m-plan-key", "MOCK_MINIMAX_RESPONSE": json.dumps(payload)}
+                    result = subprocess.run([sys.executable, str(cli)], env=env, capture_output=True,
+                                            text=True, timeout=5, check=True)
+                    report = json.loads(result.stdout)
+                    self.assertEqual("observed", report["outcome"])
+                    self.assertEqual(0, report["provider_status"])
+                    self.assertTrue(report["authenticated_request"])
+                    self.assertEqual([{"bucket": row["model_name"],
+                                       "fields": {name: value for name, value in row.items() if name != "model_name"}}],
+                                     report["quota_rows"])
+                    self.assertEqual(list(fields), report["balance_fields_present"])
+                    for private in ("79187", "private-account-marker", "mock-m-plan-key"):
+                        self.assertNotIn(private, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
