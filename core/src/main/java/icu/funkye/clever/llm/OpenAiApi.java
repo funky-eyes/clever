@@ -1133,7 +1133,7 @@ public final class OpenAiApi {
                             attemptDeadline,
                             "anthropic".equals(wire),
                             acceptsEffort,
-                            responseFileFence);
+                            responseFileFence == null && responses.media().pdf() ? currentProvider : responseFileFence);
                 }
                 var outboundMessages = nativeInput == null
                         ? null

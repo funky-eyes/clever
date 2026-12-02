@@ -117,9 +117,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiResponses.NativeIds ids,
             LlmCallerStore.Recheck recheck)
             throws Exception {
+        boolean anthropic = "anthropic".equals(wire);
         if (downloads == null
                 || usageStore == null
-                || !LlmRegistry.openAiChatWire(wire) && !(bridge && VertexLlm.ADAPTER.equals(wire)))
+                || !LlmRegistry.openAiChatWire(wire) && !(bridge && (anthropic || VertexLlm.ADAPTER.equals(wire))))
             throw Failure.provider();
         var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
         try {
@@ -157,7 +158,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                             recheck,
                             hydrated);
                 return respondFromChat(
-                        hydrated, model, base, secret, abort, key, credential, deadline, false, acceptsEffort, null);
+                        hydrated,
+                        model,
+                        base,
+                        secret,
+                        abort,
+                        key,
+                        credential,
+                        deadline,
+                        anthropic,
+                        acceptsEffort,
+                        null);
             });
         } catch (Exception failure) {
             if (!media.claimed) finishFailure(media.attempt, abort, failure, deadline);
