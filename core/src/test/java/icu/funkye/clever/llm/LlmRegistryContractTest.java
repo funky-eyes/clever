@@ -1360,11 +1360,21 @@ public class LlmRegistryContractTest {
         var backupTarget = (ObjectNode) fallback.path("targets").get(0);
         backupTarget.put("priority", 3.5);
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
-        backupTarget.put("priority", 3);
+        backupTarget.put("priority", 3).put("stream_timeout_ms", -1);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
+        backupTarget.put("stream_timeout_ms", 2500);
+        fallback.put("primary_timeout_ms", 2.5);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
+        fallback.put("primary_timeout_ms", 3000);
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         var policy = call(router, "GET", fallbackPath, owner, "", 200);
         assertThat(policy.path("primary_priority").intValue()).isZero();
+        assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
         assertThat(policy.path("targets").get(0).path("priority").intValue()).isEqualTo(3);
+        assertThat(policy.path("targets").get(0).path("stream_timeout_ms").intValue())
+                .isEqualTo(2500);
+        fallback.remove("primary_timeout_ms");
+        backupTarget.remove("stream_timeout_ms");
         int primaryBefore = primaryCalls.get();
         for (int request = 0; request < 2; request++)
             assertThat(netty.post("/v1/chat/completions", token, chat).statusCode())
@@ -1376,6 +1386,9 @@ public class LlmRegistryContractTest {
         backupTarget.putArray("tags").add("default");
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
+        assertThat(policy.path("targets").get(0).path("stream_timeout_ms").intValue())
+                .isEqualTo(2500);
         assertThat(policy.path("primary_tags").get(0).textValue()).isEqualTo("premium");
         assertThat(policy.path("targets").get(0).path("tags").get(0).textValue())
                 .isEqualTo("default");
@@ -1400,9 +1413,13 @@ public class LlmRegistryContractTest {
         assertThat(primaryCalls).hasValue(primaryBefore + 1);
         assertThat(backupCalls).hasValue(6);
 
-        fallback.put("version", 4).put("strategy", "failover");
+        fallback.put("version", 4).put("strategy", "failover").put("primary_timeout_ms", 0);
+        backupTarget.put("stream_timeout_ms", 0);
         backupTarget.putArray("tags").add("default");
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.has("primary_timeout_ms")).isFalse();
+        assertThat(policy.path("targets").get(0).has("stream_timeout_ms")).isFalse();
         call(
                 router,
                 "PUT",

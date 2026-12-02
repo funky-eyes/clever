@@ -797,6 +797,7 @@ public final class OpenAiApi {
                 health = new LlmHealthAttempt(store, permit, request.requestAborted(), accountPlan.pooled());
             }
             HeadroomSend send = (outboundBody, dispatchKey) -> (credentialId, model, wire, base, secret) -> {
+                long attemptDeadline = LlmTargetTimeouts.currentDeadline(deadline);
                 if (chat || gemini != null || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
                 boolean bridge = responsesBridge(model.capability(), wire, responses);
                 boolean autoResponses =
@@ -825,7 +826,7 @@ public final class OpenAiApi {
                             abort,
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             nativeRecheck(caller, route, model, wire, base, secret, generationPolicy, true));
                 }
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
@@ -836,13 +837,16 @@ public final class OpenAiApi {
                             secret,
                             nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, false));
                     if (speech != null)
-                        return adapter.speech(speech, model, provider, abort, dispatchKey, credentialId, deadline);
+                        return adapter.speech(
+                                speech, model, provider, abort, dispatchKey, credentialId, attemptDeadline);
                     if (audio != null)
-                        return adapter.uploadAudio(audio, model, provider, abort, dispatchKey, credentialId, deadline);
+                        return adapter.uploadAudio(
+                                audio, model, provider, abort, dispatchKey, credentialId, attemptDeadline);
                     if (imageEdit != null)
                         return adapter.editImage(
-                                imageEdit, model, provider, abort, dispatchKey, credentialId, deadline);
-                    return adapter.generateImage(image, model, provider, abort, dispatchKey, credentialId, deadline);
+                                imageEdit, model, provider, abort, dispatchKey, credentialId, attemptDeadline);
+                    return adapter.generateImage(
+                            image, model, provider, abort, dispatchKey, credentialId, attemptDeadline);
                 }
                 if (AzureCohere.ADAPTER.equals(wire)) {
                     return adapter.invokeAzureCohere(
@@ -854,7 +858,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat));
                 }
                 if (rerank != null)
@@ -867,7 +871,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline);
+                            attemptDeadline);
                 LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
                         caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
                             if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
@@ -896,7 +900,7 @@ public final class OpenAiApi {
                                     request.requestAborted(),
                                     dispatchKey,
                                     credentialId,
-                                    deadline,
+                                    attemptDeadline,
                                     currentProvider,
                                     outboundResponses);
                         return adapter.invokeAzure(
@@ -908,7 +912,7 @@ public final class OpenAiApi {
                                 request.requestAborted(),
                                 dispatchKey,
                                 credentialId,
-                                deadline,
+                                attemptDeadline,
                                 false,
                                 currentProvider,
                                 outboundResponses);
@@ -921,7 +925,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             "anthropic".equals(wire));
                 }
                 var outboundMessages = nativeInput == null || outboundBody == body
@@ -938,7 +942,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             currentProvider,
                             callers.targetPolicy());
                 }
@@ -953,7 +957,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat));
                 }
                 var outboundTranslation = translated == null || outboundBody == body
@@ -970,7 +974,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             outboundTranslation != null,
                             currentProvider);
                 }
@@ -984,7 +988,7 @@ public final class OpenAiApi {
                                 request.requestAborted(),
                                 dispatchKey,
                                 credentialId,
-                                deadline);
+                                attemptDeadline);
                     if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
                     if (anthropic == AnthropicAction.COUNT)
                         return adapter.countTokens(
@@ -995,7 +999,7 @@ public final class OpenAiApi {
                                 request.requestAborted(),
                                 dispatchKey,
                                 credentialId,
-                                deadline);
+                                attemptDeadline);
                     return adapter.messages(
                             outboundMessages,
                             model,
@@ -1004,7 +1008,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline);
+                            attemptDeadline);
                 }
                 if (embeddings != null)
                     return adapter.embed(
@@ -1015,7 +1019,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline);
+                            attemptDeadline);
                 if (decisions != null)
                     return adapter.decide(
                             decisions,
@@ -1025,7 +1029,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline);
+                            attemptDeadline);
                 var outboundResponses = responses == null || outboundBody == body
                         ? responses
                         : headroomResponses(outboundBody, responses);
@@ -1050,7 +1054,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline,
+                            attemptDeadline,
                             ids);
                 }
                 if (completions != null)
@@ -1062,7 +1066,7 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            deadline);
+                            attemptDeadline);
                 return adapter.complete(
                         outboundBody,
                         model,
@@ -1071,7 +1075,7 @@ public final class OpenAiApi {
                         request.requestAborted(),
                         dispatchKey,
                         credentialId,
-                        deadline,
+                        attemptDeadline,
                         "anthropic".equals(wire));
             };
             Long priceVersion =
@@ -1082,8 +1086,9 @@ public final class OpenAiApi {
                     long lease = adapter.remaining(deadline).toMillis() + 1_000;
                     var observation =
                             new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, priceVersion, fallback);
+                    var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
-                    return LlmUsageAttempt.withRoute(
+                    return budget.call(() -> LlmUsageAttempt.withRoute(
                             observation,
                             telemetry,
                             route.adapter(),
@@ -1091,7 +1096,7 @@ public final class OpenAiApi {
                             () -> healthAttempt == null
                                     ? callers.dispatchAccount(caller, route, account, requestDispatch)
                                     : healthAttempt.execute(
-                                            () -> callers.dispatchAccount(caller, route, account, requestDispatch)));
+                                            () -> callers.dispatchAccount(caller, route, account, requestDispatch))));
                 } catch (IOException | Failure failure) {
                     trace.attemptFailure(dispatchKey.attempt(), failure);
                     if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {
@@ -1428,10 +1433,12 @@ public final class OpenAiApi {
             if (permit == null) throw upstreamUnavailable();
             health = new LlmHealthAttempt(store, permit, abort);
         }
+        var budget = route.timeouts().budget(deadline, false);
+        long attemptDeadline = budget.attemptDeadline();
         LlmCallerAccess.Dispatch<GatewayResponse> send = (credential, model, wire, endpoint, secret) -> {
             requireCurrentChatPolicy(route, policy);
             if (abort.isAborted() || Thread.currentThread().isInterrupted()) throw new IOException("Request aborted");
-            adapter.remaining(deadline);
+            adapter.remaining(attemptDeadline);
             if ((model.capability() != LlmRegistry.Capability.CHAT
                             && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
                             && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT)
@@ -1448,7 +1455,7 @@ public final class OpenAiApi {
                         abort,
                         key,
                         credential,
-                        deadline,
+                        attemptDeadline,
                         nativeRecheck(caller, route, model, wire, endpoint, secret, policy, true));
             }
             if (AzureOpenAi.ADAPTER.equals(wire)) {
@@ -1461,7 +1468,7 @@ public final class OpenAiApi {
                         abort,
                         key,
                         credential,
-                        deadline,
+                        attemptDeadline,
                         false,
                         () -> callers.dispatch(
                                 caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
@@ -1469,7 +1476,7 @@ public final class OpenAiApi {
                                     if (abort.isAborted()
                                             || Thread.currentThread().isInterrupted())
                                         throw new IOException("Request aborted");
-                                    adapter.remaining(deadline);
+                                    adapter.remaining(attemptDeadline);
                                     if (!model.equals(freshModel)
                                             || !wire.equals(freshWire)
                                             || !endpoint.equals(freshBase)
@@ -1478,16 +1485,16 @@ public final class OpenAiApi {
                                 }));
             }
             return adapter.complete(
-                    body, model, endpoint, secret, abort, key, credential, deadline, "anthropic".equals(wire));
+                    body, model, endpoint, secret, abort, key, credential, attemptDeadline, "anthropic".equals(wire));
         };
         var healthAttempt = health;
-        return LlmUsageAttempt.withRoute(
+        return budget.call(() -> LlmUsageAttempt.withRoute(
                 observation,
                 telemetry,
                 route.adapter(),
                 () -> healthAttempt == null
                         ? callers.dispatch(caller, route, send)
-                        : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
+                        : healthAttempt.execute(() -> callers.dispatch(caller, route, send))));
     }
 
     private GatewayResponse inspectEnsembleOutput(
@@ -1659,6 +1666,7 @@ public final class OpenAiApi {
     // These failures can lead to another admission, so the current lease must settle synchronously.
     static boolean safeToRetry(Throwable e) {
         return LlmRetryPolicy.preDispatchFailure(e)
+                || e instanceof LlmTargetTimeouts.Expired
                 || (e instanceof Failure failure && LlmRetryPolicy.providerRejection(failure.upstreamStatus));
     }
 

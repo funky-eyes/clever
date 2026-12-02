@@ -255,6 +255,7 @@ final class OpenAiStreams implements AutoCloseable {
     private GatewayResponse dispatch(
             ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, Attempt attempt)
             throws IOException, InterruptedException {
+        long hardDeadline = attempt.timing == null ? deadline : attempt.timing.requestDeadline();
         synchronized (this) {
             if (closed) {
                 if (attempt.usage != null) attempt.usage.finish(SHUTDOWN, null, null);
@@ -263,7 +264,7 @@ final class OpenAiStreams implements AutoCloseable {
             active.add(attempt);
             synchronized (attempt) {
                 attempt.timer = deadlines.schedule(
-                        () -> attempt.finish(TIMEOUT), deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                        () -> attempt.finish(TIMEOUT), hardDeadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             }
         }
         try {
@@ -271,10 +272,11 @@ final class OpenAiStreams implements AutoCloseable {
                 if (abort.isAborted()) attempt.finish(CLIENT_CLOSED);
                 else abort.whenAborted().thenRun(() -> attempt.finish(CLIENT_CLOSED));
             }
-            return attempt.open(request, deadline);
+            return attempt.open(request, hardDeadline);
         } catch (HttpTimeoutException e) {
-            attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(e), OpenAiApi.refundableRejection(e));
-            throw e;
+            var failure = attempt.timing == null ? e : attempt.timing.classify(e);
+            attempt.finish(TIMEOUT, OpenAiApi.safeToRetry(failure), OpenAiApi.refundableRejection(failure));
+            throw failure;
         } catch (InterruptedException | IOException | RuntimeException e) {
             attempt.finish(UPSTREAM_ERROR, OpenAiApi.safeToRetry(e), OpenAiApi.refundableRejection(e));
             if (attempt.outcome == TIMEOUT) throw new HttpTimeoutException("Provider stream timed out");
@@ -362,7 +364,9 @@ final class OpenAiStreams implements AutoCloseable {
         final boolean passthrough;
         boolean binaryFixedLength;
         int binaryRemaining;
-        final long firstDeadline = System.nanoTime() + firstNanos;
+        final LlmTargetTimeouts.Budget timing = LlmTargetTimeouts.currentStream();
+        final long firstDeadline = timing == null ? System.nanoTime() + firstNanos : timing.attemptDeadline();
+        long lastProviderChunk;
         ByteBuffer batch;
         ScheduledFuture<?> timer;
         Thread writing;
@@ -575,7 +579,7 @@ final class OpenAiStreams implements AutoCloseable {
 
         private byte[] nextBinary(long deadline) throws IOException, InterruptedException {
             checkActive();
-            var bytes = input.readOrEnd(deadline);
+            var bytes = readProvider(deadline, true);
             if (bytes == null) {
                 if (binaryFixedLength && binaryRemaining != 0)
                     throw new IOException("Provider binary response is truncated");
@@ -595,7 +599,7 @@ final class OpenAiStreams implements AutoCloseable {
                     write(sink, chunk, null);
                     if (!sink.isOpen()) return;
                     try {
-                        chunk = nextBinary(Math.min(deadline, System.nanoTime() + idleNanos));
+                        chunk = nextBinary(Math.min(deadline, idleDeadline(System.nanoTime() + idleNanos)));
                     } catch (HttpTimeoutException e) {
                         finish(TIMEOUT);
                         throw e;
@@ -639,7 +643,7 @@ final class OpenAiStreams implements AutoCloseable {
                             bridge == null ? chunks.project(NativeFrames.DONE) : bridge.project(NativeFrames.DONE));
                 }
                 if (batch == null || !batch.hasRemaining()) {
-                    batch = input.readOrEnd(deadline);
+                    batch = readProvider(deadline, true);
                     if (batch == null) {
                         nativeFrames.end();
                         continue;
@@ -663,11 +667,11 @@ final class OpenAiStreams implements AutoCloseable {
                 if (batch == null || !batch.hasRemaining()) {
                     batch = null;
                     if (chunks instanceof GoogleGemini.Stream gemini) {
-                        batch = input.readOrEnd(deadline);
+                        batch = readProvider(deadline, true);
                         if (batch == null) return gemini.end(decoder.hasIncompleteEvent());
                         gemini.readBatch(batch);
                     } else {
-                        batch = input.read(deadline);
+                        batch = readProvider(deadline, false);
                     }
                     if (bedrockMessages != null) {
                         if (batch.remaining() > remainingBedrockBytes) throw OpenAiApi.Failure.provider();
@@ -691,6 +695,16 @@ final class OpenAiStreams implements AutoCloseable {
             }
         }
 
+        private ByteBuffer readProvider(long deadline, boolean allowEof) throws IOException, InterruptedException {
+            var data = allowEof ? input.readOrEnd(deadline) : input.read(deadline);
+            if (timing != null && data != null) lastProviderChunk = System.nanoTime();
+            return data;
+        }
+
+        private long idleDeadline(long defaultDeadline) {
+            return timing == null ? defaultDeadline : lastProviderChunk + timing.streamNanos();
+        }
+
         private byte[] bedrockMessage(byte[] bytes) {
             if (bytes == null) return null;
             var event = BedrockEventStream.event(bytes);
@@ -712,7 +726,7 @@ final class OpenAiStreams implements AutoCloseable {
 
         private void produce(GatewayStreamSink sink, byte[] frame) throws Exception {
             try {
-                long idleDeadline = 0;
+                long defaultIdleDeadline = 0;
                 while (sink.isOpen()) {
                     if (frame == GoogleGemini.Stream.END) {
                         finish(SUCCESS);
@@ -728,13 +742,13 @@ final class OpenAiStreams implements AutoCloseable {
                     }
                     write(sink, frame, null);
                     long now = System.nanoTime();
-                    if (frame != HEARTBEAT) idleDeadline = now + idleNanos;
+                    if (frame != HEARTBEAT) defaultIdleDeadline = now + idleNanos;
                     try {
-                        frame = next(now + Math.min(idleDeadline - now, heartbeatNanos));
+                        frame = next(now + Math.min(idleDeadline(defaultIdleDeadline) - now, heartbeatNanos));
                     } catch (IOException | OpenAiApi.Failure e) {
                         if (e instanceof HttpTimeoutException
                                 && outcome == null
-                                && idleDeadline - System.nanoTime() > 0) {
+                                && idleDeadline(defaultIdleDeadline) - System.nanoTime() > 0) {
                             frame = HEARTBEAT;
                             continue;
                         }

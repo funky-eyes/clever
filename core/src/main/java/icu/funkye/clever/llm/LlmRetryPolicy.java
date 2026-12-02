@@ -103,6 +103,7 @@ public record LlmRetryPolicy(
 
     boolean permits(Throwable failure) {
         return preDispatchFailure(failure)
+                || failure instanceof LlmTargetTimeouts.Expired
                 || failure instanceof OpenAiApi.Failure f && retryableStatuses.contains(f.upstreamStatus);
     }
 

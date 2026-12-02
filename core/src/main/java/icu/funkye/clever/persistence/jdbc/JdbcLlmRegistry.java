@@ -18,6 +18,7 @@ import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmRoutingTags;
 import icu.funkye.clever.llm.LlmSemanticChatCache;
 import icu.funkye.clever.llm.LlmSemanticRouting;
+import icu.funkye.clever.llm.LlmTargetTimeouts;
 import icu.funkye.clever.llm.LlmWildcardAlias;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -117,14 +118,17 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_CAPABILITY = ",COALESCE(s.capability,m.capability)";
     private static final String ROUTE_TAGS = ",CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END";
+    private static final String ATTEMPT_TIMEOUTS =
+            ",CASE WHEN s.id IS NULL THEN m.attempt_timeouts ELSE s.attempt_timeouts END";
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
     private static final String ROUTE_PRIMARY =
             ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
                     + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
-                    + " AS priority_tier" + ROUTE_TAGS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+                    + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP =
             ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
-                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS + BACKUP
+                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
+                    + ATTEMPT_TIMEOUTS + BACKUP
                     + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -778,7 +782,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 capability,
                                 rows.getInt(20),
                                 routingTags(rows.getString(21)),
-                                registration));
+                                registration,
+                                attemptTimeouts(rows.getString(22)).select(rows.getInt(9), rows.getString(3))));
                     }
                 }
                 return result;
@@ -1083,7 +1088,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                        CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END,
                        CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END,
                        COALESCE(s.primary_priority_tier,m.primary_priority_tier), f.priority_tier,
-                       CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END
+                       CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END,
+                       CASE WHEN s.id IS NULL THEN m.attempt_timeouts ELSE s.attempt_timeouts END
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -1100,13 +1106,22 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var health = healthPolicy(r.getString(8));
             int primaryPriorityTier = r.getInt(9);
             var routingTags = routingTags(r.getString(11));
+            var timeouts = attemptTimeouts(r.getString(12));
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null)
                     targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4), r.getInt(10)));
             } while (r.next());
             return new Fallbacks(
-                    version, targets, strategy, primaryWeight, retry, health, primaryPriorityTier, routingTags);
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retry,
+                    health,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts);
         }
     }
 
@@ -1115,6 +1130,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             return LlmRoutingTags.fromStorage(value);
         } catch (RuntimeException failure) {
             throw new SQLException("Invalid persisted LLM routing tags", failure);
+        }
+    }
+
+    private static LlmTargetTimeouts.Policy attemptTimeouts(String value) throws SQLException {
+        try {
+            return LlmTargetTimeouts.Policy.fromStorage(value);
+        } catch (RuntimeException failure) {
+            throw new SQLException("Invalid persisted LLM target timeouts", failure);
         }
     }
 
@@ -1182,7 +1205,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         """
                         UPDATE clever_llm_model
                         SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?,
-                            primary_priority_tier=?,routing_tags=?
+                            primary_priority_tier=?,routing_tags=?,attempt_timeouts=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
@@ -1195,6 +1218,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 : policy.healthPolicy().toJson().toString(),
                         policy.primaryPriorityTier(),
                         policy.routingTags().toStorage(),
+                        policy.timeouts().toStorage(),
                         team,
                         modelId)) {
                     s.executeUpdate();

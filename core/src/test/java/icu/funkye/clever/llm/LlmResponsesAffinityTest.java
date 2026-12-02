@@ -184,7 +184,8 @@ class LlmResponsesAffinityTest {
                 LlmRegistry.Capability.RESPONSES_STATE,
                 0,
                 LlmRoutingTags.EMPTY,
-                "vendor/*");
+                "vendor/*",
+                LlmTargetTimeouts.DEFAULT);
     }
 
     private static String snapshot(String type, String status, int sequence, String id) {

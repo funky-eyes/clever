@@ -896,6 +896,7 @@ public final class LlmManagementApi {
             if (tiered) result.put("primary_priority", current.primaryPriorityTier());
             if (!current.routingTags().primary().isEmpty())
                 current.routingTags().primary().forEach(result.putArray("primary_tags")::add);
+            current.timeouts().primary().write(result, "primary_");
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -917,6 +918,7 @@ public final class LlmManagementApi {
                 if (tiered) item.put("priority", t.priorityTier());
                 var tags = current.routingTags().targets().get(t.providerId());
                 if (tags != null) tags.forEach(item.putArray("tags")::add);
+                current.timeouts().get(t.providerId()).write(item, "");
             }
             return json(200, result);
         }));
@@ -1148,6 +1150,8 @@ public final class LlmManagementApi {
                 "primary_weight",
                 "primary_priority",
                 "primary_tags",
+                "primary_timeout_ms",
+                "primary_stream_timeout_ms",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1181,12 +1185,21 @@ public final class LlmManagementApi {
         }
         requirePrimaryOnlyRouting(
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
+        var primaryTimeouts = targetTimeouts(b, "primary_", current.timeouts().primary());
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         var tagSets = new java.util.LinkedHashMap<String, List<String>>();
+        var timeoutsByProvider = new java.util.LinkedHashMap<String, LlmTargetTimeouts>();
         for (var item : input) {
             if (!(item instanceof ObjectNode o)
-                    || !Set.of("provider_id", "provider_model", "weight", "priority", "tags")
+                    || !Set.of(
+                                    "provider_id",
+                                    "provider_model",
+                                    "weight",
+                                    "priority",
+                                    "tags",
+                                    "timeout_ms",
+                                    "stream_timeout_ms")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1203,6 +1216,8 @@ public final class LlmManagementApi {
             tagSets.put(
                     provider,
                     routingTags(o.get("tags"), current.routingTags().targets().getOrDefault(provider, List.of())));
+            timeoutsByProvider.put(
+                    provider, targetTimeouts(o, "", current.timeouts().get(provider)));
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
@@ -1211,12 +1226,31 @@ public final class LlmManagementApi {
         }
         var tagPolicy = new LlmRoutingTags(primaryTags, tagSets);
         requireTagRouting(model.capability(), tagPolicy);
+        var timeoutPolicy = new LlmTargetTimeouts.Policy(primaryTimeouts, timeoutsByProvider);
+        if (!timeoutPolicy.isDefault() && !model.capability().usesInferenceTimeouts())
+            throw new BadInput("This model capability does not use inference target timeouts");
         registry.replaceFallbacks(
                 team(r),
                 id(r),
                 new LlmRegistry.Fallbacks(
-                        version, targets, strategy, primaryWeight, retry, health, primaryPriority, tagPolicy));
+                        version,
+                        targets,
+                        strategy,
+                        primaryWeight,
+                        retry,
+                        health,
+                        primaryPriority,
+                        tagPolicy,
+                        timeoutPolicy));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static LlmTargetTimeouts targetTimeouts(ObjectNode value, String prefix, LlmTargetTimeouts current) {
+        try {
+            return LlmTargetTimeouts.read(value, prefix, current);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
     }
 
     private static void requirePrimaryOnlyRouting(

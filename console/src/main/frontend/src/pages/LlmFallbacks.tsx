@@ -7,7 +7,15 @@ import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
 type Strategy = typeof strategies[number];
-type Target = { provider_id: string; provider_model: string; weight?: number; priority?: number; tags?: string[] };
+type Target = {
+  provider_id: string;
+  provider_model: string;
+  weight?: number;
+  priority?: number;
+  tags?: string[];
+  timeout_ms?: number;
+  stream_timeout_ms?: number;
+};
 type RetryPolicy = {
   max_fallbacks: number;
   same_target_retries: number;
@@ -29,6 +37,8 @@ type RoutingFields = {
   primary_weight?: number;
   primary_priority?: number;
   primary_tags?: string[];
+  primary_timeout_ms?: number;
+  primary_stream_timeout_ms?: number;
   targets: Target[];
   retry_policy: RetryPolicy;
   health_enabled: boolean;
@@ -64,6 +74,9 @@ const minPriority = -2147483648;
 const maxPriority = 2147483647;
 const validPriority = (priority: unknown): priority is number =>
   typeof priority === 'number' && Number.isInteger(priority) && priority >= minPriority && priority <= maxPriority;
+const maxTargetTimeoutMs = 6_000_000;
+const validTimeout = (value: unknown): boolean =>
+  value === undefined || typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= maxTargetTimeoutMs;
 const validTags = (tags: unknown): tags is string[] =>
   Array.isArray(tags) && tags.length <= 32
   && tags.every(tag => typeof tag === 'string' && tag.trim().length > 0 && /^[ -~]{1,128}$/.test(tag) && !tag.includes(','));
@@ -84,6 +97,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   const healthEnabled = Form.useWatch('health_enabled', form);
   const targets = Form.useWatch('targets', form);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
+  const showTimeouts = !['files', 'batch', 'fine_tuning', 'video', 'realtime', 'fun_asr', 'passthrough'].includes(model.capability);
   const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash' || strategy === 'least_busy';
   const [version, setVersion] = useState<number>();
   const [error, setError] = useState('');
@@ -108,12 +122,14 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           (policy.primary_weight !== undefined && !validWeight(policy.primary_weight)) ||
           (policy.primary_priority !== undefined && !validPriority(policy.primary_priority)) ||
           (policy.primary_tags !== undefined && !validTags(policy.primary_tags)) ||
+          !validTimeout(policy.primary_timeout_ms) || !validTimeout(policy.primary_stream_timeout_ms) ||
           !validRetry(policy.retry_policy) ||
           !validHealth(policy.health_policy, policy.target_health) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
             && (v.weight === undefined || validWeight(v.weight))
             && (v.priority === undefined || validPriority(v.priority))
-            && (v.tags === undefined || validTags(v.tags)))
+            && (v.tags === undefined || validTags(v.tags))
+            && validTimeout(v.timeout_ms) && validTimeout(v.stream_timeout_ms))
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
@@ -124,8 +140,11 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           primary_weight: policy.primary_weight ?? 1,
           primary_priority: policy.primary_priority ?? 0,
           primary_tags: policy.primary_tags ?? [],
+          primary_timeout_ms: policy.primary_timeout_ms ?? 0,
+          primary_stream_timeout_ms: policy.primary_stream_timeout_ms ?? 0,
           targets: policy.targets.map(target => ({
             ...target, weight: target.weight ?? 1, priority: target.priority ?? 0, tags: target.tags ?? [],
+            timeout_ms: target.timeout_ms ?? 0, stream_timeout_ms: target.stream_timeout_ms ?? 0,
           })),
           retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
           health_enabled: policy.health_policy !== undefined,
@@ -144,8 +163,15 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     setSaving(true);
     try {
       const { health_enabled, health_policy, ...routing } = values;
+      if (showTimeouts) {
+        routing.primary_timeout_ms ??= 0;
+        routing.primary_stream_timeout_ms ??= 0;
+        routing.targets = routing.targets?.map(target => ({
+          ...target, timeout_ms: target.timeout_ms ?? 0, stream_timeout_ms: target.stream_timeout_ms ?? 0,
+        })) ?? [];
+      }
       await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({
-        ...routing, version, targets: values.targets ?? [], health_policy: health_enabled ? health_policy : null,
+        ...routing, version, targets: routing.targets ?? [], health_policy: health_enabled ? health_policy : null,
       }) });
       if (!c.signal.aborted) {
         close();
@@ -202,6 +228,16 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         <Form.Item name="primary_tags" label={t('llmPrimaryRoutingTags')} extra={t('llmRoutingTagsHelp')}>
           <Select mode="tags" maxCount={32} />
         </Form.Item>
+        {showTimeouts && <>
+          <Form.Item name="primary_timeout_ms" label={t('llmPrimaryAttemptTimeout')}
+            extra={t('llmAttemptTimeoutHelp')}>
+            <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
+          </Form.Item>
+          <Form.Item name="primary_stream_timeout_ms" label={t('llmPrimaryStreamTimeout')}
+            extra={t('llmStreamTimeoutHelp')}>
+            <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
+          </Form.Item>
+        </>}
         <Typography.Text strong>{t('llmRetryPolicy')}</Typography.Text>
         <Form.Item name={['retry_policy', 'max_fallbacks']} label={t('llmMaxFallbacks')} rules={[{ required: true }]}>
           <InputNumber min={0} max={2} precision={0} />
@@ -270,6 +306,14 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                     <Form.Item label={t('llmTargetRoutingTags')} name={[name, 'tags']}>
                       <Select mode="tags" maxCount={32} />
                     </Form.Item>
+                    {showTimeouts && <>
+                      <Form.Item label={t('llmTargetAttemptTimeout')} name={[name, 'timeout_ms']}>
+                        <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
+                      </Form.Item>
+                      <Form.Item label={t('llmTargetStreamTimeout')} name={[name, 'stream_timeout_ms']}>
+                        <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
+                      </Form.Item>
+                    </>}
                     {manage && (
                       <Space>
                         {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}

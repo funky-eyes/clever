@@ -75,6 +75,13 @@ public interface LlmRegistry {
             return wireName;
         }
 
+        boolean usesInferenceTimeouts() {
+            return switch (this) {
+                case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH -> false;
+                default -> true;
+            };
+        }
+
         boolean dedicatedEndpoint() {
             return switch (this) {
                 case DECISIONS,
@@ -482,8 +489,10 @@ public interface LlmRegistry {
             Capability capability,
             int priorityTier,
             LlmRoutingTags routingTags,
-            String registrationAlias) {
+            String registrationAlias,
+            LlmTargetTimeouts timeouts) {
         public Route {
+            java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
@@ -526,7 +535,8 @@ public interface LlmRegistry {
                     capability,
                     priorityTier,
                     routingTags,
-                    alias);
+                    alias,
+                    LlmTargetTimeouts.DEFAULT);
         }
 
         public boolean wildcard() {
@@ -777,13 +787,36 @@ public interface LlmRegistry {
             LlmRetryPolicy retryPolicy,
             LlmHealthPolicy healthPolicy,
             int primaryPriorityTier,
-            LlmRoutingTags routingTags) {
+            LlmRoutingTags routingTags,
+            LlmTargetTimeouts.Policy timeouts) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    LlmTargetTimeouts.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -854,7 +887,8 @@ public interface LlmRegistry {
                         current.retryPolicy(),
                         current.healthPolicy(),
                         current.primaryPriorityTier(),
-                        current.routingTags()));
+                        current.routingTags(),
+                        current.timeouts().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;
