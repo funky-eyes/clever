@@ -37,7 +37,9 @@ record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int
     static LlmHeadroomTranscript of(ObjectNode source, Wire wire, boolean preserveToolResults) {
         var rows = source.path(wire.history);
         var slots = new ArrayList<Slot>();
-        if (!rows.isArray() || source.hasNonNull("cache_control"))
+        if (!rows.isArray()
+                || source.hasNonNull("cache_control")
+                || wire == Wire.RESPONSES && (source.has("reasoning") || OpenAiResponses.hasReasoningHistory(rows)))
             return new LlmHeadroomTranscript(source, wire, slots, 0);
 
         int latestUser = -1;
@@ -151,6 +153,9 @@ record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int
                     var row = messages.addObject().put("role", "tool");
                     row.set("tool_call_id", item.get("call_id"));
                     row.set("content", item.get("output"));
+                }
+                case "reasoning" -> {
+                    // Native reasoning history stays on the provider wire.
                 }
                 default -> {
                     var row = messages.addObject();
