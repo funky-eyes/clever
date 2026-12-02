@@ -10,6 +10,7 @@ import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmHeadroom;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
+import icu.funkye.clever.llm.LlmModelNetworks;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmResourceTags;
@@ -68,6 +69,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             " FROM clever_llm_model m LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id";
     private static final String MODEL_VERSION = "COALESCE(s.version,m.version)";
     private static final String MODEL_ENABLED = "m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE)";
+    private static final String MODEL_NETWORKS = ",m.allowed_cidrs,s.allowed_cidrs";
     private static final String PROMPT_CACHE =
             "CASE WHEN s.id IS NULL THEN m.anthropic_prompt_cache ELSE s.anthropic_prompt_cache END";
     private static final String MODEL =
@@ -76,7 +78,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             """
                     + "(" + MODEL_ENABLED + ")," + MODEL_VERSION
                     + ",COALESCE(s.capability,m.capability),m.catalog_model_id," + PROMPT_CACHE
-                    + MODEL_SOURCE + " WHERE m.team_id=?";
+                    + MODEL_NETWORKS + MODEL_SOURCE + " WHERE m.team_id=?";
     private static final String PRIMARY = MODEL_SOURCE + " JOIN clever_llm_provider p"
             + " ON p.team_id=COALESCE(s.team_id,m.team_id) AND p.id=COALESCE(s.provider_id,m.provider_id)";
     private static final String BACKUP = MODEL_SOURCE + " JOIN clever_llm_fallback f"
@@ -121,14 +123,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ATTEMPT_TIMEOUTS =
             ",CASE WHEN s.id IS NULL THEN m.attempt_timeouts ELSE s.attempt_timeouts END";
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
-    private static final String ROUTE_PRIMARY =
-            ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
-                    + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
-                    + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+    private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + ","
+            + PRIMARY_WEIGHT + "," + RETRY_POLICY
+            + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
+            + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP =
             ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
                     + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
-                    + ATTEMPT_TIMEOUTS + BACKUP
+                    + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP
                     + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -148,7 +150,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
                     + PROMPT_CACHE + ",p.resource_tags,p.team_id,p.primary_account_tags";
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
-    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 17;
+    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 19;
     private static final String VERIFIED_MEMBER =
             """
             ,(SELECT tm.user_id FROM clever_team_member tm JOIN clever_user owner ON owner.id=tm.user_id
@@ -528,7 +530,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 Map.of(),
                 null,
                 Map.of(),
-                null);
+                null,
+                LlmModelNetworks.fromStorage(row.getString(11), row.getString(12)));
     }
 
     private static Model readModel(
@@ -540,7 +543,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             Map<String, String> tags,
             String accountId,
             Map<String, String> accountTags,
-            String memberId)
+            String memberId,
+            LlmModelNetworks networks)
             throws SQLException {
         return new Model(
                 row.getString(1),
@@ -556,7 +560,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 tags,
                 accountId,
                 accountTags,
-                memberId);
+                memberId,
+                networks);
     }
 
     private static String cacheValue(Model model) {
@@ -568,8 +573,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     public void createModel(Model m) throws SQLException {
         write(
                 """
-                INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version,capability,anthropic_prompt_cache)
-                VALUES(?,?,?,?,?,?,0,?,?)
+                INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version,capability,anthropic_prompt_cache,allowed_cidrs)
+                VALUES(?,?,?,?,?,?,0,?,?,?)
                 """,
                 m.id(),
                 m.teamId(),
@@ -578,14 +583,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 m.providerModel(),
                 m.enabled(),
                 m.capability().wireName(),
-                cacheValue(m));
+                cacheValue(m),
+                m.networks().storageValue());
     }
 
     @Override
     public void updateModel(Model m) throws SQLException {
         write(
                 """
-                UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,capability=?,anthropic_prompt_cache=?,version=version+1
+                UPDATE clever_llm_model SET provider_id=?,provider_model=?,enabled=?,capability=?,anthropic_prompt_cache=?,allowed_cidrs=?,version=version+1
                 WHERE team_id=? AND id=? AND version=? AND catalog_model_id IS NULL AND NOT EXISTS
                   (SELECT 1 FROM clever_llm_fallback WHERE team_id=? AND model_id=? AND provider_id=?)
                 """,
@@ -594,6 +600,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 m.enabled(),
                 m.capability().wireName(),
                 cacheValue(m),
+                m.networks().storageValue(),
                 m.teamId(),
                 m.id(),
                 m.version(),
@@ -783,7 +790,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getInt(20),
                                 routingTags(rows.getString(21)),
                                 registration,
-                                attemptTimeouts(rows.getString(22)).select(rows.getInt(9), rows.getString(3))));
+                                attemptTimeouts(rows.getString(22)).select(rows.getInt(9), rows.getString(3)),
+                                LlmModelNetworks.fromStorage(rows.getString(23), rows.getString(24))));
                     }
                 }
                 return result;
@@ -909,7 +917,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         LlmResourceTags.fromStorage(rows.getString(13)),
                         accountId,
                         accountTags,
-                        memberId);
+                        memberId,
+                        LlmModelNetworks.fromStorage(rows.getString(17), rows.getString(18)));
                 if (selected.providerModel() != null
                         && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
                 if (!selected.teamId().equals(model.teamId())) throw new Conflict();
@@ -945,6 +954,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 + (primary ? "COALESCE(s.provider_model,m.provider_model)" : "f.provider_model")
                 + VERIFY_META
                 + (member ? VERIFIED_MEMBER : ",NULL")
+                + MODEL_NETWORKS
                 + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
                 + (primary ? PRIMARY : BACKUP)
                 + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
@@ -961,9 +971,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     @Override
     public List<Alias> discover(String tokenId, String team) throws SQLException {
         return query(
-                "SELECT m.id,m.name " + PRIMARY + ELIGIBLE + CONCRETE_ALIAS + GRANTED + " UNION SELECT m.id,m.name "
-                        + BACKUP + ELIGIBLE + CONCRETE_ALIAS + GRANTED + " ORDER BY 2",
-                row -> new Alias(row.getString(1), row.getString(2)),
+                "SELECT m.id,m.name" + MODEL_NETWORKS + PRIMARY + ELIGIBLE + CONCRETE_ALIAS + GRANTED
+                        + " UNION SELECT m.id,m.name" + MODEL_NETWORKS + BACKUP + ELIGIBLE + CONCRETE_ALIAS + GRANTED
+                        + " ORDER BY 2",
+                row -> new Alias(
+                        row.getString(1),
+                        row.getString(2),
+                        LlmModelNetworks.fromStorage(row.getString(3), row.getString(4))),
                 team,
                 tokenId,
                 Instant.now().getEpochSecond(),

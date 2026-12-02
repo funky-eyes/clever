@@ -50,7 +50,7 @@ final class LlmClientIp {
         var forwarded = new ArrayList<InetAddress>();
         int remainingChars = MAX_HEADER_CHARS;
         int remainingHops = MAX_FORWARD_HOPS;
-        for (String header : request.headerValues("x-forwarded-for")) {
+        for (String header : request.transportForwardedFor()) {
             remainingChars -= header.length() + 1;
             if (remainingChars < 0) return null;
             for (String hop : header.split(",", -1)) {

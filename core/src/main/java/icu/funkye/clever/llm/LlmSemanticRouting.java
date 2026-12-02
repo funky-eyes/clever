@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -142,7 +141,7 @@ public final class LlmSemanticRouting {
             Settings settings,
             ObjectNode body,
             List<LlmRegistry.Route> routes,
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             String requestId,
             RequestAbortSignal abort,
             long deadline,

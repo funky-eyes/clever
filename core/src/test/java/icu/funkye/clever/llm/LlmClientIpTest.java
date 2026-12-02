@@ -43,6 +43,17 @@ class LlmClientIpTest {
     }
 
     @Test
+    void resolvesFromWireValuesAfterHeaderTransforms() {
+        var trusted = new LlmClientIp(List.of("127.0.0.1/32"), false);
+        var injected = Map.of("x-forwarded-for", List.of("192.0.2.1"));
+        var wire = request("127.0.0.1", Map.of("X-Forwarded-For", List.of("203.0.113.8")));
+        assertEquals(
+                ip("203.0.113.8"), trusted.resolve(wire.withHeaders(injected).withPathParams(Map.of())));
+        assertEquals(
+                ip("127.0.0.1"), trusted.resolve(request("127.0.0.1", Map.of()).withHeaders(injected)));
+    }
+
+    @Test
     void matchesNumericPrefixesIncludingMappedAddressesAndRejectsMalformedConfiguration() {
         var ranges = new LlmIpRanges(List.of("192.0.2.128/25", "2001:db8:1234::/49", "::ffff:198.51.100.0/120"));
         assertTrue(ranges.contains(ip("::ffff:192.0.2.128")));

@@ -125,13 +125,13 @@ class LlmProviderAccountStoreContractTest {
                     new JdbcApiTokenStore(writer),
                     identities,
                     new SessionTokenService(new JdbcSessionTokenStore(writer)));
-            var caller = auth.verifyApiCaller(new GatewayRequest(
+            var request = new GatewayRequest(
                     "GET",
                     "/v1/models",
                     null,
                     Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
                     new byte[0],
-                    null));
+                    null);
             var readRegistry = new JdbcLlmRegistry(reader, cipher);
             var access = new LlmCallerAccess(
                     auth,
@@ -140,6 +140,7 @@ class LlmProviderAccountStoreContractTest {
                     LlmOidcCallers.disabled(),
                     readRegistry,
                     accountReader);
+            var caller = access.verify(request);
             var route = registry.resolveGranted(token.jti(), team, alias);
             accountWriter.replaceSecondary(provider, 0, 0, true, true, SECONDARY);
             var selected = accountReader.plan(route).choices().getLast();

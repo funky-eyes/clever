@@ -148,10 +148,75 @@ public interface LlmRegistry {
             Map<String, String> selectedProviderTags,
             String selectedAccountId,
             Map<String, String> selectedAccountTags,
-            String selectedMemberId) {
+            String selectedMemberId,
+            LlmModelNetworks networks) {
         public Model {
+            java.util.Objects.requireNonNull(networks);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
             selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags,
+                String selectedAccountId,
+                Map<String, String> selectedAccountTags,
+                String selectedMemberId) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    LlmModelNetworks.NONE);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                LlmModelNetworks networks) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    Map.of(),
+                    null,
+                    Map.of(),
+                    null,
+                    networks);
         }
 
         public Model(
@@ -490,9 +555,11 @@ public interface LlmRegistry {
             int priorityTier,
             LlmRoutingTags routingTags,
             String registrationAlias,
-            LlmTargetTimeouts timeouts) {
+            LlmTargetTimeouts timeouts,
+            LlmModelNetworks networks) {
         public Route {
             java.util.Objects.requireNonNull(timeouts);
+            java.util.Objects.requireNonNull(networks);
             java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
@@ -536,7 +603,8 @@ public interface LlmRegistry {
                     priorityTier,
                     routingTags,
                     alias,
-                    LlmTargetTimeouts.DEFAULT);
+                    LlmTargetTimeouts.DEFAULT,
+                    LlmModelNetworks.NONE);
         }
 
         public boolean wildcard() {

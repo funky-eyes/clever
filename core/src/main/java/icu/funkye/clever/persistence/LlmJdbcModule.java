@@ -167,7 +167,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         35,
                         "LLM per-target inference timeouts",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "attempt_timeouts", "TEXT")));
+                                connection, "clever_llm_model", "attempt_timeouts", "TEXT")),
+                new JdbcMigration(
+                        36,
+                        "LLM model caller IP restrictions",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "allowed_cidrs", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

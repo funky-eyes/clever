@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.routing.GatewayResponse;
 import org.slf4j.LoggerFactory;
@@ -47,7 +46,7 @@ final class LlmRequestExplanation {
         return explanation;
     }
 
-    void caller(AuthService.ApiCaller caller) {
+    void caller(LlmCallerAccess.Caller caller) {
         String scope;
         try {
             scope = LlmCallerAccess.singleTeam(caller.teams());
@@ -59,7 +58,7 @@ final class LlmRequestExplanation {
                 scope, caller.credentialId(), identityKey(caller), identity != null && identity.startsWith("local:"));
     }
 
-    static String identityKey(AuthService.ApiCaller caller) {
+    static String identityKey(LlmCallerAccess.Caller caller) {
         String identity = caller.cacheIdentity();
         return identity == null ? null : StableKeyHash.sha256(identity);
     }

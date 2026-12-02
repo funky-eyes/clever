@@ -531,7 +531,7 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             usage));
-            var callers = new LlmCallerAccess(
+            var callers = LlmCallerAccess.fromSystem(
                     auth,
                     llm,
                     targets,

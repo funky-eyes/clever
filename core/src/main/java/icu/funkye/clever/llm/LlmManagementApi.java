@@ -1489,7 +1489,8 @@ public final class LlmManagementApi {
                 "enabled",
                 "version",
                 "capability",
-                "anthropic_prompt_cache");
+                "anthropic_prompt_cache",
+                "allowed_cidrs");
         LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
         long version = version(b, create);
         if (!create && (old.catalogModelId() != null || old.version() != version)) throw new LlmRegistry.Conflict();
@@ -1532,6 +1533,14 @@ public final class LlmManagementApi {
             for (var target : routing.targets())
                 requireCompatible(team(r), target.providerId(), capability, target.providerModel());
         }
+        LlmModelNetworks networks;
+        try {
+            networks = b.has("allowed_cidrs")
+                    ? LlmModelNetworks.read(b.get("allowed_cidrs"))
+                    : create ? LlmModelNetworks.NONE : old.networks();
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),
@@ -1542,7 +1551,8 @@ public final class LlmManagementApi {
                 version,
                 capability,
                 null,
-                cache);
+                cache,
+                networks);
         if (create) registry.createModel(m);
         else registry.updateModel(m);
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
@@ -1618,6 +1628,12 @@ public final class LlmManagementApi {
                 .put("capability", m.capability().wireName())
                 .put("enabled", m.enabled())
                 .put("version", m.version());
+        var allowed = view.putArray("allowed_cidrs");
+        m.networks().configured().forEach(allowed::add);
+        if (!m.networks().inherited().isEmpty()) {
+            var inherited = view.putArray("inherited_allowed_cidrs");
+            m.networks().inherited().forEach(inherited::add);
+        }
         var cache = m.anthropicPromptCache();
         if (cache != null)
             view.putObject("anthropic_prompt_cache")

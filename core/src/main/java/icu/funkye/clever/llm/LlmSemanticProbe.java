@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RequestAbortSignal;
@@ -43,7 +42,7 @@ final class LlmSemanticProbe {
     }
 
     Attempt lookup(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -66,7 +65,7 @@ final class LlmSemanticProbe {
     }
 
     <T> BatchAttempt<T> lookupBatch(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             String team,
             String embeddingModelId,
             List<String> inputs,
@@ -112,7 +111,7 @@ final class LlmSemanticProbe {
     }
 
     boolean current(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -154,7 +153,7 @@ final class LlmSemanticProbe {
     }
 
     private Result embed(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -178,7 +177,7 @@ final class LlmSemanticProbe {
     }
 
     private GatewayResponse sendEmbedding(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             ObjectNode payload,
             String requestId,
@@ -216,7 +215,7 @@ final class LlmSemanticProbe {
     }
 
     private boolean current(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,

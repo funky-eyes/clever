@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -1396,7 +1395,7 @@ public final class OpenAiApi {
     }
 
     private LlmCallerStore.Recheck nativeRecheck(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             LlmRegistry.Model model,
             String wire,
@@ -1416,7 +1415,7 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse dispatchEnsemble(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -1523,7 +1522,7 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse serveChatCache(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -1573,8 +1572,8 @@ public final class OpenAiApi {
         return response.withHeaders(headers);
     }
 
-    private void recheckChatPolicy(AuthService.ApiCaller caller, LlmRegistry.Route route, LlmRegistry.ChatPolicy policy)
-            throws Exception {
+    private void recheckChatPolicy(
+            LlmCallerAccess.Caller caller, LlmRegistry.Route route, LlmRegistry.ChatPolicy policy) throws Exception {
         callers.recheck(caller, route);
         var current = callers.candidates(caller, route.alias()).getFirst();
         if (!route.modelId().equals(current.modelId()) || route.modelVersion() != current.modelVersion())
@@ -1693,6 +1692,13 @@ public final class OpenAiApi {
             } catch (AuthenticationException e) {
                 return error(
                         401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required.");
+            } catch (LlmCallerAccess.IpRestricted e) {
+                return error(
+                        403,
+                        "permission_error",
+                        "ip_restricted",
+                        "model",
+                        "The client IP is not allowed for this model.");
             } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict e) {
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
             } catch (LlmSpendStore.Exceeded e) {

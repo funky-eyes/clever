@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.apache.hc.core5.http.ContentType;
@@ -27,7 +26,7 @@ final class OpenAiResourceTransport {
     }
 
     ApacheLlmTransport.Request prepare(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             String method,
             String path,

@@ -20,7 +20,11 @@ public interface LlmCallerStore {
 
     void update(ApiTokenRecord record, long version, Set<String> modelIds, Boolean suspended) throws SQLException;
 
-    record Alias(String id, String name) {}
+    record Alias(String id, String name, LlmModelNetworks networks) {
+        public Alias(String id, String name) {
+            this(id, name, LlmModelNetworks.NONE);
+        }
+    }
 
     List<Alias> discover(String tokenId, String team) throws SQLException;
 

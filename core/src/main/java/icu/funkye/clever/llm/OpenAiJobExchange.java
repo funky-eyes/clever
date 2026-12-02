@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
@@ -17,7 +16,7 @@ final class OpenAiJobExchange {
     private final LlmCallerAccess access;
     private final ApacheLlmTransport http;
     private final OpenAiResourceTransport transport;
-    final AuthService.ApiCaller caller;
+    final LlmCallerAccess.Caller caller;
     final String team;
     private final GatewayRequest request;
     private final int maxResponse;
@@ -58,7 +57,7 @@ final class OpenAiJobExchange {
             return route;
         }
         LlmRegistry.Route selected = null;
-        for (var item : access.discover(caller)) {
+        for (var item : access.reachableModels(caller)) {
             var route = primary(item.name(), capability);
             if (route == null) continue;
             if (selected != null) throw Failure.invalid("model", "Select the batch alias with X-Clever-Model.");
