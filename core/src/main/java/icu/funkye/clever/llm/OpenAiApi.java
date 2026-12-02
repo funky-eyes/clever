@@ -191,10 +191,10 @@ public final class OpenAiApi {
     private GatewayHandler correlated(GatewayHandler handler, String protocolHeader) {
         return request -> {
             String requestId = UUID.randomUUID().toString();
-            var trace = new LlmRequestExplanation(requestId);
+            var trace = new LlmRequestExplanation(requestId, adapter.usageStore());
             var context = LlmRequestExplanation.bind(ScopedValue.where(REQUEST_ID, requestId), trace);
             GatewayResponse response = context.call(() -> handler.handle(request));
-            trace.save(adapter.usageStore(), response);
+            trace.save(response);
             var headers = new HashMap<>(response.headers());
             headers.keySet()
                     .removeIf(
@@ -1214,7 +1214,7 @@ public final class OpenAiApi {
                 return response.withHeaders(headers);
             } catch (Failure e) {
                 var response = error(e.status, e.type, e.code, e.param, e.getMessage());
-                if (e.upstreamStatus == 429) LlmRequestExplanation.failure("upstream_rate_limited");
+                if (e.upstreamStatus == 429) LlmRequestExplanation.failure(LlmRequestExplanation.throttleReason(e));
                 else if (e.upstreamStatus == 503 || e.upstreamStatus == 529)
                     LlmRequestExplanation.failure("upstream_overloaded");
                 return response;

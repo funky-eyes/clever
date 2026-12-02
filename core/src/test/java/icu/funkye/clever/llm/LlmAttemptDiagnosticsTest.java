@@ -121,6 +121,129 @@ class LlmAttemptDiagnosticsTest {
     }
 
     @Test
+    void semanticLookupOnlyFailureHasNoSelectedInferenceTarget() throws Exception {
+        var upstreamCalls = new LinkedBlockingQueue<UpstreamCall>();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/embeddings", exchange -> {
+            try (exchange) {
+                var request = observe(exchange, upstreamCalls);
+                if (request.path("input").isArray()) {
+                    exchange.sendResponseHeaders(503, -1);
+                    return;
+                }
+                byte[] response =
+                        """
+                        {"object":"list","model":"embed-wire","data":[{"object":"embedding","index":0,"embedding":[1.0]}]}
+                        """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        upstream.start();
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config);
+                var transport = new ApacheLlmTransport(4, TIMEOUT)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            String team =
+                    identities.createTeam("team", "", owner.id(), List.of()).id();
+            String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
+            String chatProvider = provider(registry, team, "chat", endpoint);
+            String embedProvider = provider(registry, team, "embed", endpoint);
+            var chat = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(), team, "chat", chatProvider, "chat-wire", true, 0);
+            var embed = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "embed",
+                    embedProvider,
+                    "embed-wire",
+                    true,
+                    0,
+                    LlmRegistry.Capability.EMBEDDINGS);
+            registry.createModel(chat);
+            registry.createModel(embed);
+            var semantic = new LlmSemanticRouting.Settings(
+                    embed.id(),
+                    0.5,
+                    chatProvider,
+                    LlmSemanticRouting.FailureMode.ERROR,
+                    List.of(new LlmSemanticRouting.Example("example", chatProvider)));
+            registry.replaceChatPolicy(chat, new LlmRegistry.ChatPolicy(0, null, 0, null, null, null, semantic, null));
+
+            var targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var jwt = new LocalJwtService(Optional.of("test-only-diagnostics-signing-key-longer-than-thirty-two"));
+            var tokenStore = new JdbcApiTokenStore(db);
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, tokenStore, identities, sessions);
+            var audit = new AuditTrailService(new JdbcAuditTrailStore(db), identities);
+            var usage = new JdbcLlmUsageStore(db);
+            var metrics = PlatformRuntimeMetrics.disabled();
+            var router = new Router(metrics, TelemetryTracer.disabled());
+            new LlmManagementApi(auth, registry, targetPolicy, audit).register(router, usage);
+            new TokenApi(auth, tokenStore, jwt, audit, registry).register(router);
+            long now = Instant.now().getEpochSecond();
+            String session = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
+            try (var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, metrics, usage)) {
+                new OpenAiApi(
+                                new LlmCallerAccess(auth, registry, targetPolicy),
+                                adapter,
+                                LIMIT,
+                                null,
+                                TelemetryTracer.disabled())
+                        .register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    var tokenRequest = OpenAiChatJson.JSON
+                            .createObjectNode()
+                            .put("name", "caller")
+                            .put("team_id", team);
+                    tokenRequest.putArray("permissions").add("llm.invoke");
+                    tokenRequest.putArray("allowed_model_ids").add(chat.id()).add(embed.id());
+                    String token = json(gateway.post("/tokens", session, tokenRequest.toString()), 201)
+                            .path("access_token")
+                            .asText();
+                    String explain = "/teams/" + team + "/llm/usage/explain?request_id=";
+                    var direct = gateway.post("/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"text\"}");
+                    assertThat(direct.statusCode()).as(direct.body()).isEqualTo(200);
+                    var directRoute = diagnostics(gateway, explain + correlation(direct), session)
+                            .path("explanation");
+                    assertThat(directRoute.path("selected_provider_id").asText())
+                            .isEqualTo(embedProvider);
+
+                    var failure = gateway.post(CHAT, token, REQUEST);
+                    assertThat(failure.statusCode()).as(failure.body()).isEqualTo(503);
+                    var failedRoute = diagnostics(gateway, explain + correlation(failure), session)
+                            .path("explanation");
+                    assertThat(failedRoute.path("alias").asText()).isEqualTo("chat");
+                    assertThat(failedRoute.path("reason").asText()).isEqualTo("semantic_routing_unavailable");
+                    assertThat(failedRoute.path("attempts")).hasSize(1);
+                    var probe = failedRoute.path("attempts").get(0);
+                    assertThat(probe.path("provider_id").asText()).isEqualTo(embedProvider);
+                    assertThat(probe.path("operation").asText()).isEqualTo("embeddings");
+                    assertThat(probe.path("alias").asText()).isEqualTo("embed");
+                    assertThat(failedRoute.path("selected_provider_id").isNull())
+                            .isTrue();
+                    assertThat(upstreamCalls)
+                            .containsExactly(
+                                    new UpstreamCall("Bearer embed-private-key", "embed-wire", null),
+                                    new UpstreamCall("Bearer embed-private-key", "embed-wire", null));
+                }
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
     void correlatesRealSseFallbackAndExportsOnlySafeAttemptDataEvenIfExporterHandoffFails() throws Exception {
         var collector = new LinkedBlockingQueue<String>();
         var upstreamCalls = new LinkedBlockingQueue<UpstreamCall>();
@@ -609,13 +732,15 @@ class LlmAttemptDiagnosticsTest {
         }
     }
 
-    private static void observe(HttpExchange exchange, LinkedBlockingQueue<UpstreamCall> observed) throws IOException {
+    private static JsonNode observe(HttpExchange exchange, LinkedBlockingQueue<UpstreamCall> observed)
+            throws IOException {
         var request = OpenAiChatJson.object(exchange.getRequestBody().readAllBytes());
         var headers = exchange.getRequestHeaders();
         observed.add(new UpstreamCall(
                 headers.getFirst("Authorization"),
                 request.path("model").asText(),
                 headers.getFirst(CORRELATION_HEADER)));
+        return request;
     }
 
     private record UpstreamCall(String authorization, String model, String correlation) {}

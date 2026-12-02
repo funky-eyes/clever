@@ -10,9 +10,12 @@ type Result = { lookup: Lookup; detail?: JsonObject | null; error?: true };
 
 const reasons: Readonly<Record<string, MessageKey>> = {
   completed: 'llmSuccess', success: 'llmSuccess', stream_opened: 'llmExplainStreamOpened',
+  stream_guardrail_pending: 'llmExplainGuardrailPending',
+  guardrail_blocked: 'llmExplainGuardrailBlocked', guardrail_unavailable: 'llmExplainGuardrailUnavailable',
   pending: 'llmPending', client_closed: 'llmClosed', shutdown: 'llmShutdown',
   timeout: 'llmTimeout', upstream_timeout: 'llmTimeout', upstream_error: 'llmUpstreamError',
   upstream_rate_limited: 'llmExplainRateLimited', upstream_overloaded: 'llmExplainOverloaded',
+  upstream_quota_exhausted: 'llmExplainUpstreamQuota',
   upstream_connect_failed: 'llmExplainConnectFailed', protocol_incompatible: 'llmExplainProtocol',
   session_target_mismatch: 'llmExplainBinding', target_cooldown: 'llmExplainTargetCooldown',
   target_recovery_in_progress: 'llmExplainTargetRecovery', target_health_unavailable: 'llmExplainTargetHealth',
