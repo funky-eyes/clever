@@ -91,7 +91,7 @@ Set **Retry policy** in the same routing editor or send a `retry_policy` object 
 }
 ```
 
-- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together the maximum is nine admitted attempts.
+- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together they allow up to nine admitted inference attempts. A semantic lookup can add a separate attempt before inference.
 - `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 429, 503 and 529. An empty array limits retries to connection-establishment failures.
 - `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. A hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
 
@@ -167,6 +167,16 @@ Discovery and invocation both require a currently authorized caller and an expli
 
 This uses the AISIX explicit model-ID grant design. [AISIX caller key](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-core/src/models/apikey.rs)
 
+
+## Connect Claude Code or Codex
+
+In **LLM gateway → Team access → Model aliases**, open **Client setup** for an enabled alias granted to your team. Copy the command for your client and run it in a Bash or Zsh terminal. Supply a Clever caller token scoped to that alias at the hidden prompt. The copied command uses the current gateway origin and passes the token through an environment variable for the client process. If you can issue caller tokens, the setup dialog can open the existing one-time issuance form with this alias selected.
+
+Claude Code uses an Anthropic Messages Chat alias with a native Anthropic primary. Its Messages and token-count calls preserve the stable version header, bounded beta list and `beta=true` query when present. The coding-tool flow supports custom tools, streamed tool results and native thinking blocks. Beta requests use native Anthropic targets, while stable Messages requests retain their existing Chat translation support.
+
+Codex uses the Responses protocol over HTTP SSE. The guided configuration supports function tools and stateless history replay on native Responses, Responses through Chat, and a stateful-capable alias receiving `store:false`. It selects the function-only request profile and sends the caller token to Clever's `/v1` base. Use compatible local tools and models. Provider-hosted tools, namespaced tool declarations and vendor reasoning controls are outside this profile.
+
+[Claude Code gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol) · [Codex client configuration](https://developers.openai.com/codex/config-reference/)
 
 ## Authenticate an inference caller with OIDC
 
@@ -649,7 +659,7 @@ with Anthropic(base_url="http://localhost:6011", api_key=os.environ["CLEVER_CALL
     print(reply.model, reply.content[0].text)
 ```
 
-The stable request contract includes text and system instructions, user image blocks, custom tools with object input schemas, correlated tool results, standard sampling options and explicit ephemeral cache markers. Tool results must lead the user turn immediately following the tool call. Beta headers, thinking, server tools, and unsupported content blocks are rejected. Use the same JSON request size limit and authorization as Chat Completions.
+The stable request contract includes text and system instructions, user image blocks, custom tools with object input schemas, correlated tool results, standard sampling options and explicit ephemeral cache markers. Tool results must lead the user turn immediately following the tool call. For native beta requests, Clever also accepts bounded thinking, output effort and context-edit options and relays validated thinking and signature events. Server tools and unsupported content blocks remain outside the request contract. Use the same JSON request size limit and authorization as Chat Completions.
 
 JSON responses use the native Message envelope and SSE ends with `message_stop`. Both return the public alias as `model`. Errors use the Anthropic envelope without upstream diagnostics. Eligible targets retain their configured order and the shared failover rules. An interruption after streaming starts terminates the stream.
 
@@ -667,7 +677,7 @@ Run the [Anthropic adapter smoke](#anthropic-messages-provider) with `--native-s
 
 ### Anthropic Messages token counting
 
-Use `POST /v1/messages/count_tokens` or `client.messages.count_tokens(model="claude-chat", messages=[{"role": "user", "content": "Hello"}])` to ask the provider for an input Token estimate. It accepts the same Chat alias, caller credential, stable Anthropic version and supported message content as Messages. Optional `system`, custom `tools` and `tool_choice` are accepted. Generation options such as `max_tokens` and `stream` are outside this endpoint's contract.
+Use `POST /v1/messages/count_tokens` or `client.messages.count_tokens(model="claude-chat", messages=[{"role": "user", "content": "Hello"}])` to ask the provider for an input Token estimate. It accepts the same Chat alias, caller credential, Anthropic version, bounded beta options and supported message content as Messages. Optional `system`, custom `tools` and `tool_choice` are accepted. Generation options such as `max_tokens` and `stream` are outside this endpoint's contract.
 
 The upstream must implement Anthropic's native count endpoint. Eligible Anthropic targets follow the same ordered failover as Messages. OpenAI-compatible, Bedrock and Vertex counting surfaces are separate capabilities. The JSON response contains only the provider's nonnegative `input_tokens` estimate.
 
@@ -685,7 +695,7 @@ The process-local `clever_llm_*` metrics count admitted requests, provider attem
 
 ### Request and attempt diagnostics
 
-Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.
+Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. The same ID is available as Anthropic `request-id` or OpenAI-style `x-request-id`. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.
 
 ```python
 response = client.chat.completions.with_raw_response.create(
@@ -695,7 +705,9 @@ request_id = response.headers["x-clever-request-id"]
 answer = response.parse()
 ```
 
-Look up the ID with `GET /teams/{team}/llm/usage/attempts?request_id=<id>` using `llm.read` on that team, or `GET /llm/usage/attempts?request_id=<id>` for platform traffic using global `llm.manage`. The routes return at most nine admitted attempts in attempt order with `Cache-Control: no-store`. An unknown ID, a request with no admitted attempts, or an ID outside the authorized scope returns an empty `attempts` array. Each attempt is visible for 24 hours from its recorded start time, compared against the database clock. This lookup window leaves the stored accounting rows and aggregate usage intact.
+In the console, open **LLM gateway → Explain routing** in the team or platform workspace and paste the ID. The explanation shows the strategy, known skips and final outcome. A stream that is still open shows a pending outcome. A team member can see the summary for their own local caller token. Operators with `llm.manage` in the exact team or platform scope can also see selected target identifiers and the attempt timeline. Use `GET /teams/{team}/llm/usage/explain?request_id=<id>` or `GET /llm/usage/explain?request_id=<id>` for the same console view. With the original active inference credential, use `GET /v1/request-explanations?request_id=<id>` to get the caller summary.
+
+The explanation timeline includes up to ten admitted attempts when a semantic lookup precedes inference. Operators can still use `GET /teams/{team}/llm/usage/attempts?request_id=<id>` or its platform equivalent for at most nine admitted attempts in order. These endpoints require `llm.manage` in the specified scope. An unknown or unauthorized ID produces an empty result. Older requests can have retained attempts without recorded routing decisions. The explanations and attempt lookups use a 24-hour window and `Cache-Control: no-store`. Expiration leaves accounting rows and aggregate usage intact.
 
 Each row shows the public alias, configured model sent to the selected provider, provider ID, fallback flag, operation, streaming flag, start in epoch milliseconds, outcome, usage state and available token counts. Duration and time to first accepted content are in nanoseconds. A same-target retry keeps its target's fallback flag. A legacy row can have an unknown operation or fallback flag, represented by JSON `null`. A pending attempt or an attempt that ended before content has no first-content time.
 

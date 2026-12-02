@@ -51,6 +51,7 @@ import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.llm.OpenAiApi;
 import icu.funkye.clever.llm.OpenAiChatAdapter;
@@ -122,7 +123,11 @@ import org.slf4j.LoggerFactory;
 final class ApplicationRoutes {
     private static final Logger LOG = LoggerFactory.getLogger(CleverApplication.class);
 
-    record Routes(Router router, DirectProxyMrtrCleanupService directMrtrCleanup, LlmBudgetNotifier budgetNotifier) {}
+    record Routes(
+            Router router,
+            DirectProxyMrtrCleanupService directMrtrCleanup,
+            LlmBudgetNotifier budgetNotifier,
+            LlmRequestExplanationCleanup explanationCleanup) {}
 
     private ApplicationRoutes() {}
 
@@ -496,6 +501,7 @@ final class ApplicationRoutes {
                             : virtualToolRouter.handle(request));
         }
         LlmBudgetNotifier budgetNotifier = null;
+        LlmRequestExplanationCleanup explanationCleanup = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
         if (llm != null) {
             var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
@@ -505,6 +511,8 @@ final class ApplicationRoutes {
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
             var usage = stores.require(LlmUsageStore.class);
+            explanationCleanup = lifecycle.own(
+                    ApplicationLifecycle.Resource.LLM_EXPLANATION_CLEANUP, new LlmRequestExplanationCleanup(usage));
             budgetNotifier = LlmBudgetNotifier.fromSystem(usage.spend(), client, targets);
             if (budgetNotifier != null)
                 lifecycle.own(ApplicationLifecycle.Resource.LLM_BUDGET_NOTIFIER, budgetNotifier);
@@ -542,7 +550,7 @@ final class ApplicationRoutes {
         GrpcReflectionService grpcReflection =
                 registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
-        return new Routes(router, directMrtrCleanup, budgetNotifier);
+        return new Routes(router, directMrtrCleanup, budgetNotifier, explanationCleanup);
     }
 
     record ProductionSnapshot(

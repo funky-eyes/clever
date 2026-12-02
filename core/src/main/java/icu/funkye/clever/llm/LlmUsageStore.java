@@ -95,6 +95,44 @@ public interface LlmUsageStore {
         return List.of();
     }
 
+    /** Includes a semantic lookup slot in addition to the bounded inference attempts. */
+    default List<Attempt> explanationAttempts(String scope, String requestId) throws SQLException {
+        return diagnostics(scope, requestId);
+    }
+
+    record RouteSkip(String providerId, String reason) {}
+
+    record RouteAttemptFailure(int ordinal, String reason) {}
+
+    record RouteExplanation(
+            String alias,
+            String strategy,
+            int status,
+            String reason,
+            List<RouteSkip> skips,
+            List<RouteAttemptFailure> attemptFailures) {
+        public RouteExplanation {
+            skips = List.copyOf(skips);
+            attemptFailures = List.copyOf(attemptFailures);
+        }
+    }
+
+    /** Metadata for the request explanation owner. The identity key is a digest, never a bearer. */
+    record ExplanationOwner(String scope, String callerId, String identityKey, boolean localToken) {}
+
+    default void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
+            throws SQLException {}
+
+    /** With no owner filters, the request must already have operator authorization for the exact scope. */
+    default RouteExplanation explanation(String scope, String requestId, String identityKey, String sessionSubject)
+            throws SQLException {
+        return null;
+    }
+
+    default int purgeExpiredExplanations() throws SQLException {
+        return 0;
+    }
+
     default LlmSpendStore spend() {
         return null;
     }

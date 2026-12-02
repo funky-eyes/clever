@@ -123,7 +123,8 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                     }
                 }),
                 new JdbcMigration(22, "Provider-backed LLM file ownership", LlmJdbcModule::createFiles),
-                new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs));
+                new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs),
+                new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -161,6 +162,23 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_file", "source_job_id", "VARCHAR(64)");
         JdbcSchemaMigrator.ensureColumn(
                 connection, "clever_llm_file", "output_deleted", "BOOLEAN DEFAULT FALSE NOT NULL");
+    }
+
+    private static void createExplanations(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_route_explanation (
+                      request_id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) NOT NULL,
+                      caller_id VARCHAR(64) NOT NULL, identity_key CHAR(64), local_token BOOLEAN NOT NULL,
+                      recorded_ms BIGINT NOT NULL, alias_name VARCHAR(128), route_strategy VARCHAR(32),
+                      response_status INTEGER NOT NULL, response_reason VARCHAR(40) NOT NULL, decisions_json TEXT NOT NULL,
+                      FOREIGN KEY(team_id) REFERENCES clever_llm_scope(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                connection, "idx_llm_explanation_expiry", "clever_llm_route_explanation", false, "recorded_ms");
     }
 
     private static void createFiles(Connection connection) throws SQLException {

@@ -125,7 +125,7 @@ public final class LlmCallerAccess {
         return singleTeam(token.teams());
     }
 
-    private static String singleTeam(java.util.Set<String> teams) {
+    static String singleTeam(java.util.Set<String> teams) {
         if (teams == null || teams.size() > 1) throw new Denied();
         if (teams.isEmpty()) return LlmRegistry.PLATFORM;
         if (teams.contains(LlmRegistry.PLATFORM)) throw new Denied();

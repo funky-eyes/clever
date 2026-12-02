@@ -1,9 +1,12 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -69,8 +72,81 @@ class AnthropicMessagesTest {
     }
 
     @Test
+    void acceptsBoundedBetaListsAndRejectsAmbiguousProtocolSettings() {
+        var valid = AnthropicRequestOptions.read(new GatewayRequest(
+                "POST",
+                "/v1/messages",
+                "beta=true",
+                Map.of(
+                        "anthropic-version",
+                        List.of(AnthropicMessages.VERSION),
+                        "Anthropic-Beta",
+                        List.of("claude-code-20250219, interleaved-thinking-2025-05-14", "effort-2025-11-24")),
+                new byte[0],
+                null));
+        assertThat(valid.beta()).isEqualTo("claude-code-20250219, interleaved-thinking-2025-05-14,effort-2025-11-24");
+        assertThat(valid.endpoint("messages")).isEqualTo("messages?beta=true");
+        for (var values : List.of(
+                List.of(""),
+                List.of("option,,"),
+                List.of("option\r\ninjected"),
+                List.of("ｂeta"),
+                List.of("x".repeat(129)),
+                java.util.Collections.nCopies(33, "option"))) {
+            assertThatThrownBy(() -> AnthropicRequestOptions.read(new GatewayRequest(
+                            "POST", "/v1/messages", null, Map.of("anthropic-beta", values), new byte[0], null)))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        assertThatThrownBy(() -> AnthropicRequestOptions.read(new GatewayRequest(
+                        "POST", "/v1/messages", "beta=true&beta=false", Map.of(), new byte[0], null)))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> AnthropicRequestOptions.read(new GatewayRequest(
+                        "POST",
+                        "/v1/messages",
+                        null,
+                        Map.of(
+                                "anthropic-version",
+                                List.of(AnthropicMessages.VERSION),
+                                "Anthropic-Version",
+                                List.of(AnthropicMessages.VERSION)),
+                        new byte[0],
+                        null)))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void thinkingStreamBlocksRequireBetaAndAnOrderedSignature() {
+        String thinking =
+                """
+                {"type":"content_block_start","index":0,
+                 "content_block":{"type":"thinking","thinking":"","signature":""}}
+                """;
+        String signature =
+                """
+                {"type":"content_block_delta","index":0,
+                 "delta":{"type":"signature_delta","signature":"opaque"}}
+                """;
+        String delta =
+                """
+                {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hello"}}
+                """;
+        var stable = new AnthropicMessageEvents("alias", Set.of(), null, false);
+        frame(stable, start());
+        assertThatThrownBy(() -> frame(stable, thinking)).isInstanceOf(OpenAiApi.Failure.class);
+        var beta = new AnthropicMessageEvents("alias", Set.of(), null, true);
+        frame(beta, start());
+        frame(beta, thinking);
+        assertThat(frame(beta, delta)).contains("hello");
+        assertThat(frame(beta, signature)).contains("opaque");
+        assertThatThrownBy(() -> frame(beta, delta)).isInstanceOf(OpenAiApi.Failure.class);
+        frame(beta, """
+                {"type":"content_block_stop","index":0}
+                """);
+    }
+
+    @Test
     void nativeStreamKeepsToolFragmentsAndCumulativeUsage() {
-        var events = new AnthropicMessageEvents("alias", Set.of("get"), null);
+        var events = new AnthropicMessageEvents("alias", Set.of("get"), null, false);
         assertThat(events.project(bytes("{\"type\":\"ping\"}"))).isNull();
         assertThat(frame(events, start()))
                 .contains("event: message_start", "\"model\":\"alias\"")
@@ -98,7 +174,7 @@ class AnthropicMessagesTest {
 
     @Test
     void rejectsOutOfOrderEventsAndSanitizesProviderErrors() {
-        var events = new AnthropicMessageEvents("alias", Set.of(), null);
+        var events = new AnthropicMessageEvents("alias", Set.of(), null, false);
         assertThatThrownBy(() -> frame(events, "{\"type\":\"message_stop\"}")).isInstanceOf(OpenAiApi.Failure.class);
         frame(events, start());
         assertThatThrownBy(() -> frame(events, "{\"type\":\"content_block_stop\",\"index\":0}"))
