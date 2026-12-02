@@ -31,8 +31,9 @@ A class, code path or unit test is **not** proof of end-to-end interoperability 
 
 | Gate | Checked-in workflow | Meaning |
 | --- | --- | --- |
+| Source formatting | [spotless-check.yml](../.github/workflows/spotless-check.yml) | Must pass before JVM, Storage Matrix, release candidate or diagnostic jobs start |
 | Routine JVM + Native static preflight | [graalvm-jvm.yml](../.github/workflows/graalvm-jvm.yml) | Compiles/tests JVM code and checks Native metadata; **no Native executable** |
-| Cross-database + packaged JVM smoke | [storage-matrix.yml](../.github/workflows/storage-matrix.yml) | MySQL 8.4/PostgreSQL testing plus real JVM runtime smoke; does not imply every production DB configuration is certified |
+| Cross-database + packaged JVM smoke | [storage-matrix.yml](../.github/workflows/storage-matrix.yml), called by routine CI | MySQL 8.4/PostgreSQL testing plus real JVM runtime smoke; does not imply every production DB configuration is certified |
 | Exact JVM RC | [jvm-release-candidate.yml](../.github/workflows/jvm-release-candidate.yml) | Same SHA, real database, HTTP/3/session/restart, artifact checksums/provenance; see [JVM runbook](jvm-ga.md) |
 | Exact Native RC | [release-candidate.yml](../.github/workflows/release-candidate.yml) | Strict Native Image binary + real PostgreSQL/TLS/QUIC/HTTP3 smoke; see [Native runbook](release-candidate.md) |
 
