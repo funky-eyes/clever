@@ -93,13 +93,15 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null, null);
+        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null, null)
+                .admitted();
     }
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, false, started, leaseMillis, false, false, null, null);
+        return begin(key, credential, model, false, started, leaseMillis, false, false, null, null)
+                .admitted();
     }
 
     @Override
@@ -128,11 +130,28 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             LlmRoutingSignal.Attempt attempt,
             String accountId)
             throws SQLException {
+        return beginRoutedAdmission(
+                        key, credential, model, streaming, started, leaseMillis, countOnly, attempt, accountId)
+                .admitted();
+    }
+
+    @Override
+    public Admission beginRoutedAdmission(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
+            throws SQLException {
         boolean meteredTokens = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
         return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, false, attempt, accountId);
     }
 
-    private boolean begin(
+    private Admission begin(
             Key key,
             String credential,
             LlmRegistry.Model model,
@@ -163,7 +182,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                             true,
                             reserveSpend,
                             attempt,
-                            accountId)) return true;
+                            accountId)) return Admission.ADMITTED;
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
@@ -173,19 +192,22 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 var policies = JdbcLlmQuotaPolicies.lockEnabled(c, team);
                 long now = JdbcLlmQuotaStore.now(c);
                 var conditional = JdbcLlmQuotaPolicies.evaluate(c, policies, credential, model, now);
-                long wait = Math.max(
-                        JdbcLlmQuotaStore.waitSeconds(c, team, CALLER, credential, caller, now, meteredTokens),
-                        JdbcLlmQuotaStore.waitSeconds(c, team, MODEL, model.id(), alias, now, meteredTokens));
-                long targetWait =
-                        JdbcLlmQuotaStore.waitSeconds(c, team, TARGET, model.providerId(), target, now, meteredTokens);
-                wait = Math.max(wait, conditional.callerWait());
-                targetWait = Math.max(targetWait, conditional.targetWait());
+                var callerRefusal = JdbcLlmQuotaStore.refusal(c, team, CALLER, credential, caller, now, meteredTokens);
+                var aliasRefusal = JdbcLlmQuotaStore.refusal(c, team, MODEL, model.id(), alias, now, meteredTokens);
+                var targetRefusal =
+                        JdbcLlmQuotaStore.refusal(c, team, TARGET, model.providerId(), target, now, meteredTokens);
+                var requestRefusal = wait(callerRefusal) >= wait(aliasRefusal) ? callerRefusal : aliasRefusal;
+                long wait = Math.max(wait(requestRefusal), conditional.callerWait());
+                long targetWait = Math.max(wait(targetRefusal), conditional.targetWait());
                 if (wait >= 0 || targetWait >= 0) {
                     if (exists(c, key)) {
                         c.rollback();
-                        return false;
+                        return Admission.DUPLICATE;
                     }
-                    throw new LlmQuotaStore.Exceeded(wait < 0 ? targetWait : wait, wait < 0);
+                    boolean targetOnly = wait < 0;
+                    var refusal = targetOnly ? targetRefusal : requestRefusal;
+                    long delay = targetOnly ? targetWait : wait;
+                    throw new LlmQuotaStore.Exceeded(delay, targetOnly, wait(refusal) == delay ? refusal : null);
                 }
                 JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now, meteredTokens);
                 JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now, meteredTokens);
@@ -210,14 +232,15 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
                 if (reserveSpend)
                     JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
+                var requests = JdbcLlmQuotaStore.requestWindow(caller, now);
                 c.commit();
-                return true;
+                return requests == null ? Admission.ADMITTED : new Admission(true, requests);
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;
             }
         } catch (SQLException e) {
-            if (JdbcLlmQuotaStore.duplicate(e)) return false;
+            if (JdbcLlmQuotaStore.duplicate(e)) return Admission.DUPLICATE;
             if (!retriedScope
                     && !LlmRegistry.PLATFORM.equals(model.teamId())
                     && ("23503".equals(e.getSQLState())
@@ -248,6 +271,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
             throw e;
         }
+    }
+
+    private static long wait(LlmQuotaStore.Refusal refusal) {
+        return refusal == null ? -1 : refusal.waitSeconds();
     }
 
     private static boolean exists(Connection c, Key key) throws SQLException {

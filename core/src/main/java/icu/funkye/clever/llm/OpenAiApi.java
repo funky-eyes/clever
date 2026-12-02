@@ -1305,15 +1305,17 @@ public final class OpenAiApi {
                             new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, priceVersion, fallback);
                     var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
-                    return budget.call(() -> LlmUsageAttempt.withRoute(
-                            observation,
-                            telemetry,
-                            route.adapter(),
-                            account == null ? null : account.id(),
-                            () -> healthAttempt == null
-                                    ? callers.dispatchAccount(caller, route, account, requestDispatch)
-                                    : healthAttempt.execute(
-                                            () -> callers.dispatchAccount(caller, route, account, requestDispatch))));
+                    return LlmRateLimitHeaders.capture(
+                            plainChat && caller.localTokenOwner() != null,
+                            () -> budget.call(() -> LlmUsageAttempt.withRoute(
+                                    observation,
+                                    telemetry,
+                                    route.adapter(),
+                                    account == null ? null : account.id(),
+                                    () -> healthAttempt == null
+                                            ? callers.dispatchAccount(caller, route, account, requestDispatch)
+                                            : healthAttempt.execute(() -> callers.dispatchAccount(
+                                                    caller, route, account, requestDispatch)))));
                 } catch (IOException | Failure failure) {
                     trace.attemptFailure(dispatchKey.attempt(), failure);
                     if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {
@@ -2010,11 +2012,8 @@ public final class OpenAiApi {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();
             } catch (LlmQuotaStore.Exceeded e) {
-                var response = error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded.");
-                if (e.retryAfter() == 0) return response;
-                var headers = new java.util.HashMap<>(response.headers());
-                headers.put("retry-after", Long.toString(e.retryAfter()));
-                return response.withHeaders(headers);
+                return LlmRateLimitHeaders.rejected(
+                        error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded."), e);
             } catch (Failure e) {
                 var response = error(e.status, e.type, e.code, e.param, e.getMessage());
                 if (e.upstreamStatus == 429) LlmRequestExplanation.failure(LlmRequestExplanation.throttleReason(e));
