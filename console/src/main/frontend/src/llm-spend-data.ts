@@ -1,9 +1,10 @@
 export const currencies = ['USD', 'CNY', 'EUR'] as const;
 export type Currency = typeof currencies[number];
+export type BudgetPeriod = 'day' | 'quarter';
 export type Totals = { currency: Currency; estimated: string; held: string; uncertain: string };
 export type Budget = Totals & {
-  version: number; daily_limit: string | null; remaining: string | null; overrun: string | null;
-  resets_at_ms: number;
+  version: number; period: BudgetPeriod; timezone: string; limit: string | null; daily_limit: string | null;
+  remaining: string | null; overrun: string | null; period_start_ms?: number; resets_at_ms: number;
 };
 export type BudgetScope = 'caller' | 'provider';
 export type Enforcement = 'block' | 'warn';
@@ -12,11 +13,15 @@ export type ScopedBudget = Budget & {
 };
 export type BudgetAlert = {
   id: string; scope: BudgetScope; subject_id: string; threshold_pct: number; currency: Currency;
-  daily_limit: string; charged: string; period_start_ms: number; resets_at_ms: number; created_at_ms: number;
+  period: BudgetPeriod; limit: string; daily_limit: string | null;
+  charged: string; period_start_ms: number; resets_at_ms: number; created_at_ms: number;
   status: 'pending' | 'delivered' | 'failed'; attempts: number; next_attempt_at_ms: number;
 };
 
 export const configuredAmount = /^[0-9]{1,9}(\.[0-9]{1,6})?$/;
+export const isZeroBudgetLimit = (value: unknown) => typeof value === 'string' && /^0+(\.0+)?$/.test(value);
+export const validBudgetTimezone = (value: unknown): value is string => typeof value === 'string'
+  && value.length <= 64 && /^[A-Za-z0-9_+.-]+(\/[A-Za-z0-9_+.-]+)*$/.test(value);
 const reportAmount = /^[0-9]+(\.[0-9]{1,12})?$/;
 export const version = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const monetary = (value: unknown) => typeof value === 'string' && reportAmount.test(value);
@@ -33,9 +38,17 @@ export function validTotals(value: Totals) {
 export function readBudget(raw: unknown): Budget {
   const value = raw as Budget;
   if (!validTotals(value) || !version(value.version) || !timestamp(value.resets_at_ms)
-    || ![value.daily_limit, value.remaining, value.overrun].every(item => item === null || monetary(item)))
+    || ![value.remaining, value.overrun].every(item => item === null || monetary(item))
+    || (value.period_start_ms !== undefined
+      && (!timestamp(value.period_start_ms) || value.period_start_ms >= value.resets_at_ms)))
     throw new Error('invalid_llm_budget');
-  return value;
+  const terms = readBudgetTerms(value);
+  const legacy = value.period === undefined && value.limit === undefined && value.timezone === undefined;
+  const timezone = legacy ? 'UTC' : value.timezone;
+  if (!terms || !validBudgetTimezone(timezone) || (terms.period === 'day' && timezone !== 'UTC')
+    || (!legacy && value.period_start_ms === undefined))
+    throw new Error('invalid_llm_budget');
+  return { ...value, ...terms, timezone };
 }
 
 export function readScopedBudget(raw: unknown, scope: BudgetScope, subjectId: string): ScopedBudget {
@@ -45,7 +58,8 @@ export function readScopedBudget(raw: unknown, scope: BudgetScope, subjectId: st
     || (budget.enforcement !== 'block' && budget.enforcement !== 'warn')
     || !Array.isArray(budget.thresholds_pct) || budget.thresholds_pct.length > 20
     || !budget.thresholds_pct.every((value, index, list) => threshold(value) && (!index || value > list[index - 1]))
-    || (budget.daily_limit === null && budget.thresholds_pct.length > 0))
+    || (budget.limit === null && budget.thresholds_pct.length > 0)
+    || (isZeroBudgetLimit(budget.limit) && (budget.enforcement !== 'block' || budget.thresholds_pct.length > 0)))
     throw new Error('invalid_llm_scoped_budget');
   return budget;
 }
@@ -62,15 +76,29 @@ export function parseBudgetThresholds(value: string) {
 
 export function readBudgetAlerts(raw: unknown): BudgetAlert[] {
   const rows = (raw as { items?: BudgetAlert[] } | null)?.items;
-  if (!Array.isArray(rows) || rows.length > 100 || !rows.every(alert =>
-    !!alert && typeof alert.id === 'string' && alert.id.length > 0 && alert.id.length <= 128
-    && (alert.scope === 'caller' || alert.scope === 'provider') && subject(alert.subject_id, alert.scope)
-    && threshold(alert.threshold_pct) && currencies.includes(alert.currency)
-    && monetary(alert.daily_limit) && monetary(alert.charged)
-    && timestamp(alert.period_start_ms) && timestamp(alert.resets_at_ms)
-    && alert.period_start_ms < alert.resets_at_ms && timestamp(alert.created_at_ms)
-    && ['pending', 'delivered', 'failed'].includes(alert.status)
-    && version(alert.attempts) && timestamp(alert.next_attempt_at_ms)
-  )) throw new Error('invalid_llm_budget_alerts');
-  return rows;
+  if (!Array.isArray(rows) || rows.length > 100) throw new Error('invalid_llm_budget_alerts');
+  return rows.map(alert => {
+    if (!alert || typeof alert.id !== 'string' || alert.id.length === 0 || alert.id.length > 128
+      || (alert.scope !== 'caller' && alert.scope !== 'provider') || !subject(alert.subject_id, alert.scope)
+      || !threshold(alert.threshold_pct) || !currencies.includes(alert.currency) || !monetary(alert.charged)
+      || !timestamp(alert.period_start_ms) || !timestamp(alert.resets_at_ms)
+      || alert.period_start_ms >= alert.resets_at_ms || !timestamp(alert.created_at_ms)
+      || !['pending', 'delivered', 'failed'].includes(alert.status)
+      || !version(alert.attempts) || !timestamp(alert.next_attempt_at_ms))
+      throw new Error('invalid_llm_budget_alerts');
+    const terms = readBudgetTerms(alert);
+    if (!terms || terms.limit === null || isZeroBudgetLimit(terms.limit)) throw new Error('invalid_llm_budget_alerts');
+    return { ...alert, period: terms.period, limit: terms.limit };
+  });
+}
+
+function readBudgetTerms(value: { period?: BudgetPeriod; limit?: string | null; daily_limit: string | null }) {
+  const legacy = value.period === undefined && value.limit === undefined;
+  const period = legacy ? 'day' : value.period;
+  const limit = legacy ? value.daily_limit : value.limit;
+  if ((period !== 'day' && period !== 'quarter') || (limit !== null && (typeof limit !== 'string' || !monetary(limit))))
+    return null;
+  if (period === 'day' ? value.daily_limit !== limit || isZeroBudgetLimit(limit) : value.daily_limit !== null)
+    return null;
+  return { period, limit };
 }

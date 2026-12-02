@@ -367,7 +367,7 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 使用 Chat 音频输出时，将别名设为**对话补全（音频输出）**，并请求 `modalities=["text","audio"]`。完整响应从 `message.audio` 读取，PCM16 流式片段从 `delta.audio` 读取。 [音频输出协议](../../llm-registry.md#chat-audio-output)
 
-在**支出与预算**中为团队的调用方或供应商设置按 UTC 日重置的预算，可选告警或拦截。阈值告警可在控制台查看，也可发送到运维配置的 webhook。 [按范围配置支出预算](../../llm-registry.md#caller-and-provider-spend-budgets)
+在**支出与预算**中为团队、调用方或供应商选择 UTC 日预算，或按 IANA 时区计算的自然季度预算。调用方和供应商预算支持告警或拦截，阈值告警可在控制台查看，也可发送到运维配置的 webhook。 [按范围配置支出预算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
