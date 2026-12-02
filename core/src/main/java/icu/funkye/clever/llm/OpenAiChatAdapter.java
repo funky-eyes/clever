@@ -1482,7 +1482,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                             anthropic,
                             azure,
                             audioFormat != null,
-                            logprobs);
+                            logprobs,
+                            body.path("n").asInt(1));
         }
         try {
             var result = buffered(

@@ -45,7 +45,7 @@ final class OpenAiChatJson {
             "logprobs",
             "top_logprobs",
             "n");
-    private static final int MAX_CHOICES = 4;
+    static final int MAX_CHOICES = 4;
     private static final Set<String> REASONING_EFFORTS =
             Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
     private static final String[] REASONING_FIELDS = {"reasoning_content", "reasoning", "reasoning_text"};
@@ -116,11 +116,8 @@ final class OpenAiChatJson {
             var n = body.get("n");
             if (!whole(n) || n.longValue() < 1 || n.longValue() > MAX_CHOICES)
                 throw Failure.invalid("n", "Expected one to four choices.");
-            if (n.longValue() > 1
-                    && (body.path("stream").asBoolean(false)
-                            || body.has("audio")
-                            || OpenAiChatContent.hasAudio(body.path("messages"))))
-                throw Failure.invalid("n", "Multiple choices require a buffered Chat request without audio.");
+            if (n.longValue() > 1 && (body.has("audio") || OpenAiChatContent.hasAudio(body.path("messages"))))
+                throw Failure.invalid("n", "Multiple choices require a Chat request without audio.");
         }
         if (body.has("max_tokens") && body.has("max_completion_tokens"))
             throw Failure.invalid("max_tokens", "Specify one token limit.");

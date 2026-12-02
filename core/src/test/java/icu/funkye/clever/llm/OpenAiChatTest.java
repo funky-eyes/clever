@@ -42,7 +42,7 @@ class OpenAiChatTest {
                 "\"stream\":true,\"stream_options\":{\"include_usage\":3}",
                 "\"stream\":null",
                 "\"n\":5",
-                "\"n\":2,\"stream\":true",
+                "\"n\":0",
                 "\"tools\":[]",
                 "\"temperature\":2.1",
                 "\"temperature\":\"1\"",
