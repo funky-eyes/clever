@@ -59,7 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class ApacheRemoteImageClientTest {
+class ApacheRemoteMediaClientTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final String PNG =
@@ -76,6 +76,7 @@ class ApacheRemoteImageClientTest {
             var approved = new AtomicInteger();
             var image = client.fetch(
                     fixture.url("localhost", "/image"),
+                    ApacheRemoteMediaClient.Kind.IMAGE,
                     deadline(),
                     128,
                     RequestAbortSignal.NONE,
@@ -89,6 +90,7 @@ class ApacheRemoteImageClientTest {
 
             assertThatThrownBy(() -> client.fetch(
                             fixture.url("wrong.test", "/image"),
+                            ApacheRemoteMediaClient.Kind.IMAGE,
                             deadline(),
                             128,
                             RequestAbortSignal.NONE,
@@ -99,6 +101,7 @@ class ApacheRemoteImageClientTest {
 
             assertThatThrownBy(() -> client.fetch(
                             fixture.url("localhost", "/redirect"),
+                            ApacheRemoteMediaClient.Kind.IMAGE,
                             deadline(),
                             128,
                             RequestAbortSignal.NONE,
@@ -107,6 +110,7 @@ class ApacheRemoteImageClientTest {
             assertThat(fixture.calls).hasValue(2);
             assertThatThrownBy(() -> client.fetch(
                             fixture.url("localhost", "/oversize"),
+                            ApacheRemoteMediaClient.Kind.IMAGE,
                             deadline(),
                             128,
                             RequestAbortSignal.NONE,
@@ -114,6 +118,7 @@ class ApacheRemoteImageClientTest {
                     .isInstanceOf(IOException.class);
             assertThatThrownBy(() -> client.fetch(
                             fixture.url("localhost", "/invalid"),
+                            ApacheRemoteMediaClient.Kind.IMAGE,
                             deadline(),
                             128,
                             RequestAbortSignal.NONE,
@@ -122,7 +127,12 @@ class ApacheRemoteImageClientTest {
             assertThat(fixture.calls).hasValue(4);
             var stale = new IllegalStateException("test provider changed");
             assertThatThrownBy(() -> client.fetch(
-                            fixture.url("localhost", "/image"), deadline(), 128, RequestAbortSignal.NONE, () -> {
+                            fixture.url("localhost", "/image"),
+                            ApacheRemoteMediaClient.Kind.IMAGE,
+                            deadline(),
+                            128,
+                            RequestAbortSignal.NONE,
+                            () -> {
                                 throw stale;
                             }))
                     .isSameAs(stale);
@@ -130,15 +140,19 @@ class ApacheRemoteImageClientTest {
             fixture.resolvedAddress.set(InetAddress.getByAddress(new byte[] {127, 0, 0, 2}));
             assertThatThrownBy(() -> client.fetch(
                             fixture.url("localhost", "/image"),
+                            ApacheRemoteMediaClient.Kind.IMAGE,
                             deadline(),
                             128,
                             RequestAbortSignal.NONE,
                             approved::incrementAndGet))
                     .isInstanceOf(IOException.class);
             assertThat(fixture.calls).hasValue(4);
-            assertThat(client.allows(fixture.url("localhost", "/image?credential=ignored")))
+            assertThat(client.allows(
+                            fixture.url("localhost", "/image?credential=ignored"), ApacheRemoteMediaClient.Kind.IMAGE))
                     .isFalse();
-            assertThat(client.allows(fixture.url("localhost", "/image").replace("https:", "http:")))
+            assertThat(client.allows(
+                            fixture.url("localhost", "/image").replace("https:", "http:"),
+                            ApacheRemoteMediaClient.Kind.IMAGE))
                     .isFalse();
             assertThatThrownBy(() -> new UpstreamTargetPolicy(Set.of(), false).resolveHostPort("localhost", 443))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -202,11 +216,16 @@ class ApacheRemoteImageClientTest {
                     registry, team, "openai", url + "/chat", "chat-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
             var azureModel = model(
                     registry, team, "azure-openai", url, "azure-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var nativePdf = model(
+                    registry, team, "openai", url + "/pdf-native", "pdf-native", LlmRegistry.Capability.RESPONSES);
+            var chatPdf = model(
+                    registry, team, "openai", url + "/pdf-chat", "pdf-chat", LlmRegistry.Capability.RESPONSES_BRIDGE);
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
             var caller = new ApiTokenRecord(
                     id(), owner.id(), "authorized", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            registry.issue(caller, Set.of(nativeModel.id(), bridgeModel.id(), azureModel.id()));
+            registry.issue(
+                    caller, Set.of(nativeModel.id(), bridgeModel.id(), azureModel.id(), nativePdf.id(), chatPdf.id()));
             var other = new ApiTokenRecord(
                     id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(other, Set.of(bridgeModel.id()));
@@ -274,6 +293,27 @@ class ApacheRemoteImageClientTest {
                         .isEqualTo(429);
                 assertThat(fixture.calls).hasValue(3);
                 assertThat(calls).hasValue(3);
+                String pdfUrl = fixture.url("localhost", "/document.pdf");
+                String nativePdfInput = fileRequest(nativePdf.name(), pdfUrl);
+                assertThat(disabled.post(endpoint, bearer, nativePdfInput).statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(endpoint, jwt.issueApiToken(other), nativePdfInput)
+                                .statusCode())
+                        .isEqualTo(403);
+                assertThat(fixture.calls).hasValue(3);
+                for (var model : List.of(nativePdf, chatPdf)) {
+                    var response = gateway.post(endpoint, bearer, fileRequest(model.name(), pdfUrl));
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                    assertThat(received.get())
+                            .contains("data:application/pdf;base64,JVBERi0xLjcK", "manual.pdf")
+                            .doesNotContain(pdfUrl, "file_id");
+                }
+                String badPdf = fixture.url("localhost", "/spoof.pdf");
+                var bad = gateway.post(endpoint, bearer, fileRequest(nativePdf.name(), badPdf));
+                assertThat(bad.statusCode()).isEqualTo(502);
+                assertThat(bad.body()).contains("remote_file_unavailable").doesNotContain(badPdf);
+                assertThat(calls).hasValue(5);
+                assertThat(fixture.calls).hasValue(6);
             }
         } finally {
             upstream.stop(0);
@@ -284,11 +324,12 @@ class ApacheRemoteImageClientTest {
         return new JdbcLlmUsageStore(db).diagnostics(team, key).size();
     }
 
-    private static ApacheRemoteImageClient client(ApacheHttpRuntime runtime, ImageServer server, Set<String> hosts)
+    private static ApacheRemoteMediaClient client(ApacheHttpRuntime runtime, ImageServer server, Set<String> hosts)
             throws Exception {
-        return new ApacheRemoteImageClient(
+        return new ApacheRemoteMediaClient(
                 runtime,
                 TIMEOUT,
+                hosts,
                 hosts,
                 tls(false),
                 host -> {
@@ -305,6 +346,13 @@ class ApacheRemoteImageClientTest {
                 .formatted(alias, url);
     }
 
+    private static String fileRequest(String alias, String url) {
+        return """
+                {"model":"%s","input":[{"role":"user","content":[{"type":"input_file","file_id":"%s","filename":"manual.pdf"}]}]}
+                """
+                .formatted(alias, url);
+    }
+
     private static LlmRegistry.Model model(
             JdbcLlmRegistry registry,
             String team,
@@ -315,14 +363,15 @@ class ApacheRemoteImageClientTest {
             throws Exception {
         var provider = new LlmRegistry.Provider(id(), team, alias, base, adapter, true, true, 0);
         registry.createProvider(provider, "provider-credential");
-        var model = new LlmRegistry.Model(id(), team, alias, provider.id(), "fixture", true, 0, capability);
+        String providerModel = alias.startsWith("pdf-") ? "gpt-4o" : "fixture";
+        var model = new LlmRegistry.Model(id(), team, alias, provider.id(), providerModel, true, 0, capability);
         registry.createModel(model);
         return model;
     }
 
     private static SSLContext tls(boolean server) throws Exception {
         Certificate cert;
-        try (var input = ApacheRemoteImageClientTest.class.getResourceAsStream(CERT)) {
+        try (var input = ApacheRemoteMediaClientTest.class.getResourceAsStream(CERT)) {
             cert = CertificateFactory.getInstance("X.509").generateCertificate(input);
         }
         var store = KeyStore.getInstance(KeyStore.getDefaultType());
@@ -331,7 +380,7 @@ class ApacheRemoteImageClientTest {
         if (server) {
             var password = new char[0];
             byte[] encoded;
-            try (var input = ApacheRemoteImageClientTest.class.getResourceAsStream(KEY)) {
+            try (var input = ApacheRemoteMediaClientTest.class.getResourceAsStream(KEY)) {
                 String pem = new String(input.readAllBytes(), StandardCharsets.US_ASCII);
                 encoded = Base64.getMimeDecoder()
                         .decode(pem.replace("-----BEGIN PRIVATE KEY-----", "")
@@ -380,7 +429,9 @@ class ApacheRemoteImageClientTest {
                     byte[] body = "/oversize".equals(path)
                             ? new byte[256]
                             : "/invalid".equals(path) ? new byte[] {0, 1, 2} : IMAGE;
-                    exchange.getResponseHeaders().add("Content-Type", "image/png");
+                    if ("/document.pdf".equals(path)) body = "%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII);
+                    exchange.getResponseHeaders()
+                            .add("Content-Type", path.endsWith(".pdf") ? "application/pdf" : "image/png");
                     exchange.sendResponseHeaders(200, body.length);
                     exchange.getResponseBody().write(body);
                 }

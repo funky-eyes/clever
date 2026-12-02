@@ -10,7 +10,7 @@ import static icu.funkye.clever.llm.OpenAiResponses.matches;
 
 /** Resolves team-owned PDF handles and fences their identity again immediately before inference. */
 final class OpenAiResponsesFiles {
-    private static final long MAX_PDF_BYTES = 50_000_000;
+    static final long MAX_PDF_BYTES = 50_000_000;
     private static final Set<String> PDF_PURPOSES = Set.of("user_data", "assistants");
     private static final Set<String> FILE_STATUSES = Set.of("uploaded", "processed");
 
@@ -19,18 +19,21 @@ final class OpenAiResponsesFiles {
     private final LlmCallerAccess.Caller caller;
     private final String team;
     private final Map<String, LlmFileStore.Entry> entries;
+    private final long pdfBytes;
 
     private OpenAiResponsesFiles(
             LlmFileStore files,
             LlmCallerAccess access,
             LlmCallerAccess.Caller caller,
             String team,
-            Map<String, LlmFileStore.Entry> entries) {
+            Map<String, LlmFileStore.Entry> entries,
+            long pdfBytes) {
         this.files = files;
         this.access = access;
         this.caller = caller;
         this.team = team;
         this.entries = Map.copyOf(entries);
+        this.pdfBytes = pdfBytes;
     }
 
     static OpenAiResponsesFiles bind(
@@ -49,7 +52,7 @@ final class OpenAiResponsesFiles {
             totalBytes += entry.bytes();
             if (totalBytes > MAX_PDF_BYTES) throw Failure.invalid("input", "PDF attachments exceed 50 MB.");
         }
-        var bound = new OpenAiResponsesFiles(files, access, caller, team, entries);
+        var bound = new OpenAiResponsesFiles(files, access, caller, team, entries, totalBytes);
         bound.checkAliasAccess();
         return bound;
     }
@@ -72,7 +75,9 @@ final class OpenAiResponsesFiles {
         for (var item : body.path("input")) {
             for (var part : item.path("content")) {
                 if (!matches(part.path("type"), "input_file") || !part.has("file_id")) continue;
-                var entry = entries.get(part.path("file_id").textValue());
+                var id = part.path("file_id").textValue();
+                if (OpenAiChatContent.https(id)) continue;
+                var entry = entries.get(id);
                 if (entry == null) throw OpenAiFiles.notFound();
                 ((ObjectNode) part).put("file_id", entry.upstreamId());
             }
@@ -82,7 +87,7 @@ final class OpenAiResponsesFiles {
                 request.stream(),
                 request.tools(),
                 request.bridgeTools(),
-                request.media(),
+                request.media().withPdfBytes(pdfBytes),
                 request.originalEffort());
     }
 

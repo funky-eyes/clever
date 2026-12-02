@@ -89,10 +89,13 @@ final class OpenAiResponses {
     }
 
     static Request readRequest(byte[] bytes) {
-        return readRequest(bytes, url -> false);
+        return readRequest(bytes, (url, kind) -> false);
     }
 
-    static Request readRequest(byte[] bytes, java.util.function.Predicate<String> allowRemote) {
+    static Request readRequest(
+            byte[] bytes,
+            java.util.function.BiPredicate<String, icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind>
+                    allowRemote) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
@@ -184,7 +187,10 @@ final class OpenAiResponses {
     }
 
     private static OpenAiResponsesMedia.Input validateInput(
-            JsonNode input, boolean continuation, java.util.function.Predicate<String> allowRemote) {
+            JsonNode input,
+            boolean continuation,
+            java.util.function.BiPredicate<String, icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind>
+                    allowRemote) {
         if (text(input, Integer.MAX_VALUE)) return OpenAiResponsesMedia.Input.EMPTY;
         if (!array(input) || input.isEmpty()) throw Failure.invalid("input", "Expected text or up to 128 input items.");
         var media = new OpenAiResponsesMedia.Validation(allowRemote);

@@ -6,7 +6,7 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
-import icu.funkye.clever.upstream.ApacheRemoteImageClient;
+import icu.funkye.clever.upstream.ApacheRemoteMediaClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -101,9 +101,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return usageStore;
     }
 
-    GatewayResponse respondWithRemoteImages(
+    GatewayResponse respondWithRemoteMedia(
             OpenAiResponses.Request input,
-            ApacheRemoteImageClient images,
+            ApacheRemoteMediaClient downloads,
             LlmRegistry.Model model,
             String wire,
             URI base,
@@ -117,10 +117,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiResponses.NativeIds ids,
             LlmCallerStore.Recheck recheck)
             throws Exception {
-        if (images == null || usageStore == null || !LlmRegistry.openAiChatWire(wire)) throw Failure.provider();
+        if (downloads == null || usageStore == null || !LlmRegistry.openAiChatWire(wire)) throw Failure.provider();
         var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
         try {
-            var hydrated = OpenAiResponsesMedia.hydrate(input, images, maxRequestBytes, deadline, abort, recheck);
+            var hydrated = OpenAiResponsesMedia.hydrate(input, downloads, maxRequestBytes, deadline, abort, recheck);
             recheck.run();
             if (abort.isAborted()) throw new IOException("Request aborted");
             return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
@@ -1101,7 +1101,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (MEDIA_USAGE.isBound()) {
             var media = MEDIA_USAGE.get();
             if (media.claimed || !media.key.equals(key))
-                throw new IllegalStateException("Invalid remote image admission");
+                throw new IllegalStateException("Invalid remote media admission");
             media.claimed = true;
             return media.attempt;
         }

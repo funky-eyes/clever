@@ -22,50 +22,76 @@ import java.util.regex.Pattern;
 
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
-/** A dedicated direct TLS profile for publicly reachable, explicitly allowed image origins. */
-public final class ApacheRemoteImageClient implements AutoCloseable {
-    private static final String SETTING = "CLEVER_LLM_RESPONSES_REMOTE_IMAGE_HOSTS";
+/** A dedicated direct TLS profile for publicly reachable, explicitly allowed media origins. */
+public final class ApacheRemoteMediaClient implements AutoCloseable {
+    private static final String IMAGE_SETTING = "CLEVER_LLM_RESPONSES_REMOTE_IMAGE_HOSTS";
+    private static final String FILE_SETTING = "CLEVER_LLM_RESPONSES_REMOTE_FILE_HOSTS";
+
+    public enum Kind {
+        IMAGE("image/png, image/jpeg, image/webp, image/gif"),
+        PDF("application/pdf");
+
+        final String accept;
+
+        Kind(String accept) {
+            this.accept = accept;
+        }
+    }
+
     private static final Pattern HOST =
             Pattern.compile("(?i)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*");
     private static final Set<String> TYPES = Set.of("image/png", "image/jpeg", "image/webp", "image/gif");
     private final Semaphore requests = new Semaphore(16);
     private final Semaphore lookups = new Semaphore(16);
-    private final Set<String> hosts;
+    private final Set<String> imageHosts;
+    private final Set<String> fileHosts;
     private final ApacheAsyncHttpTransport transport;
     private final boolean testPort;
 
-    public static ApacheRemoteImageClient fromSystem(ApacheHttpRuntime runtime, Duration connectTimeout) {
-        String raw = RuntimeSettings.getenv(SETTING);
-        if (raw == null || raw.isBlank()) return null;
-        var hosts = Arrays.stream(raw.split(",", -1))
-                .map(String::strip)
-                .map(host -> host.toLowerCase(Locale.ROOT))
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    public static ApacheRemoteMediaClient fromSystem(ApacheHttpRuntime runtime, Duration connectTimeout) {
+        var imageHosts = hosts(IMAGE_SETTING);
+        var fileHosts = hosts(FILE_SETTING);
+        if (imageHosts.isEmpty() && fileHosts.isEmpty()) return null;
         var policy = new UpstreamTargetPolicy(Set.of(), false);
-        return new ApacheRemoteImageClient(
+        return new ApacheRemoteMediaClient(
                 runtime,
                 connectTimeout,
-                hosts,
+                imageHosts,
+                fileHosts,
                 SSLContexts.createDefault(),
                 host -> publicAddress(policy, host),
                 false);
     }
 
-    ApacheRemoteImageClient(
-            ApacheHttpRuntime runtime,
-            Duration connectTimeout,
-            Set<String> hosts,
-            SSLContext tls,
-            ApacheAsyncHttpTransport.Lookup lookup,
-            boolean testPort) {
-        if (hosts.isEmpty()
-                || hosts.size() > 100
+    private static Set<String> hosts(String setting) {
+        String raw = RuntimeSettings.getenv(setting);
+        if (raw == null || raw.isBlank()) return Set.of();
+        return Arrays.stream(raw.split(",", -1))
+                .map(String::strip)
+                .map(host -> host.toLowerCase(Locale.ROOT))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
+    private static Set<String> validateHosts(Set<String> hosts, String setting) {
+        if (hosts.size() > 100
                 || hosts.stream()
                         .anyMatch(host -> host.length() > 253
                                 || !HOST.matcher(host).matches()
                                 || host.chars().allMatch(c -> c == '.' || c >= '0' && c <= '9')))
-            throw new IllegalArgumentException("Invalid exact hostname in " + SETTING);
-        this.hosts = Set.copyOf(hosts);
+            throw new IllegalArgumentException("Invalid exact hostname in " + setting);
+        return Set.copyOf(hosts);
+    }
+
+    ApacheRemoteMediaClient(
+            ApacheHttpRuntime runtime,
+            Duration connectTimeout,
+            Set<String> imageHosts,
+            Set<String> fileHosts,
+            SSLContext tls,
+            ApacheAsyncHttpTransport.Lookup lookup,
+            boolean testPort) {
+        this.imageHosts = validateHosts(imageHosts, IMAGE_SETTING);
+        this.fileHosts = validateHosts(fileHosts, FILE_SETTING);
         this.testPort = testPort;
         transport = ApacheAsyncHttpTransport.directPinned(runtime, connectTimeout, tls, host -> {
             if (!lookups.tryAcquire()) throw failed();
@@ -88,13 +114,14 @@ public final class ApacheRemoteImageClient implements AutoCloseable {
                         || prefix == 0x2002
                         || prefix == 0x3ffe
                         || prefix == 0x3fff && (bytes[2] & 0xf0) == 0)
-                    throw new IllegalArgumentException("Excluded IPv6 image destination");
+                    throw new IllegalArgumentException("Excluded IPv6 media destination");
             }
         }
         return resolved.addresses().getFirst();
     }
 
-    public boolean allows(String value) {
+    public boolean allows(String value, Kind kind) {
+        var hosts = kind == Kind.IMAGE ? imageHosts : fileHosts;
         try {
             URI uri = URI.create(value);
             int port = uri.getPort();
@@ -111,22 +138,23 @@ public final class ApacheRemoteImageClient implements AutoCloseable {
         }
     }
 
-    public record Image(String type, byte[] bytes) {}
+    public record Media(String type, byte[] bytes) {}
 
-    public Image fetch(
+    public Media fetch(
             String value,
+            Kind kind,
             long deadline,
             int maxBytes,
             RequestAbortSignal abort,
             ApacheAsyncHttpTransport.BeforeDispatch recheck)
             throws Exception {
-        if (maxBytes <= 0 || !allows(value)) throw failed();
+        if (maxBytes <= 0 || !allows(value, kind)) throw failed();
         long nanos = deadline - System.nanoTime();
         if (nanos <= 0 || abort.isAborted() || !requests.tryAcquire()) throw failed();
         try {
             var request = HttpRequest.newBuilder(URI.create(value))
                     .GET()
-                    .header("Accept", "image/png, image/jpeg, image/webp, image/gif")
+                    .header("Accept", kind.accept)
                     .build();
             var future = transport.sendAsync(
                     request,
@@ -161,10 +189,10 @@ public final class ApacheRemoteImageClient implements AutoCloseable {
             var encoding = response.headers().allValues("content-encoding");
             String type = types.size() == 1 ? types.getFirst().toLowerCase(Locale.ROOT) : "";
             if (response.statusCode() != 200
-                    || !TYPES.contains(type)
+                    || !(kind == Kind.IMAGE ? TYPES.contains(type) : kind.accept.equals(type))
                     || !encoding.isEmpty() && !encoding.equals(java.util.List.of("identity"))
                     || !matches(type, response.body())) throw failed();
-            return new Image(type, response.body());
+            return new Media(type, response.body());
         } finally {
             requests.release();
         }
@@ -172,6 +200,7 @@ public final class ApacheRemoteImageClient implements AutoCloseable {
 
     private static boolean matches(String type, byte[] bytes) {
         return switch (type) {
+            case "application/pdf" -> prefix(bytes, 0, '%', 'P', 'D', 'F', '-');
             case "image/png" -> prefix(bytes, 0, 0x89, 'P', 'N', 'G', 13, 10, 26, 10);
             case "image/jpeg" -> prefix(bytes, 0, 0xff, 0xd8, 0xff);
             case "image/webp" -> prefix(bytes, 0, 'R', 'I', 'F', 'F') && prefix(bytes, 8, 'W', 'E', 'B', 'P');
@@ -191,13 +220,13 @@ public final class ApacheRemoteImageClient implements AutoCloseable {
         private final Exception failure;
 
         Rejected(Exception failure) {
-            super("Remote image dispatch rejected");
+            super("Remote media dispatch rejected");
             this.failure = failure;
         }
     }
 
     private static IOException failed() {
-        return new IOException("Remote image download failed");
+        return new IOException("Remote media download failed");
     }
 
     @Override

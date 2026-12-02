@@ -10,7 +10,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
-import icu.funkye.clever.upstream.ApacheRemoteImageClient;
+import icu.funkye.clever.upstream.ApacheRemoteMediaClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -33,7 +33,7 @@ public final class OpenAiApi {
     private final OpenAiChatAdapter adapter;
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
     private final LlmChatGuardrails guardrails;
-    private final ApacheRemoteImageClient remoteImages;
+    private final ApacheRemoteMediaClient remoteMedia;
     private final LlmHeadroom headroom;
     private final LlmExactChatCache chatCache;
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
@@ -110,17 +110,8 @@ public final class OpenAiApi {
             SecretCipher secretCipher,
             TelemetryTracer telemetry,
             LlmChatGuardrails guardrails,
-            ApacheRemoteImageClient remoteImages) {
-        this(
-                callers,
-                adapter,
-                maxRequestBytes,
-                maxUploadBytes,
-                secretCipher,
-                telemetry,
-                guardrails,
-                null,
-                remoteImages);
+            ApacheRemoteMediaClient remoteMedia) {
+        this(callers, adapter, maxRequestBytes, maxUploadBytes, secretCipher, telemetry, guardrails, null, remoteMedia);
     }
 
     public OpenAiApi(
@@ -132,9 +123,9 @@ public final class OpenAiApi {
             TelemetryTracer telemetry,
             LlmChatGuardrails guardrails,
             LlmRedisReplyStore redis,
-            ApacheRemoteImageClient remoteImages) {
+            ApacheRemoteMediaClient remoteMedia) {
         this.chatCache = new LlmExactChatCache(redis);
-        this.remoteImages = remoteImages;
+        this.remoteMedia = remoteMedia;
         this.sharedSemantic = redis == null ? null : new LlmRedisSemanticCache(redis);
         this.callers = callers;
         this.guardrails = guardrails;
@@ -368,7 +359,8 @@ public final class OpenAiApi {
                 : null;
         var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
         var responses = capability == LlmRegistry.Capability.RESPONSES
-                ? OpenAiResponses.readRequest(request.body(), url -> remoteImages != null && remoteImages.allows(url))
+                ? OpenAiResponses.readRequest(
+                        request.body(), (url, kind) -> remoteMedia != null && remoteMedia.allows(url, kind))
                 : null;
         var completions =
                 capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
@@ -432,7 +424,7 @@ public final class OpenAiApi {
             OpenAiResponses.configure(responses, stateful);
             if (responses.media().audio()
                     || responses.media().pdf()
-                    || responses.media().remoteImages() > 0) {
+                    || responses.media().remoteParts() > 0) {
                 routes = trace.filter(
                         routes,
                         route -> responses
@@ -1045,7 +1037,7 @@ public final class OpenAiApi {
                                     || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
                             return null;
                         });
-                if (responses != null && responses.media().remoteImages() > 0) {
+                if (responses != null && responses.media().remoteParts() > 0) {
                     var ids = responseIds(stored, binding, route, account, credentialId);
                     var verifyCurrentProvider = (LlmCallerStore.Recheck) () -> {
                         currentProvider.run();
@@ -1053,9 +1045,9 @@ public final class OpenAiApi {
                         if (responseFileFence != null) responseFileFence.run();
                     };
                     var mediaInput = effort.responses(responses);
-                    return adapter.respondWithRemoteImages(
+                    return adapter.respondWithRemoteMedia(
                             responseFiles == null ? mediaInput : responseFiles.project(mediaInput),
-                            remoteImages,
+                            remoteMedia,
                             model,
                             wire,
                             base,

@@ -433,6 +433,8 @@ clever.snapshot.outage.max.age.ms=3600000
 
 # Exact public HTTPS hostnames for remote Responses images, comma separated and disabled when empty. Environment: CLEVER_LLM_RESPONSES_REMOTE_IMAGE_HOSTS.
 # clever.llm.responses.remote.image.hosts=
+# Exact public HTTPS hostnames for remote Responses files, comma separated and disabled when empty. Environment: CLEVER_LLM_RESPONSES_REMOTE_FILE_HOSTS.
+# clever.llm.responses.remote.file.hosts=
 
 # Lifetime of new Video job handles in seconds (1 through 86400). Default: 86400. Environment: CLEVER_LLM_VIDEO_JOB_TTL_SECONDS.
 # clever.llm.video.job.ttl.seconds=
