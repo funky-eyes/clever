@@ -2,8 +2,28 @@ package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -18,10 +38,18 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static icu.funkye.clever.llm.LlmRegistry.Capability.CHAT;
@@ -34,6 +62,58 @@ class VertexLlmTest {
     private static final String CHAT_MODEL = "gemini-3.5-flash";
     private static final String TOOL_MODEL = "gemini-2.5-flash";
     private static final String EMBEDDING_MODEL = "gemini-embedding-001";
+    private static final String CLAUDE_MODEL = "claude-sonnet-4-6@default";
+    private static final String ANTHROPIC_PATH = "/publishers/anthropic/models/";
+    private static final String CLAUDE_BODY =
+            """
+            {"model":"claude","stream":%b,"max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":1024},
+             "tools":[{"name":"lookup","input_schema":{"type":"object"}}],"messages":[
+              {"role":"user","content":"first"},
+              {"role":"assistant","content":[
+               {"type":"thinking","thinking":"Previous thought.","signature":"previous-signature"},
+               {"type":"tool_use","id":"toolu_before","name":"lookup","input":{"id":2}}]},
+              {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_before","content":"found"}]}]}
+            """;
+    private static final String CLAUDE_REPLY =
+            """
+            {"type":"message","id":"msg_fixture","role":"assistant","model":"private-claude","stop_reason":"tool_use",
+             "content":[{"type":"thinking","thinking":"Fixture thought.","signature":"new-signature"},
+             {"type":"tool_use","id":"toolu_new","name":"lookup","input":{"id":3}}],
+             "usage":{"input_tokens":10,"output_tokens":3}}
+            """;
+    private static final String CLAUDE_STREAM =
+            """
+            event: message_start
+            data: {"type":"message_start","message":{"type":"message","id":"msg_fixture","role":"assistant","model":"private-claude","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":0}}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Fixture thought."}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"new-signature"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":0}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_new","name":"lookup","input":{}}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"id\\":3}"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":1}
+
+            event: message_delta
+            data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":3}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+            """;
     private static final String BASE_PATH = "/v1/projects/fixture-project/locations/us-central1";
     private static final String MODEL_PATH = BASE_PATH + "/publishers/google/models/";
     private static final String EMAIL = "fixture@test.iam.gserviceaccount.com";
@@ -335,6 +415,152 @@ class VertexLlmTest {
         assertThat(chunks.getFirst().at("/choices/0/finish_reason").asText()).isEqualTo("content_filter");
     }
 
+    @Test
+    void servesNativeClaudeMessagesAndCountWithSeparateQuotaAndUsage() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var fixture = new Fixture();
+                var db = new HikariDataSource(config);
+                var http = new ApacheLlmTransport(2, BUDGET)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("vertex-claude-owner", null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("vertex-claude", "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var provider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(), team, "vertex", fixture.base().toString(), "vertex", true, true, 0);
+            registry.createProvider(provider, fixture.secret("native-claude-key"));
+            var model = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(), team, "claude", provider.id(), CLAUDE_MODEL, true, 0, CHAT);
+            registry.createModel(model);
+            var jwt = new LocalJwtService(Optional.of("vertex-claude-test-signing-key-32"));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "vertex-claude-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            registry.issue(token, Set.of(model.id()));
+            var usage = new JdbcLlmUsageStore(db);
+            var quotas = new JdbcLlmQuotaStore(db);
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var router = new Router();
+            try (var adapter =
+                    new OpenAiChatAdapter(http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
+                new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
+                String bearer = jwt.issueApiToken(token);
+                var headers = Map.of("anthropic-beta", List.of("interleaved-thinking-2025-05-14,unknown-2025-01-01"));
+                String messages = "/v1/messages";
+                String counts = messages + "/count_tokens";
+                try (var gateway = new NettyHttp1TestServer(router);
+                        var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var unsupported = gateway.post(
+                            messages,
+                            bearer,
+                            """
+                            {"model":"claude","max_tokens":100,"messages":[{"role":"user","content":[
+                             {"type":"image","source":{"type":"url","url":"https://example.invalid/image.png"}}]}]}
+                            """);
+                    assertThat(unsupported.statusCode()).isEqualTo(403);
+                    assertThat(fixture.calls).isEmpty();
+
+                    var buffered = gateway.post(messages, bearer, CLAUDE_BODY.formatted(false), headers);
+                    assertThat(buffered.statusCode()).as(buffered.body()).isEqualTo(200);
+                    var reply = json(buffered.body());
+                    assertThat(reply.path("model").textValue()).isEqualTo("claude");
+                    assertThat(reply.at("/content/0/signature").textValue()).isEqualTo("new-signature");
+                    assertThat(reply.at("/content/1/id").textValue()).isEqualTo("toolu_new");
+                    assertThat(reply.at("/content/1/input/id").intValue()).isEqualTo(3);
+                    assertAssertion(fixture.calls.element(), fixture, "native-claude-key");
+                    assertClaudeRequest(fixture.lastCall(), false);
+                    var requestId =
+                            buffered.headers().firstValue("x-clever-request-id").orElseThrow();
+                    assertThat(usage.diagnostics(team, requestId).getFirst().totalTokens())
+                            .isEqualTo(13);
+
+                    var streamed = gateway.post(messages, bearer, CLAUDE_BODY.formatted(true), headers);
+                    assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
+                    assertThat(streamed.body())
+                            .contains(
+                                    "event: message_stop",
+                                    "Fixture thought.",
+                                    "new-signature",
+                                    "toolu_new",
+                                    "input_json_delta",
+                                    "\"model\":\"claude\"")
+                            .doesNotContain("private-claude", "event: error");
+                    assertClaudeRequest(fixture.lastCall(), true);
+
+                    var countBody =
+                            """
+                            {"model":"claude","messages":[{"role":"user","content":"count only"}]}
+                            """;
+                    quotas.replace(
+                            team, LlmQuotaStore.Scope.MODEL, model.id(), 0, new LlmQuotaStore.Limits(null, 1L, 1L, 1L));
+                    fixture.countBlock = new CountDownLatch(1);
+                    var running = callers.submit(() -> gateway.post(counts, bearer, countBody, headers));
+                    try {
+                        assertThat(fixture.countEntered.await(3, TimeUnit.SECONDS))
+                                .isTrue();
+                        long callsBefore = fixture.calls.size();
+                        assertThat(gateway.post(counts, bearer, countBody, headers)
+                                        .statusCode())
+                                .isEqualTo(429);
+                        assertThat(fixture.calls).hasSize((int) callsBefore);
+                    } finally {
+                        fixture.countBlock.countDown();
+                    }
+                    var counted = running.get(3, TimeUnit.SECONDS);
+                    assertThat(counted.statusCode()).as(counted.body()).isEqualTo(200);
+                    assertThat(json(counted.body()).path("input_tokens").intValue())
+                            .isEqualTo(37);
+                    var countWire = fixture.lastCall();
+                    assertThat(countWire.path()).endsWith(ANTHROPIC_PATH + "count-tokens:rawPredict");
+                    assertThat(countWire.beta()).isNull();
+                    assertThat(json(countWire.body()).path("model").textValue()).isEqualTo("claude-sonnet-4-6");
+                    assertThat(json(countWire.body()).has("anthropic_version")).isFalse();
+                    var countedId =
+                            counted.headers().firstValue("x-clever-request-id").orElseThrow();
+                    var estimate = usage.diagnostics(team, countedId).getFirst();
+                    assertThat(estimate.operation()).isEqualTo("COUNT");
+                    assertThat(estimate.outcome()).isEqualTo("SUCCESS");
+                    assertThat(estimate.totalTokens()).isNull();
+                    assertThat(estimate.inputTokens()).isNull();
+                }
+            }
+        }
+    }
+
+    private static void assertClaudeRequest(Call call, boolean stream) {
+        assertThat(call.path())
+                .endsWith(ANTHROPIC_PATH + CLAUDE_MODEL + (stream ? ":streamRawPredict" : ":rawPredict"));
+        assertThat(call.authorization()).startsWith("Bearer fixture-token-");
+        assertThat(call.beta()).isEqualTo("interleaved-thinking-2025-05-14");
+        var wire = json(call.body());
+        assertThat(wire.path("anthropic_version").textValue()).isEqualTo("vertex-2023-10-16");
+        assertThat(wire.path("stream").booleanValue()).isEqualTo(stream);
+        assertThat(wire.has("model")).isFalse();
+        assertThat(wire.at("/thinking/budget_tokens").intValue()).isEqualTo(1024);
+        assertThat(wire.at("/messages/1/content/0/signature").textValue()).isEqualTo("previous-signature");
+        assertThat(wire.at("/messages/2/content/0/tool_use_id").textValue()).isEqualTo("toolu_before");
+    }
+
     private static ObjectNode invokeChat(
             VertexLlm adapter,
             Fixture fixture,
@@ -429,12 +655,14 @@ class VertexLlmTest {
         return result;
     }
 
-    private record Call(String path, String authorization, String body) {}
+    private record Call(String path, String authorization, String beta, String body) {}
 
     private static final class Fixture implements AutoCloseable {
         private final HttpServer server;
         private final AtomicInteger tokens = new AtomicInteger();
         final ConcurrentLinkedQueue<Call> calls = new ConcurrentLinkedQueue<>();
+        final CountDownLatch countEntered = new CountDownLatch(1);
+        volatile CountDownLatch countBlock;
 
         Fixture() throws IOException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -464,6 +692,7 @@ class VertexLlmTest {
                 calls.add(new Call(
                         target,
                         exchange.getRequestHeaders().getFirst("Authorization"),
+                        exchange.getRequestHeaders().getFirst("anthropic-beta"),
                         new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
                 if ("/token".equals(target)) {
                     int attempt = tokens.incrementAndGet();
@@ -472,6 +701,22 @@ class VertexLlmTest {
                             .put("token_type", "Bearer")
                             .put("expires_in", attempt == 1 ? 1 : 90);
                     reply(exchange, "application/json; charset=utf-8", token.toString());
+                } else if (target.endsWith(ANTHROPIC_PATH + "count-tokens:rawPredict")) {
+                    countEntered.countDown();
+                    if (countBlock != null) {
+                        try {
+                            if (!countBlock.await(3, TimeUnit.SECONDS))
+                                throw new IOException("Count fixture timed out");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(interrupted);
+                        }
+                    }
+                    reply(exchange, "application/json", "{\"input_tokens\":37}");
+                } else if (target.endsWith(":streamRawPredict")) {
+                    reply(exchange, "text/event-stream", CLAUDE_STREAM);
+                } else if (target.endsWith(":rawPredict")) {
+                    reply(exchange, "application/json", CLAUDE_REPLY);
                 } else if (target.endsWith(":predict")) {
                     reply(
                             exchange,

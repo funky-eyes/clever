@@ -567,10 +567,48 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline,
                 true,
                 input.options().beta());
-        var usage = usageStore == null
-                ? null
-                : LlmUsageAttempt.begin(
-                        usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
+        return relayMessages(input, model, request, abort, deadline, begin(key, credential, model, input.stream()));
+    }
+
+    GatewayResponse messagesOnVertex(
+            AnthropicMessages.Request input,
+            boolean count,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        if (!VertexLlm.supportsAnthropic(input, model.providerModel()))
+            throw Failure.invalid("model", "The configured Vertex Claude model does not support this request.");
+        var usage = count ? beginCount(key, credential, model) : begin(key, credential, model, input.stream());
+        ApacheLlmTransport.Request request;
+        try {
+            request = vertex.prepareAnthropic(input, count, model, base, secret, http, deadline, abort, recheck);
+            if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+            recheck.run();
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+        } catch (Exception e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+        return count
+                ? relayCount(request, abort, deadline, usage)
+                : relayMessages(input, model, request, abort, deadline, usage);
+    }
+
+    private GatewayResponse relayMessages(
+            AnthropicMessages.Request input,
+            LlmRegistry.Model model,
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmUsageAttempt usage)
+            throws IOException, InterruptedException {
         if (input.stream())
             return streams.openMessages(
                     request,
@@ -631,9 +669,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline,
                 true,
                 input.options().beta());
-        var usage = usageStore == null
+        return relayCount(request, abort, deadline, beginCount(key, credential, model));
+    }
+
+    private LlmUsageAttempt beginCount(LlmUsageStore.Key key, String credential, LlmRegistry.Model model) {
+        return usageStore == null
                 ? null
                 : LlmUsageAttempt.beginCount(usageStore, key, credential, model, timeout.toMillis() + 1000L, metrics);
+    }
+
+    private GatewayResponse relayCount(
+            ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, LlmUsageAttempt usage)
+            throws IOException, InterruptedException {
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(response.statusCode(), response.headers(), response.body());

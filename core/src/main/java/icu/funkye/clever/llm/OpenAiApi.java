@@ -411,6 +411,8 @@ public final class OpenAiApi {
             routes = trace.filter(
                     routes,
                     route -> "anthropic".equals(route.adapter())
+                            || ("vertex".equals(route.adapter())
+                                    && VertexLlm.supportsAnthropic(nativeInput, route.providerModel()))
                             || (translated != null && LlmRegistry.openAiChatWire(route.adapter())),
                     "protocol_incompatible");
         if (plainChat && OpenAiChatLogprobs.requested(body) && OpenAiChatLogprobs.incompatible(chatPolicy)) {
@@ -800,6 +802,15 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             deadline);
+                LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
+                        caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                            if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                            if (!wire.equals(freshWire)
+                                    || !secret.equals(freshSecret)
+                                    || !base.equals(freshBase)
+                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                            return null;
+                        });
                 var nativeProvider = adapter.nativeProvider(wire);
                 if (bridge) {
                     var outboundResponses =
@@ -808,18 +819,6 @@ public final class OpenAiApi {
                         var bridgeChat = outboundResponses == responses
                                 ? responsesChat
                                 : OpenAiResponsesChatBridge.request(outboundResponses);
-                        LlmCallerStore.Recheck recheck = () -> callers.dispatchAccount(
-                                caller,
-                                route,
-                                account,
-                                (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                                    if (headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
-                                    if (!wire.equals(freshWire)
-                                            || !secret.equals(freshSecret)
-                                            || !base.equals(freshBase)
-                                            || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
-                                    return null;
-                                });
                         if (nativeProvider != null)
                             return adapter.invokeNative(
                                     nativeProvider,
@@ -832,7 +831,7 @@ public final class OpenAiApi {
                                     dispatchKey,
                                     credentialId,
                                     deadline,
-                                    recheck,
+                                    currentProvider,
                                     outboundResponses);
                         return adapter.invokeAzure(
                                 bridgeChat,
@@ -845,7 +844,7 @@ public final class OpenAiApi {
                                 credentialId,
                                 deadline,
                                 false,
-                                recheck,
+                                currentProvider,
                                 outboundResponses);
                     }
                     return adapter.respondFromChat(
@@ -858,6 +857,22 @@ public final class OpenAiApi {
                             credentialId,
                             deadline,
                             "anthropic".equals(wire));
+                }
+                var outboundMessages = nativeInput == null || outboundBody == body
+                        ? nativeInput
+                        : headroomMessages(outboundBody, nativeInput.options());
+                if (outboundMessages != null && "vertex".equals(wire)) {
+                    return adapter.messagesOnVertex(
+                            outboundMessages,
+                            anthropic == AnthropicAction.COUNT,
+                            model,
+                            base,
+                            secret,
+                            request.requestAborted(),
+                            dispatchKey,
+                            credentialId,
+                            deadline,
+                            currentProvider);
                 }
                 if (nativeProvider != null) {
                     return adapter.invokeNative(
@@ -873,9 +888,6 @@ public final class OpenAiApi {
                             deadline,
                             nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat));
                 }
-                var outboundMessages = nativeInput == null || outboundBody == body
-                        ? nativeInput
-                        : headroomMessages(outboundBody, nativeInput.options());
                 var outboundTranslation = translated == null || outboundBody == body
                         ? translated
                         : OpenAiAnthropicBridge.request(outboundMessages);
@@ -892,20 +904,7 @@ public final class OpenAiApi {
                             credentialId,
                             deadline,
                             outboundTranslation != null,
-                            () -> callers.dispatchAccount(
-                                    caller,
-                                    route,
-                                    account,
-                                    (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                                        if (chat || headroomPolicy != null)
-                                            requireCurrentChatPolicy(route, generationPolicy);
-                                        // The Entra exchange can outlast the first authorization read.
-                                        if (!wire.equals(freshWire)
-                                                || !secret.equals(freshSecret)
-                                                || !base.equals(freshBase)
-                                                || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
-                                        return null;
-                                    }));
+                            currentProvider);
                 }
                 if (nativeInput != null) {
                     if ("openai".equals(wire) && outboundTranslation != null)
