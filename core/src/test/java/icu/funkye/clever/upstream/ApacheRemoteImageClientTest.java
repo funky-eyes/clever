@@ -146,16 +146,19 @@ class ApacheRemoteImageClientTest {
     }
 
     @Test
-    void fetchesOnlyAfterResponsesGrantAndQuotaThenInlinesOnBothWires() throws Exception {
+    void fetchesOnlyAfterResponsesGrantAndQuotaThenInlinesOnNativeAndChatWires() throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var calls = new AtomicInteger();
         var received = new AtomicReference<String>();
+        var azureKey = new AtomicReference<String>();
         upstream.createContext("/", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
+                if (exchange.getRequestURI().getPath().startsWith("/openai/deployments/"))
+                    azureKey.set(exchange.getRequestHeaders().getFirst("api-key"));
                 received.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 String body = exchange.getRequestURI().getPath().endsWith("/responses")
                         ? """
@@ -193,15 +196,17 @@ class ApacheRemoteImageClientTest {
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
             var registry = new JdbcLlmRegistry(db, cipher);
             String url = "http://127.0.0.1:" + upstream.getAddress().getPort();
-            var nativeModel =
-                    model(registry, team, url + "/native", "native-response", LlmRegistry.Capability.RESPONSES);
-            var bridgeModel =
-                    model(registry, team, url + "/chat", "chat-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var nativeModel = model(
+                    registry, team, "openai", url + "/native", "native-response", LlmRegistry.Capability.RESPONSES);
+            var bridgeModel = model(
+                    registry, team, "openai", url + "/chat", "chat-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var azureModel = model(
+                    registry, team, "azure-openai", url, "azure-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
             var caller = new ApiTokenRecord(
                     id(), owner.id(), "authorized", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            registry.issue(caller, Set.of(nativeModel.id(), bridgeModel.id()));
+            registry.issue(caller, Set.of(nativeModel.id(), bridgeModel.id(), azureModel.id()));
             var other = new ApiTokenRecord(
                     id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(other, Set.of(bridgeModel.id()));
@@ -245,7 +250,7 @@ class ApacheRemoteImageClientTest {
                         nativeModel.providerId(),
                         0,
                         new LlmQuotaStore.Limits(null, null, null, 1L));
-                for (var model : List.of(nativeModel, bridgeModel)) {
+                for (var model : List.of(nativeModel, bridgeModel, azureModel)) {
                     var response = gateway.post(
                             endpoint,
                             bearer,
@@ -264,10 +269,11 @@ class ApacheRemoteImageClientTest {
                             .isEqualTo(1);
                 }
                 assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(azureKey.get()).isEqualTo("provider-credential");
                 assertThat(gateway.post(endpoint, bearer, nativeInput).statusCode())
                         .isEqualTo(429);
-                assertThat(fixture.calls).hasValue(2);
-                assertThat(calls).hasValue(2);
+                assertThat(fixture.calls).hasValue(3);
+                assertThat(calls).hasValue(3);
             }
         } finally {
             upstream.stop(0);
@@ -300,9 +306,14 @@ class ApacheRemoteImageClientTest {
     }
 
     private static LlmRegistry.Model model(
-            JdbcLlmRegistry registry, String team, String base, String alias, LlmRegistry.Capability capability)
+            JdbcLlmRegistry registry,
+            String team,
+            String adapter,
+            String base,
+            String alias,
+            LlmRegistry.Capability capability)
             throws Exception {
-        var provider = new LlmRegistry.Provider(id(), team, alias, base, "openai", true, true, 0);
+        var provider = new LlmRegistry.Provider(id(), team, alias, base, adapter, true, true, 0);
         registry.createProvider(provider, "provider-credential");
         var model = new LlmRegistry.Model(id(), team, alias, provider.id(), "fixture", true, 0, capability);
         registry.createModel(model);
