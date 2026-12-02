@@ -348,7 +348,7 @@ Audio output calls use normal per-attempt routing, quotas and provider-reported 
 
 ### System and developer instruction order
 
-When translating Chat history for Anthropic Messages, Bedrock Converse or Vertex Gemini, Clever uses the provider’s native system field for the opening system and developer messages. Later instruction text stays in the conversation as a labeled reminder in a user turn. If the reminder appears among tool results, the full group of matching results comes first. The provider receives later reminders as user content and can give them a different priority from its native system field. Missing, duplicate or unmatched tool results still fail validation before dispatch. This also applies to Responses requests bridged through Anthropic. [AISIX instruction placement](https://github.com/api7/aisix/pull/1488)
+When translating Chat history for Anthropic Messages, Bedrock Converse or Vertex Gemini, Clever uses the provider’s native system field for the opening system and developer messages. Later instruction text stays in the conversation as a labeled reminder in a user turn. If the reminder appears among tool results, the full group of matching results comes first. Vertex sends the function responses together in their own content entry. The provider receives later reminders as user content and can give them a different priority from its native system field. Missing, duplicate or unmatched tool results still fail validation before dispatch. This also applies to Responses requests bridged through Anthropic. [AISIX instruction placement](https://github.com/api7/aisix/pull/1488)
 
 ### Function tools
 

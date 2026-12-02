@@ -69,7 +69,10 @@ final class VertexGeminiWire {
                         var reminder = LlmInstructionHistory.reminder(content);
                         if (!reminder.isEmpty()) {
                             var last = contents.get(contents.size() - 1);
-                            reminderParts = textEquals(last.path("role"), "user")
+                            // Keep a Vertex functionResponse group as its own content.
+                            boolean ordinaryUser = textEquals(last.path("role"), "user")
+                                    && !last.path("parts").path(0).has("functionResponse");
+                            reminderParts = ordinaryUser
                                     ? (ArrayNode) last.get("parts")
                                     : contents.addObject().put("role", "user").putArray("parts");
                             addText(reminderParts, reminder);

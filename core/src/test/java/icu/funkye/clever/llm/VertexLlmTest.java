@@ -235,9 +235,10 @@ class VertexLlmTest {
                     .isEqualTo("second");
             assertThat(sent.path("systemInstruction").path("parts").size()).isEqualTo(1);
             assertThat(sent.at("/systemInstruction/parts/0/text").asText()).isEqualTo("Start here.");
-            assertThat(sent.at("/contents/2/parts/2/text").asText()).contains("application instruction");
-            assertThat(sent.at("/contents/2/parts/3/text").asText()).isEqualTo("Combine the results.");
-            assertThat(sent.at("/contents/2/parts/4/text").asText()).isEqualTo("Answer the question.");
+            assertThat(sent.at("/contents/2/parts").size()).isEqualTo(2);
+            assertThat(sent.at("/contents/3/parts/0/text").asText()).contains("application instruction");
+            assertThat(sent.at("/contents/3/parts/1/text").asText()).isEqualTo("Combine the results.");
+            assertThat(sent.at("/contents/3/parts/2/text").asText()).isEqualTo("Answer the question.");
             assertThat(sent.at("/toolConfig/functionCallingConfig/allowedFunctionNames/0")
                             .asText())
                     .isEqualTo("lookup");
