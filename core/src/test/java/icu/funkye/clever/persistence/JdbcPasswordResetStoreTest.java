@@ -9,15 +9,21 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -90,6 +96,65 @@ class JdbcPasswordResetStoreTest {
             start.countDown();
             int allowed = (a.get().allowed() ? 1 : 0) + (b.get().allowed() ? 1 : 0);
             assertThat(allowed).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void firstRateInsertConflictRecoversTheCommittedWindow() throws Exception {
+        Fixture f = fixture("first-rate-conflict");
+        String identifier = hash("conflict@example.com");
+        long windowStart = 2_000;
+        long nextRequest = 2_010;
+        long windowMillis = 60_000;
+        var savepoint = new AtomicReference<Savepoint>();
+        var savepointRollbacks = new AtomicInteger();
+        ClassLoader loader = JdbcPasswordResetStoreTest.class.getClassLoader();
+        var contended = (DataSource) Proxy.newProxyInstance(loader, new Class<?>[] {DataSource.class}, (p, m, args) -> {
+            Object value = invoke(f.ds, m, args);
+            if (!(value instanceof Connection connection)) return value;
+            return Proxy.newProxyInstance(loader, new Class<?>[] {Connection.class}, (ignored, call, parameters) -> {
+                Object result = invoke(connection, call, parameters);
+                if (result instanceof Savepoint point) {
+                    assertThat(savepoint.compareAndSet(null, point)).isTrue();
+                    // The contender already observed no row. Commit the winner on a second real H2 connection.
+                    assertThat(f.reset.issue(identifier, null, -1, null, windowStart, 60_000, 1, windowMillis))
+                            .isEqualTo(new PasswordResetStore.IssueResult(true, false, 0));
+                } else if (call.getName().equals("rollback")
+                        && parameters != null
+                        && parameters.length == 1
+                        && parameters[0] == savepoint.get()) {
+                    savepointRollbacks.incrementAndGet();
+                }
+                return result;
+            });
+        });
+
+        var result = new JdbcPasswordResetStore(contended)
+                .issue(identifier, null, -1, null, nextRequest, 60_000, 1, windowMillis);
+        assertThat(result).isEqualTo(new PasswordResetStore.IssueResult(false, false, 59_990));
+        assertThat(savepointRollbacks).hasValue(1);
+        try (var c = f.ds.getConnection();
+                var statement = c.prepareStatement(
+                        """
+                        SELECT window_started_at,request_count,updated_at
+                        FROM clever_password_reset_rate WHERE identifier_hash=?
+                        """)) {
+            statement.setString(1, identifier);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isEqualTo(windowStart);
+                assertThat(rows.getInt(2)).isEqualTo(1);
+                assertThat(rows.getLong(3)).isEqualTo(windowStart);
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
         }
     }
 
