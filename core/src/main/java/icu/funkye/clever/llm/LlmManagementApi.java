@@ -881,6 +881,9 @@ public final class LlmManagementApi {
                     || current.targets().stream().anyMatch(target -> target.weight() != 1);
             if (weighted)
                 result.put("strategy", current.strategy().wireName()).put("primary_weight", current.primaryWeight());
+            boolean tiered = current.primaryPriorityTier() != 0
+                    || current.targets().stream().anyMatch(target -> target.priorityTier() != 0);
+            if (tiered) result.put("primary_priority", current.primaryPriorityTier());
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -899,6 +902,7 @@ public final class LlmManagementApi {
                 var item =
                         items.addObject().put("provider_id", t.providerId()).put("provider_model", t.providerModel());
                 if (weighted) item.put("weight", t.weight());
+                if (tiered) item.put("priority", t.priorityTier());
             }
             return json(200, result);
         }));
@@ -1120,7 +1124,15 @@ public final class LlmManagementApi {
     }
 
     private GatewayResponse replaceFallbacks(GatewayRequest r) throws Exception {
-        var b = body(r, "version", "targets", "strategy", "primary_weight", "retry_policy", "health_policy");
+        var b = body(
+                r,
+                "version",
+                "targets",
+                "strategy",
+                "primary_weight",
+                "primary_priority",
+                "retry_policy",
+                "health_policy");
         long version = version(b, false);
         var input = b.path("targets");
         if (!input.isArray() || input.size() > LlmRegistry.MAX_FALLBACKS)
@@ -1137,6 +1149,7 @@ public final class LlmManagementApi {
             throw new BadInput("Invalid LLM routing strategy");
         }
         int primaryWeight = routingWeight(b, "primary_weight", current.primaryWeight());
+        int primaryPriority = routingPriority(b, "primary_priority", current.primaryPriorityTier());
         LlmRetryPolicy retry;
         LlmHealthPolicy health;
         try {
@@ -1145,28 +1158,36 @@ public final class LlmManagementApi {
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
-        requirePrimaryOnlyRouting(model.capability(), input.isEmpty(), strategy, primaryWeight, retry, health);
+        requirePrimaryOnlyRouting(
+                model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         for (var item : input) {
             if (!(item instanceof ObjectNode o)
-                    || !Set.of("provider_id", "provider_model", "weight").containsAll(o.propertyNames()))
-                throw new BadInput("Invalid fallback target");
+                    || !Set.of("provider_id", "provider_model", "weight", "priority")
+                            .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
             var candidate = registry.provider(team(r), provider).orElseThrow(LlmRegistry.Conflict::new);
             if (!candidate.teamId().equals(team(r))) throw new LlmRegistry.Conflict();
             String deployment = field(o, "provider_model", 255, null);
             requireCompatible(candidate, model.capability(), deployment);
-            int previousWeight = current.targets().stream()
+            var existing = current.targets().stream()
                     .filter(target -> provider.equals(target.providerId()))
-                    .mapToInt(LlmRegistry.Target::weight)
-                    .findFirst()
-                    .orElse(1);
-            targets.add(new LlmRegistry.Target(provider, deployment, routingWeight(o, "weight", previousWeight)));
+                    .findFirst();
+            int previousWeight = existing.map(LlmRegistry.Target::weight).orElse(1);
+            int previousPriority =
+                    existing.map(LlmRegistry.Target::priorityTier).orElse(0);
+            targets.add(new LlmRegistry.Target(
+                    provider,
+                    deployment,
+                    routingWeight(o, "weight", previousWeight),
+                    routingPriority(o, "priority", previousPriority)));
         }
         registry.replaceFallbacks(
-                team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry, health));
+                team(r),
+                id(r),
+                new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry, health, primaryPriority));
         return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 
@@ -1175,15 +1196,25 @@ public final class LlmManagementApi {
             boolean noFallbacks,
             LlmRegistry.RoutingStrategy strategy,
             int primaryWeight,
+            int primaryPriority,
             LlmRetryPolicy retry,
             LlmHealthPolicy health) {
         if ((capability == LlmRegistry.Capability.REALTIME || capability == LlmRegistry.Capability.PASSTHROUGH)
                 && (!noFallbacks
                         || strategy != LlmRegistry.RoutingStrategy.FAILOVER
                         || primaryWeight != 1
+                        || primaryPriority != 0
                         || !LlmRetryPolicy.DEFAULT.equals(retry)
                         || health != null))
             throw new BadInput("This model capability uses a single provider without routing overrides");
+    }
+
+    private static int routingPriority(ObjectNode body, String field, int fallback) {
+        var value = body.get(field);
+        if (value == null) return fallback;
+        if (!value.isIntegralNumber() || !value.canConvertToInt())
+            throw new BadInput(field + " must be a signed 32-bit integer");
+        return value.intValue();
     }
 
     private static int routingWeight(ObjectNode body, String field, int fallback) {
@@ -1392,6 +1423,7 @@ public final class LlmManagementApi {
                     routing.targets().isEmpty(),
                     routing.strategy(),
                     routing.primaryWeight(),
+                    routing.primaryPriorityTier(),
                     routing.retryPolicy(),
                     routing.healthPolicy());
             for (var target : routing.targets())

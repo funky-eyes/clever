@@ -99,6 +99,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             """;
     private static final String ROUTING_STRATEGY = "COALESCE(s.routing_strategy,m.routing_strategy)";
     private static final String PRIMARY_WEIGHT = "COALESCE(s.primary_weight,m.primary_weight)";
+    private static final String PRIMARY_PRIORITY_TIER = "COALESCE(s.primary_priority_tier,m.primary_priority_tier)";
     private static final String RETRY_POLICY = "CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END";
     private static final String HEALTH_POLICY = "CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END";
     private static final String HEALTH_COLUMNS =
@@ -112,13 +113,16 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
     private static final String ROUTE_PRIMARY =
             ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
-                    + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+                    + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
+                    + " AS priority_tier" + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP =
             ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
-                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + BACKUP + ROUTE_HEALTH + BY_ALIAS;
-    private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + " ORDER BY priority";
+                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + BACKUP
+                    + ROUTE_HEALTH + BY_ALIAS;
+    private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
+    private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
     private static final String GRANTED_ROUTES =
-            ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + " ORDER BY priority";
+            ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + ROUTE_ORDER;
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
     private static final String VERIFY_META =
             ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
@@ -705,7 +709,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 retryPolicy(rows.getString(12)),
                                 readHealth(rows),
                                 rows.getString(18),
-                                Capability.fromWireName(rows.getString(19))));
+                                Capability.fromWireName(rows.getString(19)),
+                                rows.getInt(20)));
                 }
                 return result;
             }
@@ -983,7 +988,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 SELECT COALESCE(s.version,m.version),f.provider_id,f.provider_model,f.target_weight,
                        COALESCE(s.routing_strategy,m.routing_strategy),COALESCE(s.primary_weight,m.primary_weight),
                        CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END,
-                       CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END
+                       CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END,
+                       COALESCE(s.primary_priority_tier,m.primary_priority_tier), f.priority_tier
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -998,11 +1004,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             int primaryWeight = r.getInt(6);
             var retry = retryPolicy(r.getString(7));
             var health = healthPolicy(r.getString(8));
+            int primaryPriorityTier = r.getInt(9);
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
-                if (r.getString(2) != null) targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4)));
+                if (r.getString(2) != null)
+                    targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4), r.getInt(10)));
             } while (r.next());
-            return new Fallbacks(version, targets, strategy, primaryWeight, retry, health);
+            return new Fallbacks(version, targets, strategy, primaryWeight, retry, health, primaryPriorityTier);
         }
     }
 
@@ -1049,13 +1057,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 for (var t : targets) {
                     try (var s = prepare(
                             c,
-                            "INSERT INTO clever_llm_fallback(team_id,model_id,priority,provider_id,provider_model,target_weight) VALUES(?,?,?,?,?,?)",
+                            """
+                            INSERT INTO clever_llm_fallback
+                              (team_id,model_id,priority,provider_id,provider_model,target_weight,priority_tier)
+                            VALUES(?,?,?,?,?,?,?)
+                            """,
                             team,
                             modelId,
                             ++priority,
                             t.providerId(),
                             t.providerModel(),
-                            t.weight())) {
+                            t.weight(),
+                            t.priorityTier())) {
                         s.executeUpdate();
                     }
                 }
@@ -1063,7 +1076,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         c,
                         """
                         UPDATE clever_llm_model
-                        SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?
+                        SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?,
+                            primary_priority_tier=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
@@ -1074,6 +1088,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         policy.healthPolicy() == null
                                 ? null
                                 : policy.healthPolicy().toJson().toString(),
+                        policy.primaryPriorityTier(),
                         team,
                         modelId)) {
                     s.executeUpdate();

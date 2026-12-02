@@ -16,6 +16,8 @@ final class LlmTargetSelection {
     static final String SESSION_HEADER = "X-Clever-Session-ID";
     private static final Pattern SESSION_ID = Pattern.compile("[A-Za-z0-9._~-]{1,128}");
     private static final int MAX_SCHEDULES = 4096;
+    private static final Comparator<Route> TIER_ORDER =
+            Comparator.comparingInt(Route::priorityTier).reversed();
 
     private record Member(String providerId, int weight) {}
 
@@ -37,9 +39,23 @@ final class LlmTargetSelection {
             Map<String, LlmRoutingSignal> signals,
             long input,
             long output) {
-        if (routes.isEmpty() || routes.getFirst().strategy() == RoutingStrategy.FAILOVER) return routes;
-        if (routes.getFirst().strategy().usesSignals()) return scored(routes, signals, input, output);
-        if (routes.getFirst().strategy() == RoutingStrategy.CONSISTENT_HASH && !sessionHeaders.isEmpty()) {
+        if (routes.isEmpty()) return routes;
+        var strategy = routes.getFirst().strategy();
+        if (strategy == RoutingStrategy.FAILOVER)
+            return routes.stream().sorted(TIER_ORDER).toList();
+        if (strategy.usesSignals()) return scored(routes, signals, input, output);
+        var tiers = new java.util.TreeMap<Integer, List<Route>>(Comparator.reverseOrder());
+        for (var route : routes)
+            tiers.computeIfAbsent(route.priorityTier(), ignored -> new ArrayList<>())
+                    .add(route);
+        var ordered = new ArrayList<Route>(routes.size());
+        for (var tier : tiers.values()) ordered.addAll(orderTier(tier, strategy, callerId, sessionHeaders));
+        return ordered;
+    }
+
+    private List<Route> orderTier(
+            List<Route> routes, RoutingStrategy strategy, String callerId, List<String> sessionHeaders) {
+        if (strategy == RoutingStrategy.CONSISTENT_HASH && !sessionHeaders.isEmpty()) {
             if (sessionHeaders.size() != 1
                     || !SESSION_ID.matcher(sessionHeaders.getFirst()).matches())
                 throw OpenAiApi.Failure.invalid(null, "Expected one valid X-Clever-Session-ID.");
@@ -60,14 +76,16 @@ final class LlmTargetSelection {
             case LEAST_COST -> leastCost(routes, signals, input, output);
             case LEAST_LATENCY ->
                 routes.stream()
-                        .sorted(Comparator.comparing(
+                        .sorted(TIER_ORDER
+                                .thenComparing(
                                         (Route r) -> signal(signals, r).latencyNanos(),
                                         Comparator.nullsLast(Comparator.naturalOrder()))
                                 .thenComparingInt(Route::priority))
                         .toList();
             case LEAST_BUSY ->
                 routes.stream()
-                        .sorted(Comparator.comparingDouble(
+                        .sorted(TIER_ORDER
+                                .thenComparingDouble(
                                         (Route r) -> (1.0 + signal(signals, r).inFlight()) / r.weight())
                                 .thenComparingInt(Route::priority))
                         .toList();
@@ -90,8 +108,8 @@ final class LlmTargetSelection {
         if (priced.stream().anyMatch(r -> currentPrice(signals, r).currency() != currency)) throw priceUnavailable();
         var workload = new LlmUsageStore.Counts(input, output, null, input + output);
         return priced.stream()
-                .sorted(Comparator.comparing(
-                                (Route r) -> currentPrice(signals, r).estimate(workload))
+                .sorted(TIER_ORDER
+                        .thenComparing((Route r) -> currentPrice(signals, r).estimate(workload))
                         .thenComparingInt(Route::priority))
                 .toList();
     }

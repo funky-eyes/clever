@@ -52,7 +52,36 @@ class LlmMetricTargetSelectionTest {
                 .containsExactly(backup, primary);
     }
 
+    @Test
+    void higherTiersComeFirstWithEveryStrategyAndUnpricedTargetsAreStillExcluded() {
+        var signals = Map.of(
+                "earlier", new LlmRoutingSignal(quote(USD, 1, 1).price(), 1.0, 0),
+                "preferred", new LlmRoutingSignal(quote(USD, 100, 100).price(), 100.0, 100));
+        for (var strategy : LlmRegistry.RoutingStrategy.values()) {
+            var earlier = route("earlier", 0, strategy, 100, -5);
+            var preferred = route("preferred", 1, strategy, 1, 0);
+            assertThat(selection.order(List.of(earlier, preferred), "caller", List.of("session"), signals, 1, 1))
+                    .as(strategy.wireName())
+                    .containsExactly(preferred, earlier);
+        }
+        var earlier = route("earlier", 0, LEAST_COST, 1, -5);
+        var preferred = route("preferred", 1, LEAST_COST, 1, 0);
+        assertThat(selection.order(
+                        List.of(earlier, preferred),
+                        "caller",
+                        List.of(),
+                        Map.of("earlier", signals.get("earlier")),
+                        1,
+                        1))
+                .containsExactly(earlier);
+    }
+
     private static LlmRegistry.Route route(String id, int priority, LlmRegistry.RoutingStrategy strategy, int weight) {
+        return route(id, priority, strategy, weight, 0);
+    }
+
+    private static LlmRegistry.Route route(
+            String id, int priority, LlmRegistry.RoutingStrategy strategy, int weight, int priorityTier) {
         return new LlmRegistry.Route(
                 "team",
                 "alias",
@@ -65,7 +94,11 @@ class LlmMetricTargetSelectionTest {
                 "openai",
                 strategy,
                 weight,
-                LlmRetryPolicy.DEFAULT);
+                LlmRetryPolicy.DEFAULT,
+                null,
+                null,
+                LlmRegistry.Capability.CHAT,
+                priorityTier);
     }
 
     private static LlmRoutingSignal quote(LlmSpendStore.Currency currency, int input, int output) {
