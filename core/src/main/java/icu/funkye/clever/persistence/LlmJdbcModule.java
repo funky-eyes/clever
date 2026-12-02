@@ -199,7 +199,8 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         41,
                         "LLM per-target reasoning effort mappings",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "effort_mappings", "TEXT")));
+                                connection, "clever_llm_model", "effort_mappings", "TEXT")),
+                new JdbcMigration(42, "LLM background target health", LlmJdbcModule::createBackgroundHealth));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -460,6 +461,22 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                       generation BIGINT NOT NULL, failures INTEGER NOT NULL,
                       cooldown_until BIGINT NOT NULL, recovery_id VARCHAR(36), recovery_until BIGINT NOT NULL,
                       PRIMARY KEY(model_id,provider_id),
+                      FOREIGN KEY(model_id) REFERENCES clever_llm_model(id) ON DELETE CASCADE,
+                      FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+    }
+
+    private static void createBackgroundHealth(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_background_health (
+                      model_id VARCHAR(36) PRIMARY KEY, provider_id VARCHAR(36) NOT NULL,
+                      model_version BIGINT NOT NULL, provider_version BIGINT NOT NULL,
+                      due_at BIGINT NOT NULL, lease_id VARCHAR(36), lease_until BIGINT NOT NULL,
+                      unhealthy_until BIGINT NOT NULL, checked_at BIGINT, status_code INTEGER,
                       FOREIGN KEY(model_id) REFERENCES clever_llm_model(id) ON DELETE CASCADE,
                       FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE
                     )

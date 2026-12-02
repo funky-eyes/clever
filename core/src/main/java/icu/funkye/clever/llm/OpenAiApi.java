@@ -633,6 +633,10 @@ public final class OpenAiApi {
                 routes,
                 route -> route.health() == null || route.health().phase() != LlmHealthStore.Phase.RECOVERING,
                 "target_recovery_in_progress");
+        routes = trace.filter(
+                routes,
+                route -> route.health() == null || route.health().phase() != LlmHealthStore.Phase.UNHEALTHY,
+                "target_background_unhealthy");
         if (routes.isEmpty() && chatPolicy.semanticRouting() == null) {
             trace.strategy(cacheRoutes.getFirst().strategy().wireName());
             caller.current();

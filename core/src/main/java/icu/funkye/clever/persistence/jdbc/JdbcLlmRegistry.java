@@ -121,6 +121,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ROUTE_HEALTH = " LEFT JOIN clever_llm_target_health h"
             + " ON h.model_id=COALESCE(s.id,m.id) AND h.provider_id=p.id"
             + " AND h.model_version=" + MODEL_VERSION + " AND h.provider_version=p.version";
+    private static final String BACKGROUND_HEALTH = " LEFT JOIN clever_llm_background_health b"
+            + " ON b.model_id=COALESCE(s.id,m.id) AND b.provider_id=p.id"
+            + " AND b.model_version=" + MODEL_VERSION + " AND b.provider_version=p.version";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_CAPABILITY = ",COALESCE(s.capability,m.capability)";
@@ -139,12 +142,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + PRIMARY_WEIGHT + "," + RETRY_POLICY
             + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
             + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + PRIMARY_TARGET_NETWORKS
-            + RESPONSES_SURFACES + EFFORT_MAPPINGS
-            + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+            + RESPONSES_SURFACES + EFFORT_MAPPINGS + ",b.unhealthy_until,b.checked_at,b.status_code"
+            + PRIMARY + ROUTE_HEALTH + BACKGROUND_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
             + ",f.target_weight," + RETRY_POLICY
             + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
-            + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS + BACKUP
+            + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS
+            + ",NULL,NULL,NULL" + BACKUP
             + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -759,8 +763,26 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         return loadRoutes(null, team, alias).stream()
                 .filter(route -> route.modelVersion() == modelVersion && route.health() != null)
                 .map(route -> new LlmHealthStore.Status(
-                        route.providerId(), route.health().phase()))
+                        route.providerId(),
+                        route.health().phase(),
+                        route.health().background()))
                 .toList();
+    }
+
+    @Override
+    public List<Route> dueBackgroundHealthTargets(int limit) throws SQLException {
+        if (limit < 1 || limit > 4) throw new IllegalArgumentException("Invalid background health batch size");
+        var due = new ArrayList<Route>(limit);
+        for (var target : new JdbcLlmBackgroundHealth(db).due(limit)) {
+            for (var route : loadRoutes(null, target.team(), target.alias())) {
+                if (route.priority() == 0
+                        && route.capability() == Capability.CHAT
+                        && route.adapter().equals("openai")
+                        && route.health() != null
+                        && route.health().target().policy().background() != null) due.add(route);
+            }
+        }
+        return due;
     }
 
     private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
@@ -862,8 +884,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         if (policy == null) return null;
         var target =
                 new LlmHealthStore.Target(row.getString(14), row.getLong(2), row.getString(3), row.getLong(4), policy);
-        var phase = LlmHealthStore.Phase.from(row.getTimestamp(17).getTime(), row.getLong(15), row.getLong(16));
-        return new LlmHealthStore.Candidate(target, phase);
+        long now = row.getTimestamp(17).getTime();
+        var phase = LlmHealthStore.Phase.from(now, row.getLong(15), row.getLong(16));
+        LlmHealthStore.BackgroundStatus background = null;
+        if (policy.background() != null) {
+            if (phase != LlmHealthStore.Phase.COOLDOWN && row.getLong(28) > now) phase = LlmHealthStore.Phase.UNHEALTHY;
+            long checked = row.getLong(29);
+            if (!row.wasNull()) {
+                int status = row.getInt(30);
+                background = new LlmHealthStore.BackgroundStatus(row.wasNull() ? null : status, checked);
+            }
+        }
+        return new LlmHealthStore.Candidate(target, phase, background);
     }
 
     @Override
@@ -1364,7 +1396,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         }
     }
 
-    private static PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
+    static PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
         PreparedStatement ps = c.prepareStatement(sql);
         try {
             for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);

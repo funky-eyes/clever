@@ -1110,6 +1110,10 @@ public interface LlmRegistry {
 
     void replaceFallbacks(String team, String modelId, Fallbacks policy) throws SQLException;
 
+    default List<Route> dueBackgroundHealthTargets(int limit) throws SQLException {
+        return List.of();
+    }
+
     default List<LlmHealthStore.Status> targetHealth(String team, String alias, long modelVersion) throws SQLException {
         return List.of();
     }

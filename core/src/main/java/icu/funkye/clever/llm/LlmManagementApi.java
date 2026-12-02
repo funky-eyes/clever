@@ -909,10 +909,15 @@ public final class LlmManagementApi {
                 var entry = registry.model(team(r), id(r)).orElseThrow();
                 var targetHealth = result.putArray("target_health");
                 for (var target : registry.targetHealth(team(r), entry.name(), current.version())) {
-                    targetHealth
+                    var state = targetHealth
                             .addObject()
                             .put("provider_id", target.providerId())
                             .put("status", target.phase().name().toLowerCase(java.util.Locale.ROOT));
+                    if (target.background() != null) {
+                        state.put("last_check_at_ms", target.background().checkedAt());
+                        if (target.background().statusCode() != null)
+                            state.put("last_check_status", target.background().statusCode());
+                    }
                 }
             }
             var items = result.putArray("targets");
@@ -1226,6 +1231,15 @@ public final class LlmManagementApi {
         }
         requirePrimaryOnlyRouting(
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
+        if (health != null && health.background() != null) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            if (LlmRegistry.PLATFORM.equals(model.teamId())
+                    || model.capability() != LlmRegistry.Capability.CHAT
+                    || !"openai".equals(primary.adapter())
+                    || LlmWildcardAlias.wildcard(model.name())
+                    || model.providerModel().contains("*"))
+                throw new BadInput("Background health requires a concrete team OpenAI Chat model");
+        }
         var primaryTimeouts = targetTimeouts(b, "primary_", current.timeouts().primary());
         var primaryNetworks = modelNetworks(b.get("primary_allowed_cidrs"), current.primaryNetworks());
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());

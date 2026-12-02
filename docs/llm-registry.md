@@ -150,8 +150,16 @@ Enable **Target health checks** in **Model aliases → Routing policy** or set `
 
 - Upstream HTTP 408, 429 and 5xx responses, transport failures and interruptions reported by a committed upstream stream can count toward cooldown. A successful response resets the counter. Caller authorization, quota failures and client cancellation leave target health unchanged.
 - Cooldown excludes a target before routing and is checked again before each attempt. If no eligible target is available, the gateway returns HTTP 503 with `upstream_unavailable`. A request that already received an upstream failure preserves that error when its remaining retry choices are blocked.
-- At expiry, one authorized inference attempt across all replicas verifies recovery within the existing request deadline. Success restores eligibility and failure starts another cooldown. Other calls can use healthy targets while recovery is in progress. Health checks use normal traffic and have no background requests or probe credentials.
+- At expiry, one authorized inference attempt across all replicas verifies recovery within the existing request deadline. Success restores eligibility and failure starts another cooldown. Other calls can use healthy targets while recovery is in progress. Passive checks use normal traffic and the existing provider credential.
 - A new model or provider version starts with fresh health state. Existing streams may finish, and their results cannot clear a newer cooldown. The authorized routing response includes `target_health` with each usable registration's provider ID and one of `healthy`, `cooldown`, `recovery_due` and `recovering`. [AISIX runtime health](https://docs.api7.ai/ai-gateway/deployment/health-checks)
+
+### Background Chat checks
+
+Set `CLEVER_LLM_BACKGROUND_HEALTH_ENABLED=true` on a replica that should run background checks. To opt in an individual model, add `"background_check":{"interval_seconds":60,"timeout_seconds":3}` to that model's versioned `health_policy` in the routing policy API. The interval must be 5–3,600 seconds. The timeout must be 1–10 seconds and cannot exceed the interval. The actual deadline also respects the gateway's upstream timeout. Set `background_check` to `null` to stop probing the model and clear its effective background health state.
+
+The probe applies to the primary of a concrete team OpenAI-compatible Chat alias. It sends a short non-streaming message with an eight-token output limit to the registered provider, using its current credential. Probes can incur provider charges and are excluded from caller quotas and usage records. Replicas sharing a database claim each probe once for the same target revision. Passive cooldowns continue independently.
+
+A failed probe reports `unhealthy` and routes new Chat traffic to an eligible fallback. A valid Chat response restores eligibility. HTTP 408, 429 and probe timeouts preserve the current state. If the gateway stops checking, a failure expires after three configured intervals. The authorized routing policy response includes `last_check_at_ms` and, when available, `last_check_status` on the primary target. [AISIX background health checks](https://github.com/api7/aisix/blob/bc8bc6e51db5f81b034ef1ece96f6f121962f3b6/crates/aisix-proxy/src/background.rs)
 
 ### Spend estimates and team budgets
 

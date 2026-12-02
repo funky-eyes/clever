@@ -7,6 +7,7 @@ final class ApplicationLifecycle implements AutoCloseable {
     enum Resource {
         MCP_WARMUP,
         SUBSCRIPTIONS,
+        LLM_BACKGROUND_HEALTH,
         LLM_STREAMS,
         LLM_REMOTE_IMAGES,
         LLM_REALTIME,

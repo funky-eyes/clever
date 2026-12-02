@@ -41,6 +41,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmBackgroundHealth;
 import icu.funkye.clever.llm.LlmBudgetNotifier;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
@@ -131,6 +132,7 @@ final class ApplicationRoutes {
             Router router,
             DirectProxyMrtrCleanupService directMrtrCleanup,
             LlmBudgetNotifier budgetNotifier,
+            LlmBackgroundHealth backgroundHealth,
             LlmRequestExplanationCleanup explanationCleanup,
             WebSocketEndpoint realtime) {}
 
@@ -506,6 +508,7 @@ final class ApplicationRoutes {
                             : virtualToolRouter.handle(request));
         }
         LlmBudgetNotifier budgetNotifier = null;
+        LlmBackgroundHealth backgroundHealth = null;
         LlmRequestExplanationCleanup explanationCleanup = null;
         WebSocketEndpoint realtime = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
@@ -532,12 +535,16 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             usage));
+            var registry = stores.find(LlmRegistry.class).orElse(null);
+            backgroundHealth = LlmBackgroundHealth.fromSystem(registry, llm, adapter, targets);
+            if (backgroundHealth != null)
+                lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
             var callers = LlmCallerAccess.fromSystem(
                     auth,
                     llm,
                     targets,
                     oidcCallers,
-                    stores.find(LlmRegistry.class).orElse(null),
+                    registry,
                     stores.find(LlmProviderAccountStore.class).orElse(null));
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
@@ -569,7 +576,7 @@ final class ApplicationRoutes {
         GrpcReflectionService grpcReflection =
                 registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
-        return new Routes(router, directMrtrCleanup, budgetNotifier, explanationCleanup, realtime);
+        return new Routes(router, directMrtrCleanup, budgetNotifier, backgroundHealth, explanationCleanup, realtime);
     }
 
     record ProductionSnapshot(

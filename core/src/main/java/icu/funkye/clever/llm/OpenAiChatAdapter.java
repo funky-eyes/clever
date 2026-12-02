@@ -936,6 +936,34 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return new OpenAiFiles(callers, store, http, timeout, maxUploadBytes, maxResponseBytes, streams, azure);
     }
 
+    record BackgroundResponse(int status, boolean valid) {}
+
+    BackgroundResponse backgroundProbe(LlmRegistry.Model model, URI base, String secret, Duration requestedBudget)
+            throws IOException, InterruptedException {
+        var budget = requestedBudget.compareTo(timeout) < 0 ? requestedBudget : timeout;
+        long deadline = System.nanoTime() + budget.toNanos();
+        var target = endpoint(base, "chat/completions");
+        String tokenField =
+                "api.openai.com".equalsIgnoreCase(target.getHost()) ? "max_completion_tokens" : "max_tokens";
+        var body = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("model", model.name())
+                .put(tokenField, 8);
+        body.putArray("messages").addObject().put("role", "user").put("content", "Respond with OK.");
+        var request = upstreamRequest(target, chatPayload(body, model, target, false, false), secret, false, deadline);
+        var result =
+                http.send(request, remaining(deadline), Math.min(maxResponseBytes, 64 * 1024), RequestAbortSignal.NONE);
+        if (result.statusCode() >= 200 && result.statusCode() < 300) {
+            try {
+                OpenAiChatJson.response(result.body(), model.name(), null);
+                return new BackgroundResponse(result.statusCode(), true);
+            } catch (Failure invalid) {
+                return new BackgroundResponse(result.statusCode(), false);
+            }
+        }
+        return new BackgroundResponse(result.statusCode(), false);
+    }
+
     static URI endpoint(URI base, String path) {
         if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
             throw Failure.provider();
