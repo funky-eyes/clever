@@ -68,14 +68,11 @@ class OpenAiAudioUploadTest {
             var target = URI.create(
                     "http://127.0.0.1:" + upstream.getAddress().getPort() + "/prefix/v1/audio/transcriptions");
             var upstreamResponse = transport.send(
-                    request.upstream(target, "deployment-22", "upstream-only"),
-                    Duration.ofSeconds(3),
-                    LIMIT,
-                    RequestAbortSignal.NONE);
+                    request.upstream(target, "deployment-22"), Duration.ofSeconds(3), LIMIT, RequestAbortSignal.NONE);
             var wire = captured.remove();
             assertThat(wire.path()).isEqualTo("/prefix/v1/audio/transcriptions");
             assertThat(wire.contentType()).containsExactly(CONTENT_TYPE);
-            assertThat(wire.authorization()).containsExactly("Bearer upstream-only");
+            assertThat(wire.authorization()).isNull();
             assertThat(wire.accept()).containsExactly("application/json");
             assertThat(wire.callerPrivate()).isNull();
             assertThat(wire.body()).isEqualTo(bytes(body.replace("\r\nvoice-alias\r\n", "\r\ndeployment-22\r\n")));

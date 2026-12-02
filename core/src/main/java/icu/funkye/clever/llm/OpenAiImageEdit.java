@@ -38,20 +38,12 @@ final class OpenAiImageEdit {
             return output.body().path("model").textValue();
         }
 
-        ApacheLlmTransport.Request upstream(URI target, String providerModel, String providerSecret) {
-            if (providerSecret == null
-                    || providerSecret.isEmpty()
-                    || !providerSecret.chars().allMatch(c -> c >= 33 && c <= 126)) throw Failure.provider();
-            byte[] body = form.replaceText(model, providerModel, maxBytes);
+        ApacheLlmTransport.Request upstream(URI target, String providerModel) {
+            byte[] body =
+                    providerModel == null ? form.omitText(model) : form.replaceText(model, providerModel, maxBytes);
             return new ApacheLlmTransport.Request(
                     target,
-                    Map.of(
-                            "content-type",
-                            form.contentType(),
-                            "accept",
-                            "application/json",
-                            "authorization",
-                            "Bearer " + providerSecret),
+                    Map.of("content-type", form.contentType(), "accept", "application/json"),
                     body,
                     form.entityType());
         }

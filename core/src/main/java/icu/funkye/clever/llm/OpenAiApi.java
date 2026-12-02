@@ -738,6 +738,21 @@ public final class OpenAiApi {
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
+                if (speech != null || audio != null || imageEdit != null || image != null) {
+                    var provider = new OpenAiChatAdapter.MediaProvider(
+                            base,
+                            wire,
+                            secret,
+                            nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, false));
+                    if (speech != null)
+                        return adapter.speech(speech, model, provider, abort, dispatchKey, credentialId, deadline);
+                    if (audio != null)
+                        return adapter.uploadAudio(audio, model, provider, abort, dispatchKey, credentialId, deadline);
+                    if (imageEdit != null)
+                        return adapter.editImage(
+                                imageEdit, model, provider, abort, dispatchKey, credentialId, deadline);
+                    return adapter.generateImage(image, model, provider, abort, dispatchKey, credentialId, deadline);
+                }
                 if (AzureCohere.ADAPTER.equals(wire)) {
                     return adapter.invokeAzureCohere(
                             rerank,
@@ -853,25 +868,6 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             deadline);
-                if (speech != null)
-                    return adapter.speech(
-                            speech, model, base, secret, request.requestAborted(), dispatchKey, credentialId, deadline);
-                if (audio != null)
-                    return adapter.uploadAudio(
-                            audio, model, base, secret, request.requestAborted(), dispatchKey, credentialId, deadline);
-                if (imageEdit != null)
-                    return adapter.editImage(
-                            imageEdit,
-                            model,
-                            base,
-                            secret,
-                            request.requestAborted(),
-                            dispatchKey,
-                            credentialId,
-                            deadline);
-                if (image != null)
-                    return adapter.generateImage(
-                            image, model, base, secret, request.requestAborted(), dispatchKey, credentialId, deadline);
                 if (decisions != null)
                     return adapter.decide(
                             decisions,

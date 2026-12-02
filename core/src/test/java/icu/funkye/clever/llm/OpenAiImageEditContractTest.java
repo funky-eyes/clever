@@ -74,12 +74,12 @@ class OpenAiImageEditContractTest {
             var parsed = OpenAiImageEdit.request(request(incoming, List.of(CONTENT_TYPE)), LIMIT);
             assertThat(parsed.alias()).isEqualTo("image-edit");
             URI target = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + PATH);
-            var upstream = parsed.upstream(target, "provider/edit-v1", "provider-secret");
+            var upstream = parsed.upstream(target, "provider/edit-v1");
             var response = transport.send(upstream, TIMEOUT, 4096, RequestAbortSignal.NONE);
             assertThat(response.statusCode()).isEqualTo(200);
             var wire = rendered.get();
             assertThat(wire.contentTypes()).containsExactly(CONTENT_TYPE);
-            assertThat(wire.authorization()).containsExactly("Bearer provider-secret");
+            assertThat(wire.authorization()).isNull();
             assertThat(wire.body())
                     .isEqualTo(form(
                             firstImage,
@@ -142,7 +142,7 @@ class OpenAiImageEditContractTest {
         var atLimit = OpenAiImageEdit.request(request(body, List.of(CONTENT_TYPE)), body.length);
         var exception = assertThrows(
                 OpenAiApi.Failure.class,
-                () -> atLimit.upstream(URI.create("https://provider.example/v1/images/edits"), "longer-model", "key"));
+                () -> atLimit.upstream(URI.create("https://provider.example/v1/images/edits"), "longer-model"));
         assertThat(exception.status).isEqualTo(413);
     }
 

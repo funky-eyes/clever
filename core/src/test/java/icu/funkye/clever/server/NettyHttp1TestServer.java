@@ -108,6 +108,16 @@ public final class NettyHttp1TestServer implements AutoCloseable {
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
+    public HttpResponse<byte[]> postBytes(String path, String bearer, String contentType, byte[] body)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path))
+                .timeout(Duration.ofSeconds(15))
+                .header("content-type", contentType)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        if (bearer != null) request.header("authorization", "Bearer " + bearer);
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
     /**
      * Keep an actual HTTP/1 SSE response open for protocol-level acceptance
      * tests. Callers must close the returned response body explicitly.

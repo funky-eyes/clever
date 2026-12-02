@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
@@ -274,44 +275,40 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     GatewayResponse speech(
             OpenAiSpeech.Request input,
             LlmRegistry.Model model,
-            URI base,
-            String secret,
+            MediaProvider provider,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
             long deadline)
-            throws IOException, InterruptedException {
-        URI target = endpoint(base, "audio/speech");
+            throws Exception {
+        URI target = provider.endpoint(model, "audio/speech");
         byte[] body = payload(modelPayload(input.body(), model));
-        remaining(deadline);
         var request = new ApacheLlmTransport.Request(
                 target,
                 Map.of(
-                        "Authorization",
-                        "Bearer " + secret,
                         "Accept",
                         input.format().mediaType() + ", application/octet-stream",
                         "Accept-Encoding",
                         "identity"),
                 body);
-        return streams.openSpeech(request, input.format(), abort, begin(key, credential, model, true), deadline);
+        var attempt = prepareMedia(request, provider, model, abort, key, credential, true, deadline);
+        return streams.openSpeech(attempt.request(), input.format(), abort, attempt.usage(), deadline);
     }
 
     GatewayResponse uploadAudio(
             OpenAiAudioUpload.Request input,
             LlmRegistry.Model model,
-            URI base,
-            String secret,
+            MediaProvider provider,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
             long deadline)
-            throws IOException, InterruptedException {
-        remaining(deadline);
-        var request = input.upstream(endpoint(base, input.operation().path()), model.providerModel(), secret);
-        var usage = begin(key, credential, model, false);
+            throws Exception {
+        var request = input.upstream(provider.endpoint(model, input.operation().path()), model.providerModel());
+        var attempt = prepareMedia(request, provider, model, abort, key, credential, false, deadline);
+        var usage = attempt.usage();
         try {
-            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            var upstream = boundedResponse(attempt.request(), abort, remaining(deadline), usage);
             checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
             var result = input.response(upstream);
             if (result.response().body().length > maxResponseBytes) throw Failure.provider();
@@ -329,36 +326,97 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     GatewayResponse generateImage(
             OpenAiImageGeneration.Request input,
             LlmRegistry.Model model,
-            URI base,
-            String secret,
+            MediaProvider provider,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
             long deadline)
-            throws IOException, InterruptedException {
-        var request = upstreamRequest(
-                endpoint(base, "images/generations"),
-                payload(modelPayload(input.body(), model)),
-                secret,
-                false,
-                deadline);
+            throws Exception {
+        var body = modelPayload(input.body(), model);
+        if (provider.deploymentImage()) body.remove("model");
+        var request = new ApacheLlmTransport.Request(
+                provider.endpoint(model, "images/generations"), Map.of("Accept", "application/json"), payload(body));
+        var attempt = prepareMedia(request, provider, model, abort, key, credential, false, deadline);
         return bufferedJsonResponse(
-                request, body -> OpenAiImageGeneration.response(body, input), model, abort, key, credential, deadline);
+                attempt.request(),
+                bytes -> OpenAiImageGeneration.response(bytes, input),
+                abort,
+                deadline,
+                attempt.usage());
     }
 
     GatewayResponse editImage(
             OpenAiImageEdit.Request input,
             LlmRegistry.Model model,
-            URI base,
-            String secret,
+            MediaProvider provider,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
             long deadline)
-            throws IOException, InterruptedException {
+            throws Exception {
+        var request = input.upstream(
+                provider.endpoint(model, "images/edits"), provider.deploymentImage() ? null : model.providerModel());
+        var attempt = prepareMedia(request, provider, model, abort, key, credential, false, deadline);
+        return bufferedJsonResponse(attempt.request(), input::response, abort, deadline, attempt.usage());
+    }
+
+    record MediaProvider(URI base, String adapter, String secret, LlmCallerStore.Recheck recheck) {
+        boolean azure() {
+            return AzureOpenAi.ADAPTER.equals(adapter);
+        }
+
+        boolean deploymentImage() {
+            return azure() && !"v1".equals(AzureOpenAi.version(base));
+        }
+
+        URI endpoint(LlmRegistry.Model model, String operation) {
+            return azure()
+                    ? AzureOpenAi.mediaEndpoint(base, model.providerModel(), operation)
+                    : OpenAiChatAdapter.endpoint(base, operation);
+        }
+
+        @Override
+        public String toString() {
+            return "LLM media provider";
+        }
+    }
+
+    private record MediaAttempt(ApacheLlmTransport.Request request, LlmUsageAttempt usage) {}
+
+    private MediaAttempt prepareMedia(
+            ApacheLlmTransport.Request request,
+            MediaProvider provider,
+            LlmRegistry.Model model,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            boolean streaming,
+            long deadline)
+            throws Exception {
+        var headers = new HashMap<>(request.headers());
+        if (!provider.azure()) {
+            String secret = provider.secret();
+            if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
+                throw Failure.provider();
+            headers.put("Authorization", "Bearer " + secret);
+        }
         remaining(deadline);
-        var request = input.upstream(endpoint(base, "images/edits"), model.providerModel(), secret);
-        return bufferedJsonResponse(request, input::response, model, abort, key, credential, deadline);
+        var usage = begin(key, credential, model, streaming);
+        try {
+            if (provider.azure()) {
+                var authorization = azure.authorize(provider.base(), provider.secret(), remaining(deadline), abort);
+                if (authorization.exchanged()) provider.recheck().run();
+                headers.putAll(authorization.headers());
+            }
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+            return new MediaAttempt(
+                    new ApacheLlmTransport.Request(request.target(), headers, request.body(), request.contentType()),
+                    usage);
+        } catch (Exception failure) {
+            finishFailure(usage, abort, failure, deadline);
+            throw failure;
+        }
     }
 
     interface JsonResult {

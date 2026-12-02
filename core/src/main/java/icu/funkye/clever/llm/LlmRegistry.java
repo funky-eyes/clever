@@ -249,10 +249,22 @@ public interface LlmRegistry {
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
+        if (AzureOpenAi.ADAPTER.equals(adapter)) {
+            return switch (capability) {
+                case CHAT,
+                        EMBEDDINGS,
+                        SPEECH,
+                        IMAGE_GENERATION,
+                        IMAGE_EDITING,
+                        AUDIO_TRANSCRIPTION,
+                        AUDIO_TRANSLATION -> true;
+                default -> false;
+            };
+        }
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
-                || (("bedrock".equals(adapter) || "vertex".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter))
+                || (("bedrock".equals(adapter) || "vertex".equals(adapter))
                         && (capability == Capability.CHAT || capability == Capability.EMBEDDINGS));
     }
 
