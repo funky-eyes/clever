@@ -286,6 +286,29 @@
   </build>
 
   <profiles>
+    <!-- GR-77671 can miscompile the AES-256 key schedule on this Oracle build.
+         Keep JaCoCo's late-injected argLine when excluding the affected method. -->
+    <profile>
+      <id>graalvm-25.4-aes-key-schedule</id>
+      <activation>
+        <property>
+          <name>java.vendor.version</name>
+          <value>Oracle GraalVM 25.4.4.1.1+1.1</value>
+        </property>
+      </activation>
+      <properties><argLine></argLine></properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <argLine>@{argLine} -XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey</argLine>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
     <!-- The CI-only profile instruments the existing JVM test run. It is not
          active for distribution packaging or Native Image builds. -->
     <profile>
