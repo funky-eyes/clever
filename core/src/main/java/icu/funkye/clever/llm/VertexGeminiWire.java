@@ -141,11 +141,21 @@ final class VertexGeminiWire {
             if (textEquals(part.path("type"), "input_audio") && OpenAiChatContent.validAudio(audio)) {
                 String mime = textEquals(audio.path("format"), "wav") ? "audio/wav" : "audio/mpeg";
                 parts.addObject().putObject("inlineData").put("mimeType", mime).set("data", audio.get("data"));
+            } else if (textEquals(part.path("type"), "file")) {
+                var file = part.path("file");
+                String data = OpenAiResponsesMedia.inlinePdfData(
+                        file.path("file_data").stringValue(null));
+                if (!Set.of("file_data", "filename").containsAll(file.propertyNames()) || data == null)
+                    throw Failure.invalid("messages", "Vertex Chat expects an inline PDF.");
+                parts.addObject()
+                        .putObject("inlineData")
+                        .put("mimeType", "application/pdf")
+                        .put("data", data);
             } else if (textEquals(part.path("type"), "text")
                     && part.path("text").isTextual()) {
                 parts.addObject().set("text", part.get("text"));
             } else {
-                throw Failure.invalid("messages", "Vertex Chat expects supported text or audio content.");
+                throw Failure.invalid("messages", "Vertex Chat expects supported text, audio or PDF content.");
             }
         }
     }

@@ -357,13 +357,44 @@ class ApacheRemoteMediaClientTest {
                 assertThat(tokenCalls).hasValue(0);
                 assertThat(fixture.calls).hasValue(6);
                 String mp3 = fixture.url("localhost", "/sample.mp3");
-                verifyAudio(gateway, endpoint, bearer, vertexAudio.name(), wav, "audio/wav", WAVE, received);
-                verifyAudio(gateway, endpoint, bearer, vertexAudio.name(), mp3, "audio/mpeg", MPEG, received);
+                var wavResponse =
+                        verifyAudio(gateway, endpoint, bearer, vertexAudio.name(), wav, "audio/wav", WAVE, received);
+                var mp3Response =
+                        verifyAudio(gateway, endpoint, bearer, vertexAudio.name(), mp3, "audio/mpeg", MPEG, received);
+                for (var response : List.of(wavResponse, mp3Response))
+                    assertThat(adapterUsage(
+                                    db,
+                                    team,
+                                    response.headers()
+                                            .firstValue("x-clever-request-id")
+                                            .orElseThrow()))
+                            .isEqualTo(1);
                 assertThat(vertexBearer.get()).isEqualTo("Bearer vertex-fixture");
                 assertThat(tokenCalls).hasValue(1);
                 assertThat(fixture.receivedCredential.get()).isFalse();
                 assertThat(fixture.calls).hasValue(8);
                 assertThat(calls).hasValue(7);
+                var vertexPdf = gateway.post(endpoint, bearer, fileRequest(vertexAudio.name(), pdfUrl));
+                assertThat(vertexPdf.statusCode()).as(vertexPdf.body()).isEqualTo(200);
+                assertThat(received.get())
+                        .contains("inlineData", "application/pdf", "JVBERi0xLjcK")
+                        .doesNotContain(pdfUrl);
+                assertThat(fixture.calls).hasValue(9);
+                assertThat(calls).hasValue(8);
+                var mixed = gateway.post(
+                        endpoint,
+                        bearer,
+                        """
+                        {"model":"%s","input":[{"role":"user","content":[{"type":"input_text","text":"Summarize"},
+                          {"type":"input_file","file_id":"%s"},{"type":"input_file","file_id":"%s"}]}]}
+                        """
+                                .formatted(vertexAudio.name(), wav, pdfUrl));
+                assertThat(mixed.statusCode()).as(mixed.body()).isEqualTo(200);
+                assertThat(received.get())
+                        .contains("audio/wav", "application/pdf")
+                        .doesNotContain(wav, pdfUrl);
+                assertThat(fixture.calls).hasValue(11);
+                assertThat(calls).hasValue(9);
             }
         } finally {
             upstream.stop(0);
@@ -403,7 +434,7 @@ class ApacheRemoteMediaClientTest {
                 .formatted(alias, url);
     }
 
-    private static void verifyAudio(
+    private static java.net.http.HttpResponse<String> verifyAudio(
             NettyHttp1TestServer gateway,
             String endpoint,
             String bearer,
@@ -419,6 +450,7 @@ class ApacheRemoteMediaClientTest {
         assertThat(received.get())
                 .contains("inlineData", mime, Base64.getEncoder().encodeToString(data))
                 .doesNotContain(url, "fileUri", "file_id");
+        return response;
     }
 
     private static String audioRequest(String alias, String url) {

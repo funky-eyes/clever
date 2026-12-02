@@ -66,13 +66,16 @@ final class OpenAiResponsesMedia {
         }
 
         boolean supports(String adapter, String model, String baseUrl, boolean bridge) {
-            if (remoteAudio)
-                return bridge
-                        && !image
-                        && !pdf
-                        && VertexLlm.ADAPTER.equals(adapter)
-                        && (model.startsWith("gemini-2.5-") || model.startsWith("gemini-3."))
+            if (remoteParts > 0
+                    && !image
+                    && !pdfDetail
+                    && fileIds.isEmpty()
+                    && (remoteAudio || pdf)
+                    && bridge
+                    && VertexLlm.ADAPTER.equals(adapter))
+                return (model.startsWith("gemini-2.5-") || model.startsWith("gemini-3."))
                         && VertexLlm.supportsModel(LlmRegistry.Capability.RESPONSES_BRIDGE, model);
+            if (remoteAudio) return false;
             if (remoteParts > 0 && !LlmRegistry.openAiChatWire(adapter)) return false;
             if (audio)
                 return bridge
@@ -262,7 +265,8 @@ final class OpenAiResponsesMedia {
     }
 
     static OpenAiResponses.Request bridgeProbe(OpenAiResponses.Request request) {
-        if (!request.media().remoteAudio()) return request;
+        var media = request.media();
+        if (media.remoteParts() == 0 || !media.remoteAudio() && !media.pdf()) return request;
         var body = request.body().deepCopy();
         for (var message : body.path("input")) {
             for (var part : message.path("content")) {
@@ -272,7 +276,12 @@ final class OpenAiResponsesMedia {
                 if (!OpenAiChatContent.https(url)) continue;
                 Kind kind = remoteFileKind(url);
                 // Put the canonical part shape through the provider's pre-download admission check.
-                if (kind == WAV || kind == MP3) inlineAudio(object, kind, "AAAA");
+                if (kind == PDF) {
+                    object.remove("file_id");
+                    object.put("file_data", PDF_PREFIX + "JVBERi0xLjcK");
+                } else {
+                    inlineAudio(object, kind, "AAAA");
+                }
             }
         }
         return new OpenAiResponses.Request(
@@ -320,9 +329,15 @@ final class OpenAiResponsesMedia {
         if (!validDetail(part.get("detail"))) return false;
         var name = part.get("filename");
         if (name != null && (!name.isTextual() || !validFilename(name.textValue()))) return false;
-        var data = part.path("file_data");
-        if (!data.isTextual()) return false;
-        String value = data.textValue();
+        return validPdfData(part.path("file_data").stringValue(null));
+    }
+
+    static String inlinePdfData(String value) {
+        return validPdfData(value) ? value.substring(PDF_PREFIX.length()) : null;
+    }
+
+    private static boolean validPdfData(String value) {
+        if (value == null) return false;
         int offset = PDF_PREFIX.length();
         if (!value.startsWith(PDF_PREFIX)
                 || value.length() < offset + 8
