@@ -7,6 +7,7 @@ import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmSharedChatCache;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmJobStore;
@@ -40,7 +41,7 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
         String dialect = context.dialect().id();
         if (supportsSharedChatCache(dialect)) {
-            stores.add(LlmJdbcChatCache.class, new LlmJdbcChatCache(context.dataSource(), "mysql".equals(dialect)));
+            stores.add(LlmSharedChatCache.class, new LlmJdbcChatCache(context.dataSource(), "mysql".equals(dialect)));
         }
     }
 

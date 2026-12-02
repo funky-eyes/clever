@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Bounded shared storage for eligible LLM Chat replies on PostgreSQL and MySQL. */
-public final class LlmJdbcChatCache {
+public final class LlmJdbcChatCache implements LlmSharedChatCache {
     private static final int SLOTS = 1024;
     private static final int MAX_CANDIDATES = 32;
     private static final String TABLE = "clever_llm_chat_cache";

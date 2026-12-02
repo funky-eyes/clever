@@ -390,7 +390,7 @@ class LlmChatExtensionsHttpTest {
             HikariDataSource db, StandardDatabaseDialect dialect, SecretCipher cipher) {
         var stores = StoreRegistry.builder();
         new LlmJdbcModule().register(stores, new JdbcStoreContext(db, dialect, cipher));
-        return stores.build().require(LlmJdbcChatCache.class);
+        return (LlmJdbcChatCache) stores.build().require(LlmSharedChatCache.class);
     }
 
     private static NettyHttp1TestServer withCache(
