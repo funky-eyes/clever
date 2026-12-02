@@ -371,6 +371,8 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)
 
+プラットフォームカタログで OpenAI 互換または Anthropic プロバイダーの API キーアカウントを開くと、予備キーの設定、クールダウンと上流の報告使用量の確認ができます。[プロバイダーアカウント](../../llm-registry.md#manage-a-secondary-provider-api-key)
+
 チームのモデルエイリアス画面でクライアント設定を開き、Claude Code または Codex のコマンドをコピーします。そのエイリアスに許可された Clever 呼び出しトークンを使用します。[CLI の設定](../../llm-registry.md#connect-claude-code-or-codex)
 
 24 時間以内に SDK レスポンスの `x-clever-request-id` をルーティングの説明画面に貼り付けます。呼び出し元は自分の概要を確認できます。該当範囲の `llm.manage` 権限を持つ運用者は、選択先と試行のタイムラインを確認できます。[リクエストと試行の診断](../../llm-registry.md#request-and-attempt-diagnostics)

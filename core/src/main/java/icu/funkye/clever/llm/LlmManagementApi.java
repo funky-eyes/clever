@@ -139,7 +139,11 @@ public final class LlmManagementApi {
         String id = filter(request, "request_id", 36);
         if (!id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) throw new BadInput("Invalid request_id");
         var result = JSON.createObjectNode().put("request_id", id);
-        appendAttempts(result.putArray("attempts"), usage.diagnostics(team(request), id), java.util.Map.of());
+        appendAttempts(
+                result.putArray("attempts"),
+                usage.diagnostics(team(request), id),
+                java.util.Map.of(),
+                isPlatform(request));
         return json(200, result);
     }
 
@@ -161,7 +165,11 @@ public final class LlmManagementApi {
                             .putNull("selected_provider_id")
                             .put("reason", "historical_attempts_only");
                     historical.putArray("skips");
-                    appendAttempts(historical.putArray("attempts"), attempts, java.util.Map.of());
+                    appendAttempts(
+                            historical.putArray("attempts"),
+                            attempts,
+                            java.util.Map.of(),
+                            LlmRegistry.PLATFORM.equals(scope));
                 }
             }
             return json(200, result).withNoStore();
@@ -196,14 +204,17 @@ public final class LlmManagementApi {
                                 : last.providerId());
                 var failures = new java.util.HashMap<Integer, String>();
                 explanation.attemptFailures().forEach(failure -> failures.put(failure.ordinal(), failure.reason()));
-                appendAttempts(view.putArray("attempts"), attempts, failures);
+                appendAttempts(view.putArray("attempts"), attempts, failures, LlmRegistry.PLATFORM.equals(scope));
             }
         }
         return json(200, result).withNoStore();
     }
 
     private static void appendAttempts(
-            ArrayNode rows, List<LlmUsageStore.Attempt> attempts, java.util.Map<Integer, String> failures) {
+            ArrayNode rows,
+            List<LlmUsageStore.Attempt> attempts,
+            java.util.Map<Integer, String> failures,
+            boolean includeAccount) {
         for (var attempt : attempts) {
             var row = rows.addObject()
                     .put("attempt", attempt.ordinal())
@@ -222,6 +233,7 @@ public final class LlmManagementApi {
                     .put("usage_state", attempt.usageState())
                     .put("duration_ns", attempt.durationNanos())
                     .put("first_content_ns", attempt.firstContentNanos());
+            if (includeAccount) row.put("account_id", attempt.accountId());
             String failure = failures.get(attempt.ordinal());
             if (failure != null) row.put("reason", failure);
             row.putObject("tokens")
@@ -494,6 +506,69 @@ public final class LlmManagementApi {
                 }));
             }
         }
+    }
+
+    public void registerProviderAccounts(Router router, LlmProviderAccountStore accounts) {
+        String path = CATALOG + "providers/{id}/accounts";
+        router.get(
+                path,
+                secure(
+                        "llm_provider_account",
+                        AuditAction.READ,
+                        r -> json(200, accountView(accounts.settings(id(r))))));
+        router.put(path + "/secondary", secure("llm_provider_account", AuditAction.UPDATE, r -> {
+            var input = body(r, "provider_version", "version", "enabled", "secret");
+            if (!input.has("enabled")) throw new BadInput("Expected boolean enabled");
+            boolean enabled = enabled(input, false);
+            long version = version(input, false);
+            long providerVersion = accountProviderVersion(input);
+            var provider = registry.provider(LlmRegistry.PLATFORM, id(r)).orElseThrow();
+            if (!LlmProviderAccountStore.supports(provider.adapter()))
+                throw new BadInput("Provider adapter does not support API-key accounts");
+            if (provider.version() != providerVersion) throw new LlmRegistry.Conflict();
+            boolean replace = input.has("secret");
+            String secret = replace && !input.get("secret").isNull() ? field(input, "secret", 8192, null) : null;
+            if (secret != null) validateProviderSecret(provider.adapter(), provider.baseUrl(), secret);
+            try {
+                return json(
+                        200,
+                        accountView(accounts.replaceSecondary(
+                                provider.id(), providerVersion, version, enabled, replace, secret)));
+            } catch (IllegalArgumentException invalid) {
+                throw new BadInput("An enabled secondary account requires a key for the current provider endpoint");
+            }
+        }));
+    }
+
+    private static long accountProviderVersion(ObjectNode input) {
+        var value = input.get("provider_version");
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() < 0)
+            throw new BadInput("Updates require an integer provider_version");
+        return value.longValue();
+    }
+
+    private static ObjectNode accountView(LlmProviderAccountStore.Settings settings) {
+        var result = JSON.createObjectNode()
+                .put("provider_id", settings.providerId())
+                .put("provider_version", settings.providerVersion());
+        var accounts = result.putArray("accounts");
+        for (var account : settings.accounts()) {
+            accounts.addObject()
+                    .put("id", account.id())
+                    .put("slot", account.primary() ? "primary" : "secondary")
+                    .put("version", account.version())
+                    .put("enabled", account.enabled())
+                    .put("has_secret", account.hasSecret())
+                    .put("needs_rotation", account.needsRotation())
+                    .put("cooldown_until_ms", account.cooldownUntilMillis())
+                    .put("last_rate_limit_at_ms", account.lastRateLimitAtMillis())
+                    .put("rate_limit_count", account.rateLimitCount())
+                    .put("attempts_24h", account.attempts24h())
+                    .put("input_tokens_24h", account.inputTokens24h())
+                    .put("output_tokens_24h", account.outputTokens24h())
+                    .put("last_reason", account.lastReason());
+        }
+        return result;
     }
 
     private static Long limit(ObjectNode b, String field) {

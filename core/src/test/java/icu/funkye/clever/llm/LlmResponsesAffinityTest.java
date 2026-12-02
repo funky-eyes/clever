@@ -18,6 +18,41 @@ class LlmResponsesAffinityTest {
     private static final SecretCipher CIPHER =
             SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
     private static final Instant NOW = Instant.ofEpochSecond(10_000);
+    // Emitted by the pre-account codec with CIPHER, NOW, and the target used below.
+    private static final String LEGACY_ID =
+            "resp_clever1_66687aadf862_qI59gPtccf-UmYt4Bmiqc8RQjvOOZowIa727RPjJQRWidpFCjvK5NfbPnM_5NBfTT-z7XLW-FTr"
+                    + "1IVEj2yd3P6j7ywTBhcqoEzCq08om1GSUXB6_0UXlbsyu1mciHbKYXr791zzQpI3z2bCt23FkTUSBcE_ePt5O55O_l7oiE_HJk71"
+                    + "n6Qga0-1E8ofLz7KAyvLkxrILJgaJUcSFU528no0_pv8gdzX4NEOBadHpQdnkYPVL";
+
+    @Test
+    void preservesOldIdsForTheOriginalImplicitPrimary() {
+        var original = target("team", "model", "provider", 7, "upstream", 1);
+        var binding = codec(NOW).open(LEGACY_ID, original, "caller");
+        assertThat(binding.upstreamId()).isEqualTo("resp_old_provider");
+        assertThat(binding.accountId()).isNull();
+        assertThat(binding.matches(original)).isTrue();
+        assertThat(binding.matchesAccount("provider", 7, true)).isTrue();
+        assertThat(binding.matchesAccount("provider", 8, true)).isFalse();
+        assertThat(binding.matchesAccount("secondary", 7, false)).isFalse();
+        assertThatThrownBy(() -> codec(NOW).open(LEGACY_ID.replace("clever1", "clever2"), original, "caller"))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void sealsExactAccountVersionInIdsWithoutExposingIt() {
+        var original = target("team", "model", "provider", 7, "upstream", 1);
+        String secondary = "e7127205-5331-491e-9be0-2c7f01dedc34";
+        String id = codec(NOW).issue(original, "caller", "resp_upstream", secondary, 3);
+        assertThat(id).startsWith("resp_clever2_").doesNotContain(secondary, "resp_upstream");
+        var binding = codec(NOW.plusSeconds(1)).open(id, original, "caller");
+        assertThat(binding.matches(original)).isTrue();
+        assertThat(binding.matches(target("team", "model", "provider", 8, "upstream", 1)))
+                .isFalse();
+        assertThat(binding.matchesAccount(secondary, 3, false)).isTrue();
+        assertThat(binding.matchesAccount(secondary, 4, false)).isFalse();
+        assertThat(binding.matchesAccount("provider", 3, true)).isFalse();
+        assertThatThrownBy(() -> codec(NOW).open(id, original, "other-caller")).isInstanceOf(OpenAiApi.Failure.class);
+    }
 
     @Test
     void sharesOpaqueIdsAcrossReplicasAndRejectsScopeChangesTamperingAndExpiry() {

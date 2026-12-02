@@ -3,11 +3,13 @@ package icu.funkye.clever.persistence;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJobStore;
+import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmJobStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmProviderAccountStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
@@ -31,6 +33,9 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         stores.add(LlmJobStore.class, new JdbcLlmJobStore(context.dataSource()));
         stores.add(LlmQuotaStore.class, new JdbcLlmQuotaStore(context.dataSource()));
         stores.add(LlmCallerStore.class, registry);
+        stores.add(
+                LlmProviderAccountStore.class,
+                new JdbcLlmProviderAccountStore(context.dataSource(), context.secretCipher()));
         stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
     }
 
@@ -124,7 +129,8 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 }),
                 new JdbcMigration(22, "Provider-backed LLM file ownership", LlmJdbcModule::createFiles),
                 new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs),
-                new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations));
+                new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations),
+                new JdbcMigration(25, "LLM provider key accounts", LlmJdbcModule::createProviderAccounts));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -162,6 +168,39 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_file", "source_job_id", "VARCHAR(64)");
         JdbcSchemaMigrator.ensureColumn(
                 connection, "clever_llm_file", "output_deleted", "BOOLEAN DEFAULT FALSE NOT NULL");
+    }
+
+    private static void createProviderAccounts(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_provider_account (
+                      id VARCHAR(36) PRIMARY KEY, provider_id VARCHAR(36) NOT NULL UNIQUE,
+                      version BIGINT NOT NULL, enabled BOOLEAN NOT NULL, secret_enc TEXT,
+                      bound_adapter VARCHAR(32), bound_base_url VARCHAR(2048),
+                      FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE
+                    )
+                    """);
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_provider_account_limit (
+                      provider_id VARCHAR(36) NOT NULL, account_id VARCHAR(36) NOT NULL,
+                      version BIGINT NOT NULL, cooldown_until_ms BIGINT NOT NULL, last_rate_limit_at_ms BIGINT NOT NULL,
+                      rate_limit_count BIGINT NOT NULL, last_reason VARCHAR(32) NOT NULL,
+                      PRIMARY KEY(provider_id,account_id),
+                      FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_usage", "account_id", "VARCHAR(36)");
+        JdbcSchemaMigrator.ensureIndex(
+                connection,
+                "idx_llm_usage_account",
+                "clever_llm_usage",
+                false,
+                "provider_id",
+                "account_id",
+                "started_ms");
     }
 
     private static void createExplanations(Connection connection) throws SQLException {

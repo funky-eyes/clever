@@ -143,7 +143,8 @@ class LlmUsageContractTest {
                             31L,
                             8L,
                             3L,
-                            11L));
+                            11L,
+                            null));
             try (var c = replica.getConnection();
                     var q = c.prepareStatement(
                             "SELECT alias_name,provider_id,provider_model,duration_ns,first_content_ns FROM clever_llm_usage WHERE request_id=? AND attempt_no=2")) {
@@ -162,7 +163,53 @@ class LlmUsageContractTest {
             exerciseSpending(db, writer, reader, threads, team, counts);
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
+            exerciseAccountAttribution(db, writer, reader, counts);
         }
+    }
+
+    private static void exerciseAccountAttribution(
+            HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, LlmUsageStore.Counts counts)
+            throws Exception {
+        String request = UUID.randomUUID().toString();
+        String team = new JdbcIdentityStore(db)
+                .createTeam("accounts-" + request, "", null, List.of())
+                .id();
+        String primary = UUID.randomUUID().toString();
+        String secondary = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        primary, team, "accounts", "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "chat", primary, "wire", true, 0);
+        registry.createModel(model);
+        var first = new LlmUsageStore.Key(request, 1);
+        var retry = new LlmUsageStore.Key(request, 2);
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 0, 60_000, null);
+        assertThat(writer.beginRouted(
+                        first, "caller", model, false, System.currentTimeMillis(), 60_000, false, route, primary))
+                .isTrue();
+        assertThat(reader.finish(first, UPSTREAM_ERROR, null, 25L, null, true)).isTrue();
+
+        new JdbcLlmQuotaStore(db)
+                .replace(
+                        team,
+                        LlmQuotaStore.Scope.MODEL,
+                        model.id(),
+                        0,
+                        new LlmQuotaStore.Limits(null, null, null, 100L));
+        assertThat(reader.beginRouted(
+                        retry, "caller", model, false, System.currentTimeMillis(), 60_000, false, route, secondary))
+                .isTrue();
+        assertThat(writer.diagnostics(team, request))
+                .extracting(LlmUsageStore.Attempt::accountId)
+                .containsExactly(primary, secondary);
+        assertThat(writer.finish(retry, SUCCESS, counts, 50L, 30L)).isTrue();
+        assertThat(reader.finish(retry, SUCCESS, counts, 55L, 31L)).isFalse();
+        var aggregate = reader.aggregate(team, "caller", model.id(), primary);
+        assertThat(aggregate.requests()).isOne();
+        assertThat(aggregate.attempts()).isEqualTo(2);
+        assertThat(aggregate.total()).isEqualByComparingTo(Long.toString(counts.total()));
     }
 
     private static void exerciseRouteExplanation(

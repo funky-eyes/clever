@@ -49,6 +49,7 @@ import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
+import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
@@ -532,7 +533,8 @@ final class ApplicationRoutes {
                                     llm,
                                     targets,
                                     oidcCallers,
-                                    stores.find(LlmRegistry.class).orElse(null)),
+                                    stores.find(LlmRegistry.class).orElse(null),
+                                    stores.find(LlmProviderAccountStore.class).orElse(null)),
                             adapter,
                             requestLimit,
                             config.maxRequestBytes(),
@@ -735,16 +737,21 @@ final class ApplicationRoutes {
                             localCatalog, store, serverStore, auth, mcpAppsPolicy, pluginPipeline, a2aAgents, grpcTools)
                     .register(router);
         }
-        core.stores().find(LlmRegistry.class).ifPresent(registry -> new LlmManagementApi(
-                        auth,
-                        registry,
-                        new UpstreamTargetPolicy(
-                                config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
-                        audit)
-                .register(
-                        router,
-                        core.stores().require(LlmUsageStore.class),
-                        core.stores().require(LlmQuotaStore.class)));
+        core.stores().find(LlmRegistry.class).ifPresent(registry -> {
+            var management = new LlmManagementApi(
+                    auth,
+                    registry,
+                    new UpstreamTargetPolicy(
+                            config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
+                    audit);
+            management.register(
+                    router,
+                    core.stores().require(LlmUsageStore.class),
+                    core.stores().require(LlmQuotaStore.class));
+            core.stores()
+                    .find(LlmProviderAccountStore.class)
+                    .ifPresent(accounts -> management.registerProviderAccounts(router, accounts));
+        });
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());

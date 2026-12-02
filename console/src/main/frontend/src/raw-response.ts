@@ -8,6 +8,8 @@ export function isRawConfigurationExport(path: string, method: string): boolean 
 export function wantsRawApiResponse(path: string, method: string): boolean {
   return (method === 'GET' && path.startsWith('/audit/export?'))
     || (method === 'GET' && /^\/(?:teams\/[^/?#]+\/)?llm\/(usage(?:\?|$)|quota-policies$|quotas\/(?:callers|models|targets)\/[^/?#]+$)/.test(path))
+    || (method === 'GET' && /^\/llm\/providers\/[^/?#]+\/accounts$/.test(path))
+    || (method === 'PUT' && /^\/llm\/providers\/[^/?#]+\/accounts\/secondary$/.test(path))
     || isRawConfigurationExport(path, method)
     || (method === 'POST' && /^\/a2a\/[^/?#]+\/invoke$/.test(path));
 }

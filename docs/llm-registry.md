@@ -14,6 +14,16 @@ The same workflow is available through `POST /llm/providers`, `POST /llm/models`
 
 The JDBC migration preserves existing team-owned registrations and caller IDs. They continue to use the original team management routes alongside the platform catalog.
 
+## Manage a secondary provider API key
+
+In the **Platform catalog → Providers** list, open **API key accounts** for an OpenAI-compatible or native Anthropic provider. Clever uses the existing provider credential as the primary account. Enter a secondary key and explicitly enable it to allow alternate-account inference on the same provider endpoint. Use the existing Provider editor to rotate the primary key, and the accounts dialog to rotate or disable the secondary. A stored secondary key is encrypted and bound to the adapter and base URL in effect when the key was saved. Changing the adapter or address requires entering the secondary key again.
+
+Operators with global `llm.manage` can use `GET /llm/providers/{id}/accounts` and `PUT /llm/providers/{id}/accounts/secondary`. Both return safe account metadata and recent usage. PUT accepts `version`, the displayed `provider_version`, an explicit `enabled` boolean, and a write-only `secret` when configuring or replacing the key. Use secondary version `0` before it is configured. On HTTP 409, reload the provider and accounts before entering the replacement key again. Disabling the secondary retains its encryption at rest.
+
+New inference requests prefer the primary account. A confirmed upstream 429 can select the secondary if the alias's effective retry policy allows 429 and an additional fallback. Each account's cooldown is shared by replicas using the same database. With the pool enabled, `Retry-After` sets a cooldown bounded between one second and five minutes. A retry on a different account keeps the alias's delay and overall deadline without inheriting the first account's wait. A stream already returned to the caller stays on its original account. The console reports a general rate-limit reason unless a bounded OpenAI-style JSON response supplies the exact `insufficient_quota` code. [OpenAI API errors](https://developers.openai.com/api/docs/guides/error-codes)
+
+The alias, grants, pricing and team budget remain the same for both keys. The platform accounts panel shows admitted attempts and available upstream token counts from the last 24 hours. Account identity appears in the platform diagnostics view. Stateful Responses continuation IDs bind the original serving account and its credential version as well as the registered provider. Rotating or disabling a bound account, changing the provider registration, or finding the bound account unavailable prevents dispatch. Previously issued continuation IDs are eligible only for the original primary at the bound provider version. Provider-managed Files and jobs, auxiliary embedding probes, and panel or judge calls stay on the existing primary credential.
+
 ## Manage existing team-owned providers and aliases
 
 Use a management bearer credential with `llm.manage` for the target team. Team administrators receive this permission. Reads require `llm.read` on the same team. Configure the same `CLEVER_ENCRYPTION_KEY` on every replica before saving secrets.
