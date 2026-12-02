@@ -20,7 +20,7 @@ final class LlmMultipartForm {
     private static final int MAX_CONTENT_TYPE_BYTES = 512;
     private static final Pattern BOUNDARY = Pattern.compile("[0-9A-Za-z'()+_,./:=? -]{1,70}");
 
-    record Part(String name, String filename, String contentType, int start, int end) {
+    record Part(String name, String filename, String contentType, int start, int end, int head, int nextBoundary) {
         int size() {
             return end - start;
         }
@@ -58,15 +58,22 @@ final class LlmMultipartForm {
         var parts = new ArrayList<Part>();
         int cursor = opening.length;
         while (parts.size() < MAX_PARTS) {
+            int head = cursor;
             Headers headers = headers(body, cursor);
             cursor = headers.end();
             int end = nextBoundary(body, cursor, marker);
             if (end < 0) throw invalidForm();
             var disposition = headers.disposition();
             if (disposition.filename() == null && !utf8TextMetadata(headers.contentType())) throw invalidForm();
-            parts.add(new Part(
-                    disposition.name(), disposition.filename(), mediaTypeName(headers.contentType()), cursor, end));
             int suffix = end + marker.length;
+            parts.add(new Part(
+                    disposition.name(),
+                    disposition.filename(),
+                    mediaTypeName(headers.contentType()),
+                    cursor,
+                    end,
+                    head,
+                    suffix));
             if (crlf(body, suffix)) {
                 cursor = suffix + 2;
                 continue;
@@ -123,6 +130,16 @@ final class LlmMultipartForm {
         System.arraycopy(body, 0, result, 0, part.start());
         System.arraycopy(updated, 0, result, part.start(), updated.length);
         System.arraycopy(body, part.end(), result, part.start() + updated.length, body.length - part.end());
+        return result;
+    }
+
+    byte[] omitText(Part part) {
+        // Keep the boundary label before this part and the suffix of the following boundary.
+        int prefix = part.head() - 2;
+        int suffix = part.nextBoundary();
+        var result = new byte[prefix + body.length - suffix];
+        System.arraycopy(body, 0, result, 0, prefix);
+        System.arraycopy(body, suffix, result, prefix, body.length - suffix);
         return result;
     }
 

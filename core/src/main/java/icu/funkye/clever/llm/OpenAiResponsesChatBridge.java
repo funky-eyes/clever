@@ -122,7 +122,9 @@ final class OpenAiResponsesChatBridge {
             output.add(call(call, status).set("arguments", function.get("arguments")));
         }
         finish(body, finish, chat.path("usage"));
-        return OpenAiResponses.envelope(body, alias, spec, status);
+        var response = OpenAiResponses.envelope(body, alias, spec, status);
+        if (spec.bridgeTools() != null) spec.bridgeTools().response(response.body());
+        return response;
     }
 
     static ObjectNode envelope(String alias, long created) {

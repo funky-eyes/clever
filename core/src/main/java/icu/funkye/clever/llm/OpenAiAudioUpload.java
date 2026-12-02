@@ -130,21 +130,10 @@ final class OpenAiAudioUpload {
             LlmMultipartForm form,
             LlmMultipartForm.Part model,
             int maxBytes) {
-        ApacheLlmTransport.Request upstream(URI target, String providerModel, String providerSecret) {
-            if (providerSecret == null
-                    || providerSecret.isEmpty()
-                    || !providerSecret.chars().allMatch(value -> value >= 33 && value <= 126)) {
-                throw Failure.provider();
-            }
+        ApacheLlmTransport.Request upstream(URI target, String providerModel) {
             return new ApacheLlmTransport.Request(
                     target,
-                    Map.of(
-                            "authorization",
-                            "Bearer " + providerSecret,
-                            "content-type",
-                            form.contentType(),
-                            "accept",
-                            format.mime),
+                    Map.of("content-type", form.contentType(), "accept", format.mime),
                     form.replaceText(model, providerModel, maxBytes),
                     form.entityType());
         }

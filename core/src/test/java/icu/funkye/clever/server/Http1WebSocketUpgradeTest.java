@@ -119,6 +119,52 @@ class Http1WebSocketUpgradeTest {
     }
 
     @Test
+    void browserOffersAuthenticateWithoutEchoingOrPassingTheCredentialHeader() throws Exception {
+        var terminated = new CompletableFuture<Integer>();
+        try (var server = new TcpFixture(TcpMode.TLS, (request, peer) -> {
+                    assertThat(request.headerValues("authorization")).containsExactly("Bearer browser.token");
+                    assertThat(request.headerValues("sec-websocket-protocol")).isEmpty();
+                    assertThat(request.headerValues("x-api-key")).isEmpty();
+                    assertThat(request.headerValues("openai-beta")).containsExactly("realtime=v1");
+                    return WebSocketEndpoint.OpenResult.accept(echo(peer, terminated));
+                });
+                var client = server.client()) {
+            var socket = get(client.newWebSocketBuilder()
+                    .header("Origin", server.origin())
+                    .subprotocols("realtime", "openai-insecure-api-key.browser.token", "openai-beta.realtime-v1")
+                    .buildAsync(server.websocketUri(), new ClientEvents()));
+            assertThat(socket.getSubprotocol()).isEqualTo("realtime");
+            get(socket.sendClose(1000, ""));
+            assertThat(get(terminated)).isEqualTo(1000);
+        }
+    }
+
+    @Test
+    void acceptsSeparateProtocolFieldsAndCanonicalizesTheServerApiKeyAndBetaHeader() throws Exception {
+        var options = new LinkedBlockingQueue<String>();
+        try (var server = new TcpFixture(TcpMode.HTTP, (request, peer) -> {
+            options.add(request.header("authorization") + "/" + request.header("openai-beta"));
+            assertThat(request.headerValues("sec-websocket-protocol")).isEmpty();
+            assertThat(request.headerValues("x-api-key")).isEmpty();
+            return WebSocketEndpoint.OpenResult.reject(
+                    GatewayResponse.problem(401, "authentication_required", "Unauthorized", "Caller required"));
+        })) {
+            assertThat(server.status(
+                            "Sec-WebSocket-Protocol: realtime\r\n"
+                                    + "sec-websocket-protocol: openai-insecure-api-key.browser.token\r\n"
+                                    + "OpenAI-Beta: assistants=v2\r\nOpenAI-Beta: realtime=v1\r\n",
+                            KEY,
+                            "13",
+                            ""))
+                    .isEqualTo(401);
+            assertThat(options.poll()).isEqualTo("Bearer browser.token/realtime=v1");
+            assertThat(server.status("X-API-Key: server.token\r\nOpenAI-Beta: realtime=v10\r\n", KEY, "13", ""))
+                    .isEqualTo(401);
+            assertThat(options.poll()).isEqualTo("Bearer server.token/null");
+        }
+    }
+
+    @Test
     void malformedUpgradeAndUnauthorizedOriginNeverReachTheEndpoint() throws Exception {
         var admissions = new AtomicInteger();
         try (var server = new TcpFixture(TcpMode.HTTP, (request, peer) -> {
@@ -136,8 +182,19 @@ class Http1WebSocketUpgradeTest {
             assertThat(server.status("Upgrade: websocket\r\n", KEY, "13", "")).isEqualTo(400);
             assertThat(server.status("Sec-WebSocket-Key: " + KEY + "\r\n", KEY, "13", ""))
                     .isEqualTo(400);
-            assertThat(server.status("Sec-WebSocket-Protocol: realtime\r\n", KEY, "13", ""))
-                    .isEqualTo(400);
+            for (String ambiguous : new String[] {
+                "Sec-WebSocket-Protocol: realtime,\r\n",
+                "Sec-WebSocket-Protocol: realtime, realtime\r\n",
+                "Sec-WebSocket-Protocol: realtime, openai-insecure-api-key.\r\n",
+                "Sec-WebSocket-Protocol: realtime, openai-insecure-api-key.a\r\n"
+                        + "sec-websocket-protocol: openai-insecure-api-key.b\r\n",
+                "Sec-WebSocket-Protocol: realtime, openai-insecure-api-key.a\r\nAuthorization: Bearer a\r\n",
+                "Sec-WebSocket-Protocol: realtime, openai-insecure-api-key.a\r\nX-API-Key: a\r\n",
+                "X-API-Key: a\r\nx-api-key: b\r\n",
+                "X-API-Key: a\r\nAuthorization: Bearer a\r\n"
+            }) {
+                assertThat(server.status(ambiguous, KEY, "13", "")).isEqualTo(400);
+            }
             assertThat(server.status("Connection: authorization\r\n", KEY, "13", ""))
                     .isEqualTo(400);
             assertThat(server.status("", "invalid", "13", "")).isEqualTo(400);

@@ -342,7 +342,11 @@ public final class OpenAiApi {
         if (responses != null && body.hasNonNull("previous_response_id")) callers.recheck(caller, routes.getFirst());
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
-        if (responses != null) OpenAiResponses.configure(responses, stateful);
+        if (responses != null) {
+            if (responses.bridgeTools() != null && aliasCapability != LlmRegistry.Capability.RESPONSES_BRIDGE)
+                throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
+            OpenAiResponses.configure(responses, stateful);
+        }
         boolean stored = stateful && body.path("store").booleanValue();
         String previousId = stateful ? body.path("previous_response_id").stringValue(null) : null;
         if ((stored || previousId != null) && (affinity == null || !affinity.available()))
@@ -514,18 +518,19 @@ public final class OpenAiApi {
             }
             routes = List.of(routingDecision.route());
         }
-        var cached = chatCache.get(cacheKey);
+        var cacheControl = LlmCacheControl.parse(request.headerValues("cache-control"));
+        var cached = cacheControl.read() ? chatCache.get(cacheKey) : null;
         if (cached != null) {
             var hit = serveChatCache(
                     caller, chatRoute, chatPolicy, body, cacheKey, cached, "hit", deadline, abort, guardRevision);
             if (hit != null) return hit;
         }
-        var semanticAttempt = cached == null && cacheKey != null
+        var semanticAttempt = cached == null && cacheKey != null && (cacheControl.read() || cacheControl.write())
                 ? semanticProbe.lookup(
                         caller, cacheRoutes, chatPolicy, body, requestId, abort, deadline, guardRevision::run)
                 : null;
         var embedding = semanticAttempt == null ? null : semanticAttempt.result();
-        if (embedding != null) {
+        if (embedding != null && cacheControl.read()) {
             var similarKey = semanticCache.find(
                     embedding.query(),
                     embedding.vector(),
@@ -733,6 +738,21 @@ public final class OpenAiApi {
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
                 if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
+                if (speech != null || audio != null || imageEdit != null || image != null) {
+                    var provider = new OpenAiChatAdapter.MediaProvider(
+                            base,
+                            wire,
+                            secret,
+                            nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, false));
+                    if (speech != null)
+                        return adapter.speech(speech, model, provider, abort, dispatchKey, credentialId, deadline);
+                    if (audio != null)
+                        return adapter.uploadAudio(audio, model, provider, abort, dispatchKey, credentialId, deadline);
+                    if (imageEdit != null)
+                        return adapter.editImage(
+                                imageEdit, model, provider, abort, dispatchKey, credentialId, deadline);
+                    return adapter.generateImage(image, model, provider, abort, dispatchKey, credentialId, deadline);
+                }
                 if (AzureCohere.ADAPTER.equals(wire)) {
                     return adapter.invokeAzureCohere(
                             rerank,
@@ -848,25 +868,6 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             deadline);
-                if (speech != null)
-                    return adapter.speech(
-                            speech, model, base, secret, request.requestAborted(), dispatchKey, credentialId, deadline);
-                if (audio != null)
-                    return adapter.uploadAudio(
-                            audio, model, base, secret, request.requestAborted(), dispatchKey, credentialId, deadline);
-                if (imageEdit != null)
-                    return adapter.editImage(
-                            imageEdit,
-                            model,
-                            base,
-                            secret,
-                            request.requestAborted(),
-                            dispatchKey,
-                            credentialId,
-                            deadline);
-                if (image != null)
-                    return adapter.generateImage(
-                            image, model, base, secret, request.requestAborted(), dispatchKey, credentialId, deadline);
                 if (decisions != null)
                     return adapter.decide(
                             decisions,
@@ -877,8 +878,9 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             deadline);
-                var outboundResponses =
-                        responses == null || outboundBody == body ? responses : headroomResponses(outboundBody);
+                var outboundResponses = responses == null || outboundBody == body
+                        ? responses
+                        : headroomResponses(outboundBody, responses);
                 if (bridge)
                     return adapter.respondFromChat(
                             outboundResponses,
@@ -1069,13 +1071,17 @@ public final class OpenAiApi {
                         abort,
                         guardRevision);
                 if (!response.streaming() && chatPolicy.externalGuardrails() != null) guardRevision.run();
-                if (inspected.reusable()
+                if (cacheControl.write()
+                        && inspected.reusable()
                         && !abort.isAborted()
-                        && chatCache.put(cacheKey, inspected.response(), chatPolicy.cacheTtlSeconds())
-                        && embedding != null) {
-                    semanticCache.put(embedding.query(), embedding.vector(), cacheKey, chatPolicy.cacheTtlSeconds());
+                        && chatCache.put(cacheKey, inspected.response(), chatPolicy.cacheTtlSeconds())) {
+                    if (embedding != null)
+                        semanticCache.put(
+                                embedding.query(), embedding.vector(), cacheKey, chatPolicy.cacheTtlSeconds());
+                    else if (!cacheControl.read()) semanticCache.remove(cacheKey);
                 }
-                return inspected.response();
+                if (cacheKey == null || cacheControl.read()) return inspected.response();
+                return chatCacheStatus(inspected.response(), "bypass");
             } catch (Exception e) {
                 response.abortStream();
                 throw e;
@@ -1182,9 +1188,11 @@ public final class OpenAiApi {
         }
     }
 
-    private static OpenAiResponses.Request headroomResponses(ObjectNode body) {
+    private static OpenAiResponses.Request headroomResponses(ObjectNode body, OpenAiResponses.Request original) {
         try {
-            return OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
+            var compressed = OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
+            return new OpenAiResponses.Request(
+                    compressed.body(), compressed.stream(), compressed.tools(), original.bridgeTools());
         } catch (Failure invalid) {
             throw LlmHeadroom.error();
         }
@@ -1369,9 +1377,13 @@ public final class OpenAiApi {
         if (!inspected.reusable()) return null;
         if (policy.externalGuardrails() != null) guardRevision.run();
         if (abort.isAborted()) throw new IOException("Request aborted");
-        var headers = new HashMap<>(inspected.response().headers());
-        headers.put("x-clever-cache", hit);
-        return inspected.response().withHeaders(headers);
+        return chatCacheStatus(inspected.response(), hit);
+    }
+
+    private static GatewayResponse chatCacheStatus(GatewayResponse response, String status) {
+        var headers = new HashMap<>(response.headers());
+        headers.put("x-clever-cache", status);
+        return response.withHeaders(headers);
     }
 
     private void recheckChatPolicy(AuthService.ApiCaller caller, LlmRegistry.Route route, LlmRegistry.ChatPolicy policy)

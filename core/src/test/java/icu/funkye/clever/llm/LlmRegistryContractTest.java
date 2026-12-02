@@ -33,6 +33,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.sql.DataSource;
 import java.net.InetSocketAddress;
@@ -1196,6 +1197,23 @@ public class LlmRegistryContractTest {
                         .path("estimated")
                         .asText())
                 .isEqualTo("1");
+
+        String fallbackPath = root + "models/" + modelId + "/fallbacks";
+        fallback.put("version", 1).put("strategy", "round_robin").put("primary_weight", 100);
+        var backupTarget = (ObjectNode) fallback.path("targets").get(0);
+        backupTarget.put("priority", 3.5);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
+        backupTarget.put("priority", 3);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.path("primary_priority").intValue()).isZero();
+        assertThat(policy.path("targets").get(0).path("priority").intValue()).isEqualTo(3);
+        int primaryBefore = primaryCalls.get();
+        for (int request = 0; request < 2; request++)
+            assertThat(netty.post("/v1/chat/completions", token, chat).statusCode())
+                    .isEqualTo(200);
+        assertThat(primaryCalls).hasValue(primaryBefore);
+        assertThat(backupCalls).hasValue(4);
     }
 
     private static void exerciseChatAudio(

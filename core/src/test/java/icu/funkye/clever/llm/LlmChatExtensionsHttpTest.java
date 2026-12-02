@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -218,6 +219,48 @@ class LlmChatExtensionsHttpTest {
         assertThat(fixture.probeWasPendingWhenChatRan).hasValue(true);
         assertThat(answer(slow)).isEqualTo("answer-9");
         assertThat(slow.headers().firstValue("x-clever-cache")).isEmpty();
+        exerciseCacheDirectives(gateway, fixture, caller);
+    }
+
+    private static void exerciseCacheDirectives(NettyHttp1TestServer gateway, Provider fixture, String caller)
+            throws Exception {
+        int chatCalls = fixture.chatCalls.get();
+        int embeddingCalls = fixture.embeddingCalls.get();
+        String cached = prompt("post-revision similarity");
+        var quotedExtension = gateway.post(
+                CHAT, caller, cached, Map.of("Cache-Control", List.of("extension=\"x, no-cache, no-store\"")));
+        assertThat(quotedExtension.headers().firstValue("x-clever-cache")).contains("hit");
+        var existing = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("NO-STORE")));
+        assertThat(existing.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(answer(existing)).isEqualTo("answer-8");
+        assertThat(fixture.chatCalls).hasValue(chatCalls);
+        assertThat(fixture.embeddingCalls).hasValue(embeddingCalls);
+
+        var bypass =
+                gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("max-age=0, NO-CACHE", "no-store")));
+        assertThat(bypass.headers().firstValue("x-clever-cache")).contains("bypass");
+        assertThat(answer(bypass)).isEqualTo("answer-" + ++chatCalls);
+        assertThat(fixture.embeddingCalls).hasValue(embeddingCalls);
+        assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo("answer-8");
+        assertThat(fixture.chatCalls).hasValue(chatCalls);
+
+        var refresh = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("no-cache")));
+        String refreshed = "answer-" + ++chatCalls;
+        assertThat(answer(refresh)).isEqualTo(refreshed);
+        assertThat(refresh.headers().firstValue("x-clever-cache")).contains("bypass");
+        assertThat(fixture.embeddingCalls).hasValue(++embeddingCalls);
+        assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo(refreshed);
+        var semanticHit = gateway.post(CHAT, caller, prompt("unique paraphrase"));
+        assertThat(semanticHit.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+        assertThat(answer(semanticHit)).isEqualTo(refreshed);
+        assertThat(fixture.chatCalls).hasValue(chatCalls);
+
+        String unrelated = prompt("new uncached topic");
+        var noStore = gateway.post(CHAT, caller, unrelated, Map.of("Cache-Control", List.of("no-store")));
+        assertThat(answer(noStore)).isEqualTo("answer-" + ++chatCalls);
+        assertThat(noStore.headers().firstValue("x-clever-cache")).isEmpty();
+        assertThat(answer(gateway.post(CHAT, caller, unrelated))).isEqualTo("answer-" + ++chatCalls);
+        assertThat(fixture.chatCalls).hasValue(chatCalls);
     }
 
     private static LlmRegistry.Provider registerProvider(
@@ -347,7 +390,8 @@ class LlmChatExtensionsHttpTest {
                         .put("index", 0)
                         .put("object", "embedding")
                         .putArray("embedding");
-                if ("unrelated topic".equals(text)) vector.add(0).add(1);
+                if ("unrelated topic".equals(text) || "new uncached topic".equals(text))
+                    vector.add(0).add(1);
                 else vector.add(1).add("clear question".equals(text) ? 0 : 0.05);
                 response.putObject("usage").put("prompt_tokens", 2).put("total_tokens", 2);
                 send(exchange, response);

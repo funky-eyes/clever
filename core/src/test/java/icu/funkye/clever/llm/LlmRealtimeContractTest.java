@@ -66,6 +66,9 @@ class LlmRealtimeContractTest {
                 assertThat(handshake.requestHeaders().getAll("api-key")).containsExactly(LlmRealtimeSocketTest.SECRET);
                 assertThat(handshake.requestHeaders().getAll("Authorization")).isEmpty();
                 assertThat(handshake.requestHeaders().getAll("Cookie")).isEmpty();
+                assertThat(handshake.requestHeaders().getAll("OpenAI-Beta")).isEmpty();
+                assertThat(handshake.requestHeaders().getAll("Sec-WebSocket-Protocol"))
+                        .isEmpty();
                 session.close(1000, "");
                 take(fixture.supplier.disconnected);
             }
@@ -159,6 +162,9 @@ class LlmRealtimeContractTest {
             assertThat(handshake.requestHeaders().getAll("Authorization"))
                     .containsExactly("Bearer " + LlmRealtimeSocketTest.SECRET);
             assertThat(handshake.requestHeaders().getAll("Cookie")).isEmpty();
+            assertThat(handshake.requestHeaders().getAll("OpenAI-Beta")).isEmpty();
+            assertThat(handshake.requestHeaders().getAll("Sec-WebSocket-Protocol"))
+                    .isEmpty();
             assertThat(peer.inbound).isEmpty();
             assertThat(fixture.realtime
                             .open(request(fixture.bearer, "model=alias"), new Peer())
@@ -187,14 +193,43 @@ class LlmRealtimeContractTest {
                 fixture.supplier.send(new TextWebSocketFrame(done));
                 assertThat(take(peer.inbound)).isEqualTo(done);
             }
+            String transcription =
+                    """
+                    {"type":"conversation.item.input_audio_transcription.completed","event_id":"evt_1",
+                    "item_id":"audio_1","content_index":0,"transcript":"hello world",
+                    "usage":{"type":"tokens","input_tokens":8,"output_tokens":3,"total_tokens":11}}
+                    """;
+            for (int replay = 0; replay < 2; replay++) {
+                fixture.supplier.send(new TextWebSocketFrame(transcription));
+                assertThat(take(peer.inbound)).isEqualTo(transcription);
+            }
             session.close(1000, "");
             take(fixture.supplier.disconnected);
             var usage = fixture.settled();
             assertThat(usage.succeeded()).isEqualTo(1);
             assertThat(usage.requests()).isEqualTo(1);
             assertThat(usage.reported()).isEqualTo(1);
-            assertThat(usage.total()).isEqualByComparingTo("5");
+            assertThat(usage.total()).isEqualByComparingTo("16");
             assertThat(usage.cached()).isEqualByComparingTo("1");
+        }
+    }
+
+    @Test
+    void sendsOnlyTheExplicitBetaOptInWithTheProviderCredential() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE)) {
+            var peer = new Peer();
+            var result = fixture.realtime.open(
+                    request(fixture.bearer, "model=alias")
+                            .withHeaders(Map.of(
+                                    "authorization", List.of("Bearer " + fixture.bearer),
+                                    "openai-beta", List.of("realtime=v1"))),
+                    peer);
+            assertThat(result.rejection()).isNull();
+            var headers = take(fixture.supplier.opened).requestHeaders();
+            assertThat(headers.getAll("OpenAI-Beta")).containsExactly("realtime=v1");
+            assertThat(headers.getAll("Authorization")).containsExactly("Bearer " + LlmRealtimeSocketTest.SECRET);
+            assertThat(headers.getAll("Sec-WebSocket-Protocol")).isEmpty();
+            result.session().close(1000, "");
         }
     }
 

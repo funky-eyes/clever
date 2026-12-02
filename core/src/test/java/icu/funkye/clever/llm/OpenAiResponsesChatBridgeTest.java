@@ -1,8 +1,25 @@
 package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -11,9 +28,16 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -197,6 +221,241 @@ class OpenAiResponsesChatBridgeTest {
                         .asText())
                 .isEqualTo("你好");
         assertThat(events.counts.total()).isEqualTo(5);
+    }
+
+    @Test
+    void translatesLiteDeclarationsAndReplayOverRealJsonAndSse() throws Exception {
+        String body =
+                """
+                {"model":"bridge","store":false,
+                 "tools":[{"type":"function","name":"lookup","description":"old"}],
+                 "input":[
+                  {"type":"additional_tools","id":"at_1","role":"developer","tools":[
+                    {"type":"function","name":"lookup","description":"new"},
+                    {"type":"tool_search","execution":"client"},
+                    {"type":"namespace","name":"mcp__docs","description":"Docs service","tools":[
+                       {"type":"function","name":"read","defer_loading":true},
+                       {"type":"function","name":"unloaded","defer_loading":true},
+                       {"type":"custom","name":"edit","format":{"type":"grammar","syntax":"lark","definition":"start: WORD"}}
+                    ]}
+                  ]},
+                  {"role":"user","content":"Find and edit the documentation."},
+                  {"type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"docs"}},
+                  {"type":"tool_search_output","call_id":"call_search","execution":"client","tools":[
+                    {"type":"namespace","name":"mcp__docs","tools":[{"type":"function","name":"read","defer_loading":true}]}
+                  ]},
+                  {"type":"custom_tool_call","call_id":"call_edit","namespace":"mcp__docs","name":"edit","input":"old input"},
+                  {"type":"custom_tool_call_output","call_id":"call_edit","output":{"ok":true}}
+                ]}
+                """;
+        var observed = new AtomicReference<JsonNode>();
+        var count = new AtomicInteger();
+        var fixtureFailure = new AtomicReference<RuntimeException>();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                count.incrementAndGet();
+                var sent =
+                        OpenAiChatJson.requestObject(exchange.getRequestBody().readAllBytes());
+                observed.set(sent);
+                boolean stream = sent.path("stream").asBoolean(false);
+                byte[] wire = bytes(stream ? liteStream() : liteCompletion());
+                exchange.getResponseHeaders().set("Content-Type", stream ? "text/event-stream" : "application/json");
+                exchange.sendResponseHeaders(200, wire.length);
+                exchange.getResponseBody().write(wire);
+            } catch (RuntimeException failure) {
+                fixtureFailure.set(failure);
+            }
+        });
+        upstream.createContext("/v1/responses", exchange -> {
+            try (exchange) {
+                count.incrementAndGet();
+                exchange.sendResponseHeaders(500, -1);
+            }
+        });
+        upstream.start();
+        var timeout = Duration.ofSeconds(5);
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config);
+                var http = new ApacheLlmTransport(1, timeout);
+                var adapter = new OpenAiChatAdapter(http, timeout, 64 * 1024, 64 * 1024)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identity = new JdbcIdentityStore(db);
+            identity.ensureBuiltInRoles();
+            var owner = identity.createUser("lite-owner", null, null, "test-hash", false, List.of());
+            String team = identity.createTeam("lite", "", owner.id(), List.of()).id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            String base = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
+            var provider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(), team, "upstream", base, "openai", true, true, 0);
+            registry.createProvider(provider, "fixture-secret");
+            var bridge = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "bridge",
+                    provider.id(),
+                    "vendor-model",
+                    true,
+                    0,
+                    LlmRegistry.Capability.RESPONSES_BRIDGE);
+            registry.createModel(bridge);
+            var nativeModel = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "native",
+                    provider.id(),
+                    "vendor-model",
+                    true,
+                    0,
+                    LlmRegistry.Capability.RESPONSES);
+            registry.createModel(nativeModel);
+            var jwt = new LocalJwtService(Optional.of("only-a-test-responses-lite-signing-key"));
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(db), identity, sessions);
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "lite-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            registry.issue(token, Set.of(bridge.id(), nativeModel.id()));
+            String bearer = jwt.issueApiToken(token);
+            var router = new Router();
+            var target = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            new OpenAiApi(new LlmCallerAccess(auth, registry, target), adapter, 65536).register(router);
+            try (var gateway = new NettyHttp1TestServer(router)) {
+                var unsupported = gateway.post("/v1/responses", bearer, body.replace("bridge", "native"));
+                assertThat(unsupported.statusCode()).isEqualTo(400);
+                assertThat(count).hasValue(0);
+                var reply = gateway.post("/v1/responses", bearer, body);
+                assertThat(fixtureFailure.get()).isNull();
+                assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+                var output = OpenAiChatJson.object(bytes(reply.body()));
+                assertLiteOutput(output);
+                assertThat(output.at("/usage/total_tokens").intValue()).isEqualTo(5);
+                assertThat(output.at("/tools/0/description").textValue()).isEqualTo("old");
+                var sent = observed.get();
+                var tools = sent.path("tools");
+                assertThat(tools.size()).isEqualTo(4);
+                assertThat(tools.at("/0/function/name").textValue()).isEqualTo("lookup");
+                assertThat(tools.at("/0/function/description").textValue()).isEqualTo("new");
+                assertThat(tools.at("/1/function/name").textValue()).isEqualTo("tool_search");
+                assertThat(tools.at("/2/function/description").textValue()).contains("start: WORD");
+                assertThat(tools.at("/3/function/name").textValue()).isEqualTo("mcp__docs__read");
+                assertThat(tools.toString()).doesNotContain("defer_loading", "unloaded");
+                assertThat(sent.at("/messages/1/tool_calls/0/function/arguments")
+                                .textValue())
+                        .isEqualTo("{\"query\":\"docs\"}");
+                assertThat(sent.at("/messages/2/tool_call_id").textValue()).isEqualTo("call_search");
+                assertThat(sent.at("/messages/2/content").textValue()).contains("mcp__docs__read");
+                assertThat(sent.at("/messages/3/tool_calls/0/function/arguments")
+                                .textValue())
+                        .isEqualTo("{\"content\":\"old input\"}");
+                assertThat(sent.at("/messages/4/content").textValue()).isEqualTo("{\"ok\":true}");
+
+                var stream = gateway.post(
+                        "/v1/responses", bearer, body.replace("\"store\":false", "\"store\":false,\"stream\":true"));
+                assertThat(fixtureFailure.get()).isNull();
+                assertThat(stream.statusCode()).as(stream.body()).isEqualTo(200);
+                var frames = stream.body()
+                        .lines()
+                        .filter(line -> line.startsWith("data: "))
+                        .map(line -> (JsonNode) OpenAiChatJson.object(bytes(line.substring(6))))
+                        .toList();
+                assertThat(frames.stream().map(f -> f.path("type").textValue()))
+                        .containsExactly(
+                                "response.created",
+                                "response.output_item.added",
+                                "response.output_item.added",
+                                "response.output_item.added",
+                                "response.function_call_arguments.delta",
+                                "response.custom_tool_call_input.delta",
+                                "response.custom_tool_call_input.done",
+                                "response.output_item.done",
+                                "response.output_item.done",
+                                "response.function_call_arguments.done",
+                                "response.output_item.done",
+                                "response.completed");
+                assertThat(frames.stream().map(f -> f.path("sequence_number").intValue()))
+                        .containsExactlyElementsOf(
+                                IntStream.range(0, frames.size()).boxed().toList());
+                assertThat(frames.get(5).path("delta").textValue()).isEqualTo("patch text");
+                assertLiteOutput(frames.getLast().path("response"));
+                assertThat(count).hasValue(2);
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsMalformedOrUnpairedLiteItems() {
+        for (String input : List.of(
+                """
+                [{"type":"additional_tools","role":"user","tools":[]},{"role":"user","content":"x"}]
+                """,
+                """
+                [{"type":"tool_search_output","execution":"client","call_id":"unknown","tools":[]}]
+                """,
+                """
+                [{"type":"custom_tool_call","call_id":"call_a","name":"edit","input":"x"},
+                 {"type":"function_call_output","call_id":"call_a","output":"y"}]
+                """,
+                """
+                [{"type":"additional_tools","tools":[{"type":"web_search"}]},{"role":"user","content":"x"}]
+                """)) {
+            assertThatThrownBy(() -> OpenAiResponses.request(bytes("{\"model\":\"bridge\",\"input\":" + input + "}")))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    private static void assertLiteOutput(JsonNode body) {
+        assertThat(body.at("/output/0/type").textValue()).isEqualTo("custom_tool_call");
+        assertThat(body.at("/output/0/namespace").textValue()).isEqualTo("mcp__docs");
+        assertThat(body.at("/output/0/name").textValue()).isEqualTo("edit");
+        assertThat(body.at("/output/0/input").textValue()).isEqualTo("patch text");
+        assertThat(body.at("/output/1/type").textValue()).isEqualTo("tool_search_call");
+        assertThat(body.at("/output/1/execution").textValue()).isEqualTo("client");
+        assertThat(body.at("/output/1/arguments/query").textValue()).isEqualTo("docs");
+        assertThat(body.at("/output/2/type").textValue()).isEqualTo("function_call");
+        assertThat(body.at("/output/2/namespace").textValue()).isEqualTo("mcp__docs");
+        assertThat(body.at("/output/2/name").textValue()).isEqualTo("read");
+    }
+
+    private static String liteCompletion() {
+        return """
+                {"object":"chat.completion","id":"private","created":1,"model":"vendor",
+                 "choices":[{"index":0,"message":{"role":"assistant","tool_calls":[
+                   {"id":"back_edit","type":"function","function":{"name":"mcp__docs__edit","arguments":"{\\"content\\":\\"patch text\\"}"}},
+                   {"id":"back_search","type":"function","function":{"name":"tool_search","arguments":"{\\"query\\":\\"docs\\"}"}},
+                   {"id":"back_read","type":"function","function":{"name":"mcp__docs__read","arguments":"{}"}}
+                 ]},"finish_reason":"tool_calls"}],
+                 "usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}
+                """;
+    }
+
+    private static String liteStream() {
+        var completion = OpenAiChatJson.object(bytes(liteCompletion()));
+        var calls = completion.at("/choices/0/message/tool_calls");
+        for (int i = 0; i < calls.size(); i++) ((tools.jackson.databind.node.ObjectNode) calls.get(i)).put("index", i);
+        var chunk = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("object", "chat.completion.chunk")
+                .put("id", "private")
+                .put("model", "vendor")
+                .put("created", 1);
+        var choice = chunk.putArray("choices").addObject().put("index", 0).put("finish_reason", "tool_calls");
+        choice.putObject("delta").put("role", "assistant").set("tool_calls", calls);
+        chunk.set("usage", completion.get("usage"));
+        return "data: " + chunk + "\n\ndata: [DONE]\n\n";
     }
 
     private static byte[] bytes(String text) {

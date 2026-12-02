@@ -38,10 +38,14 @@ final class AzureOpenAi {
     }
 
     static boolean deployment(String value) {
-        return DEPLOYMENT.matcher(value).matches();
+        return value != null && DEPLOYMENT.matcher(value).matches();
     }
 
     static String version(URI base) {
+        return version(base, DEFAULT_VERSION);
+    }
+
+    private static String version(URI base, String defaultVersion) {
         String path = base.getRawPath();
         if (base.getHost() == null
                 || base.getRawUserInfo() != null
@@ -49,15 +53,28 @@ final class AzureOpenAi {
                 || (!path.isEmpty() && !"/".equals(path)))
             throw new IllegalArgumentException("Invalid Azure resource URL");
         String query = base.getRawQuery();
-        if (query == null) return DEFAULT_VERSION;
+        if (query == null) return defaultVersion;
         var match = VERSION.matcher(query);
         if (!match.matches()) throw new IllegalArgumentException("Invalid Azure API version");
         return match.group(1);
     }
 
     static URI endpoint(URI base, String deployment, String operation) {
+        return endpoint(base, deployment, operation, DEFAULT_VERSION);
+    }
+
+    static URI mediaEndpoint(URI base, String deployment, String operation) {
+        String defaultVersion =
+                switch (operation) {
+                    case "images/generations", "images/edits", "audio/speech" -> "2025-04-01-preview";
+                    default -> DEFAULT_VERSION;
+                };
+        return endpoint(base, deployment, operation, defaultVersion);
+    }
+
+    private static URI endpoint(URI base, String deployment, String operation, String defaultVersion) {
         if (!deployment(deployment)) throw OpenAiApi.Failure.provider();
-        String version = version(base);
+        String version = version(base, defaultVersion);
         if ("v1".equals(version)) return base.resolve("/openai/v1/" + operation);
         return base.resolve("/openai/deployments/" + deployment + "/" + operation + "?api-version=" + version);
     }

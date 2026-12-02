@@ -249,10 +249,22 @@ public interface LlmRegistry {
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
+        if (AzureOpenAi.ADAPTER.equals(adapter)) {
+            return switch (capability) {
+                case CHAT,
+                        EMBEDDINGS,
+                        SPEECH,
+                        IMAGE_GENERATION,
+                        IMAGE_EDITING,
+                        AUDIO_TRANSCRIPTION,
+                        AUDIO_TRANSLATION -> true;
+                default -> false;
+            };
+        }
         return "openai".equals(adapter)
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
-                || (("bedrock".equals(adapter) || "vertex".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter))
+                || (("bedrock".equals(adapter) || "vertex".equals(adapter))
                         && (capability == Capability.CHAT || capability == Capability.EMBEDDINGS));
     }
 
@@ -448,11 +460,47 @@ public interface LlmRegistry {
             LlmRetryPolicy retryPolicy,
             LlmHealthStore.Candidate health,
             String providerModel,
-            Capability capability) {
+            Capability capability,
+            int priorityTier) {
         public Route {
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    0);
         }
 
         public Route(
@@ -605,9 +653,13 @@ public interface LlmRegistry {
             throw new IllegalArgumentException("Routing weight must be between 1 and 100");
     }
 
-    record Target(String providerId, String providerModel, int weight) {
+    record Target(String providerId, String providerModel, int weight, int priorityTier) {
         public Target {
             requireWeight(weight);
+        }
+
+        public Target(String providerId, String providerModel, int weight) {
+            this(providerId, providerModel, weight, 0);
         }
 
         public Target(String providerId, String providerModel) {
@@ -621,12 +673,23 @@ public interface LlmRegistry {
             RoutingStrategy strategy,
             int primaryWeight,
             LlmRetryPolicy retryPolicy,
-            LlmHealthPolicy healthPolicy) {
+            LlmHealthPolicy healthPolicy,
+            int primaryPriorityTier) {
         public Fallbacks {
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy) {
+            this(version, targets, strategy, primaryWeight, retryPolicy, healthPolicy, 0);
         }
 
         public Fallbacks(
@@ -666,7 +729,8 @@ public interface LlmRegistry {
                         current.strategy(),
                         current.primaryWeight(),
                         current.retryPolicy(),
-                        current.healthPolicy()));
+                        current.healthPolicy(),
+                        current.primaryPriorityTier()));
     }
 
     Route resolve(String team, String alias) throws SQLException;

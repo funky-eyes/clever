@@ -33,6 +33,8 @@ final class OpenAiResponseEvents {
     private String publicResponseId;
     private long created;
     private int sequence = -1;
+    private int publicSequence;
+    private byte[] pendingBridgeFrame;
     private int argumentChars;
     private int reasoningChars;
     private boolean progress;
@@ -98,7 +100,47 @@ final class OpenAiResponseEvents {
             default -> throw Failure.provider();
         }
         sequence = number.intValue();
-        return frame(event, result);
+        if (request.bridgeTools() == null) return frame(event, result);
+        return bridgeFrame(event, result);
+    }
+
+    private byte[] bridgeFrame(String event, ObjectNode result) {
+        var tools = request.bridgeTools();
+        if (result.get("response") instanceof ObjectNode response) tools.response(response);
+        if (result.get("item") instanceof ObjectNode item
+                && OpenAiResponses.matches(item.path("type"), "function_call")) {
+            var tool = tools.tool(item.path("name"));
+            if (tool == null) throw Failure.provider();
+            OpenAiResponsesBridgeTools.projectItem(item, tool);
+        }
+        if (event.startsWith("response.function_call_arguments.")) {
+            var tool = tools.tool(items.get(result.path("output_index").intValue()).name);
+            if (tool == null) throw Failure.provider();
+            if (tool.kind() == OpenAiResponsesBridgeTools.Kind.SEARCH) return null;
+            if (tool.kind() == OpenAiResponsesBridgeTools.Kind.CUSTOM) {
+                if (event.endsWith(".delta")) return null;
+                String input = OpenAiResponsesBridgeTools.customInput(
+                        result.remove("arguments").textValue());
+                result.remove("name");
+                var delta = result.deepCopy()
+                        .put("type", "response.custom_tool_call_input.delta")
+                        .put("sequence_number", publicSequence++)
+                        .put("delta", input);
+                var done = result.put("type", "response.custom_tool_call_input.done")
+                        .put("sequence_number", publicSequence++)
+                        .put("input", input);
+                pendingBridgeFrame = frame(done.get("type").textValue(), done);
+                return frame(delta.get("type").textValue(), delta);
+            }
+            if (result.has("name")) result.put("name", tool.name());
+        }
+        return frame(event, result.put("sequence_number", publicSequence++));
+    }
+
+    byte[] bridgePending() {
+        var pending = pendingBridgeFrame;
+        pendingBridgeFrame = null;
+        return pending;
     }
 
     private void snapshot(JsonNode src, ObjectNode dst, String event) {
@@ -301,7 +343,7 @@ final class OpenAiResponseEvents {
                 "error",
                 JSON.createObjectNode()
                         .put("type", "error")
-                        .put("sequence_number", sequence + 1)
+                        .put("sequence_number", request.bridgeTools() == null ? sequence + 1 : publicSequence)
                         .putNull("param")
                         .put("code", timeout ? "upstream_timeout" : "upstream_error")
                         .put(

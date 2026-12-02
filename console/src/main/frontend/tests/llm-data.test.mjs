@@ -56,7 +56,8 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
-    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
+    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'speech', 'image_generation',
+      'image_editing', 'transcription', 'translation']);
   assert.ok(providerAdapters.includes('azure-cohere'));
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-cohere', capability)),
     ['embeddings', 'rerank']);

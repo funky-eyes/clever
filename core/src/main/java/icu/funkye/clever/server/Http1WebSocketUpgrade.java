@@ -29,12 +29,21 @@ import io.netty.util.AsciiString;
 
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Pattern;
 
 /** Commits an HTTP/1.1 Upgrade only after the application has admitted and opened the session. */
 final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRequest> {
     private static final String PATH = "/v1/realtime";
+    private static final String REALTIME_PROTOCOL = "realtime";
+    private static final String KEY_PROTOCOL_PREFIX = "openai-insecure-api-key.";
+    private static final String BETA_PROTOCOL = "openai-beta.realtime-v1";
+    private static final String BETA_HEADER = "openai-beta";
+    private static final String BETA_VALUE = "realtime=v1";
+    private static final String API_KEY_HEADER = "x-api-key";
+    private static final Pattern HTTP_TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     private static final WebSocketDecoderConfig DECODER = WebSocketDecoderConfig.newBuilder()
             .maxFramePayloadLength(WebSocketEndpoint.MAX_MESSAGE_BYTES)
             .expectMaskedFrames(true)
@@ -99,6 +108,17 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
             return;
         }
 
+        var offer = handshakeOffer(request);
+        if (offer == null) {
+            reject(ctx, badHandshake());
+            return;
+        }
+        // Keep credentials out of the request seen by HTTP plugins and out of Netty's subprotocol selection.
+        request.headers().remove(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL);
+        request.headers().remove(API_KEY_HEADER);
+        request.headers().remove(BETA_HEADER);
+        if (offer.realtime()) request.headers().set(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, REALTIME_PROTOCOL);
+
         var abort = new TransportRequestAbort();
         ctx.channel().closeFuture().addListener(ignored -> abort.abort());
         var bridge = new WebSocketBridge(ctx.channel());
@@ -120,7 +140,7 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
                         }
                         return ForwardedForContext.call(forwardedFor, () -> {
                             try {
-                                return open(adapted, bridge);
+                                return open(adapted, bridge, offer);
                             } catch (Exception failure) {
                                 if (failure instanceof InterruptedException)
                                     Thread.currentThread().interrupt();
@@ -150,7 +170,8 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
                 });
     }
 
-    private WebSocketEndpoint.OpenResult open(GatewayRequest original, WebSocketBridge bridge) throws Exception {
+    private WebSocketEndpoint.OpenResult open(GatewayRequest original, WebSocketBridge bridge, HandshakeOffer offer)
+            throws Exception {
         GatewayResponse rejection = guard.validate(original, scheme);
         if (rejection != null) return WebSocketEndpoint.OpenResult.reject(rejection);
         GatewayRequest request = router.beforeHttp(original);
@@ -163,7 +184,17 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
                     || !java.util.Objects.equals(original.query(), request.query())
                     || request.body().length != 0) return WebSocketEndpoint.OpenResult.reject(badHandshake());
         }
-        return original.requestAborted().isAborted() ? null : endpoint.open(request, bridge);
+        if (original.requestAborted().isAborted()) return null;
+        var headers = new HashMap<>(request.headers());
+        headers.remove(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL.toString());
+        headers.remove(BETA_HEADER);
+        headers.remove(API_KEY_HEADER);
+        if (offer.credential() != null) {
+            // Use the existing LLM caller verification after the HTTP policy hooks.
+            headers.put(HttpHeaderNames.AUTHORIZATION.toString(), List.of("Bearer " + offer.credential()));
+        }
+        if (offer.beta()) headers.put(BETA_HEADER, List.of(BETA_VALUE));
+        return endpoint.open(request.withHeaders(headers), bridge);
     }
 
     private void finishUpgrade(
@@ -201,7 +232,8 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
         String location = ("https".equals(scheme) ? "wss://" : "ws://")
                 + request.headers().get(HttpHeaderNames.HOST)
                 + PATH;
-        var handshaker = new WebSocketServerHandshakerFactory(location, null, DECODER).newHandshaker(request);
+        var handshaker =
+                new WebSocketServerHandshakerFactory(location, REALTIME_PROTOCOL, DECODER).newHandshaker(request);
         if (handshaker == null) {
             ctx.close();
             return;
@@ -232,7 +264,6 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
                 || invalidFraming(request)
                 || request.content().isReadable()
                 || !request.trailingHeaders().isEmpty()
-                || headers.contains(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL)
                 || headers.getAll(HttpHeaderNames.ORIGIN).stream().anyMatch(String::isBlank)) return badHandshake();
         if (!headers.getAll(HttpHeaderNames.SEC_WEBSOCKET_VERSION).equals(List.of("13"))) {
             var upgradeRequired = GatewayResponse.problem(
@@ -250,6 +281,40 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
                 || keys.size() != 1
                 || !validKey(keys.getFirst())) return badHandshake();
         return null;
+    }
+
+    private record HandshakeOffer(String credential, boolean realtime, boolean beta) {}
+
+    private static HandshakeOffer handshakeOffer(FullHttpRequest request) {
+        var headers = request.headers();
+        var seen = new HashSet<String>();
+        String protocolCredential = null;
+        boolean beta = false;
+        for (String value : headers.getAll(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL)) {
+            for (String item : value.split(",", -1)) {
+                String protocol = stripOws(item);
+                if (!HTTP_TOKEN.matcher(protocol).matches() || !seen.add(protocol)) return null;
+                if (protocol.startsWith(KEY_PROTOCOL_PREFIX)) {
+                    if (protocolCredential != null || protocol.length() == KEY_PROTOCOL_PREFIX.length()) return null;
+                    protocolCredential = protocol.substring(KEY_PROTOCOL_PREFIX.length());
+                }
+                beta |= AsciiString.contentEqualsIgnoreCase(BETA_PROTOCOL, protocol);
+            }
+        }
+        for (String value : headers.getAll(BETA_HEADER)) {
+            for (String item : value.split(",", -1)) {
+                beta |= AsciiString.contentEqualsIgnoreCase(BETA_VALUE, stripOws(item));
+            }
+        }
+        var apiKeys = headers.getAll(API_KEY_HEADER);
+        if (apiKeys.size() > 1) return null;
+        String credential = protocolCredential;
+        if (!apiKeys.isEmpty()) {
+            if (credential != null || !HTTP_TOKEN.matcher(apiKeys.getFirst()).matches()) return null;
+            credential = apiKeys.getFirst();
+        }
+        if (credential != null && headers.contains(HttpHeaderNames.AUTHORIZATION)) return null;
+        return new HandshakeOffer(credential, seen.contains(REALTIME_PROTOCOL), beta);
     }
 
     private static boolean validConnection(List<String> values) {

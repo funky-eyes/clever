@@ -50,7 +50,7 @@ final class OpenAiResponses {
 
     private OpenAiResponses() {}
 
-    record Request(ObjectNode body, boolean stream, Selection tools) {}
+    record Request(ObjectNode body, boolean stream, Selection tools, OpenAiResponsesBridgeTools bridgeTools) {}
 
     record Selection(Set<String> names, int limit, boolean required) {
         private static final Selection NONE = new Selection(Set.of(), 0, false);
@@ -105,9 +105,13 @@ final class OpenAiResponses {
         }
         range(body, "temperature", 2);
         range(body, "top_p", 1);
+        var originalInput = body.path("input");
+        if (originalInput.isArray() && !array(originalInput))
+            throw Failure.invalid("input", "Expected text or up to 128 input items.");
+        var bridgeTools = OpenAiResponsesBridgeTools.normalize(body);
         if (!previous.isTextual() || body.has("input")) validateInput(body.path("input"), previous.isTextual());
         var tools = selection(body);
-        return new Request(body, body.path("stream").asBoolean(false), tools);
+        return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools);
     }
 
     // Codex sends these hints alongside ordinary text and function tools. Keep its local identifiers private.
@@ -489,7 +493,7 @@ final class OpenAiResponses {
         return identifier(value, 256);
     }
 
-    private static boolean name(JsonNode value) {
+    static boolean name(JsonNode value) {
         return identifier(value, 64);
     }
 
