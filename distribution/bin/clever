@@ -283,6 +283,14 @@ load_environment() {
         exit 2
         ;;
     esac
+    # GR-77671 can miscompile the AES-256 key schedule on this Oracle build.
+    # Exclude just the affected method from JIT compilation (oracle/graal#14599).
+    JVM_AES_KEY_SCHEDULE_OPTION=""
+    case "$version_text" in
+      *'Oracle GraalVM 25.4.4.1.1+1.1 (build '*)
+        JVM_AES_KEY_SCHEDULE_OPTION='-XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey'
+        ;;
+    esac
   else
     [ -x "$NATIVE" ] || { echo "AOT executable not found or not executable" >&2; exit 2; }
   fi
@@ -305,10 +313,14 @@ run_foreground() {
   cd "$ROOT"
   if [ "$KIND" = jvm ]; then
     if [ -n "$JVM_CLASSPATH" ]; then
-      exec "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" \
-        -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication "$@"
+      set -- -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication "$@"
+    else
+      set -- -jar "$JAR" "$@"
     fi
-    exec "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" -jar "$JAR" "$@"
+    if [ -n "$JVM_AES_KEY_SCHEDULE_OPTION" ]; then
+      set -- "$JVM_AES_KEY_SCHEDULE_OPTION" "$@"
+    fi
+    exec "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" "$@"
   else
     set -- "-XX:StackSize=$AOT_STACK_SIZE" "$@"
     if [ -n "$AOT_XMS" ]; then set -- "-Xms$AOT_XMS" "$@"; fi
@@ -348,10 +360,19 @@ start_background() {
   rm -f "$PID_FILE"
   if [ "$KIND" = jvm ]; then
     if [ -n "$JVM_CLASSPATH" ]; then
-      ( cd "$ROOT"; nohup "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+      set -- -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication
     else
-      ( cd "$ROOT"; nohup "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" -jar "$JAR" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+      set -- -jar "$JAR"
     fi
+    if [ -n "$JVM_AES_KEY_SCHEDULE_OPTION" ]; then
+      set -- "$JVM_AES_KEY_SCHEDULE_OPTION" "$@"
+    fi
+    (
+      cd "$ROOT"
+      nohup "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" "$@" \
+        > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null &
+      echo "$!" > "$RUN_DIR/clever.pid.pending"
+    )
   else
     (
       cd "$ROOT"

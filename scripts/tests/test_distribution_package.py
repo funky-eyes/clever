@@ -700,7 +700,8 @@ class DualDistributionTest(unittest.TestCase):
                 + "  printf '%s\\n' '" + version_line + "' >&2\n"
                 + f"  exit {exit_code}\n"
                 + "fi\n"
-                + "echo correct-java-runtime\n")
+                + "echo correct-java-runtime\n"
+                + "printf '%s\\n' \"$@\"\n")
             java.chmod(0o755)
 
         for version in ('openjdk version "21.0.10" 2026-01-01',
@@ -731,6 +732,22 @@ class DualDistributionTest(unittest.TestCase):
                                           capture_output=True, text=True, timeout=8)
                 self.assertEqual(launched.returncode, 0, launched.stderr)
                 self.assertIn("correct-java-runtime", launched.stdout)
+
+        exclusion = "-XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey"
+        for vendor, affected in (
+            ("Oracle GraalVM 25.4.4.1.1+1.1", True),
+            ("GraalVM CE 25.4.4.1.1+1.1", False),
+            ("Oracle GraalVM 25.6.5.1+1.1", False),
+        ):
+            with self.subTest(vendor=vendor):
+                write_version('java version "25.0.4.1.1" 2026-08-18 LTS\n'
+                              f"Java(TM) SE Runtime Environment {vendor} (build test)")
+                launched = subprocess.run([str(launcher), "run", "app argument"], env=env,
+                                          capture_output=True, text=True, timeout=8)
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                expected = [exclusion] if affected else []
+                self.assertEqual(launched.stdout.splitlines()[5:],
+                                 [*expected, "-jar", str(base / "lib/clever-core.jar"), "app argument"])
 
         # AOT must have no Java dependency at all, even with invalid CLEVER_JAVA.
         write_version('openjdk version "21.0.10" 2026-01-01')
@@ -944,7 +961,12 @@ class DualDistributionTest(unittest.TestCase):
         (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
         java = base / "bin/java25"
         java.write_text("#!/bin/sh\n"
-                        "if [ \"$1\" = -version ]; then echo 'java version \"25.0.3\"' >&2; exit 0; fi\n"
+                        "if [ \"$1\" = -version ]; then\n"
+                        "  echo 'java version \"25.0.4.1.1\" 2026-08-18 LTS' >&2\n"
+                        "  echo 'Java(TM) SE Runtime Environment Oracle GraalVM 25.4.4.1.1+1.1 (build test)' >&2\n"
+                        "  exit 0\n"
+                        "fi\n"
+                        "printf '%s\\n' \"$@\" >&2\n"
                         "echo duplicate-business-output\necho runtime-diagnostic >&2\n"
                         "while :; do sleep 1; done\n")
         java.chmod(0o755)
@@ -954,6 +976,7 @@ class DualDistributionTest(unittest.TestCase):
         try:
             diagnostics = (base / "logs/clever.log").read_text()
             self.assertIn("runtime-diagnostic", diagnostics)
+            self.assertIn("-XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey\n", diagnostics)
             self.assertNotIn("duplicate-business-output", diagnostics)
             stopped = subprocess.run([str(launcher), "stop"], env=env, capture_output=True, text=True, timeout=35)
             self.assertEqual(stopped.returncode, 0, stopped.stderr)
