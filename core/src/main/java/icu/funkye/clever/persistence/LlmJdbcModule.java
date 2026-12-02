@@ -158,7 +158,11 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         33,
                         "LLM routing tags",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "routing_tags", "TEXT")));
+                                connection, "clever_llm_model", "routing_tags", "TEXT")),
+                new JdbcMigration(34, "LLM audio duration rate and admission snapshot", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_price", "audio_rate", "DECIMAL(38,12)");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_spend", "audio_rate", "DECIMAL(38,12)");
+                }));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

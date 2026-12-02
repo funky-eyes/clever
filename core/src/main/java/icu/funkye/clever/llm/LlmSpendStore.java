@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/** Operator-defined estimates. Provider-reported token counts live in the usage store. */
+/** Operator-defined estimates. Provider-reported usage lives in the usage store. */
 public interface LlmSpendStore {
     enum Currency {
         USD,
@@ -87,15 +87,36 @@ public interface LlmSpendStore {
 
     record Window(long startsAtMs, long resetsAtMs) {}
 
-    record Price(Currency currency, BigDecimal input, BigDecimal cachedInput, BigDecimal output, BigDecimal hold) {
+    record Price(
+            Currency currency,
+            BigDecimal input,
+            BigDecimal cachedInput,
+            BigDecimal output,
+            BigDecimal hold,
+            BigDecimal audioPerSecond) {
         public Price {
             java.util.Objects.requireNonNull(currency);
             input = amount(input);
             cachedInput = cachedInput == null ? input : amount(cachedInput);
             output = amount(output);
             hold = amount(hold);
-            if (hold.signum() == 0 && (input.signum() > 0 || output.signum() > 0 || cachedInput.signum() > 0))
+            if (audioPerSecond != null) audioPerSecond = amount(audioPerSecond);
+            if (hold.signum() == 0
+                    && (input.signum() > 0
+                            || output.signum() > 0
+                            || cachedInput.signum() > 0
+                            || audioPerSecond != null && audioPerSecond.signum() > 0))
                 throw new IllegalArgumentException("Nonzero rates require a positive provisional hold");
+        }
+
+        public Price(Currency currency, BigDecimal input, BigDecimal cachedInput, BigDecimal output, BigDecimal hold) {
+            this(currency, input, cachedInput, output, hold, null);
+        }
+
+        public BigDecimal estimateAudio(Long durationMillis) {
+            return audioPerSecond == null || durationMillis == null || durationMillis < 0
+                    ? null
+                    : audioPerSecond.multiply(BigDecimal.valueOf(durationMillis, 3));
         }
 
         public BigDecimal estimate(LlmUsageStore.Counts counts) {

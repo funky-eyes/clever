@@ -574,7 +574,13 @@ public final class LlmManagementApi {
 
     private static LlmSpendStore.Price price(JsonNode node) {
         if (!node.isObject()
-                || !Set.of("currency", "input_per_million", "cached_input_per_million", "output_per_million", "hold")
+                || !Set.of(
+                                "currency",
+                                "input_per_million",
+                                "cached_input_per_million",
+                                "output_per_million",
+                                "hold",
+                                "audio_per_second")
                         .containsAll(node.propertyNames())) throw new BadInput("Invalid upstream model price");
         try {
             return new LlmSpendStore.Price(
@@ -582,7 +588,8 @@ public final class LlmManagementApi {
                     money(node, "input_per_million", false),
                     money(node, "cached_input_per_million", true),
                     money(node, "output_per_million", false),
-                    money(node, "hold", false));
+                    money(node, "hold", false),
+                    money(node, "audio_per_second", true));
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -616,12 +623,13 @@ public final class LlmManagementApi {
         var result = JSON.createObjectNode().put("version", pricing.version());
         var price = pricing.price();
         if (price == null) return result.putNull("price");
-        result.putObject("price")
+        var fields = result.putObject("price")
                 .put("currency", price.currency().name())
                 .put("input_per_million", moneyText(price.input()))
                 .put("cached_input_per_million", moneyText(price.cachedInput()))
                 .put("output_per_million", moneyText(price.output()))
                 .put("hold", moneyText(price.hold()));
+        if (price.audioPerSecond() != null) fields.put("audio_per_second", moneyText(price.audioPerSecond()));
         return result;
     }
 

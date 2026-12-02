@@ -355,6 +355,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日限额，并按币种查看估算费用、进行中的预留和未确认的预留。
 
+为 DashScope Fun-ASR 模型设置每秒音频单价。Clever 按供应商报告的时长结算每个 WebSocket 任务，包括断开前已报告的部分用量。[模型计价](../../llm-registry.md#spend-estimates-and-team-budgets)
+
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools)
 
 需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output)

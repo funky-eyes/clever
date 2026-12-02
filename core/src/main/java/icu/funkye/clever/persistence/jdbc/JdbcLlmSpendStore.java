@@ -34,7 +34,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     private static final BigDecimal ZERO = BigDecimal.ZERO;
     private static final String PRICING =
             """
-            SELECT version,currency,input_rate,cached_rate,output_rate,hold_amount
+            SELECT version,currency,input_rate,cached_rate,output_rate,hold_amount,audio_rate
             FROM clever_llm_price WHERE provider_id=? AND model_key=?
             """;
     private static final String BUDGET =
@@ -78,11 +78,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 String sql = version == 0
                         ? """
                         INSERT INTO clever_llm_price
-                          (version,currency,input_rate,cached_rate,output_rate,hold_amount,provider_id,model_key)
-                        VALUES (?,?,?,?,?,?,?,?)
+                          (version,currency,input_rate,cached_rate,output_rate,hold_amount,audio_rate,provider_id,model_key)
+                        VALUES (?,?,?,?,?,?,?,?,?)
                         """
                         : """
-                        UPDATE clever_llm_price SET version=?,currency=?,input_rate=?,cached_rate=?,output_rate=?,hold_amount=?
+                        UPDATE clever_llm_price
+                        SET version=?,currency=?,input_rate=?,cached_rate=?,output_rate=?,hold_amount=?,audio_rate=?
                         WHERE provider_id=? AND model_key=?
                         """;
                 try (var s = statement(
@@ -94,6 +95,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         price == null ? null : price.cachedInput(),
                         price == null ? null : price.output(),
                         price == null ? null : price.hold(),
+                        price == null ? null : price.audioPerSecond(),
                         provider,
                         modelKey)) {
                     s.executeUpdate();
@@ -394,6 +396,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
         var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
         var price = pricing.price();
+        if (model.capability() == LlmRegistry.Capability.FUN_ASR && price != null && price.audioPerSecond() == null)
+            price = null;
         if (expectedPriceVersion != null && (price == null || pricing.version() != expectedPriceVersion))
             throw new PriceChanged();
         if (budget.limit() != null) {
@@ -422,8 +426,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 """
                 INSERT INTO clever_llm_spend
                   (request_id,attempt_no,team_id,price_version,currency,input_rate,cached_rate,output_rate,hold_amount,
-                   admitted_ms,hold_until,quote_state)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending')
+                   audio_rate,admitted_ms,hold_until,quote_state)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending')
                 """,
                 key.requestId(),
                 key.attempt(),
@@ -434,6 +438,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 price.cachedInput(),
                 price.output(),
                 price.hold(),
+                price.audioPerSecond(),
                 now,
                 Math.addExact(now, leaseMillis))) {
             s.executeUpdate();
@@ -450,18 +455,23 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         return exhausted(scope, period, period.window(now, timezone), now);
     }
 
-    static void settle(Connection c, LlmUsageStore.Key key, LlmUsageStore.Counts counts, boolean refundable)
+    static void settle(
+            Connection c,
+            LlmUsageStore.Key key,
+            LlmUsageStore.Counts counts,
+            Long audioDurationMillis,
+            boolean refundable)
             throws SQLException {
         Price price;
         String team;
         String caller;
         String provider;
         long admittedMillis;
-        boolean unsupportedPricing;
+        BigDecimal estimated;
         try (var s = statement(
                         c,
                         """
-                SELECT s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,u.team_id,u.route_kind,
+                SELECT s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,s.audio_rate,u.team_id,u.route_kind,
                        u.caller_id,u.provider_id,s.admitted_ms
                 FROM clever_llm_spend s JOIN clever_llm_usage u
                   ON s.request_id=u.request_id AND s.attempt_no=u.attempt_no
@@ -472,31 +482,26 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 var r = s.executeQuery()) {
             if (!r.next()) return;
             price = readPrice(r, 1);
-            team = r.getString(6);
-            unsupportedPricing = switch (r.getString(7)) {
-                case "IMAGE_GENERATION", "IMAGE_EDITING", "TRANSCRIPTION", "TRANSLATION" -> true;
-                case null, default -> false;
+            team = r.getString(7);
+            estimated = switch (r.getString(8)) {
+                case "FUN_ASR" -> price.estimateAudio(audioDurationMillis);
+                case "IMAGE_GENERATION", "IMAGE_EDITING", "TRANSCRIPTION", "TRANSLATION" -> null;
+                case null, default -> estimateTokens(price, counts);
             };
-            caller = r.getString(8);
-            provider = r.getString(9);
-            admittedMillis = r.getLong(10);
+            caller = r.getString(9);
+            provider = r.getString(10);
+            admittedMillis = r.getLong(11);
         }
         // Use the same per-team lock as admission. The usage row is already fenced in this transaction.
         lockTeam(c, team);
-        // Media can have modality-specific prices. Keep the hold until there is a supported price basis.
-        boolean known = !unsupportedPricing
-                && counts != null
-                && counts.input() >= 0
-                && counts.output() >= 0
-                && (counts.cached() == null || counts.cached() >= 0 && counts.cached() <= counts.input());
-        String state = known ? "estimated" : refundable ? "refunded" : "uncertain";
+        String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";
         try (var s = statement(
                 c,
                 """
                 UPDATE clever_llm_spend SET quote_state=?,estimated_amount=? WHERE request_id=? AND attempt_no=?
                 """,
                 state,
-                known ? price.estimate(counts) : null,
+                estimated,
                 key.requestId(),
                 key.attempt())) {
             s.executeUpdate();
@@ -508,6 +513,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     recordThresholds(c, team, match, admittedMillis, now);
             }
         }
+    }
+
+    private static BigDecimal estimateTokens(Price price, LlmUsageStore.Counts counts) {
+        return counts != null
+                        && counts.input() >= 0
+                        && counts.output() >= 0
+                        && (counts.cached() == null || counts.cached() >= 0 && counts.cached() <= counts.input())
+                ? price.estimate(counts)
+                : null;
     }
 
     private static void recordThresholds(Connection c, String team, ScopedMatch match, long admittedMillis, long now)
@@ -536,7 +550,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         r.getBigDecimal(start + 1),
                         r.getBigDecimal(start + 2),
                         r.getBigDecimal(start + 3),
-                        r.getBigDecimal(start + 4));
+                        r.getBigDecimal(start + 4),
+                        r.getBigDecimal(start + 5));
     }
 
     private static Budget budget(Connection c, String team) throws SQLException {

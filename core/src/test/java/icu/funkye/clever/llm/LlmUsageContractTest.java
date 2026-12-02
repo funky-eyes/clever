@@ -231,6 +231,7 @@ class LlmUsageContractTest {
             exerciseRouteExplanation(db, writer, reader, team, recent.requestId());
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
+            exerciseAudioSpend(db, writer, reader);
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseQuarterlyBudgets(db, writer, reader);
             exerciseConditionalBudgets(db, writer, reader, threads);
@@ -239,6 +240,78 @@ class LlmUsageContractTest {
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
         }
+    }
+
+    private static void exerciseAudioSpend(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        var team = new JdbcIdentityStore(db)
+                .createTeam("audio-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var provider = UUID.randomUUID().toString();
+        new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
+                .createProvider(
+                        new LlmRegistry.Provider(
+                                provider, team, "audio", "https://example.invalid/v1", "alibaba", true, false, 0),
+                        null);
+        var model = new LlmRegistry.Model(
+                UUID.randomUUID().toString(),
+                team,
+                "audio",
+                provider,
+                "fun-asr",
+                true,
+                1,
+                LlmRegistry.Capability.FUN_ASR);
+        var usd = LlmSpendStore.Currency.USD;
+        var spend = writer.spend();
+        var budget = reader.spend();
+        var hold = new BigDecimal("0.5");
+        var audio = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.FUN_ASR, 1, 60_000, null);
+        budget.replaceBudget(team, new LlmSpendStore.Budget(0, usd, BigDecimal.ONE));
+        spend.replacePricing(
+                model.providerId(),
+                model.providerModel(),
+                0,
+                new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ZERO, hold));
+        assertThatThrownBy(() -> admitRoute(writer, model, audio, true))
+                .isInstanceOf(LlmSpendStore.PriceRequired.class);
+        var original =
+                new LlmSpendStore.Price(usd, BigDecimal.ZERO, null, BigDecimal.ZERO, hold, new BigDecimal("0.20"));
+        spend.replacePricing(model.providerId(), model.providerModel(), 1, original);
+        assertThat(reader.spend()
+                        .pricing(model.providerId(), model.providerModel())
+                        .price())
+                .isEqualTo(original);
+        var pending = admitRoute(writer, model, audio, false);
+        assertThat(budget.budget(team).totals().held()).isEqualByComparingTo(hold);
+        spend.replacePricing(
+                model.providerId(),
+                model.providerModel(),
+                2,
+                new LlmSpendStore.Price(usd, BigDecimal.ZERO, null, BigDecimal.ZERO, hold, new BigDecimal("0.40")));
+        assertThatThrownBy(() -> admitRoute(
+                        reader,
+                        model,
+                        new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.FUN_ASR, 1, 60_000, 2L),
+                        false))
+                .isInstanceOf(LlmSpendStore.PriceChanged.class);
+        assertThat(reader.finishAudio(pending, CLIENT_CLOSED, 1250L, 1, null, false))
+                .isTrue();
+        assertThat(writer.finishAudio(pending, SUCCESS, 5000L, 1, null, false)).isFalse();
+        var refunded = admitRoute(reader, model, audio, false);
+        assertThat(writer.finishAudio(refunded, UPSTREAM_ERROR, null, 1, null, true))
+                .isTrue();
+        assertThat(budget.budget(team).totals().estimated()).isEqualByComparingTo("0.25");
+        assertThat(budget.budget(team).totals().charged()).isEqualByComparingTo("0.25");
+        var unknown = admitRoute(reader, model, audio, false);
+        assertThat(writer.finishAudio(unknown, UPSTREAM_ERROR, null, 1, null, false))
+                .isTrue();
+        assertThat(budget.budget(team).totals().uncertain()).isEqualByComparingTo(hold);
+        assertThatThrownBy(() -> admitRoute(writer, model, audio, false)).isInstanceOf(LlmSpendStore.Exceeded.class);
+        var usage = reader.aggregate(team, null, model.id());
+        assertThat(usage.attempts()).isEqualTo(3);
+        assertThat(usage.total()).isNull();
+        assertThat(usage.audioDurationMillis()).isEqualByComparingTo("1250");
     }
 
     private static void exerciseAccountAttribution(

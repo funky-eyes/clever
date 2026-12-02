@@ -25,6 +25,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -268,6 +269,18 @@ class LlmRealtimeContractTest {
     @Test
     void relaysSequentialFunAsrTasksAndSettlesOnlyProviderReportedAudioDuration() throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var spend = fixture.usage.spend();
+            spend.replacePricing(
+                    fixture.model.providerId(),
+                    fixture.model.providerModel(),
+                    0,
+                    new LlmSpendStore.Price(
+                            LlmSpendStore.Currency.USD,
+                            BigDecimal.ZERO,
+                            null,
+                            BigDecimal.ZERO,
+                            new BigDecimal("0.001"),
+                            new BigDecimal("0.00009")));
             fixture.quotas.replace(
                     fixture.team,
                     LlmQuotaStore.Scope.MODEL,
@@ -310,6 +323,13 @@ class LlmRealtimeContractTest {
             assertThat(usage.incomplete()).isEqualTo(1);
             assertThat(usage.audioDurationMillis()).isEqualByComparingTo("6750");
             assertThat(usage.total()).isNull();
+            assertThat(spend.totals(fixture.team, null, null, null))
+                    .singleElement()
+                    .satisfies(totals -> {
+                        assertThat(totals.estimated()).isEqualByComparingTo("0.0006075");
+                        assertThat(totals.held()).isZero();
+                        assertThat(totals.uncertain()).isZero();
+                    });
         }
     }
 

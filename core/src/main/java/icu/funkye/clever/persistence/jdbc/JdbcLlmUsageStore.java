@@ -378,7 +378,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                     return false;
                 }
                 // An approximation can reconcile token quotas. Financial holds require provider usage.
-                JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, refundable);
+                JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, audioDurationMillis, refundable);
                 boolean updated = complete(c, FINISH, key, outcome, counts, audioDurationMillis, duration, first);
                 c.commit();
                 return updated;

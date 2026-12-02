@@ -355,6 +355,8 @@ In **Model aliases → Routing policy**, add up to two other team providers, ent
 
 In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily, calendar-week, monthly or quarterly limit. Estimated spend, live holds and uncertain holds are shown separately by currency.
 
+For a DashScope Fun-ASR model, set the audio rate per second. Clever uses the provider-reported duration to settle each WebSocket task, including partial usage reported before a disconnect. [Model pricing](../../llm-registry.md#spend-estimates-and-team-budgets)
+
 For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools)
 
 For JSON output on `/v1/chat/completions`, choose an OpenAI-compatible model that supports `response_format`. Use `json_object` for JSON mode or `json_schema` for structured output. The same option works with SSE. [Structured output](../../llm-registry.md#structured-output)

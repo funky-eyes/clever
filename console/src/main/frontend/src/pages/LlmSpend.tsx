@@ -29,21 +29,26 @@ const rates = {
   input_per_million: 'llmPriceInput',
   cached_input_per_million: 'llmPriceCached',
   output_per_million: 'llmPriceOutput',
+  audio_per_second: 'llmPriceAudioPerSecond',
   hold: 'llmPriceHold',
 } as const;
 type Rate = keyof typeof rates;
-type Price = { currency: Currency } & Record<Rate, string>;
+type Price = { currency: Currency; audio_per_second?: string } & Record<Exclude<Rate, 'audio_per_second'>, string>;
 type Pricing = { version: number; price: Price | null };
 const priceKeys = Object.keys(rates) as Rate[];
+const optionalRates = new Set<Rate>(['cached_input_per_million', 'audio_per_second']);
 const currencyOptions = currencies.map(value => ({ value, label: value }));
 const browserTimezones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
 const timezoneOptions = Array.from(new Set(['UTC', ...browserTimezones]), value => ({ value }));
 function readPricing(raw: unknown): Pricing {
   const value = raw as Pricing;
-  if (!value || !version(value.version) || (value.price !== null
-    && (!value.price || !currencies.includes(value.price.currency)
-      || !priceKeys.every(key => typeof value.price?.[key] === 'string' && configuredAmount.test(value.price[key])))))
-    throw Error();
+  if (!value || !version(value.version)) throw Error();
+  const price = value.price;
+  if (price !== null && (!price || !currencies.includes(price.currency) || !priceKeys.every(key => {
+    const rate = price[key];
+    if (key === 'audio_per_second' && rate === undefined) return true;
+    return typeof rate === 'string' && configuredAmount.test(rate);
+  }))) throw Error();
   return value;
 }
 
@@ -281,9 +286,11 @@ function PriceEditor(props: Props & { path: string }) {
   const [form] = Form.useForm<Partial<Price> & { enabled: boolean }>();
   const enabled = Form.useWatch('enabled', form);
   useEffect(() => {
-    if (record) form.setFieldsValue(record.price ? { enabled: true, ...record.price } : {
+    if (record) form.setFieldsValue(record.price ? {
+      enabled: true, ...record.price, audio_per_second: record.price.audio_per_second ?? '',
+    } : {
       enabled: false, currency: 'USD', input_per_million: '', cached_input_per_million: '',
-      output_per_million: '', hold: '',
+      output_per_million: '', audio_per_second: '', hold: '',
     });
   }, [form, record]);
   return <>
@@ -293,7 +300,8 @@ function PriceEditor(props: Props & { path: string }) {
       if (!record || !manage) return;
       const { enabled: priceEnabled, ...price } = value;
       void save({ version: record.version, price: priceEnabled
-        ? { ...price, cached_input_per_million: price.cached_input_per_million || null } : null });
+        ? { ...price, cached_input_per_million: price.cached_input_per_million || null,
+          audio_per_second: price.audio_per_second || null } : null });
     }}>
       <Form.Item name="enabled" valuePropName="checked" label={t('llmPriceEnable')}><Switch /></Form.Item>
       {enabled && <Space wrap align="start">
@@ -301,7 +309,7 @@ function PriceEditor(props: Props & { path: string }) {
           <Select options={currencyOptions} style={{ width: 120 }} />
         </Form.Item>
         {priceKeys.map(key => <Form.Item key={key} name={key} label={t(rates[key])}
-          rules={[{ required: key !== 'cached_input_per_million', pattern: configuredAmount, message: t('llmMoneyFormat') }]}>
+          rules={[{ required: !optionalRates.has(key), pattern: configuredAmount, message: t('llmMoneyFormat') }]}>
           <Input inputMode="decimal" maxLength={16} />
         </Form.Item>)}
       </Space>}
