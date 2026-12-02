@@ -5,6 +5,7 @@ import org.apache.commons.pool2.impl.DefaultEvictionPolicy;
 import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import redis.clients.jedis.Connection;
 import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.Jedis;
 import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.SslOptions;
 import redis.clients.jedis.exceptions.JedisException;
@@ -12,6 +13,7 @@ import redis.clients.jedis.params.SetParams;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.regex.Pattern;
 
 /** Standalone Redis storage for complete, normalized LLM cache entries. */
@@ -24,11 +26,15 @@ public final class LlmRedisReplyStore implements AutoCloseable {
     private static final Pattern DATABASE = Pattern.compile("/(?:0|[1-9][0-9]{0,4})");
     private static final int IO_TIMEOUT_MILLIS = 200;
 
+    record Snapshot(byte[] value, long expiresAt) {}
+
     private final RedisClient redis;
+    private final String namespace;
     private final String prefix;
 
     private LlmRedisReplyStore(RedisClient redis, String namespace) {
         this.redis = redis;
+        this.namespace = namespace;
         this.prefix = "clever:llm-exact:v1:" + namespace + ":";
     }
 
@@ -114,7 +120,56 @@ public final class LlmRedisReplyStore implements AutoCloseable {
         }
     }
 
-    private byte[] key(LlmExactChatCache.Key key) {
+    Snapshot snapshot(LlmExactChatCache.Key key, int maxBytes) {
+        try (var read = redis.multi()) {
+            byte[] address = key(key);
+            var body = read.getrange(address, 0, maxBytes);
+            var expiry = read.pexpireTime(address);
+            read.exec();
+            byte[] value = body.get();
+            long expiresAt = expiry.get();
+            return value == null || value.length == 0 || value.length > maxBytes || expiresAt <= 0
+                    ? null
+                    : new Snapshot(value, expiresAt);
+        } catch (JedisException failure) {
+            return null;
+        }
+    }
+
+    void promote(LlmExactChatCache.Key source, LlmExactChatCache.Key target, Snapshot captured) {
+        if (source.equals(target)) return;
+        // WATCH and the follow-up transaction must use the same pooled connection.
+        try (var connection = new Jedis(redis.getPool().getResource())) {
+            byte[] matched = key(source);
+            connection.watch(matched);
+            try {
+                if (connection.pexpireTime(matched) != captured.expiresAt()
+                        || !Arrays.equals(connection.getrange(matched, 0, captured.value().length), captured.value()))
+                    return;
+                try (var backfill = connection.multi()) {
+                    backfill.set(
+                            key(target),
+                            captured.value(),
+                            SetParams.setParams().nx().pxAt(captured.expiresAt()));
+                    backfill.exec();
+                }
+            } finally {
+                connection.unwatch();
+            }
+        } catch (JedisException failure) {
+            // Backfill is opportunistic. The checked semantic hit can still be served.
+        }
+    }
+
+    RedisClient client() {
+        return redis;
+    }
+
+    String namespace() {
+        return namespace;
+    }
+
+    byte[] key(LlmExactChatCache.Key key) {
         return (prefix + key.digest()).getBytes(StandardCharsets.US_ASCII);
     }
 

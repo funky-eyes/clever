@@ -28,7 +28,7 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
   if (capability === 'video' || videoAdapter) return capability === 'video' && videoAdapter;
   if (capability === 'realtime') return adapter === 'openai' || adapter === 'azure-openai';
   if (capability === 'passthrough') return adapter === 'openai';
-  if (adapter === 'google') return capability === 'gemini_generate';
+  if (adapter === 'google') return capability === 'gemini_generate' || capability === 'embeddings';
   if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
   return adapter === 'openai' || capability === 'chat' ||
     ((capability === 'responses_bridge' || capability === 'responses_auto') && (adapter === 'anthropic' || adapter === 'bedrock' ||

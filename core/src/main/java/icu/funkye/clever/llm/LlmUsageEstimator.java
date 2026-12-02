@@ -4,7 +4,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.Locale;
 
-/** Bounded Chat approximation. Operation-local state contains counts only, including for SSE. */
+/** Bounded token approximation. Operation-local state contains counts only, including for Chat SSE. */
 final class LlmUsageEstimator {
     private static final int MAX_UNITS = 65_536;
     private static final int MAX_NODES = 4_096;
@@ -36,6 +36,19 @@ final class LlmUsageEstimator {
             if (value != null && !prompt.node(value, 0)) return null;
         }
         return new LlmUsageEstimator(divisor, rounded(prompt.units(), divisor));
+    }
+
+    static LlmUsageStore.Counts embedding(OpenAiEmbeddings.Request request) {
+        if (!request.textInput()) return null;
+        var input = request.body().path("input");
+        var meter = new Meter();
+        if (input.isTextual()) {
+            if (!meter.text(input)) return null;
+        } else {
+            for (var text : input) if (!meter.visit() || !meter.text(text)) return null;
+        }
+        long tokens = Math.max(1, rounded(meter.units(), 3));
+        return new LlmUsageStore.Counts(tokens, 0, null, tokens, null, true);
     }
 
     void observe(JsonNode message) {

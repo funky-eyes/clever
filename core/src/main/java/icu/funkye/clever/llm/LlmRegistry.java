@@ -334,7 +334,8 @@ public interface LlmRegistry {
         if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);
         if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
-        if (GoogleGemini.ADAPTER.equals(adapter)) return capability == Capability.GEMINI_GENERATE;
+        if (GoogleGemini.ADAPTER.equals(adapter))
+            return capability == Capability.GEMINI_GENERATE || capability == Capability.EMBEDDINGS;
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);

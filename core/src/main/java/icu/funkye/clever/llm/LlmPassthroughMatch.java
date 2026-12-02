@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
 /** Inbound selector for a granted, fixed-provider native operation. */
-public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
+public record LlmPassthroughMatch(String pathPrefix, List<String> hosts, List<String> queryParameters) {
     private static final Pattern DOMAIN_LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
     private static final Set<String> RESERVED = Set.of(
             "",
@@ -66,10 +66,21 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
             normalized.add(host);
         }
         hosts = List.copyOf(normalized);
+        if (queryParameters == null
+                || queryParameters.size() > 16
+                || queryParameters.stream().anyMatch(name -> !LlmPassthroughWire.validQueryName(name))
+                || Set.copyOf(queryParameters).size() != queryParameters.size())
+            throw new IllegalArgumentException("Expected distinct safe passthrough query parameter names");
+        queryParameters = List.copyOf(queryParameters);
+    }
+
+    public LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
+        this(pathPrefix, hosts, List.of());
     }
 
     public static LlmPassthroughMatch parse(JsonNode input) {
-        if (!input.isObject() || !Set.of("path_prefix", "hosts").containsAll(input.propertyNames()))
+        if (!input.isObject()
+                || !Set.of("path_prefix", "hosts", "query_parameters").containsAll(input.propertyNames()))
             throw new IllegalArgumentException("Invalid passthrough match");
         var prefix = input.get("path_prefix");
         if (prefix != null && !prefix.isTextual())
@@ -84,7 +95,17 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
                 hosts.add(value.textValue());
             }
         }
-        return new LlmPassthroughMatch(prefix == null ? null : prefix.textValue(), hosts);
+        var parameters = new ArrayList<String>();
+        var query = input.get("query_parameters");
+        if (query != null) {
+            if (!query.isArray() || query.size() > 16)
+                throw new IllegalArgumentException("Expected up to 16 permitted query parameters");
+            for (var parameter : query) {
+                if (!parameter.isTextual()) throw new IllegalArgumentException("Expected a query parameter name");
+                parameters.add(parameter.textValue());
+            }
+        }
+        return new LlmPassthroughMatch(prefix == null ? null : prefix.textValue(), hosts, parameters);
     }
 
     public static LlmPassthroughMatch fromStorage(String value) {
@@ -98,6 +119,7 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
             var entries = value.putArray("hosts");
             hosts.forEach(entries::add);
         }
+        if (!queryParameters.isEmpty()) queryParameters.forEach(value.putArray("query_parameters")::add);
         return value;
     }
 

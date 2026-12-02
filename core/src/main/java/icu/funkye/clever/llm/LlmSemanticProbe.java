@@ -25,7 +25,9 @@ final class LlmSemanticProbe {
     record Result(LlmSemanticChatCache.Query query, LlmSemanticChatCache.Vector vector) {}
 
     /** An offered probe reserves request attempt ordinal one even if it fails before admission. */
-    record Attempt(Result result, long remainingNanos, long requestDeadline) {}
+    record Attempt(Result result, LlmExactChatCache.Key sharedMatch, long remainingNanos, long requestDeadline) {}
+
+    private record Lookup(Result result, LlmExactChatCache.Key sharedMatch, boolean embeddingOffered) {}
 
     /** A non-null wrapper reserves ordinal one, even if the work was denied or timed out. */
     record BatchAttempt<T>(T result) {}
@@ -49,7 +51,9 @@ final class LlmSemanticProbe {
             String requestId,
             RequestAbortSignal abort,
             long deadline,
-            LlmCallerStore.Recheck guardRevision)
+            LlmCallerStore.Recheck guardRevision,
+            LlmRedisSemanticCache shared,
+            boolean cacheRead)
             throws InterruptedException {
         if (policy.semanticCache() == null || LlmSemanticChatCache.eligibleText(body) == null || abort.isAborted())
             return null;
@@ -58,10 +62,29 @@ final class LlmSemanticProbe {
         if (budget <= 0) return null;
         long probeDeadline = now + budget;
         var task = start(
-                () -> embed(caller, chatRoutes, policy, body, requestId, abort, probeDeadline, guardRevision), abort);
+                () -> {
+                    if (shared != null && !shared.available()) return new Lookup(null, null, false);
+                    if (probeDeadline - System.nanoTime() <= 0 || abort.isAborted())
+                        return new Lookup(null, null, false);
+                    var result =
+                            embed(caller, chatRoutes, policy, body, requestId, abort, probeDeadline, guardRevision);
+                    var match = shared != null && cacheRead && result != null && !abort.isAborted()
+                            ? shared.find(
+                                    result.query(),
+                                    result.vector(),
+                                    policy.semanticCache().threshold(),
+                                    probeDeadline)
+                            : null;
+                    return new Lookup(result, match, true);
+                },
+                abort);
         if (task == null) return null;
         var result = await(task, probeDeadline);
-        return new Attempt(result, Math.max(0, probeDeadline - System.nanoTime()), deadline);
+        if (result == null) return new Attempt(null, null, 0, deadline);
+        return result.embeddingOffered()
+                ? new Attempt(
+                        result.result(), result.sharedMatch(), Math.max(0, probeDeadline - System.nanoTime()), deadline)
+                : null;
     }
 
     <T> BatchAttempt<T> lookupBatch(

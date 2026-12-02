@@ -105,7 +105,7 @@ final class OpenAiResponsesChatBridge {
             }
             case "input_audio" -> parts.add(part);
             case "input_file" ->
-                copy(part, parts.addObject().put("type", "file").putObject("file"), "file_data", "filename");
+                copy(part, parts.addObject().put("type", "file").putObject("file"), "file_data", "filename", "file_id");
             default ->
                 parts.addObject()
                         .put("type", "text")

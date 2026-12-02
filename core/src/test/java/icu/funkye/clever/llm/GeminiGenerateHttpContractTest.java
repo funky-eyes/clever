@@ -152,6 +152,36 @@ class GeminiGenerateHttpContractTest {
                 }
             }
         });
+        var embeddingCalls = new AtomicInteger();
+        var embeddingAuth = new AtomicReference<String>();
+        var embeddingBody = new AtomicReference<ObjectNode>();
+        upstream.createContext("/v1beta/openai/embeddings", exchange -> {
+            try (exchange) {
+                embeddingCalls.incrementAndGet();
+                embeddingAuth.set(exchange.getRequestHeaders().getFirst("authorization"));
+                var body = OpenAiChatJson.object(exchange.getRequestBody().readAllBytes());
+                embeddingBody.set(body);
+                var input = body.path("input");
+                var response = JSON.createObjectNode().put("object", "list").put("model", "gemini-embedding-001");
+                var data = response.putArray("data");
+                data.addObject()
+                        .put("object", "embedding")
+                        .putArray("embedding")
+                        .add(.11)
+                        .add(-.22);
+                if (input.isArray()) {
+                    var second = data.addObject().put("object", "embedding");
+                    if (!input.get(1).asText().equals("duplicate-zero")) second.put("index", 1);
+                    second.putArray("embedding").add(.33).add(-.44);
+                }
+                if ("reported".equals(input.stringValue(null)))
+                    response.putObject("usage").put("prompt_tokens", 17).put("total_tokens", 17);
+                var bytes = JSON.writeValueAsBytes(response);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
         upstream.start();
         try (var db = new HikariDataSource(config);
                 var transport = new ApacheLlmTransport(2, TIMEOUT)) {
@@ -207,6 +237,16 @@ class GeminiGenerateHttpContractTest {
                     0,
                     LlmRegistry.Capability.GEMINI_GENERATE);
             registry.createModel(googleModel);
+            var embedding = new LlmRegistry.Model(
+                    id(),
+                    team,
+                    "studio-embedding",
+                    google.id(),
+                    "gemini-embedding-001",
+                    true,
+                    0,
+                    LlmRegistry.Capability.EMBEDDINGS);
+            registry.createModel(embedding);
             var ungranted = new LlmRegistry.Model(
                     id(),
                     team,
@@ -221,7 +261,7 @@ class GeminiGenerateHttpContractTest {
             var jwt = new LocalJwtService(Optional.of("only-a-gemini-test-signing-key-12345"));
             var caller = new ApiTokenRecord(
                     id(), owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            registry.issue(caller, Set.of(gemini.id(), chat.id(), googleModel.id()));
+            registry.issue(caller, Set.of(gemini.id(), chat.id(), googleModel.id(), embedding.id()));
             String token = jwt.issueApiToken(caller);
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
@@ -362,6 +402,59 @@ class GeminiGenerateHttpContractTest {
                     assertThat(gateway.post(direct, token, NATIVE_INPUT).statusCode())
                             .isEqualTo(400);
                     assertThat(nativePaths).hasSize(3);
+
+                    String embeddings = "/v1/embeddings";
+                    String embeddingRequest =
+                            """
+                            {"model":"studio-embedding","input":%s}
+                            """;
+                    assertThat(gateway.post(embeddings, null, embeddingRequest.formatted("\"one\""))
+                                    .statusCode())
+                            .isEqualTo(401);
+                    assertThat(gateway.post(embeddings, token, embeddingRequest.formatted("[1,2]"))
+                                    .statusCode())
+                            .isEqualTo(400);
+                    assertThat(embeddingCalls).hasValue(0);
+                    var batch = gateway.post(embeddings, token, embeddingRequest.formatted("[\"one\",\"two\"]"));
+                    assertThat(batch.statusCode()).as(batch.body()).isEqualTo(200);
+                    var batchBody = JSON.readTree(batch.body());
+                    assertThat(batchBody.path("model").asText()).isEqualTo("studio-embedding");
+                    assertThat(batchBody.at("/data/0/index").intValue()).isZero();
+                    assertThat(batchBody.at("/data/1/index").intValue()).isOne();
+                    assertThat(batchBody.at("/usage/prompt_tokens").longValue()).isEqualTo(2);
+                    assertThat(embeddingAuth).hasValue("Bearer google-provider-key");
+                    assertThat(embeddingBody.get())
+                            .isEqualTo(
+                                    JSON.readTree(
+                                            """
+                            {"model":"gemini-embedding-001","input":["one","two"]}
+                            """));
+                    var batchReceipt =
+                            batch.headers().firstValue("x-clever-request-id").orElseThrow();
+                    assertThat(usage.diagnostics(team, batchReceipt))
+                            .singleElement()
+                            .satisfies(attempt -> {
+                                assertThat(attempt.alias()).isEqualTo("studio-embedding");
+                                assertThat(attempt.inputTokens()).isEqualTo(2);
+                                assertThat(attempt.totalTokens()).isEqualTo(2);
+                            });
+                    var reported = gateway.post(embeddings, token, embeddingRequest.formatted("\"reported\""));
+                    assertThat(reported.statusCode()).isEqualTo(200);
+                    assertThat(JSON.readTree(reported.body())
+                                    .at("/usage/total_tokens")
+                                    .longValue())
+                            .isEqualTo(17);
+                    assertThat(gateway.post(
+                                            embeddings,
+                                            token,
+                                            embeddingRequest.formatted("[\"one\",\"duplicate-zero\"]"))
+                                    .statusCode())
+                            .isEqualTo(502);
+                    assertThat(embeddingCalls).hasValue(3);
+                    var usageTotals = usage.aggregate(team, null, embedding.id());
+                    assertThat(usageTotals.reported()).isOne();
+                    assertThat(usageTotals.estimates().attempts()).isOne();
+                    assertThat(usageTotals.estimates().input()).isEqualByComparingTo("2");
                 }
             }
         } finally {

@@ -513,6 +513,38 @@ class OpenAiResponsesCloudBridgeContractTest {
         assertThat(bridgedAttempt.path()).isEqualTo("/alternate/chat/completions");
         assertThat(bridgedAttempt.body().path("reasoning_effort").textValue()).isEqualTo("low");
         assertThat(fixture.calls).isEmpty();
+
+        edit.put("version", 6);
+        edit.putObject("primary_effort_mapping").put("*", "max").put("", "medium");
+        target.putObject("effort_mapping").putNull("*").put("", "low");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var configuredMappings =
+                JSON.readTree(manage(router, "GET", policy, session, "").body());
+        assertThat(configuredMappings.at("/targets/0/effort_mapping/*").isNull())
+                .isTrue();
+        var removed = gateway.post(
+                endpoint,
+                bearer,
+                """
+                {"model":"mixed","input":"Rate limit primary.","reasoning":{"effort":"medium"}}
+                """);
+        assertThat(removed.statusCode()).as(removed.body()).isEqualTo(200);
+        assertThat(fixture.calls.remove().body().at("/reasoning/effort").textValue())
+                .isEqualTo("max");
+        assertThat(fixture.calls.remove().body().has("reasoning_effort")).isFalse();
+        var defaulted = gateway.post(
+                endpoint,
+                bearer,
+                """
+                {"model":"mixed","input":"Rate limit primary.","reasoning":{"effort":null}}
+                """);
+        assertThat(defaulted.statusCode()).as(defaulted.body()).isEqualTo(200);
+        assertThat(fixture.calls.remove().body().at("/reasoning/effort").textValue())
+                .isEqualTo("medium");
+        assertThat(fixture.calls.remove().body().path("reasoning_effort").textValue())
+                .isEqualTo("low");
+        assertThat(fixture.calls).isEmpty();
     }
 
     private static void verifyAnthropicEffort(

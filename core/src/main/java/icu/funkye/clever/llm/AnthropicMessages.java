@@ -61,7 +61,15 @@ final class AnthropicMessages {
                 .anyMatch(name -> !fields.contains(name)
                         && (!options.enabled() || !AnthropicRequestOptions.BETA_FIELDS.contains(name))))
             throw Failure.invalid(null, "Unsupported Messages field.");
-        if (options.enabled()) AnthropicRequestOptions.validateBody(body);
+        if (options.enabled()) {
+            var config = body.path("output_config");
+            if (config.isNull()
+                    || config.isObject()
+                            && config.size() == 1
+                            && (config.path("effort").isNull() || textEquals(config.path("effort"), "")))
+                body.remove("output_config");
+            AnthropicRequestOptions.validateBody(body);
+        }
         if (!nonempty(body.path("model")) || body.path("model").textValue().length() > 128)
             throw Failure.invalid("model", "Expected a model alias.");
         if (!countOnly) {

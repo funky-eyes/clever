@@ -98,7 +98,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter='azure-cohere' AND COALESCE(s.capability,m.capability) IN ('embeddings','rerank')) OR"
             + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank','responses_bridge','responses_auto')) OR"
             + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate','responses_bridge','responses_auto')) OR"
-            + " (p.adapter='google' AND COALESCE(s.capability,m.capability)='gemini_generate') OR"
+            + " (p.adapter='google' AND COALESCE(s.capability,m.capability) IN ('gemini_generate','embeddings')) OR"
             + " (p.adapter IN ('zhipuai','runwayml','alibaba','volcengine') AND COALESCE(s.capability,m.capability)='video') OR"
             + " (p.adapter IN ('alibaba','alibaba-cn') AND COALESCE(s.capability,m.capability)='fun_asr') OR"
             + " (p.adapter IN ('google','typesafe') AND COALESCE(s.capability,m.capability)='semantic_classifier') OR"

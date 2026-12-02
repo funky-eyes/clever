@@ -544,6 +544,9 @@ final class ApplicationRoutes {
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));
             var redisCache = LlmRedisReplyStore.fromSystem();
             if (redisCache != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_REDIS_CACHE, redisCache);
+            var remoteMedia = icu.funkye.clever.upstream.ApacheRemoteMediaClient.fromSystem(
+                    core.apacheHttp(), config.upstreamConnectTimeout());
+            if (remoteMedia != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_REMOTE_IMAGES, remoteMedia);
             new OpenAiApi(
                             callers,
                             adapter,
@@ -552,7 +555,8 @@ final class ApplicationRoutes {
                             secretCipher,
                             telemetry,
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
-                            redisCache)
+                            redisCache,
+                            remoteMedia)
                     .register(
                             router,
                             stores.find(LlmFileStore.class).orElse(null),

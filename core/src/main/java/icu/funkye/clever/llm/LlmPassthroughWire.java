@@ -4,11 +4,18 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.JsonContentType;
 import org.apache.hc.core5.http.ContentType;
 
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
+import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiApi.Failure;
 
@@ -18,6 +25,7 @@ final class LlmPassthroughWire {
             List.of("application/json", "application/x-ndjson", "application/octet-stream", "text/plain");
     private static final List<String> RESPONSE_MEDIA = List.of(
             "application/json", "application/x-ndjson", "application/octet-stream", "text/plain", "text/event-stream");
+    private static final Pattern QUERY_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_.-]{0,63}");
     static final String ACCEPT = String.join(", ", RESPONSE_MEDIA);
 
     private LlmPassthroughWire() {}
@@ -38,9 +46,45 @@ final class LlmPassthroughWire {
         }
     }
 
+    static boolean validQueryName(String name) {
+        if (name == null || !QUERY_NAME.matcher(name).matches()) return false;
+        String compact = name.replaceAll("[_.-]", "").toLowerCase(Locale.ROOT);
+        return !compact.equals("authorization")
+                && !compact.equals("cookie")
+                && !compact.equals("key")
+                && !compact.endsWith("token")
+                && !compact.endsWith("apikey")
+                && !compact.endsWith("secret")
+                && !compact.endsWith("signature")
+                && !compact.endsWith("credential");
+    }
+
+    static String query(String raw, List<String> allowed) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (allowed.isEmpty() || raw.length() > 2048)
+            throw Failure.invalid(null, "This operation does not accept the query parameters.");
+        var result = new StringJoiner("&", "?", "");
+        var seen = new HashSet<String>();
+        for (String part : raw.split("&", -1)) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) throw Failure.invalid(null, "Invalid passthrough query parameter.");
+            String name = part.substring(0, eq);
+            if (!allowed.contains(name) || !seen.add(name))
+                throw Failure.invalid(null, "Unexpected or repeated passthrough query parameter.");
+            String value;
+            try {
+                value = URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException invalid) {
+                throw Failure.invalid(null, "Invalid passthrough query parameter.");
+            }
+            if (value.codePoints().anyMatch(c -> Character.isISOControl(c) || c == 0xfffd))
+                throw Failure.invalid(null, "Invalid passthrough query parameter.");
+            result.add(name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
+        }
+        return result.toString();
+    }
+
     static ContentType requestType(GatewayRequest request, int limit) {
-        if (request.query() != null && !request.query().isEmpty())
-            throw Failure.invalid(null, "This operation does not accept query parameters.");
         if (request.body().length > limit) throw Failure.tooLarge();
         var encodings = request.headerValues("content-encoding");
         if (!identityEncoding(encodings)) throw unsupportedType();

@@ -98,6 +98,9 @@ final class LlmPassthrough {
                     .withNoStore();
         }
         var type = LlmPassthroughWire.requestType(request, maxRequestBytes);
+        String query = LlmPassthroughWire.query(
+                request.query(),
+                mount == null ? java.util.List.of() : mount.match().queryParameters());
         var observation = new LlmRoutingSignal.Attempt(
                 LlmRoutingSignal.Kind.PASSTHROUGH, route.providerVersion(), timeout.toMillis() + 1000, null, false);
         return LlmUsageAttempt.withRoute(
@@ -125,7 +128,7 @@ final class LlmPassthrough {
                             headers.put("Accept-Encoding", "identity");
                             if (type != null) headers.put("Content-Type", type.toString());
                             return new ApacheLlmTransport.Request(
-                                    OpenAiChatAdapter.endpoint(endpoint, upstreamPath),
+                                    OpenAiChatAdapter.endpoint(endpoint, upstreamPath + query),
                                     headers,
                                     request.body(),
                                     type,

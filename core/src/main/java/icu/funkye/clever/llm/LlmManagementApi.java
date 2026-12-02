@@ -1344,7 +1344,8 @@ public final class LlmManagementApi {
                 };
         if (!supported) throw new BadInput("Effort mapping is unsupported for this alias capability and provider");
         if (!LlmRegistry.openAiChatWire(adapter)
-                && !AnthropicRequestOptions.EFFORT.containsAll(mapping.entries().values()))
+                && mapping.entries().values().stream()
+                        .anyMatch(value -> value != null && !AnthropicRequestOptions.EFFORT.contains(value)))
             throw new BadInput("Mapped outputs must be valid Anthropic Messages efforts");
     }
 

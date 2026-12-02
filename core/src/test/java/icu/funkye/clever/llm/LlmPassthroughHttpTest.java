@@ -200,7 +200,13 @@ class LlmPassthroughHttpTest {
                             .post(collection, fixture.managementToken, model.toString())
                             .statusCode())
                     .isEqualTo(400);
-            model.putObject("passthrough_match").put("path_prefix", "/managed");
+            var match = model.putObject("passthrough_match").put("path_prefix", "/managed");
+            match.putArray("query_parameters").add("X-Api-Key");
+            assertThat(fixture.gateway
+                            .post(collection, fixture.managementToken, model.toString())
+                            .statusCode())
+                    .isEqualTo(400);
+            match.putArray("query_parameters").add("model").add("cursor");
             var created = fixture.gateway.post(collection, fixture.managementToken, model.toString());
             assertThat(created.statusCode()).isEqualTo(201);
             var stored = OpenAiChatJson.JSON.readTree(created.body());
@@ -211,6 +217,20 @@ class LlmPassthroughHttpTest {
             assertThat(fixture.raw("GET", "/managed/file", "any.example.test", caller))
                     .startsWith("HTTP/1.1 202");
             assertThat(fixture.provider.request).hasValue("GET /upstream/native/managed/file");
+            assertThat(stored.at("/passthrough_match/query_parameters/1").textValue())
+                    .isEqualTo("cursor");
+            assertThat(fixture.raw("GET", "/managed/file?model=a%2Bb&cursor=%E4%B8%AD", "any.example.test", caller))
+                    .startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request)
+                    .hasValue("GET /upstream/native/managed/file?model=a%2Bb&cursor=%E4%B8%AD");
+            for (String query :
+                    List.of("token=secret", "%6dodel=one", "model=a&model=b", "model=%FF", "model=%0D%0A")) {
+                assertThat(fixture.raw("GET", "/managed/file?" + query, "any.example.test", caller))
+                        .as(query)
+                        .startsWith("HTTP/1.1 400");
+            }
+            assertThat(fixture.raw("GET", "/v1/passthrough/managed-mount?model=a", "any.example.test", caller))
+                    .startsWith("HTTP/1.1 400");
 
             URI target = fixture.gatewayBase.resolve(collection + "/" + id);
             var deleteMount = HttpRequest.newBuilder(target)
@@ -228,7 +248,7 @@ class LlmPassthroughHttpTest {
                     .isEqualTo(409);
             assertThat(fixture.raw("GET", "/managed/file", "any.example.test", caller))
                     .startsWith("HTTP/1.1 404");
-            assertThat(fixture.provider.calls).hasValue(1);
+            assertThat(fixture.provider.calls).hasValue(2);
         }
     }
 
