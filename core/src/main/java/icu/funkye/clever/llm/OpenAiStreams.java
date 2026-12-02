@@ -159,9 +159,15 @@ final class OpenAiStreams implements AutoCloseable {
     }
 
     GatewayResponse openPassthrough(
-            ApacheLlmTransport.Request request, RequestAbortSignal abort, LlmUsageAttempt usage, long deadline)
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline,
+            LlmPassthroughMatch.BufferedUsage metering)
             throws IOException, InterruptedException {
-        return dispatch(request, abort, deadline, new Attempt(null, usage, -1, 0, true));
+        var attempt = new Attempt(null, usage, -1, 0, true);
+        attempt.passthroughMetering = metering;
+        return dispatch(request, abort, deadline, attempt);
     }
 
     GatewayResponse openText(
@@ -362,6 +368,8 @@ final class OpenAiStreams implements AutoCloseable {
         final long fileSize;
         final int videoLimit;
         final boolean passthrough;
+        LlmPassthroughMatch.BufferedUsage passthroughMetering;
+        LlmPassthroughUsage.Capture passthroughCapture;
         boolean binaryFixedLength;
         int binaryRemaining;
         final LlmTargetTimeouts.Budget timing = LlmTargetTimeouts.currentStream();
@@ -547,6 +555,9 @@ final class OpenAiStreams implements AutoCloseable {
             }
             if (status == 204 || status == 205) throw OpenAiApi.Failure.provider();
             var safeHeaders = LlmPassthroughWire.responseHeaders(headers);
+            passthroughCapture =
+                    LlmPassthroughUsage.response(passthroughMetering, length, safeHeaders.get("content-type"));
+            if (passthroughCapture != null) passthroughCapture.append(first);
             if (usage != null) usage.content();
             handOff();
             return GatewayResponse.stream(
@@ -590,6 +601,7 @@ final class OpenAiStreams implements AutoCloseable {
             binaryRemaining -= count;
             byte[] chunk = new byte[count];
             bytes.get(chunk);
+            if (passthroughCapture != null) passthroughCapture.append(chunk);
             return chunk;
         }
 
@@ -802,7 +814,9 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (passthrough || videoLimit > 0 || speechFormat != null || fileSize >= 0) counts = null;
+                if (passthrough)
+                    counts = reason == SUCCESS && passthroughCapture != null ? passthroughCapture.counts() : null;
+                else if (videoLimit > 0 || speechFormat != null || fileSize >= 0) counts = null;
                 else if (messages != null) counts = messages.counts();
                 else if (anthropic != null) counts = anthropic.counts();
                 else if (responses == null) counts = chunks.counts();

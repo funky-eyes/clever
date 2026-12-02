@@ -1690,6 +1690,8 @@ public final class LlmManagementApi {
         }
         if (match != null && capability != LlmRegistry.Capability.PASSTHROUGH)
             throw new BadInput("A passthrough match requires a passthrough model capability");
+        if (match != null && match.bufferedUsage() != null && !upstream.startsWith("POST "))
+            throw new BadInput("Buffered passthrough usage requires a POST operation");
         if (!create && !old.providerId().equals(provider) && old.capability() == capability) {
             var routing = registry.fallbacks(team(r), old.id());
             requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());

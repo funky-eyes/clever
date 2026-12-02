@@ -1021,7 +1021,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         accountTags,
                         memberId,
                         LlmModelNetworks.fromStorage(rows.getString(17), rows.getString(18), rows.getString(19)),
-                        null,
+                        LlmPassthroughMatch.fromStorage(rows.getString("verified_passthrough_match")),
                         providerParameters(rows.getString(20), adapter));
                 if (selected.providerModel() != null
                         && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
@@ -1062,6 +1062,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 + (primary ? PRIMARY_TARGET_NETWORKS : BACKUP_TARGET_NETWORKS)
                 + ",p.request_parameters"
                 + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
+                + "," + PASSTHROUGH_MATCH + " AS verified_passthrough_match"
                 + (primary ? PRIMARY : BACKUP)
                 + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
                 + BY_ALIAS

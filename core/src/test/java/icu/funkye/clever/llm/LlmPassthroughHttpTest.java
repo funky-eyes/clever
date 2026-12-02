@@ -434,6 +434,196 @@ class LlmPassthroughHttpTest {
         }
     }
 
+    @Test
+    @Timeout(20)
+    void metersOnlyOptedInBufferedNativeJsonWithoutChangingEitherWire() throws Exception {
+        try (var fixture = new Fixture()) {
+            var mode = LlmPassthroughMatch.BufferedUsage.RERANK;
+            var policy = new LlmPassthroughMatch(null, List.of(), List.of(), mode);
+            var legacy = fixture.alias("legacy-rerank", "POST /native/rank");
+            String collection = "/teams/" + fixture.team + "/llm/models";
+            var spec = OpenAiChatJson.JSON
+                    .createObjectNode()
+                    .put("name", "metered-rerank")
+                    .put("provider_id", fixture.registration.id())
+                    .put("capability", "passthrough")
+                    .put("provider_model", "GET /native/rank");
+            spec.putObject("passthrough_match").put("buffered_usage", "rerank");
+            assertThat(fixture.gateway
+                            .post(collection, fixture.managementToken, spec.toString())
+                            .statusCode())
+                    .isEqualTo(400);
+            spec.put("provider_model", "POST /native/rank");
+            spec.putObject("passthrough_match").put("buffered_usage", "auto");
+            assertThat(fixture.gateway
+                            .post(collection, fixture.managementToken, spec.toString())
+                            .statusCode())
+                    .isEqualTo(400);
+            spec.putObject("passthrough_match").put("buffered_usage", "rerank");
+            var created = fixture.gateway.post(collection, fixture.managementToken, spec.toString());
+            assertThat(created.statusCode()).isEqualTo(201);
+            var model = OpenAiChatJson.JSON.readTree(created.body());
+            assertThat(model.at("/passthrough_match/buffered_usage").textValue())
+                    .isEqualTo("rerank");
+            var rerank = fixture.registry
+                    .model(fixture.team, model.path("id").textValue())
+                    .orElseThrow();
+            var limited = fixture.alias("limited-rerank", "POST /native/rank", policy);
+            var dash = fixture.alias(
+                    "metered-dash",
+                    "POST /api/v1/services",
+                    new LlmPassthroughMatch(
+                            "/dash-metered", List.of(), List.of(), LlmPassthroughMatch.BufferedUsage.DASHSCOPE_NATIVE));
+            String token = fixture.issue(fixture.team, Set.of(legacy.id(), rerank.id(), limited.id(), dash.id()));
+            String restricted = fixture.issue(fixture.team, Set.of(legacy.id()));
+            String rerankInput = "{\"model\":\"opaque-rerank-model\",\"query\":\"rank\",\"documents\":[\"a\"]}";
+            String dashInput = "{\"model\":\"opaque-dashscope-model\",\"input\":{}}";
+            String jina = "{\"usage\":{\"total_tokens\":37},\"results\":[]}\n";
+            fixture.provider.mode.set("usage-json");
+            fixture.provider.usageReply.set(jina.getBytes(StandardCharsets.UTF_8));
+            assertThat(fixture.gateway
+                            .post(PATH + rerank.name(), restricted, rerankInput)
+                            .statusCode())
+                    .isEqualTo(403);
+            assertThat(fixture.raw("GET", "/unrelated-mount", "example.test", token))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.provider.calls).hasValue(0);
+            assertThat(fixture.awaitAttempt(fixture.gateway.post(PATH + legacy.name(), token, rerankInput))
+                            .totalTokens())
+                    .isNull();
+            checkMetered(fixture, token, PATH + rerank.name(), rerankInput, jina, 37, 0, false);
+            checkMetered(
+                    fixture,
+                    token,
+                    PATH + rerank.name(),
+                    rerankInput,
+                    "{\"meta\":{\"billed_units\":{\"input_tokens\":51,\"search_units\":1}},\"results\":[]}",
+                    51,
+                    0,
+                    true);
+            checkMetered(
+                    fixture,
+                    token,
+                    "/dash-metered/rerank",
+                    dashInput,
+                    "{\"usage\":{\"total_tokens\":29},\"output\":{\"results\":[]}}",
+                    29,
+                    0,
+                    false);
+            checkMetered(
+                    fixture,
+                    token,
+                    "/dash-metered/embeddings",
+                    dashInput,
+                    "{\"usage\":{\"input_tokens\":44,\"image_tokens\":64,\"total_tokens\":108}}",
+                    108,
+                    0,
+                    true);
+            checkMetered(
+                    fixture,
+                    token,
+                    "/dash-metered/embeddings",
+                    dashInput,
+                    "{\"usage\":{\"input_tokens\":903,\"input_tokens_details\":{\"image_tokens\":896},\"output_tokens\":3,\"total_tokens\":906}}",
+                    903,
+                    3,
+                    false);
+            checkMetered(
+                    fixture,
+                    token,
+                    "/dash-metered/generation",
+                    dashInput,
+                    "{\"usage\":{\"input_tokens\":79,\"image_tokens\":66,\"output_tokens\":14,\"total_tokens\":93,"
+                            + "\"prompt_tokens_details\":{\"cached_tokens\":40},\"output_tokens_details\":{\"reasoning_tokens\":6}}}",
+                    79,
+                    14,
+                    true);
+            checkMetered(
+                    fixture,
+                    token,
+                    "/dash-metered/embeddings",
+                    dashInput,
+                    "{\"usage\":{\"duration\":0,\"image_count\":1,\"image_tokens\":128,\"input_tokens\":5}}",
+                    133,
+                    0,
+                    false);
+            assertThat(fixture.provider.request).hasValue("POST /upstream/api/v1/services/embeddings");
+            assertThat(fixture.provider.requestBytes.get()).containsExactly(dashInput.getBytes(StandardCharsets.UTF_8));
+
+            for (String body : List.of(
+                    "{\"usage\":{\"total_tokens\":-1}}",
+                    "{\"usage\":{\"total_tokens\":4294967296}}",
+                    "{\"usage\":{\"total_tokens\":6,\"total_tokens\":7}}",
+                    jina + "{}",
+                    "{\"usage\":{\"total_tokens\":37},\"padding\":\"" + "x".repeat(270 * 1024) + "\"}")) {
+                fixture.provider.usageReply.set(body.getBytes(StandardCharsets.UTF_8));
+                fixture.provider.mode.set(body.length() < 1024 ? "usage-chunked" : "usage-json");
+                var response = fixture.gateway.post(PATH + rerank.name(), token, rerankInput);
+                assertThat(response.statusCode()).isEqualTo(202);
+                assertThat(response.body()).isEqualTo(body);
+                assertThat(fixture.awaitAttempt(response).totalTokens()).isNull();
+            }
+            fixture.provider.mode.set("usage-json");
+            fixture.provider.usageReply.set(jina.getBytes(StandardCharsets.UTF_8));
+            var opaque = fixture.gateway.post(PATH + rerank.name(), token, "{\"query\":\"no documents\"}");
+            assertThat(opaque.body()).isEqualTo(jina);
+            assertThat(fixture.awaitAttempt(opaque).totalTokens()).isNull();
+            fixture.provider.mode.set("usage-sse");
+            String sse = "data: " + jina + "\n";
+            fixture.provider.usageReply.set(sse.getBytes(StandardCharsets.UTF_8));
+            var stream = fixture.gateway.post(PATH + rerank.name(), token, rerankInput);
+            assertThat(stream.body()).isEqualTo(sse);
+            assertThat(fixture.awaitAttempt(stream).totalTokens()).isNull();
+
+            var quotas = new JdbcLlmQuotaStore(fixture.db);
+            quotas.replace(
+                    fixture.team,
+                    LlmQuotaStore.Scope.MODEL,
+                    limited.id(),
+                    0,
+                    new LlmQuotaStore.Limits(null, null, null, 35L));
+            checkMetered(fixture, token, PATH + limited.name(), rerankInput, jina, 37, 0, false);
+            int previous = fixture.provider.calls.get();
+            assertThat(fixture.gateway
+                            .post(PATH + limited.name(), token, rerankInput)
+                            .statusCode())
+                    .isEqualTo(429);
+            assertThat(fixture.provider.calls).hasValue(previous);
+        }
+    }
+
+    @Test
+    void discardsAnUnknownLengthObservationThatExceedsTheInspectionLimit() {
+        var capture = LlmPassthroughUsage.response(LlmPassthroughMatch.BufferedUsage.RERANK, -1, "application/json");
+        var padding = " ".repeat(16 * 1024).getBytes(StandardCharsets.UTF_8);
+        capture.append("{\"usage\":{\"total_tokens\":37}}".getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < 16; i++) capture.append(padding);
+        assertThat(capture.counts()).isNull();
+    }
+
+    private static void checkMetered(
+            Fixture fixture,
+            String token,
+            String path,
+            String request,
+            String body,
+            long input,
+            long output,
+            boolean chunked)
+            throws Exception {
+        fixture.provider.mode.set(chunked ? "usage-chunked" : "usage-json");
+        fixture.provider.usageReply.set(body.getBytes(StandardCharsets.UTF_8));
+        var response = fixture.gateway.post(path, token, request);
+        assertThat(response.statusCode()).as(path).isEqualTo(202);
+        assertThat(response.body()).isEqualTo(body);
+        assertThat(response.headers().allValues("content-type")).containsExactly("application/json; charset=utf-8");
+        var attempt = fixture.awaitAttempt(response);
+        assertThat(attempt.usageState()).isEqualTo("provider_reported");
+        assertThat(attempt.inputTokens()).isEqualTo(input);
+        assertThat(attempt.outputTokens()).isEqualTo(output);
+        assertThat(attempt.totalTokens()).isEqualTo(input + output);
+    }
+
     private static final class Fixture implements AutoCloseable {
         final HikariDataSource db = database();
         final Provider provider = new Provider();
@@ -585,6 +775,8 @@ class LlmPassthroughHttpTest {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicInteger remotePort = new AtomicInteger();
         final AtomicReference<String> request = new AtomicReference<>();
+        final AtomicReference<byte[]> requestBytes = new AtomicReference<>();
+        final AtomicReference<byte[]> usageReply = new AtomicReference<>();
         final AtomicReference<String> host = new AtomicReference<>();
         final AtomicReference<String> mode = new AtomicReference<>("default");
         final AtomicReference<List<String>> authorization = new AtomicReference<>();
@@ -613,6 +805,7 @@ class LlmPassthroughHttpTest {
                     .filter(Objects::nonNull)
                     .toList());
             byte[] body = exchange.getRequestBody().readAllBytes();
+            requestBytes.set(body);
             var headers = exchange.getResponseHeaders();
             headers.add("Set-Cookie", "provider-secret=secret-upstream-body");
             headers.add("Location", "/upstream/redirected");
@@ -636,6 +829,19 @@ class LlmPassthroughHttpTest {
                     case "missing-media" -> reply(exchange, 200, null, EVENT);
                     case "partial" -> reply(exchange, 206, "text/plain", EVENT);
                     case "chunked", "overflow", "hold" -> chunked(exchange, behavior);
+                    case "usage-json" -> reply(exchange, 202, "application/json; charset=utf-8", usageReply.get());
+                    case "usage-sse" -> reply(exchange, 200, "text/event-stream", usageReply.get());
+                    case "usage-chunked" -> {
+                        byte[] response = usageReply.get();
+                        headers.add("Content-Type", "application/json; charset=utf-8");
+                        exchange.sendResponseHeaders(202, 0);
+                        var output = exchange.getResponseBody();
+                        int chunkBytes = Math.max(1, Math.min(8192, response.length / 2));
+                        for (int offset = 0; offset < response.length; offset += chunkBytes) {
+                            output.write(response, offset, Math.min(chunkBytes, response.length - offset));
+                            output.flush();
+                        }
+                    }
                     default -> {
                         if (exchange.getRequestMethod().equals("DELETE")) exchange.sendResponseHeaders(204, -1);
                         else reply(exchange, 202, "application/octet-stream", body.length > 0 ? body : EVENT);

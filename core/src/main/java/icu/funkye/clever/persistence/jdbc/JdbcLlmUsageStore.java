@@ -171,7 +171,11 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             String accountId)
             throws SQLException {
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
-        boolean reserveSpend = meteredTokens || attempt != null && attempt.kind() == LlmRoutingSignal.Kind.FUN_ASR;
+        // Passthrough token counts have no trusted priceable model identity.
+        boolean reserveSpend = attempt == null
+                ? meteredTokens
+                : attempt.kind() == LlmRoutingSignal.Kind.FUN_ASR
+                        || meteredTokens && attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH;
         try (var c = db.getConnection()) {
             if (expectedPriceVersion == null
                     && model.selectedProviderTags().isEmpty()

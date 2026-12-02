@@ -218,7 +218,7 @@ final class OpenAiRerank {
         return Double.isFinite(score) && score >= 0 && score <= 1;
     }
 
-    private static LlmUsageStore.Counts counts(JsonNode response) {
+    static LlmUsageStore.Counts counts(JsonNode response) {
         var usage = response.path("usage");
         var prompt = usage.path("prompt_tokens");
         var input = usage.path("input_tokens");
