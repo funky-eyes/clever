@@ -745,7 +745,9 @@ User messages can include an `input_audio` part containing `input_audio: {"data"
 
 For a PDF, send `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,<Base64>"}`. Use an OpenAI-compatible native or Chat target with a recognized vision model ID, such as `gpt-4o` or `gpt-5`. The optional filename is a PDF name without a directory. Native Responses preserves the optional PDF `detail` value (`auto`, `low` or `high`). The Chat bridge accepts files with no explicit `detail` and sends a Chat `file` content part. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
 
-Clever validates Base64 before dispatch, applies the configured request size limit and accepts up to 16 inline audio and PDF parts combined. Only compatible targets participate in routing. Inline media skips Headroom. PDF URLs and provider file IDs are unsupported on this path.
+Clever validates Base64 before dispatch, applies the configured request size limit and accepts up to 16 audio and PDF parts combined. Only compatible targets participate in routing. Media requests skip Headroom.
+
+To use an uploaded PDF, pass its Clever Files ID in `{"type":"input_file","file_id":"<Clever Files ID>"}`. Upload the file with a `.pdf` filename and purpose `user_data` or `assistants`. A referenced PDF must be under 50 MB and the combined size of referenced and inline PDFs must be at most 50 MB. The caller needs current grants for both the Files alias and the Responses alias in the same team. Clever sends the upstream file ID only to the provider registration, version and primary account that accepted the upload. The gateway verifies file visibility again before every send. File URLs and raw provider IDs are outside the supported input contract. [OpenAI file IDs](https://developers.openai.com/api/docs/guides/file-inputs)
 
 ### Azure OpenAI provider
 

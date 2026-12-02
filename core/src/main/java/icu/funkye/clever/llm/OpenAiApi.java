@@ -171,7 +171,7 @@ public final class OpenAiApi {
         router.get("/v1/models", guarded(this::models));
         var generateContent = guarded(request -> {
             var parsed = GeminiGenerateContent.parse(request, maxRequestBytes);
-            return invoke(parsed.caller(), LlmRegistry.Capability.GEMINI_GENERATE, null, false, parsed);
+            return invoke(parsed.caller(), LlmRegistry.Capability.GEMINI_GENERATE, null, false, parsed, null);
         });
         var gemini = correlated(request -> GeminiGenerateContent.failureResponse(generateContent.handle(request)));
         router.post("/v1beta/models/{action}", gemini);
@@ -193,7 +193,9 @@ public final class OpenAiApi {
         router.post("/v1/decisions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.DECISIONS))));
         router.post("/v1/systemone", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.DECISIONS, null, true))));
         router.post("/v1/rerank", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RERANK))));
-        router.post("/v1/responses", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES))));
+        router.post(
+                "/v1/responses",
+                correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES, null, false, null, fileStore))));
         router.post(
                 "/v1/messages", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)), "request-id"));
         router.post(
@@ -284,7 +286,7 @@ public final class OpenAiApi {
     private GatewayResponse invoke(
             GatewayRequest request, LlmRegistry.Capability capability, AnthropicAction anthropic, boolean systemOne)
             throws Exception {
-        return invoke(request, capability, anthropic, systemOne, null);
+        return invoke(request, capability, anthropic, systemOne, null, null);
     }
 
     private GatewayResponse invoke(
@@ -292,7 +294,8 @@ public final class OpenAiApi {
             LlmRegistry.Capability capability,
             AnthropicAction anthropic,
             boolean systemOne,
-            GeminiGenerateContent.Request gemini)
+            GeminiGenerateContent.Request gemini,
+            LlmFileStore fileStore)
             throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
@@ -367,6 +370,9 @@ public final class OpenAiApi {
             }
         }
         if (responses != null && initial.hasNonNull("previous_response_id")) callers.recheck(caller, routes.getFirst());
+        var responseFiles =
+                responses == null ? null : OpenAiResponsesFiles.bind(fileStore, callers, caller, responses.media());
+        LlmCallerStore.Recheck responseFileFence = responseFiles == null ? null : responseFiles::recheck;
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
         if (responses != null) {
@@ -394,6 +400,13 @@ public final class OpenAiApi {
                     caller.current();
                     throw Failure.invalid("input", "No configured target supports these Responses media inputs.");
                 }
+            }
+            if (responseFiles != null) {
+                routes = trace.filter(
+                        routes,
+                        route -> responseFiles.supports(route.providerId(), route.providerVersion()),
+                        "protocol_incompatible");
+                if (routes.isEmpty()) throw OpenAiFiles.notFound();
             }
         }
         boolean stored = stateful && initial.path("store").booleanValue();
@@ -776,7 +789,15 @@ public final class OpenAiApi {
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
             LlmProviderAccountStore.Plan accountPlan;
             try {
-                accountPlan = callers.providerAccounts(route);
+                var currentPlan = callers.providerAccounts(route);
+                // Files are uploaded with the provider's primary credential.
+                accountPlan = responseFiles == null || !currentPlan.pooled()
+                        ? currentPlan
+                        : new LlmProviderAccountStore.Plan(
+                                true,
+                                currentPlan.choices().stream()
+                                        .filter(LlmProviderAccountStore.Selection::primary)
+                                        .toList());
             } catch (LlmProviderAccountStore.Unavailable stale) {
                 if (binding != null) throw LlmResponsesAffinity.notFound();
                 throw new LlmRegistry.Conflict();
@@ -890,6 +911,7 @@ public final class OpenAiApi {
                                 || audioOut
                                 || model.capability() == capability)
                         || !LlmRegistry.supports(wire, model.capability())
+                        || responseFiles != null && !responseFiles.supports(model.providerId(), route.providerVersion())
                         || responses != null
                                 && !responses.media().supports(wire, model.providerModel(), base.toString(), bridge)
                         || audioInput && !audioIn
@@ -997,7 +1019,7 @@ public final class OpenAiApi {
                                 outboundResponses);
                     }
                     return adapter.respondFromChat(
-                            outboundResponses,
+                            responseFiles == null ? outboundResponses : responseFiles.project(outboundResponses),
                             model,
                             base,
                             secret,
@@ -1006,7 +1028,8 @@ public final class OpenAiApi {
                             credentialId,
                             attemptDeadline,
                             "anthropic".equals(wire),
-                            acceptsEffort);
+                            acceptsEffort,
+                            responseFileFence);
                 }
                 var outboundMessages = nativeInput == null
                         ? null
@@ -1131,7 +1154,7 @@ public final class OpenAiApi {
                                                     account == null ? 0 : account.version())
                                             : java.util.function.UnaryOperator.identity());
                     return adapter.respond(
-                            outboundResponses,
+                            responseFiles == null ? outboundResponses : responseFiles.project(outboundResponses),
                             model,
                             base,
                             secret,
@@ -1139,7 +1162,8 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             attemptDeadline,
-                            ids);
+                            ids,
+                            responseFileFence);
                 }
                 if (completions != null)
                     return adapter.completeText(

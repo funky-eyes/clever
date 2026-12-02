@@ -10,8 +10,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
 
 public final class JdbcLlmFileStore implements LlmFileStore {
     private static final String COLUMNS =
@@ -109,6 +113,34 @@ public final class JdbcLlmFileStore implements LlmFileStore {
         }
     }
 
+    @Override
+    public Map<String, Entry> findVisible(String teamId, String callerId, Set<String> ids) throws SQLException {
+        if (ids.isEmpty()) return Map.of();
+        if (ids.size() > MAX_LOOKUP_IDS) throw new IllegalArgumentException("Too many file IDs");
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(visible(c, null) + " AND f.id IN (" + placeholders + ")")) {
+            int next = bindVisible(s, teamId, callerId, null);
+            for (String id : ids) s.setString(next++, id);
+            try (var rows = s.executeQuery()) {
+                var entries = new HashMap<String, Entry>();
+                while (rows.next()) {
+                    var file = read(rows);
+                    if (ids.contains(file.id()) && teamId.equals(file.teamId())) entries.put(file.id(), file);
+                }
+                return Map.copyOf(entries);
+            }
+        }
+    }
+
+    private static String visible(Connection c, String purpose) throws SQLException {
+        // MySQL normally compares VARCHAR values without distinguishing case.
+        String sameAlias = "MySQL".equals(c.getMetaData().getDatabaseProductName())
+                ? " AND CAST(m.name AS BINARY)=CAST(f.alias_name AS BINARY)"
+                : " AND m.name=f.alias_name";
+        return VISIBLE + sameAlias + originClause(c) + (purpose == null ? "" : " AND f.purpose=?");
+    }
+
     private static String originClause(Connection c) throws SQLException {
         return " AND (f.source_job_id IS NULL OR EXISTS (" + JdbcLlmJobStore.visible(c, true) + "))";
     }
@@ -136,11 +168,7 @@ public final class JdbcLlmFileStore implements LlmFileStore {
         String direction = ascending ? " ASC" : " DESC";
         String compare = ascending ? ">" : "<";
         try (var c = db.getConnection()) {
-            // MySQL normally compares VARCHAR values without distinguishing case.
-            String sameAlias = "MySQL".equals(c.getMetaData().getDatabaseProductName())
-                    ? " AND CAST(m.name AS BINARY)=CAST(f.alias_name AS BINARY)"
-                    : " AND m.name=f.alias_name";
-            String visible = VISIBLE + sameAlias + originClause(c) + (purpose == null ? "" : " AND f.purpose=?");
+            String visible = visible(c, purpose);
             Entry cursor = after == null ? null : cursor(c, visible, teamId, callerId, purpose, after);
             String boundary = cursor == null
                     ? ""

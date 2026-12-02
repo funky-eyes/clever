@@ -95,8 +95,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline,
             boolean anthropic)
-            throws IOException, InterruptedException {
-        return respondFromChat(input, model, base, secret, abort, key, credential, deadline, anthropic, false);
+            throws Exception {
+        return respondFromChat(input, model, base, secret, abort, key, credential, deadline, anthropic, false, null);
     }
 
     GatewayResponse respondFromChat(
@@ -109,8 +109,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline,
             boolean anthropic,
-            boolean acceptsEffort)
-            throws IOException, InterruptedException {
+            boolean acceptsEffort,
+            LlmCallerStore.Recheck beforeSend)
+            throws Exception {
         var chat = OpenAiResponsesChatBridge.request(input, acceptsEffort);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
         var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target);
@@ -121,16 +122,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 input.stream(),
                 deadline,
                 anthropic);
-        return completeResponsesFromChat(
-                input,
-                chat,
-                model,
-                request,
-                abort,
-                deadline,
-                anthropic,
-                false,
-                begin(key, credential, model, input.stream()));
+        var usage = begin(key, credential, model, input.stream());
+        verifyResponsesFiles(beforeSend, usage, abort);
+        return completeResponsesFromChat(input, chat, model, request, abort, deadline, anthropic, false, usage);
     }
 
     private GatewayResponse completeResponsesFromChat(
@@ -192,7 +186,22 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline,
             OpenAiResponses.NativeIds ids)
-            throws IOException, InterruptedException {
+            throws Exception {
+        return respond(input, model, base, secret, abort, key, credential, deadline, ids, null);
+    }
+
+    GatewayResponse respond(
+            OpenAiResponses.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            OpenAiResponses.NativeIds ids,
+            LlmCallerStore.Recheck beforeSend)
+            throws Exception {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
         if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
@@ -201,6 +210,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
+        verifyResponsesFiles(beforeSend, usage, abort);
         if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
@@ -220,6 +230,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e);
             throw e;
+        }
+    }
+
+    private static void verifyResponsesFiles(
+            LlmCallerStore.Recheck beforeSend, LlmUsageAttempt usage, RequestAbortSignal abort) throws Exception {
+        if (beforeSend == null) return;
+        try {
+            beforeSend.run();
+        } catch (Exception failure) {
+            finishFailure(usage, abort, failure);
+            throw failure;
         }
     }
 

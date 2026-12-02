@@ -5,7 +5,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -17,6 +19,7 @@ final class OpenAiResponsesMedia {
     private static final int MAX_INLINE_PARTS = 16;
     private static final String PDF_PREFIX = "data:application/pdf;base64,";
     private static final Set<String> PDF_FIELDS = Set.of("type", "file_data", "filename", "detail");
+    private static final Set<String> PDF_HANDLE = Set.of("type", "file_id", "detail");
     private static final Set<String> PDF_DETAILS = Set.of("auto", "low", "high");
     private static final Set<String> NESTED_AUDIO = Set.of("type", "input_audio");
     private static final Set<String> FLAT_AUDIO = Set.of("type", "data", "format");
@@ -29,8 +32,9 @@ final class OpenAiResponsesMedia {
 
     private OpenAiResponsesMedia() {}
 
-    record Input(boolean image, boolean audio, boolean pdf, boolean pdfDetail) {
-        static final Input EMPTY = new Input(false, false, false, false);
+    record Input(
+            boolean image, boolean audio, boolean pdf, boolean pdfDetail, List<String> fileIds, long inlinePdfBytes) {
+        static final Input EMPTY = new Input(false, false, false, false, List.of(), 0);
 
         boolean any() {
             return image || audio || pdf;
@@ -62,6 +66,8 @@ final class OpenAiResponsesMedia {
         private boolean pdf;
         private boolean pdfDetail;
         private int inlineParts;
+        private final List<String> fileIds = new ArrayList<>();
+        private long inlinePdfBytes;
 
         boolean inputPart(JsonNode part) {
             if (!(part instanceof ObjectNode object)) return false;
@@ -87,8 +93,18 @@ final class OpenAiResponsesMedia {
                     audio = true;
                 }
                 case "input_file" -> {
-                    if (!validPdf(part))
-                        throw Failure.invalid("input", "Expected an inline application/pdf Base64 file.");
+                    var fileId = part.get("file_id");
+                    if (fileId != null) {
+                        if (!PDF_HANDLE.containsAll(part.propertyNames()) || !validDetail(part.get("detail")))
+                            throw Failure.invalid("input", "Expected a PDF file handle without inline data or a URL.");
+                        if (!fileId.isTextual() || !OpenAiFilesWire.publicId(fileId.textValue()))
+                            throw OpenAiFiles.notFound();
+                        fileIds.add(fileId.textValue());
+                    } else {
+                        if (!validPdf(part))
+                            throw Failure.invalid("input", "Expected an inline application/pdf Base64 file.");
+                        inlinePdfBytes += pdfBytes(part.get("file_data").textValue());
+                    }
                     pdf = true;
                     pdfDetail |= part.has("detail");
                 }
@@ -97,12 +113,12 @@ final class OpenAiResponsesMedia {
                 }
             }
             if (++inlineParts > MAX_INLINE_PARTS)
-                throw Failure.invalid("input", "Expected at most 16 inline audio or PDF parts.");
+                throw Failure.invalid("input", "Expected at most 16 audio or PDF parts.");
             return true;
         }
 
         Input result() {
-            return new Input(image, audio, pdf, pdfDetail);
+            return new Input(image, audio, pdf, pdfDetail, List.copyOf(fileIds), inlinePdfBytes);
         }
     }
 
@@ -116,8 +132,7 @@ final class OpenAiResponsesMedia {
 
     private static boolean validPdf(JsonNode part) {
         if (!PDF_FIELDS.containsAll(part.propertyNames())) return false;
-        var detail = part.get("detail");
-        if (detail != null && (!detail.isTextual() || !PDF_DETAILS.contains(detail.textValue()))) return false;
+        if (!validDetail(part.get("detail"))) return false;
         var name = part.get("filename");
         if (name != null && (!name.isTextual() || !validFilename(name.textValue()))) return false;
         var data = part.path("file_data");
@@ -136,8 +151,18 @@ final class OpenAiResponsesMedia {
                 && header[4] == '-';
     }
 
-    private static boolean validFilename(String name) {
-        return name.length() > 4
+    private static long pdfBytes(String value) {
+        int padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+        return 3L * ((value.length() - PDF_PREFIX.length()) / 4) - padding;
+    }
+
+    private static boolean validDetail(JsonNode detail) {
+        return detail == null || detail.isTextual() && PDF_DETAILS.contains(detail.textValue());
+    }
+
+    static boolean validFilename(String name) {
+        return name != null
+                && name.length() > 4
                 && name.length() <= 255
                 && name.equals(name.strip())
                 && name.toLowerCase(Locale.ROOT).endsWith(".pdf")

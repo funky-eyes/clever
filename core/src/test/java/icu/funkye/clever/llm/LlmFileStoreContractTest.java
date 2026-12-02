@@ -102,6 +102,10 @@ class LlmFileStoreContractTest {
                     .isInstanceOf(SQLException.class);
             assertThat(replica.find(team, a.id())).contains(a);
             assertThat(replica.find(other, a.id())).isEmpty();
+            assertThat(replica.findVisible(team, caller.jti(), a.id())).contains(a);
+            assertThat(replica.findVisible(team, noGrant.jti(), a.id())).isEmpty();
+            assertThat(replica.findVisible(team, caller.jti(), expired.id())).isEmpty();
+            assertThat(replica.findVisible(other, caller.jti(), a.id())).isEmpty();
             assertThat(replica.remove(other, a.id())).isFalse();
 
             assertThat(replica.list(team, caller.jti(), null, null, true, 2))
@@ -122,6 +126,7 @@ class LlmFileStoreContractTest {
                     .isInstanceOf(NoSuchElementException.class);
 
             callers.update(caller, 0, Set.of(), null);
+            assertThat(replica.findVisible(team, caller.jti(), a.id())).isEmpty();
             assertThat(replica.list(team, caller.jti(), null, null, false, 10).data())
                     .isEmpty();
             callers.update(caller, 1, Set.of(model.id()), null);
@@ -135,6 +140,7 @@ class LlmFileStoreContractTest {
                 rename.setString(1, model.name().toUpperCase(java.util.Locale.ROOT));
                 rename.setString(2, model.id());
                 assertThat(rename.executeUpdate()).isOne();
+                assertThat(replica.findVisible(team, caller.jti(), a.id())).isEmpty();
                 assertThat(replica.list(team, caller.jti(), null, null, true, 10)
                                 .data())
                         .isEmpty();
@@ -144,6 +150,7 @@ class LlmFileStoreContractTest {
                 assertThat(rename.executeUpdate()).isOne();
             }
             registry.updateProvider(provider, true, "rotated-test-only");
+            assertThat(replica.findVisible(team, caller.jti(), a.id())).isEmpty();
             assertThat(replica.list(team, caller.jti(), null, null, false, 10).data())
                     .isEmpty();
             assertThatThrownBy(() -> replica.list(team, caller.jti(), null, a.id(), false, 10))

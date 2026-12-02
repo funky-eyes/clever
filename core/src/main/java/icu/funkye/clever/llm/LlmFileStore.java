@@ -2,10 +2,14 @@ package icu.funkye.clever.llm;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** Durable ownership of provider files. File bytes stay with the provider. */
 public interface LlmFileStore {
+    int MAX_LOOKUP_IDS = 16;
+
     record Entry(
             String id,
             String teamId,
@@ -31,6 +35,16 @@ public interface LlmFileStore {
 
     /** Loads an ownership binding. The caller must verify the current alias and provider before dispatch. */
     Optional<Entry> find(String teamId, String id) throws SQLException;
+
+    /** Resolves the exact ownership binding and current Files grant together. */
+    default Optional<Entry> findVisible(String teamId, String callerId, String id) throws SQLException {
+        return Optional.ofNullable(findVisible(teamId, callerId, Set.of(id)).get(id));
+    }
+
+    /** Reads the current visibility of a bounded set in one storage snapshot. */
+    default Map<String, Entry> findVisible(String teamId, String callerId, Set<String> ids) throws SQLException {
+        return Map.of();
+    }
 
     /** Checks that a generated file's source job is currently visible. An existing ordinary upload has no job to check. */
     boolean originVisible(String teamId, String callerId, String id) throws SQLException;
