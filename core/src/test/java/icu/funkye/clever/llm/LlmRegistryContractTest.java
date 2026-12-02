@@ -1439,6 +1439,19 @@ public class LlmRegistryContractTest {
         assertThat(premiumCached.headers().firstValue("x-clever-cache")).contains("hit");
         assertThat(primaryCalls).hasValue(primaryBefore + 2);
         assertThat(backupCalls).hasValue(7);
+
+        String purge = root + "models/" + modelId + "/chat-policy/cache/purge";
+        call(router, "POST", purge, token, "{\"version\":1}", 403);
+        call(router, "POST", purge, owner, "{\"version\":\"1\"}", 400);
+        var purged = call(router, "POST", purge, owner, "{\"version\":1}", 200);
+        assertThat(purged.path("version").longValue()).isEqualTo(2);
+        assertThat(purged.path("cache_ttl_seconds").intValue()).isEqualTo(60);
+        call(router, "POST", purge, owner, "{\"version\":1}", 409);
+        var refreshed = netty.post(path, token, chat, premium);
+        assertThat(refreshed.body()).contains("premium-answer");
+        assertThat(refreshed.headers().firstValue("x-clever-cache")).isEmpty();
+        assertThat(primaryCalls).hasValue(primaryBefore + 3);
+        assertThat(backupCalls).hasValue(7);
     }
 
     private static void taggedReply(HttpExchange exchange, String answer) throws IOException {

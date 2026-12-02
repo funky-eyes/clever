@@ -882,6 +882,7 @@ public final class LlmManagementApi {
         String chatPolicy = models + "/{id}/chat-policy";
         router.get(chatPolicy, secure("llm_chat_policy", AuditAction.READ, "llm.manage", this::readChatPolicy));
         router.put(chatPolicy, secure("llm_chat_policy", AuditAction.UPDATE, this::replaceChatPolicy));
+        router.post(chatPolicy + "/cache/purge", secure("llm_chat_policy", AuditAction.UPDATE, this::purgeChatCache));
         String fallbacks = models + "/{id}/fallbacks";
         router.get(fallbacks, secure("llm_model", AuditAction.READ, r -> {
             var current = registry.fallbacks(team(r), id(r));
@@ -934,6 +935,15 @@ public final class LlmManagementApi {
     private GatewayResponse readChatPolicy(GatewayRequest request) throws SQLException {
         requireChatModel(request);
         return json(200, chatPolicyView(registry.chatPolicy(team(request), id(request))));
+    }
+
+    private GatewayResponse purgeChatCache(GatewayRequest request) throws SQLException {
+        var model = requireChatModel(request);
+        long expected = version(body(request, "version"), false);
+        var current = registry.chatPolicy(model.teamId(), model.id());
+        if (expected != current.version()) throw new LlmRegistry.Conflict();
+        // The policy version already scopes both cache layers and is monotonic across replicas.
+        return json(200, chatPolicyView(registry.replaceChatPolicy(model, current)));
     }
 
     private GatewayResponse replaceChatPolicy(GatewayRequest request) throws SQLException {
