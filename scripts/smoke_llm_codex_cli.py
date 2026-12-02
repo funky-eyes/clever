@@ -15,7 +15,6 @@ import threading
 import time
 
 from llm_tool_output_fixture import VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage
-from smoke_llm_openai_sdk import api, gateway
 
 
 FINAL_TEXT = "CLEVER_CODEX_TOOL_LOOP_COMPLETE"
@@ -184,11 +183,15 @@ def run_codex(binary, root, gateway_url, alias, token, *,
         command.extend(("-c", option))
     command.append(prompt)
     result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    if expected_output is None:
+        return result
     error = result.stderr.replace(token, "[token]").splitlines()[-8:]
     assert result.returncode == 0 and result.stdout.strip() == expected_output, (alias, result.returncode, error)
 
 
 def verify(jar, codex, capabilities, output_variant=None):
+    from smoke_llm_openai_sdk import api, gateway
+
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clever-codex-cli-")))
         if output_variant:
