@@ -346,6 +346,10 @@ Audio streams share the normal request deadline and stop when the client disconn
 
 Audio output calls use normal per-attempt routing, quotas and provider-reported usage. Use one choice and plain Chat messages. Audio output bypasses response caches and is unavailable in ensemble mode. Tool calls, structured outputs and continuing an earlier turn via its audio ID are outside this request shape. [OpenAI SDK audio delta](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_chunk.py) · [AISIX Chat audio](https://docs.api7.ai/ai-gateway/endpoints/chat-audio)
 
+### System and developer instruction order
+
+When translating Chat history for Anthropic Messages, Bedrock Converse or Vertex Gemini, Clever uses the provider’s native system field for the opening system and developer messages. Later instruction text stays in the conversation as a labeled reminder in a user turn. If the reminder appears among tool results, the full group of matching results comes first. The provider receives later reminders as user content and can give them a different priority from its native system field. Missing, duplicate or unmatched tool results still fail validation before dispatch. This also applies to Responses requests bridged through Anthropic. [AISIX instruction placement](https://github.com/api7/aisix/pull/1488)
+
 ### Function tools
 
 Send one to 128 unique `tools` of type `function`. Function names use 1–64 ASCII letters, digits, underscores or hyphens. Each declaration accepts `name` and optional `description`, `parameters` (a JSON Schema object) and `strict`. Use `tool_choice` values `none`, `auto`, `required` or the OpenAI named function object. Set `parallel_tool_calls=false` to limit the completion to one call.
@@ -603,7 +607,7 @@ Set the model alias capability to **Responses API via Chat adapter** (`responses
 | Responses field or result | Bridge behavior |
 | --- | --- |
 | `input`, `instructions` | Text and typed text parts become Chat messages. Instructions precede history. Replayed refusal text becomes assistant text. |
-| Function call and result history | Each contiguous group of calls must be followed by its matching results before the next turn. A call's `call_id` becomes the Chat tool-call ID and correlates to the result. |
+| Function call and result history | Each group of calls must be followed by its matching results before the next conversational turn. System or developer reminders interleaved with results follow the complete result group. `call_id` correlates each result to its call. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | Function definitions, named choice and parallel settings use the selected Chat adapter. Anthropic retains its adapter restrictions on tool arguments and instruction placement. |
 | `max_output_tokens`, `temperature`, `top_p`, `stream` | Map to the Chat output limit, sampling controls and streaming flag. The Anthropic adapter applies its own temperature range. |
 | JSON and SSE results | Serve text, refusal and function-call items with the public alias, gateway-generated response/item IDs and the original provider call IDs. Normalize provider usage including cached input when reported. A length limit or content filter yields `incomplete`. |

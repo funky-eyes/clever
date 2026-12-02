@@ -51,23 +51,40 @@ final class VertexGeminiWire {
         var contents = result.putArray("contents");
         var system = JSON.createArrayNode();
         var pending = new LinkedHashMap<String, Pending>();
-        for (var message : input.path("messages")) {
+        ArrayNode reminderParts = null;
+        for (var message : LlmInstructionHistory.chatMessages(input.path("messages"))) {
             String role = message.path("role").asText("");
             var content = message.path("content");
             if ("tool".equals(role)) {
                 if (!functions) throw invalidHistory();
+                reminderParts = null;
                 toolResult(contents, pending, message, structuredToolResults);
                 continue;
             }
             if (!pending.isEmpty()) throw invalidHistory();
             switch (role) {
                 case "system", "developer" -> {
-                    if (!contents.isEmpty())
-                        throw Failure.invalid("messages", "Vertex instructions must precede conversation turns.");
-                    addText(system, content);
+                    if (contents.isEmpty()) addText(system, content);
+                    else {
+                        var reminder = LlmInstructionHistory.reminder(content);
+                        if (!reminder.isEmpty()) {
+                            var last = contents.get(contents.size() - 1);
+                            reminderParts = textEquals(last.path("role"), "user")
+                                    ? (ArrayNode) last.get("parts")
+                                    : contents.addObject().put("role", "user").putArray("parts");
+                            addText(reminderParts, reminder);
+                        }
+                    }
                 }
-                case "user" -> addText(contents.addObject().put("role", "user").putArray("parts"), content);
+                case "user" -> {
+                    var parts = reminderParts != null
+                            ? reminderParts
+                            : contents.addObject().put("role", "user").putArray("parts");
+                    addText(parts, content);
+                    reminderParts = null;
+                }
                 case "assistant" -> {
+                    reminderParts = null;
                     var parts = contents.addObject().put("role", "model").putArray("parts");
                     if (!absent(content)) addText(parts, content);
                     var calls = message.path("tool_calls");

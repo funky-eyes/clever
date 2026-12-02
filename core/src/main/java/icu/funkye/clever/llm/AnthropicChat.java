@@ -36,33 +36,48 @@ final class AnthropicChat {
 
         var messages = result.putArray("messages");
         ArrayNode system = null;
+        ArrayNode toolResults = null;
+        ArrayNode reminderBlocks = null;
         HashSet<String> pending = null;
-        for (var message : input.path("messages")) {
+        for (var message : LlmInstructionHistory.chatMessages(input.path("messages"))) {
             String role = message.path("role").textValue();
             var content = message.path("content");
-            if ("system".equals(role) || "developer".equals(role)) {
-                if (!messages.isEmpty())
-                    throw Failure.invalid("messages", "Anthropic instructions must precede turns.");
+            boolean instruction = "system".equals(role) || "developer".equals(role);
+            if (instruction && messages.isEmpty()) {
                 if (system == null) system = result.putArray("system");
                 appendContent(system, content);
                 continue;
             }
             if ("tool".equals(role)) {
+                reminderBlocks = null;
                 String callId = message.path("tool_call_id").textValue();
                 if (pending == null || !pending.remove(callId))
                     throw Failure.invalid("messages", "Tool result must refer to a pending call.");
-                var block = messages.addObject()
-                        .put("role", "user")
-                        .putArray("content")
-                        .addObject()
-                        .put("type", "tool_result")
-                        .put("tool_use_id", callId);
+                if (toolResults == null)
+                    toolResults = messages.addObject().put("role", "user").putArray("content");
+                var block = toolResults.addObject().put("type", "tool_result").put("tool_use_id", callId);
                 appendContent(block.putArray("content"), content);
                 continue;
             }
             if (pending != null && !pending.isEmpty())
                 throw Failure.invalid("messages", "Anthropic requires all tool results before the next turn.");
-            var blocks = messages.addObject().put("role", role).putArray("content");
+            toolResults = null;
+            if (instruction) {
+                var reminder = LlmInstructionHistory.reminder(content);
+                if (!reminder.isEmpty()) {
+                    var last = messages.get(messages.size() - 1);
+                    reminderBlocks = textEquals(last.path("role"), "user")
+                            ? (ArrayNode) last.get("content")
+                            : messages.addObject().put("role", "user").putArray("content");
+                    appendContent(reminderBlocks, reminder);
+                }
+                continue;
+            }
+            var blocks = "user".equals(role) && reminderBlocks != null
+                    ? reminderBlocks
+                    : messages.addObject().put("role", role).putArray("content");
+            reminderBlocks = null;
+            int before = blocks.size();
             appendContent(blocks, content);
             for (var call : message.path("tool_calls")) {
                 if (pending == null) pending = new HashSet<>();
@@ -79,7 +94,8 @@ final class AnthropicChat {
                         .put("name", function.path("name").textValue())
                         .set("input", arguments);
             }
-            if (blocks.isEmpty()) throw Failure.invalid("messages", "Expected an Anthropic message with content.");
+            if (blocks.size() == before)
+                throw Failure.invalid("messages", "Expected an Anthropic message with content.");
         }
         if (messages.isEmpty() || (pending != null && !pending.isEmpty()))
             throw Failure.invalid("messages", "Expected dialogue with all requested tool results.");
