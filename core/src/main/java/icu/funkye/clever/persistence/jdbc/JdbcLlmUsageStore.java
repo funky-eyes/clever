@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
@@ -26,7 +27,7 @@ import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
     private final LlmSpendStore spend;
-    private volatile Consumer<Key> settledUsageObserver;
+    private final CopyOnWriteArrayList<Consumer<Key>> settledUsageObservers = new CopyOnWriteArrayList<>();
 
     public JdbcLlmUsageStore(DataSource db) {
         this.db = db;
@@ -38,8 +39,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         return spend;
     }
 
-    public void observeSettledUsage(Consumer<Key> observer) {
-        settledUsageObserver = Objects.requireNonNull(observer);
+    public Runnable observeSettledUsage(Consumer<Key> observer) {
+        settledUsageObservers.add(Objects.requireNonNull(observer));
+        return () -> settledUsageObservers.remove(observer);
     }
 
     private static final JsonMapper JSON =
@@ -408,12 +410,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean refundable)
             throws SQLException {
         boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable);
-        var observer = settledUsageObserver;
-        if (updated && observer != null) {
-            try {
-                observer.accept(key);
-            } catch (RuntimeException ignored) {
-                // Optional telemetry cannot change already-committed accounting.
+        if (updated && !settledUsageObservers.isEmpty()) {
+            for (var observer : settledUsageObservers) {
+                try {
+                    observer.accept(key);
+                } catch (RuntimeException ignored) {
+                    // Optional telemetry cannot change already-committed accounting.
+                }
             }
         }
         return updated;

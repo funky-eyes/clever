@@ -902,6 +902,7 @@ public final class LlmManagementApi {
             if (!current.primaryNetworks().configured().isEmpty())
                 current.primaryNetworks().configured().forEach(result.putArray("primary_allowed_cidrs")::add);
             current.effortMappings().primary().write(result, "primary_effort_mapping");
+            current.instructionModes().primary().write(result, "primary_mid_conversation_system");
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -933,6 +934,7 @@ public final class LlmManagementApi {
                 if (!t.networks().configured().isEmpty())
                     t.networks().configured().forEach(item.putArray("allowed_cidrs")::add);
                 current.effortMappings().get(t.providerId()).write(item, "effort_mapping");
+                current.instructionModes().get(t.providerId()).write(item, "mid_conversation_system");
             }
             return json(200, result);
         }));
@@ -1093,15 +1095,18 @@ public final class LlmManagementApi {
         var credential = configJson.remove("credential");
         var config = LlmExternalChatInspector.Config.parse(configJson);
         boolean changedEndpoint = current.externalGuardrails() == null
+                || current.externalGuardrails().backend() != config.backend()
                 || !current.externalGuardrails().endpoint().equals(config.endpoint());
         if (changedEndpoint) {
             if (current.inspectorCredential() != null && credential == null)
                 throw new BadInput(
                         "Changing the external guardrail endpoint requires a replacement credential or explicit clear");
-            try {
-                targets.validate(config.endpoint());
-            } catch (RuntimeException invalid) {
-                throw new BadInput("Invalid or disallowed external guardrail endpoint");
+            if (config.backend() == LlmExternalChatInspector.Backend.PRESIDIO) {
+                try {
+                    targets.validate(config.endpoint());
+                } catch (RuntimeException invalid) {
+                    throw new BadInput("Invalid or disallowed external guardrail endpoint");
+                }
             }
         }
         if (credential != null && !credential.isNull() && !credential.isTextual())
@@ -1216,6 +1221,7 @@ public final class LlmManagementApi {
                 "primary_responses_surface",
                 "primary_allowed_cidrs",
                 "primary_effort_mapping",
+                "primary_mid_conversation_system",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1275,6 +1281,14 @@ public final class LlmManagementApi {
             var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
             requireEffortMapping(primaryEffort, model.capability(), primary.adapter());
         }
+        var primaryInstructions = instructionMode(
+                b.get("primary_mid_conversation_system"),
+                current.instructionModes().primary());
+        if (primaryInstructions != LlmInstructionMode.DEFAULT) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            requireInstructionMode(primaryInstructions, model.capability(), primary.adapter());
+        }
+        var instructionsByProvider = new java.util.LinkedHashMap<String, LlmInstructionMode>();
         var effortsByProvider = new java.util.LinkedHashMap<String, LlmEffortMapping>();
         var surfacesByProvider = new java.util.LinkedHashMap<String, LlmResponsesSurface>();
         var timeoutsByProvider = new java.util.LinkedHashMap<String, LlmTargetTimeouts>();
@@ -1290,7 +1304,8 @@ public final class LlmManagementApi {
                                     "stream_timeout_ms",
                                     "responses_surface",
                                     "allowed_cidrs",
-                                    "effort_mapping")
+                                    "effort_mapping",
+                                    "mid_conversation_system")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1317,6 +1332,10 @@ public final class LlmManagementApi {
                     o.get("effort_mapping"), current.effortMappings().get(provider));
             requireEffortMapping(efforts, model.capability(), candidate.adapter());
             effortsByProvider.put(provider, efforts);
+            var instructions = instructionMode(
+                    o.get("mid_conversation_system"), current.instructionModes().get(provider));
+            requireInstructionMode(instructions, model.capability(), candidate.adapter());
+            instructionsByProvider.put(provider, instructions);
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
@@ -1346,8 +1365,23 @@ public final class LlmManagementApi {
                         timeoutPolicy,
                         new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider),
                         primaryNetworks,
-                        new LlmEffortMapping.Policy(primaryEffort, effortsByProvider)));
+                        new LlmEffortMapping.Policy(primaryEffort, effortsByProvider),
+                        new LlmInstructionMode.Policy(primaryInstructions, instructionsByProvider)));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static LlmInstructionMode instructionMode(JsonNode input, LlmInstructionMode previous) {
+        try {
+            return LlmInstructionMode.read(input, previous);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+    }
+
+    private static void requireInstructionMode(
+            LlmInstructionMode mode, LlmRegistry.Capability capability, String adapter) {
+        if (!mode.supported(capability, adapter))
+            throw new BadInput("Mid-conversation instructions require a supported Chat translation target");
     }
 
     private static LlmEffortMapping effortMapping(JsonNode input, LlmEffortMapping previous) {
@@ -1695,10 +1729,13 @@ public final class LlmManagementApi {
         if (!create && !old.providerId().equals(provider) && old.capability() == capability) {
             var routing = registry.fallbacks(team(r), old.id());
             requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());
+            requireInstructionMode(routing.instructionModes().primary(), capability, selected.adapter());
         }
         if (!create && (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO || old.capability() != capability)) {
             var routing = registry.fallbacks(team(r), old.id());
             if (old.capability() != capability) {
+                if (!routing.instructionModes().equals(LlmInstructionMode.Policy.DEFAULT))
+                    throw new BadInput("Clear the instruction modes before changing the model capability");
                 if (!routing.effortMappings().equals(LlmEffortMapping.Policy.DEFAULT))
                     throw new BadInput("Clear the effort mappings before changing the model capability");
                 if (!routing.responsesSurfaces().equals(LlmResponsesSurface.Policy.DEFAULT))

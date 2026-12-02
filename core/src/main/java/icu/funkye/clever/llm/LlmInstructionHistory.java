@@ -51,11 +51,24 @@ final class LlmInstructionHistory {
     }
 
     static ObjectNode translatedChat(ObjectNode body, URI target) {
-        if ("https".equalsIgnoreCase(target.getScheme())
+        return translatedChat(body, target, LlmInstructionMode.DEFAULT);
+    }
+
+    static ObjectNode translatedChat(ObjectNode body, URI target, LlmInstructionMode mode) {
+        boolean official = "https".equalsIgnoreCase(target.getScheme())
                 && "api.openai.com".equalsIgnoreCase(target.getHost())
                 && (target.getPort() == -1 || target.getPort() == 443)
-                && "/v1/chat/completions".equals(target.getRawPath())) return body;
+                && "/v1/chat/completions".equals(target.getRawPath());
+        if (official && mode != LlmInstructionMode.AS_USER) return body;
+        return projectChat(body, !official, !official, mode);
+    }
 
+    static ObjectNode translatedAzure(ObjectNode body, LlmInstructionMode mode) {
+        return mode == LlmInstructionMode.DEFAULT ? body : projectChat(body, true, false, mode);
+    }
+
+    private static ObjectNode projectChat(
+            ObjectNode body, boolean mapDeveloperToSystem, boolean compact, LlmInstructionMode mode) {
         var outbound = JSON.createObjectNode().setAll(body);
         var messages = outbound.putArray("messages");
         boolean leading = true;
@@ -65,9 +78,16 @@ final class LlmInstructionHistory {
                 leading = false;
                 continue;
             }
-            String text = instructionText(message.path("content"));
-            if (leading) messages.addObject().put("role", "system").put("content", text);
-            else if (!text.isEmpty()) messages.addObject().put("role", "user").put("content", REMINDER + text);
+            if (!leading && mode != LlmInstructionMode.PRESERVE) {
+                String text = instructionText(message.path("content"));
+                if (!text.isEmpty()) messages.addObject().put("role", "user").put("content", REMINDER + text);
+            } else if (mapDeveloperToSystem) {
+                var projected = messages.addObject().put("role", "system");
+                if (compact) projected.put("content", instructionText(message.path("content")));
+                else projected.set("content", message.path("content"));
+            } else {
+                messages.add(message);
+            }
         }
         return outbound;
     }

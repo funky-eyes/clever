@@ -354,7 +354,7 @@ with OpenAI(base_url="http://localhost:6011/v1", api_key=os.environ["CLEVER_CALL
     print(reply.model, reply.choices[0].message.content)
 ```
 
-Set a provider's base URL to its API prefix, for example `https://api.openai.com/v1`. The adapter appends `/chat/completions`, sets the managed bearer and JSON headers, and sends the configured provider model ID. Caller authorization, cookies and other client headers are excluded. Redirects are disabled. Success returns the public alias, completion ID, creation time, one assistant message with text or function calls, finish reason, and the three standard token counts when supplied by the provider.
+Set a provider's base URL to its API prefix, for example `https://api.openai.com/v1`. The adapter appends `/chat/completions`, sets the managed bearer and JSON headers, and sends the configured provider model ID. Caller authorization, cookies and other client headers are excluded. Redirects are disabled. Success returns the public alias, completion ID, creation time, indexed choices with assistant messages and finish reasons, and the three standard token counts when supplied by the provider.
 
 | Request field | Supported values |
 | --- | --- |
@@ -363,7 +363,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
-| `n` | One choice (default). |
+| `n` | One choice by default. Ordinary OpenAI-compatible Chat supports two to four choices in JSON and SSE when the alias uses no Chat policy actions and the request uses no audio. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
 | `response_format` | `text`, `json_object` or `json_schema` in the OpenAI object form. |
 | `reasoning_effort` | Optional effort level for a reasoning-capable OpenAI-compatible target. |
@@ -383,6 +383,8 @@ For example, `{"request_parameters":{"param_renames":{"max_completion_tokens":"m
 Use an OpenAI-compatible Chat target that supports token log probabilities. When requested, the provider's choice-level `logprobs` accompanies both buffered completions and SSE chunks. Requests skip provider-native translation targets and bypass response caches. An authorized alias with no compatible target, an ensemble policy, or an enforcing output guardrail returns HTTP 400 before dispatch. [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
 A provider rate limit returns 429. A provider timeout or expiration of the full-body deadline returns 504. Other upstream failures, redirects, malformed completions and responses exceeding `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` return 502. Upstream error text and response headers stay private. Configure the connection and request deadlines with `CLEVER_UPSTREAM_CONNECT_TIMEOUT_MS` and `CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS`.
+
+For streaming with `n` greater than one, collect deltas by their zero-based choice index. Choices can arrive out of order, share an SSE chunk, and finish independently. A successful stream ends with `[DONE]` after every choice finishes. Reported usage covers the whole request and appears only when `stream_options.include_usage` is true. When reported usage is absent, eligible local estimates include accepted output from all choices. A malformed chunk after the stream starts produces a terminal stream error. [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
 The SDK acceptance script launches the packaged JVM server with a temporary H2 database and a loopback provider. With GraalVM JDK 25 and the OpenAI Python SDK installed, run `python3 scripts/smoke_llm_openai_sdk.py core/target/clever-core-<version>.jar`.
 
@@ -752,6 +754,8 @@ In an automatic Responses alias, open **Routing policy** to choose the Responses
 
 A native target is eligible when the adapter implements the Responses wire and the request fits that wire. Bridge-only tools require an eligible bridge target. The selected surface is checked on each attempt against the current model routing version. The Chat bridge retains its existing tool validation and Headroom continuation limits.
 
+Use `primary_mid_conversation_system` and `targets[].mid_conversation_system` in the versioned fallback policy to control instruction placement when Clever translates Anthropic Messages or stateless Responses to OpenAI-compatible or Azure Chat Completions. Set `preserve` to keep mid-conversation instructions in instruction roles after any outstanding tool results. Compatible and Azure routes use `system` for these instructions. Set `as_user` to send those instructions as annotated user messages. Leading instructions retain their provider-specific handling. Omit the field to keep its current setting or send `null` to restore Clever's existing provider-specific behavior. Clever applies each attempt's selected target setting after authorizing the routing version. [AISIX #1490](https://github.com/api7/aisix/commit/2c7eb9806bdfc782112836a56b361e9c0e32a178)
+
 Use `primary_effort_mapping` and `targets[].effort_mapping` in the versioned fallback policy to rewrite reasoning effort. A present effort takes its exact entry first, then the `"*"` entry. The `""` entry applies to requests with omitted, null or empty effort. A null value removes a matching effort so the provider chooses its own default, for example `{"":"medium","high":null,"*":"low"}`. An unmatched effort keeps its existing behavior. Omit a map on update to keep it, or send `{}` to clear it. Each retry applies its selected target's map once to the caller's original effort.
 
 Anthropic Messages and Count Tokens use `output_config.effort`. A request that explicitly disables thinking cannot gain an effort tier. Defaults for earlier Claude models, including Haiku 4.5 and Sonnet 4.5, use a compatible thinking budget bounded by the caller's existing maximum. If the caller set a thinking mode or the maximum leaves no room for a thinking budget, the gateway keeps that request unchanged.
@@ -776,6 +780,8 @@ Set `CLEVER_LLM_RESPONSES_REMOTE_FILE_HOSTS` to enable downloads from exact publ
 
 An automatic or bridge Responses alias targeting a supported Gemini 2.5 or 3 model on Vertex AI can also use an `input_file` whose `file_id` is a public HTTPS URL ending in `.wav` or `.mp3`. Clever uses the remote file allowlist, verifies the audio type and signature, and sends `inlineData` to Vertex AI. A Vertex Gemini request using remote audio can also include text and PDFs. Use `input_audio` for inline Base64 audio. [Vertex AI audio input](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/audio-understanding)
 
+A bridge or automatic alias can send inline or allowlisted PDFs as Bedrock Converse documents on Nova Lite, Nova Pro, Nova Premier, Nova 2 Lite, Claude Haiku 4.5 or Claude Sonnet 4. Each user message can carry up to five PDFs, with up to 4.5 MB per inline file and the normal Clever request cap. Remote files use the existing allowlist and download limits. Clever uses neutral document names and supplies a text block when a PDF is the entire message. Claude Converse document processing uses basic text extraction. Full visual PDF processing on that provider requires citations. [Bedrock document limits](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html) · [Claude PDF modes](https://builder.aws.com/content/2yuuUoj0uthPd6M3GR7t2SZ4r8E/claude-pdf-support-on-amazon-bedrock)
+
 #### Inline audio and PDFs
 
 User messages can include an `input_audio` part containing `input_audio: {"data":"<Base64>","format":"wav"}`. The format can also be `mp3`. Use a bridge or automatic alias backed by a documented Chat audio model ID, such as `gpt-audio-1.5` or `gpt-audio-mini`. Azure OpenAI audio targets use `?api-version=v1` on the resource URL and a deployment named for a supported audio model. Audio inputs can accompany text and produce a text response. [OpenAI Chat audio](https://developers.openai.com/api/docs/guides/audio-chat-completions) · [Azure Chat audio](https://learn.microsoft.com/en-us/azure/foundry/openai/audio-completions-quickstart)
@@ -784,7 +790,7 @@ For a PDF, send `{"type":"input_file","filename":"report.pdf","file_data":"data:
 
 Clever validates Base64 before dispatch, applies the configured request size limit and accepts up to 16 audio and PDF parts combined. Only compatible targets participate in routing. Media requests skip Headroom.
 
-To use an uploaded PDF, pass its Clever Files ID in `{"type":"input_file","file_id":"<Clever Files ID>"}`. Upload the file with a `.pdf` filename and purpose `user_data` or `assistants`. A referenced PDF must be under 50 MB and the combined size of referenced and inline PDFs must be at most 50 MB. The caller needs current grants for both the Files alias and the Responses alias in the same team. Clever sends the upstream file ID only to the provider registration, version and primary account that accepted the upload. The gateway verifies file visibility again before every send. File URLs and raw provider IDs are outside the supported input contract. [OpenAI file IDs](https://developers.openai.com/api/docs/guides/file-inputs)
+To use an uploaded PDF, pass its Clever Files ID in `{"type":"input_file","file_id":"<Clever Files ID>"}`. Upload the file with a `.pdf` filename and purpose `user_data` or `assistants`. A referenced PDF must be under 50 MB and the combined size of referenced and inline PDFs must be at most 50 MB. The caller needs current grants for both the Files alias and the Responses alias in the same team. Clever sends the upstream file ID only to the provider registration, version and primary account that accepted the upload. The gateway verifies file visibility again before every send. [OpenAI file IDs](https://developers.openai.com/api/docs/guides/file-inputs)
 
 ### Azure OpenAI provider
 
@@ -927,6 +933,14 @@ Each replica sends gzip-compressed JSON arrays to its site's fixed HTTPS endpoin
 
 After an attempt's terminal write commits, the gateway adds it to a local queue of up to 1,024 events. The worker sends up to 64 records at a time. A full queue drops incoming events, and a failed delivery drops that batch. Shutdown gives the worker a short opportunity to drain. The export does not replay historical usage or provide durable delivery. Intake errors do not affect requests or accounting.
 
+### Aliyun SLS usage export
+
+For a deployment using JDBC usage accounting, set `CLEVER_LLM_SLS_REGION`, `CLEVER_LLM_SLS_PROJECT` and `CLEVER_LLM_SLS_LOGSTORE` for an existing Alibaba Cloud project and Logstore. Supply `CLEVER_LLM_SLS_ACCESS_KEY_ID` and `CLEVER_LLM_SLS_ACCESS_KEY_SECRET` from the deployment's secret source. An STS credential also requires `CLEVER_LLM_SLS_SECURITY_TOKEN`. Leave the SLS settings unset to keep export off. [SLS public regional endpoints](https://www.alibabacloud.com/help/en/sls/developer-reference/service-entrance)
+
+The gateway sends signed, gzip-compressed Protobuf LogGroups to the selected region's fixed HTTPS PutLogs endpoint. Log fields include the operation, timing, outcome, provider-reported token counts and a configured model label when it can be verified. Estimates and audio durations have separate fields. The export excludes prompts, responses, tool content, request headers, caller and tenant identities, request IDs and credentials. [SLS PutLogs API](https://www.alibabacloud.com/help/en/sls/developer-reference/api-sls-2020-12-30-putlogs)
+
+SLS and Datadog can run together. Each exporter has its own 1,024-event queue and sends up to 64 settled attempts per batch. A full queue or a failed batch loses only that export's events. Delivery is best effort and does not affect inference or accounting.
+
 ### Request and attempt diagnostics
 
 Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. The same ID is available as Anthropic `request-id` or OpenAI-style `x-request-id`. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.
@@ -1045,15 +1059,24 @@ A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and it
 
 ### Share response cache entries through Redis
 
-Set `"cache_backend":"redis"` on the versioned Chat policy to share exact entries across instances. Omit `cache_backend` to preserve the saved selection, or set it to `memory` to use the local cache. Each entry keeps the existing team, caller, alias, model, provider and policy partitions. A Redis policy also shares semantic entries when it has a semantic cache configuration and the Redis Query Engine is available.
+Set `"cache_backend":"redis"` on the versioned Chat policy to share exact entries across instances. Omit `cache_backend` to preserve the saved selection, or set it to `memory` to use the local cache. Each entry keeps the existing team, caller, alias, model, provider and policy partitions. A Redis policy on a standalone endpoint also shares semantic entries when it has a semantic cache configuration and the Redis Query Engine is available.
 
 Give participating instances the same `CLEVER_LLM_REDIS_CACHE_URL` and `CLEVER_LLM_REDIS_CACHE_NAMESPACE`. Use a separate namespace for an independent deployment. The URL accepts a standalone Redis host, optional port, and optional database number. Use `rediss://` for TLS with certificate and hostname verification against the runtime trust store. Set `CLEVER_LLM_REDIS_CACHE_USER` and `CLEVER_LLM_REDIS_CACHE_PASSWORD` separately for Redis ACL authentication. With password-only authentication, omit the user to use the Redis default user.
 
-A configured Redis cache reports `x-clever-cache: miss` after a response is stored. When the policy selects Redis and the instance has no working cache connection, requests use the provider directly. Redis manages expiry and eviction for these entries. `Cache-Control` controls and the per-caller authorization checks still apply to shared entries. The shared backend supports a standalone Redis endpoint. [AISIX response caching](https://docs.api7.ai/ai-gateway/traffic-controls/caching)
+A configured Redis cache reports `x-clever-cache: miss` after a response is stored. When the policy selects Redis and the instance has no working cache connection, requests use the provider directly. Redis manages expiry and eviction for these entries. `Cache-Control` controls and the per-caller authorization checks still apply to shared entries. The shared backend accepts a standalone Redis endpoint or a Redis Sentinel topology. [AISIX response caching](https://docs.api7.ai/ai-gateway/traffic-controls/caching)
 
 For shared semantic caching, use a standalone Redis 8 deployment with its Search module loaded. The Redis credential also needs permission to use the versioned `clever:llm-vector:v1:<namespace>` index and its document keys. The gateway uses `FT.INFO`, `FT.CREATE`, `FT.SEARCH`, `HSET`, `PEXPIRETIME`, `PEXPIREAT`, `MULTI`, `EXEC`, `WATCH` and `UNWATCH`. If the index is unavailable, the policy continues sharing exact entries and skips the embedding lookup.
 
 Each namespace uses one cosine index with up to 1,024 document slots and 32 slots per semantic partition. Redis stores up to 12 MiB of raw vector coordinates per namespace, plus the index and Redis metadata. Slot collisions can evict a candidate. Each document expires at the corresponding exact reply's deadline. A semantic match is served only while that exact reply is still available. When writes are allowed, the gateway can reuse that reply for an exact match on the new request until the original expiry. [Redis vector search](https://redis.io/docs/latest/develop/ai/search-and-query/vectors/)
+
+### Use Redis Sentinel for shared exact caching
+
+Set `CLEVER_LLM_REDIS_CACHE_SENTINELS` to one to five comma-separated `rediss://host[:port]` addresses and `CLEVER_LLM_REDIS_CACHE_SENTINEL_MASTER` to their monitored primary name. The default Sentinel port is 26379. Leave the standalone `CLEVER_LLM_REDIS_CACHE_URL` unset. Use the same namespace and independent primary and Sentinel credentials on participating replicas:
+
+- Set the Redis primary's `CLEVER_LLM_REDIS_CACHE_USER` and `CLEVER_LLM_REDIS_CACHE_PASSWORD`. Its ACL needs `ROLE`, `GETRANGE`, and `SET` for the exact cache keys, plus permission for any connection handshake commands.
+- Set the discovery credential's `CLEVER_LLM_REDIS_CACHE_SENTINEL_USER` and `CLEVER_LLM_REDIS_CACHE_SENTINEL_PASSWORD`. Its ACL needs `SENTINEL GET-MASTER-ADDR-BY-NAME` and `SUBSCRIBE` on `+switch-master`, plus permission for any connection handshake commands.
+
+For password-only authentication, omit the corresponding username to use that service's default user. Both discovery and data connections use TLS and the runtime trust store. The Redis primary's certificate must match the host or IP Sentinel announces, including after failover. The cache uses Redis database 0 in this topology. During discovery or failover, a missing Redis result uses the normal provider path. Recently written cache entries can be lost if Redis has not replicated them before promotion. Sentinel policies use exact matching, and Redis Search is available on standalone deployments. [Redis Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/)
 
 ### External content safety with Presidio
 
@@ -1081,6 +1104,31 @@ Set `external_guardrails` on the existing Chat policy `PUT` to configure the ins
 The inspector receives only the projected Chat text, configured language and entity names, one text field per HTTP call. The local guardrail runs first. Enable external inspection only where those text fields may be sent to the configured service. The inspector receives no caller token, tenant metadata, media URL, tool argument or schema. Clever logs the decision and phase without recording submitted text, raw inspector responses or credentials. The external service controls its own handling and retention of the text it receives.
 
 An empty result allows the text. Valid spans trigger the configured block or redaction, with Unicode code-point offsets mapped to the original text. In monitor mode, matches and failures are recorded and traffic continues. In enforce mode, timeout, invalid response, or inspection limit violations return `guardrail_unavailable`. One phase deadline covers endpoint resolution, egress authorization and the full HTTP exchange within the Chat deadline. Each replica allows up to 16 in-flight phases. A phase accepts up to 16 text fields and 16,384 UTF-16 units in total, with up to 64 KiB per response and 128 spans per field. Enforced SSE holds content until inspection completes. Monitor SSE forwards content as it arrives and checks the collected text before its terminal marker. Cache lookups run after the input checks, and cached results pass through the output checks again.
+
+### OpenAI Moderation for input text
+
+Choose **OpenAI Moderation** under **Chat policy → External guardrails**. The gateway sends bounded, selected input text to the fixed HTTPS `/v1/moderations` endpoint at `api.openai.com` with `omni-moderation-latest`. Configure a separate OpenAI API credential. The gateway encrypts it in storage and omits it from responses. The inspector uses each result's `flagged` boolean. In enforce mode, flagged input returns HTTP 422 with `guardrail_blocked` before inference. Monitor mode records the finding and allows the request. [OpenAI Moderation](https://developers.openai.com/api/docs/guides/moderation) · [AISIX implementation](https://github.com/api7/aisix/blob/bc8bc6e51db5f81b034ef1ece96f6f121962f3b6/crates/aisix-guardrails/src/openai_moderation.rs)
+
+Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP 503 when inspection fails. Setting `fail_open` to true allows an authorized request to continue if the remote call fails. Authorization or policy invalidation still stops dispatch, and invalid or oversized local input remains subject to enforce mode. OpenAI Moderation evaluates input text and uses the provider flag without configurable category thresholds.
+
+```json
+{
+  "version": 0,
+  "guardrails": null,
+  "cache_ttl_seconds": 0,
+  "external_guardrails": {
+    "backend": "openai_moderation",
+    "direction": "input",
+    "mode": "enforce",
+    "action": "block",
+    "timeout_ms": 800,
+    "fail_open": false,
+    "credential": "YOUR_OPENAI_API_KEY"
+  }
+}
+```
+
+Omit `credential` in an update to keep the current OpenAI Moderation credential. Provide a new key to switch from another inspection service. Set `external_guardrails` to `null` to disable inspection and remove its credential.
 
 ### Semantic Chat response caching
 

@@ -118,9 +118,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             LlmCallerStore.Recheck recheck)
             throws Exception {
         boolean anthropic = "anthropic".equals(wire);
+        var cloudBridge = bridge ? nativeProvider(wire) : null;
+        boolean cloudPdf =
+                cloudBridge == bedrock && input.media().pdf() && BedrockLlm.supportsConversePdf(model.providerModel());
         if (downloads == null
                 || usageStore == null
-                || !LlmRegistry.openAiChatWire(wire) && !(bridge && (anthropic || VertexLlm.ADAPTER.equals(wire))))
+                || !LlmRegistry.openAiChatWire(wire) && !(bridge && (anthropic || cloudBridge == vertex || cloudPdf)))
             throw Failure.provider();
         var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
         try {
@@ -129,9 +132,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (abort.isAborted()) throw new IOException("Request aborted");
             return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
                 if (!bridge) return respond(hydrated, model, base, secret, abort, key, credential, deadline, ids);
-                if (VertexLlm.ADAPTER.equals(wire))
+                if (cloudBridge != null)
                     return invokeNative(
-                            vertex,
+                            cloudBridge,
                             OpenAiResponsesChatBridge.request(hydrated, acceptsEffort),
                             null,
                             model,
@@ -205,7 +208,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws Exception {
         var chat = OpenAiResponsesChatBridge.request(input, acceptsEffort);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
-        var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target);
+        var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target, model.instructionMode());
         var request = upstreamRequest(
                 target,
                 chatPayload(outbound, model, target, anthropic, input.stream() && !anthropic),
@@ -236,8 +239,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             return streams.openResponsesFromChat(
                     request, model.name(), input, tools, abort, usage, deadline, anthropic, azure);
         try {
-            var result =
-                    buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage, null, false);
+            var result = buffered(
+                    request, abort, model.name(), remaining(deadline), tools, anthropic, usage, null, false, 1);
             return bridgeResponse(input, chat, model, result, usage, !anthropic, azure);
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e);
@@ -1134,7 +1137,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         boolean streaming = body.path("stream").asBoolean(false);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
-        var outbound = messagesOutput ? LlmInstructionHistory.translatedChat(body, target) : body;
+        var outbound =
+                messagesOutput ? LlmInstructionHistory.translatedChat(body, target, model.instructionMode()) : body;
         var request = upstreamRequest(
                 target,
                 chatPayload(outbound, model, target, anthropic, streaming && !anthropic),
@@ -1363,8 +1367,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean streaming = embeddings == null && body.path("stream").asBoolean(false);
         var target = AzureOpenAi.endpoint(
                 base, model.providerModel(), embeddings == null ? "chat/completions" : "embeddings");
+        var outbound = embeddings == null && (messagesOutput || responses != null)
+                ? LlmInstructionHistory.translatedAzure(body, model.instructionMode())
+                : body;
         byte[] payload = embeddings == null
-                ? chatPayload(body, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
+                ? chatPayload(outbound, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
                 : payload(modelPayload(embeddings.body(), model));
         remaining(deadline);
         var usage = begin(key, credential, model, streaming);
@@ -1479,21 +1486,32 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                             anthropic,
                             azure,
                             audioFormat != null,
-                            logprobs);
+                            logprobs,
+                            body.path("n").asInt(1));
         }
         try {
             var result = buffered(
-                    request, abort, model.name(), remaining(deadline), tools, anthropic, usage, audioFormat, logprobs);
+                    request,
+                    abort,
+                    model.name(),
+                    remaining(deadline),
+                    tools,
+                    anthropic,
+                    usage,
+                    audioFormat,
+                    logprobs,
+                    body.path("n").asInt(1));
             var response = OpenAiApi.json(200, messagesOutput ? OpenAiAnthropicBridge.response(result) : result);
             if ((messagesOutput || audioFormat != null) && response.body().length > maxResponseBytes)
                 throw Failure.provider();
             if (usage != null) {
-                var msg = result.path("choices").path(0).path("message");
-                if (OpenAiChatJson.hasContent(msg)) usage.content();
                 var counts = OpenAiChatJson.reported(result.get("usage"));
-                if (counts == null && !anthropic && audioFormat == null) {
-                    usage.expectChat(body, model.providerModel(), azure);
-                    usage.observedChat(msg);
+                boolean estimate = counts == null && !anthropic && audioFormat == null;
+                if (estimate) usage.expectChat(body, model.providerModel(), azure);
+                for (var choice : result.path("choices")) {
+                    var msg = choice.path("message");
+                    if (OpenAiChatJson.hasContent(msg)) usage.content();
+                    if (estimate) usage.observedChat(msg);
                 }
                 usage.finish(SUCCESS, counts, null);
             }
@@ -1513,7 +1531,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             boolean anthropic,
             LlmUsageAttempt usage,
             String audioFormat,
-            boolean logprobs)
+            boolean logprobs,
+            int expectedChoices)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget, usage);
         checkStatus(response.statusCode(), response.headers(), response.body());
@@ -1521,7 +1540,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
         return anthropic
                 ? OpenAiChatJson.response(AnthropicChat.response(response.body()), alias, tools)
-                : OpenAiChatJson.response(OpenAiChatJson.object(response.body()), alias, tools, audioFormat, logprobs);
+                : OpenAiChatJson.response(
+                        OpenAiChatJson.object(response.body()), alias, tools, audioFormat, logprobs, expectedChoices);
     }
 
     @Override
