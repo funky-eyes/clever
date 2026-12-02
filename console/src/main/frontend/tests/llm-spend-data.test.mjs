@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBudgetThresholds, readBudget, readBudgetAlerts, readScopedBudget } from '../src/llm-spend-data.ts';
-import { registryPage, supportsModelCapability } from '../src/llm-data.ts';
+import { parseBudgetThresholds, readBudget, readBudgetAlerts, providerTagRows, readConditionalBudgets, readScopedBudget, resourceTagsFromRows, validConditionalBudgetMatch } from '../src/llm-spend-data.ts';
+import { registryPage, registryPayload, supportsModelCapability } from '../src/llm-data.ts';
 
 test('scoped budget settings retain exact monetary values and require the expected subject', () => {
   const value = {
@@ -33,7 +33,18 @@ test('explicit budget windows retain authoritative boundaries and reject ambiguo
     period_start_ms: Date.parse('2026-01-01T05:00:00Z'), resets_at_ms: Date.parse('2026-04-01T04:00:00Z'),
   };
   assert.deepEqual(readBudget(day), day);
+  const localDay = {
+    ...day, daily_limit: null, limit: '0', timezone: 'America/New_York', remaining: '0',
+    period_start_ms: Date.parse('2028-03-12T05:00:00Z'), resets_at_ms: Date.parse('2028-03-13T04:00:00Z'),
+  };
+  assert.deepEqual(readBudget(localDay), localDay);
+  assert.throws(() => readBudget({ ...localDay, timezone: 'UTC' }));
   assert.deepEqual(readBudget(quarter), quarter);
+  for (const period of ['week', 'month']) {
+    const budget = { ...quarter, period };
+    assert.deepEqual(readBudget(budget), budget);
+    assert.throws(() => readBudget({ ...budget, daily_limit: '1' }));
+  }
   assert.equal(readBudget({ ...quarter, limit: null }).limit, null);
   for (const invalid of [
     { ...day, limit: '0', daily_limit: '0' }, { ...day, limit: '12' },
@@ -62,8 +73,10 @@ test('budget alerts distinguish delivery status from charging and retain retry t
     ...alert, id: 'quarter', period: 'quarter', limit: '10', daily_limit: null,
     period_start_ms: Date.parse('2026-01-01T05:00:00Z'), resets_at_ms: Date.parse('2026-04-01T04:00:00Z'),
   };
-  assert.deepEqual(readBudgetAlerts({ items: [alert, quarter] }), [
-    { ...alert, period: 'day', limit: '10' }, quarter,
+  const week = { ...quarter, id: 'week', period: 'week' };
+  const month = { ...quarter, id: 'month', period: 'month' };
+  assert.deepEqual(readBudgetAlerts({ items: [alert, quarter, week, month] }), [
+    { ...alert, period: 'day', limit: '10' }, quarter, week, month,
   ]);
   assert.throws(() => readBudgetAlerts({ items: [{ ...quarter, daily_limit: '10' }] }));
   assert.throws(() => readBudgetAlerts({ items: [{ ...quarter, limit: undefined }] }));
@@ -81,4 +94,57 @@ test('registry accepts explicitly audio-output-capable OpenAI-shaped models', ()
   assert.ok(supportsModelCapability('openai', 'chat_audio_output'));
   assert.ok(supportsModelCapability('azure-openai', 'chat_audio_output'));
   assert.ok(!supportsModelCapability('anthropic', 'chat_audio_output'));
+});
+
+test('conditional budgets keep exact AND selector IDs and support a disabled or zero UTC limit', () => {
+  const policy = {
+    id: 'cbc007d4-efa4-4a25-9687-d2a01e132620', version: 0, match: { caller_id: 'Caller-a', model_id: 'Model-a' },
+    currency: 'USD', period: 'day', timezone: 'UTC', limit: '0', estimated: '1', held: '0', uncertain: '0',
+    remaining: '0', overrun: '1', period_start_ms: 0, resets_at_ms: 86400000,
+  };
+  assert.deepEqual(readConditionalBudgets({ items: [policy] }), [policy]);
+  const disabled = { ...policy, limit: null, remaining: null, overrun: null };
+  assert.deepEqual(readConditionalBudgets({ items: [disabled] }), [disabled]);
+  assert.throws(() => readConditionalBudgets({ items: [policy, policy] }));
+  for (const match of [{}, { caller_id: null }, { provider_id: 'a/b' }, { team_id: 'a' }, ['Caller-a']]) {
+    assert.throws(() => readConditionalBudgets({ items: [{ ...policy, match }] }));
+  }
+});
+
+test('provider tags preserve case-sensitive values and validate exact AND conditions', () => {
+  const tags = resourceTagsFromRows([{ key: 'region', value: 'CN' }, { key: 'tier', value: '沙盒' }]);
+  assert.deepEqual(tags, { region: 'CN', tier: '沙盒' });
+  assert.throws(() => resourceTagsFromRows([{ key: 'region', value: 'CN' }, { key: 'region', value: 'cn' }]));
+  assert.throws(() => resourceTagsFromRows([{ key: 'Region', value: 'CN' }]));
+  assert.throws(() => resourceTagsFromRows([{ key: 'region', value: 'CN\u00a0' }]));
+
+  const match = { provider_id: 'p1', 'provider_key_tag:region': 'CN', 'provider_key_tag:tier': '沙盒' };
+  assert.ok(validConditionalBudgetMatch(match));
+  assert.deepEqual(providerTagRows(match), [{ key: 'region', value: 'CN' }, { key: 'tier', value: '沙盒' }]);
+  assert.ok(!validConditionalBudgetMatch({ 'provider_key_tag:Region': 'CN' }));
+  assert.ok(!validConditionalBudgetMatch({ 'provider_key_tag:region': 1 }));
+
+  const provider = {
+    id: 'p1', team_id: 'team', name: 'provider', base_url: 'https://example.com/v1', enabled: true,
+    has_secret: true, version: 1, adapter: 'openai', tags,
+  };
+  assert.deepEqual(registryPage('providers', 'team', { items: [provider] }).rows[0].tags, tags);
+  assert.deepEqual(registryPayload('providers', { ...provider, tags: {} }, provider).tags, {});
+});
+
+test('conditional budget selectors distinguish member, account ID and credential tags', () => {
+  const match = {
+    member_id: 'human-id',
+    provider_account_id: 'account-id',
+    'provider_key_tag:region': 'CN',
+    'provider_account_tag:region': 'cn',
+  };
+  assert.ok(validConditionalBudgetMatch(match));
+  assert.ok(validConditionalBudgetMatch({ member_id: 'human-id' }));
+  assert.ok(validConditionalBudgetMatch({ 'provider_account_tag:region': 'cn' }));
+  assert.ok(validConditionalBudgetMatch({ provider_account_id: 'account-id' }));
+  assert.equal(validConditionalBudgetMatch({ member_id: 'team/member' }), false);
+  assert.equal(validConditionalBudgetMatch({ 'provider_account_tag:region': 1 }), false);
+  assert.equal(validConditionalBudgetMatch({ 'provider_account_tag:REGION': 'cn' }), false);
+  assert.deepEqual(providerTagRows(match), [{ key: 'region', value: 'CN' }]);
 });

@@ -47,14 +47,19 @@ final class BedrockConverse {
         var messages = result.putArray("messages");
         ArrayNode system = null;
         var pending = new HashSet<String>();
-        for (var message : body.path("messages")) {
+        for (var message : LlmInstructionHistory.chatMessages(body.path("messages"))) {
             var role = message.path("role").textValue();
             var content = message.path("content");
             switch (role) {
                 case "system", "developer" -> {
-                    if (!messages.isEmpty()) throw invalidTurn("System instructions must precede Bedrock turns.");
-                    if (system == null) system = result.putArray("system");
-                    appendContent(system, content, false);
+                    if (!pending.isEmpty()) throw invalidTurn("Return each pending tool result before the next turn.");
+                    if (messages.isEmpty()) {
+                        if (system == null) system = result.putArray("system");
+                        appendContent(system, content, false);
+                    } else {
+                        var reminder = LlmInstructionHistory.reminder(content);
+                        if (!reminder.isEmpty()) appendContent(messageBlocks(messages, "user"), reminder, false);
+                    }
                 }
                 case "tool" -> {
                     var callId = message.path("tool_call_id").textValue();

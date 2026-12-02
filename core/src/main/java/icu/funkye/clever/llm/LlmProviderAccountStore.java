@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 
 /** Platform-owned API key accounts and their shared routing state. */
 public interface LlmProviderAccountStore {
@@ -38,7 +39,43 @@ public interface LlmProviderAccountStore {
             long attempts24h,
             BigDecimal inputTokens24h,
             BigDecimal outputTokens24h,
-            String lastReason) {}
+            String lastReason,
+            Map<String, String> tags) {
+        public Account {
+            tags = LlmResourceTags.immutable(tags);
+        }
+
+        public Account(
+                String id,
+                boolean primary,
+                long version,
+                boolean enabled,
+                boolean hasSecret,
+                boolean needsRotation,
+                Long cooldownUntilMillis,
+                Long lastRateLimitAtMillis,
+                long rateLimitCount,
+                long attempts24h,
+                BigDecimal inputTokens24h,
+                BigDecimal outputTokens24h,
+                String lastReason) {
+            this(
+                    id,
+                    primary,
+                    version,
+                    enabled,
+                    hasSecret,
+                    needsRotation,
+                    cooldownUntilMillis,
+                    lastRateLimitAtMillis,
+                    rateLimitCount,
+                    attempts24h,
+                    inputTokens24h,
+                    outputTokens24h,
+                    lastReason,
+                    Map.of());
+        }
+    }
 
     record Settings(String providerId, long providerVersion, List<Account> accounts) {
         public Settings {
@@ -48,6 +85,11 @@ public interface LlmProviderAccountStore {
 
     Settings settings(String providerId) throws SQLException;
 
+    default Settings replacePrimaryTags(String providerId, long providerVersion, Map<String, String> tags)
+            throws SQLException {
+        throw new UnsupportedOperationException("Provider account tags are unavailable");
+    }
+
     Settings replaceSecondary(
             String providerId,
             long providerVersion,
@@ -56,6 +98,19 @@ public interface LlmProviderAccountStore {
             boolean replaceSecret,
             String secret)
             throws SQLException;
+
+    default Settings replaceSecondary(
+            String providerId,
+            long providerVersion,
+            long version,
+            boolean enabled,
+            boolean replaceSecret,
+            String secret,
+            Map<String, String> tags)
+            throws SQLException {
+        if (tags != null) throw new UnsupportedOperationException("Provider account tags are unavailable");
+        return replaceSecondary(providerId, providerVersion, version, enabled, replaceSecret, secret);
+    }
 
     static boolean supports(String adapter) {
         return "openai".equals(adapter) || "anthropic".equals(adapter);

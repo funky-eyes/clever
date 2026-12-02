@@ -229,8 +229,9 @@ and OTLP retry policies. The client bounds responses by deadline and size and di
 
 Video generation uses `CLEVER_LLM_VIDEO_JOB_TTL_SECONDS` for public job handles
 (default 86,400 seconds). Set `CLEVER_LLM_VIDEO_ASSET_ORIGINS` to extend the exact
-HTTPS origins trusted for video downloads. The default origin is
-`https://sfile.chatglm.cn`. The outbound target policy and TLS verification also apply to these downloads.
+HTTPS origins trusted for video downloads. The built-in origins are
+`https://sfile.chatglm.cn` for Zhipu and `https://dnznrvs05pmza.cloudfront.net` for Runway.
+The outbound target policy and TLS verification also apply to these downloads.
 `CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES` limits the streamed MP4 independently of JSON responses. It defaults to 33,554,432 bytes and accepts 1 through 268,435,456 bytes.
 
 ## Configuration import/export

@@ -1,0 +1,58 @@
+# AISIX LLM compatibility audit
+
+This audit compares Clever main [6bd6e40f](https://github.com/funky-eyes/clever/commit/6bd6e40f3b9194349f02532f688c8660785ea4f9) and the changes in this branch with AISIX OSS main [bc8bc6e](https://github.com/api7/aisix/tree/bc8bc6e51db5f81b034ef1ece96f6f121962f3b6), checked on 2026-12-02. The comparison covers public LLM inference and traffic policy, including documented Enterprise and Cloud budget controls. [Clever #178](https://github.com/funky-eyes/clever/issues/178) records the 0.4 release checklist. The tables below cover additional compatibility work.
+
+## API families and provider behavior
+
+| AISIX family | Clever contract | Remaining compatibility work |
+| --- | --- | --- |
+| Model discovery | `/v1/models` discovers granted and currently routable aliases. | Verify IP and tag policy behavior once those selectors are supported. |
+| Chat Completions and legacy Completions | JSON and SSE, custom functions, structured responses, reasoning, images, compatible audio and token log probabilities, plus buffered or streamed text completion. Translated requests retain later instructions and group tool results across Anthropic, Bedrock and Vertex. Eligible official Claude and OpenAI endpoints retain native instruction roles. Custom Chat Completions endpoints receive labeled reminders. | Compare legacy Chat function fields, multi-choice output, media translation and remaining provider-specific instruction behavior. [AISIX #1488](https://github.com/api7/aisix/pull/1488) |
+| Anthropic Messages and count tokens | Native Anthropic Messages and token counting, plus a Messages-to-Chat translation path with support for stable text system turns. | Verify Messages inputs, tool and thinking payloads, and SSE usage across Azure, Bedrock and Vertex targets. |
+| Responses | Native stateless and stateful modes and a stateless Chat bridge. | Check the cross-provider matrix and extend Codex Lite-mode tool types, reasoning history, tool-search and media translation. |
+| Embeddings | OpenAI-compatible, Azure OpenAI, Foundry Cohere text, Bedrock (including Cohere Embed v4 text) and Vertex. | Validate the AISIX provider/model input and response matrix, including specialized adapters and multimodal input. |
+| Rerank | Generic compatible rerank, native Cohere v2, Azure Foundry Cohere, Bedrock Cohere Rerank 3.5, and native Jina with structured text documents. | Verify live providers, Foundry Entra availability, and Jina multimodal input. [AISIX #1489](https://github.com/api7/aisix/pull/1489) |
+| Decisions and System One | Both caller formats and provider-format translation. | Verify the full AISIX provider matrix and provider-specific options with live contracts. |
+| Image generation and editing | Both routes exist with bounded OpenAI-shaped contracts. | Validate output formats, counts and the Azure deployment matrix. |
+| Speech, transcription and translation | All three routes exist with provider-specific limits on request and response fields. | Verify provider/model matrix, event-stream shapes and all documented audio options. |
+| Video generation | Submit, poll and download through Zhipu, Runway, Alibaba Wan and Volcengine Seedance text-to-video aliases with shared job ownership and origin-checked MP4 downloads. | Verify the live Wan and Seedance model and asset matrices. AISIX retains the legacy Sora wire format. OpenAI retired its Videos API and Sora 2 on 2026-09-24. [OpenAI API deprecations](https://developers.openai.com/api/docs/deprecations) |
+| Files, batch and fine-tuning | Tenant-owned handles and OpenAI-compatible routes, bound to the original alias/provider version. | Verify the full Azure route, deployment and operation matrix. |
+| Realtime | OpenAI-compatible and Azure OpenAI WebSocket routing, including Azure dated and GA URLs, API key and Entra authorization. | Verify live Azure service behavior and compare browser subprotocol authentication, beta event compatibility and configurable traffic policies. |
+| Governed passthrough | Exact registered method/path and provider-owned Bearer credential. | Add governed host/path matching, policy coverage and metering for provider-native requests. |
+
+See [AISIX endpoint index](https://docs.api7.ai/ai-gateway/endpoints/overview), [provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility), [request parameter handling](https://docs.api7.ai/ai-gateway/endpoints/request-parameters), and [Clever operator contract](llm-registry.md).
+
+## Traffic policy and operations
+
+| Capability | Clever contract | Remaining compatibility work |
+| --- | --- | --- |
+| OIDC claim mapping | An issuer can select an existing team caller using verified JWT claims. Direct subject bindings remain authoritative. | Per-identity usage attribution, supported JWT algorithm differences, claim-derived resource tags and managed rule updates. |
+| Routing and failover | Ordered, weighted, affinity, cost, latency, load, semantic and ensemble routing. | Verify AISIX priority tiers, tag-based routing and target timeout behavior. |
+| Quotas and schedules | Shared JDBC counters and leases, caller/model/provider limits, and conditional fixed-window request policies. | Compare combined team/member/tag scopes, native policy selectors and configurable counter windows. |
+| Spend controls | Team, caller and provider caps use IANA daily, weekly, monthly and quarterly calendar windows. Conditional policies can combine caller, model, provider, credential account and exact team member selectors with provider and credential-account tags. Attempts record the selected account and immutable tag values. | Caller and model tags, default per-member allowances, organization-wide member budgets, conditional alerting and budget failure modes remain. [AISIX #1486](https://github.com/api7/aisix/pull/1486) |
+| Guardrails and context compression | Local keyword/regex controls and Presidio for supported Chat input/output. Headroom compresses eligible Chat, Messages and stateless Responses histories in JSON and SSE. Opt-in CCR uses separately metered provider continuation for eligible buffered compatible Chat, native Messages and native stateless Responses. | Verify a live Headroom service and additional CCR provider wires. Guardrail policy attachments and semantic checks remain. [AISIX #1485](https://github.com/api7/aisix/pull/1485) |
+| Response and prompt caches | In-process exact and semantic Chat caches with caller isolation. Native Anthropic prompt-cache breakpoints. | Shared exact/semantic cache storage and the wider request eligibility and result shapes. |
+| Observability | JDBC usage, routing explanations, Prometheus and GenAI trace spans. | Compare AISIX usage-event attribution and exporter coverage, including Datadog, object storage and Aliyun SLS. |
+
+See [AISIX traffic controls](https://docs.api7.ai/ai-gateway/traffic-controls/overview), [claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings), [budget schema](https://github.com/api7/aisix/blob/a3fe40fb0a18d9c8d0c87513ad4a6dc3573883e0/schemas/resources/budget.schema.json), [Headroom implementation](https://github.com/api7/aisix/blob/a85886e236acc739f3c6ecdead7998e83be104f1/crates/aisix-proxy/src/headroom.rs) and [AISIX product editions](https://docs.api7.ai/ai-gateway/getting-started/products-and-deployment-options).
+
+A completed row requires compatible HTTP behavior and management configuration for the listed providers and policies. Fixture tests prove dispatch, failure handling and accounting under the reproduced wire contract. Live provider behavior requires provider credentials and an approved test account. Enterprise/Cloud-only semantics in this audit are limited to their publicly documented contracts.
+
+## Offline provider conformance
+
+The acceptance fixtures use synthetic credentials and loopback endpoints. The tests cover the documented request and response shapes for the supported adapters. They can run without vendor or Headroom accounts.
+
+| Integration | Relevant tests and cases |
+| --- | --- |
+| Alibaba Wan and Volcengine Seedance | `OpenAiVideoHttpTest` checks the asynchronous submit and poll paths, Bearer authentication, the Wan async header, queued and running observations, documented terminal failures, success without an asset, task ID correlation, and signed MP4 download without credentials. [Wan API reference](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference) · [Seedance create task](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) · [Seedance query task](https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh) |
+| Runway and Zhipu | `RunwayVideoWireTest`, `OpenAiVideoHttpTest` and `scripts/smoke_llm_video_jobs.py` exercise the job contract, per-request credentials, polling, tenant ownership, MP4 bounds, and asset-origin checks. [Runway API](https://docs.dev.runwayml.com/api/) · [Zhipu video API](https://docs.bigmodel.cn/api-reference/模型-api/视频生成异步) |
+| Cohere on Foundry and Bedrock | `OpenAiRerankContractTest`, `AzureOpenAiTest` and `BedrockLlmTest` check Foundry's Bearer credential, Entra exchange fencing, Bedrock InvokeModel and SigV4, embedding float and Base64 formats, response projection and token usage. [AISIX native cloud contract](https://github.com/api7/aisix/pull/1489) · [Cohere on Foundry](https://docs.cohere.com/v2/docs/cohere-on-microsoft-azure) · [Bedrock InvokeModel](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html) |
+| Headroom | `LlmHeadroomHttpTest` and `LlmHeadroomContinuationHttpTest` exercise JSON and SSE, a response without obligations, compression skipped, CCR re-drive and done receipts, expired or busy turns, round bounds, quota denial and per-attempt accounting. Clever advertises `can_relay_response: false` because it handles the response half only for an active CCR turn. Headroom returns `relay_usage` only when the caller opts in to general usage relay. [Headroom protocol at the fixture reference revision](https://github.com/headroomlabs-ai/headroom/blob/127a0732b77ff6bd6ec8ef88d4c16692f64848aa/wiki/proxy.md#post-v1compress) · [Upstream capability matrix](https://github.com/headroomlabs-ai/headroom/blob/127a0732b77ff6bd6ec8ef88d4c16692f64848aa/tests/gateway/test_contract_request_half.py) |
+
+Run the contract fixtures on GraalVM 25.4.
+
+```sh
+mvn -B -ntp -pl core -am \
+  -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,OpenAiVideoHttpTest,OpenAiVideoJobsTest,RunwayVideoWireTest,OpenAiRerankContractTest,AzureOpenAiTest,BedrockLlmTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```

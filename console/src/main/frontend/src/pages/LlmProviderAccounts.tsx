@@ -13,6 +13,8 @@ import {
   type ProviderAccount,
   type ProviderAccounts,
 } from '../llm-provider-accounts';
+import { resourceTagsFromRows, type ResourceTagRow } from '../llm-spend-data';
+import { LlmResourceTagFields } from './LlmResourceTagFields';
 
 type Translate = (key: MessageKey) => string;
 type Props = {
@@ -21,12 +23,13 @@ type Props = {
   t: Translate;
   close: () => void;
   editPrimary: () => void;
+  primaryTagsSaved: () => void;
   refreshAccess: (message: string) => void;
 };
 
-export function LlmProviderAccounts({ api, provider, t, close, editPrimary, refreshAccess }: Props) {
+export function LlmProviderAccounts({ api, provider, t, close, editPrimary, primaryTagsSaved, refreshAccess }: Props) {
   const [snapshot, setSnapshot] = useState<ProviderAccounts>();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<'primary' | 'secondary'>();
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -55,24 +58,26 @@ export function LlmProviderAccounts({ api, provider, t, close, editPrimary, refr
   function reload(message = '') {
     active.current?.abort();
     setSnapshot(undefined);
-    setEditing(false);
+    setEditing(undefined);
     setError(message);
     setRevision((value) => value + 1);
   }
 
-  async function save(payload: ReturnType<typeof updateSecondaryAccount>) {
+  async function save(slot: 'primary' | 'secondary', payload:
+    ReturnType<typeof updateSecondaryAccount> | { provider_version: number; tags: Record<string, string> }) {
     const signal = active.current?.signal;
     if (!signal || signal.aborted || writing.current) return;
     writing.current = true;
     setSaving(true);
     setError('');
     try {
-      const updated = await api(path + '/secondary', {
+      const updated = await api(path + '/' + slot, {
         method: 'PUT', signal, cache: 'no-store', body: JSON.stringify(payload),
       });
       if (!signal.aborted) {
         setSnapshot(readProviderAccounts(updated, id));
-        setEditing(false);
+        setEditing(undefined);
+        if (slot === 'primary') primaryTagsSaved();
       }
     } catch (cause: unknown) {
       if (!signal.aborted) {
@@ -90,23 +95,31 @@ export function LlmProviderAccounts({ api, provider, t, close, editPrimary, refr
 
   return (
     <Modal open width={editing ? 560 : 780} title={t('llmProviderAccounts') + ' · ' + name}
-      onCancel={() => { if (!writing.current) { if (editing) setEditing(false); else close(); } }}
+      onCancel={() => { if (!writing.current) { if (editing) setEditing(undefined); else close(); } }}
       footer={editing ? null : <Button onClick={() => reload()}>{t('refreshView')}</Button>}>
       <Space orientation="vertical" style={{ width: '100%' }}>
         {error && <Alert showIcon type="error" title={error} />}
         {!snapshot && !error && <Skeleton active />}
-        {snapshot && (editing
-          ? <SecondaryAccountEditor snapshot={snapshot} t={t} saving={saving} submit={save} cancel={() => setEditing(false)} />
-          : <>
-            <AccountCard account={snapshot.primary} t={t} edit={editPrimary} />
-            <AccountCard account={snapshot.secondary} t={t} edit={() => setEditing(true)} />
-          </>)}
+        {snapshot && (editing === 'secondary'
+          ? <SecondaryAccountEditor snapshot={snapshot} t={t} saving={saving}
+            submit={payload => save('secondary', payload)} cancel={() => setEditing(undefined)} />
+          : editing === 'primary'
+            ? <PrimaryAccountTags account={snapshot.primary} t={t} saving={saving}
+              submit={tagRows => save('primary', {
+                provider_version: snapshot.providerVersion, tags: resourceTagsFromRows(tagRows),
+              })} cancel={() => setEditing(undefined)} />
+            : <>
+              <AccountCard account={snapshot.primary} t={t} edit={editPrimary} editTags={() => setEditing('primary')} />
+              <AccountCard account={snapshot.secondary} t={t} edit={() => setEditing('secondary')} />
+            </>)}
       </Space>
     </Modal>
   );
 }
 
-function AccountCard({ account, t, edit }: { account: ProviderAccount; t: Translate; edit: () => void }) {
+function AccountCard({ account, t, edit, editTags }: {
+  account: ProviderAccount; t: Translate; edit: () => void; editTags?: () => void;
+}) {
   const primary = account.slot === 'primary';
   const title = t(primary ? 'llmAccountPrimary' : 'llmAccountSecondary');
   const date = (value: number | null) => value === null ? t('llmAccountNoEvent') : new Date(value).toLocaleString();
@@ -116,12 +129,19 @@ function AccountCard({ account, t, edit }: { account: ProviderAccount; t: Transl
     : t(account.lastReason === 'quota_exhausted' ? 'llmAccountQuotaExhausted' : 'llmAccountRateLimited');
 
   return (
-    <Card size="small" title={title} extra={<Button onClick={edit}>
-      {t(primary ? 'llmAccountEditPrimary' : missing ? 'llmAccountAddSecondary' : 'llmAccountEditSecondary')}
-    </Button>}>
+    <Card size="small" title={title} extra={<Space wrap>
+      {editTags && <Button onClick={editTags}>{t('llmAccountEditTags')}</Button>}
+      <Button onClick={edit}>
+        {t(primary ? 'llmAccountEditPrimary' : missing ? 'llmAccountAddSecondary' : 'llmAccountEditSecondary')}
+      </Button>
+    </Space>}>
       {missing ? <Typography.Text type="secondary">{t('llmAccountSecondaryUnconfigured')}</Typography.Text>
         : <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
           { key: 'id', label: t('llmAccountId'), children: <Typography.Text copyable>{account.id}</Typography.Text> },
+          { key: 'tags', label: t('llmAccountResourceTag'), children: <Space wrap>
+            {Object.entries(account.tags).map(([key, value]) => <Tag key={key}>{key} = {value}</Tag>)}
+            {Object.keys(account.tags).length === 0 && t('llmEmpty')}
+          </Space> },
           { key: 'version', label: t('llmAccountVersion'), children: account.version },
           { key: 'status', label: t('llmAccountStatus'), children: <Space wrap>
             <Tag color={account.enabled ? 'green' : undefined}>{t(account.enabled ? 'llmOn' : 'llmOff')}</Tag>
@@ -140,6 +160,23 @@ function AccountCard({ account, t, edit }: { account: ProviderAccount; t: Transl
   );
 }
 
+function tagRows(account: ProviderAccount): ResourceTagRow[] {
+  return Object.entries(account.tags).map(([key, value]) => ({ key, value }));
+}
+
+function PrimaryAccountTags({ account, t, saving, submit, cancel }: {
+  account: ProviderAccount; t: Translate; saving: boolean; submit: (rows: ResourceTagRow[]) => void; cancel: () => void;
+}) {
+  return <Form<{ tagRows: ResourceTagRow[] }> layout="vertical" disabled={saving}
+    initialValues={{ tagRows: tagRows(account) }} onFinish={values => submit(values.tagRows ?? [])}>
+    <LlmResourceTagFields name="tagRows" t={t} addLabel="llmAccountResourceTagAdd" />
+    <Space>
+      <Button onClick={cancel}>{t('cancel')}</Button>
+      <Button type="primary" htmlType="submit" loading={saving}>{t('llmAccountSave')}</Button>
+    </Space>
+  </Form>;
+}
+
 function SecondaryAccountEditor({ snapshot, t, saving, submit, cancel }: {
   snapshot: ProviderAccounts;
   t: Translate;
@@ -153,10 +190,10 @@ function SecondaryAccountEditor({ snapshot, t, saving, submit, cancel }: {
   const enabled = Form.useWatch('enabled', form) ?? account.enabled;
   const requiresKey = account.id === null || !account.hasSecret;
   const replace = requiresKey || credential === 'replace';
-  const cannotSave = !replace && (enabled === account.enabled || (enabled && account.needsRotation));
+  const cannotSave = !replace && enabled && account.needsRotation;
   return (
     <Form<AccountEditorFields> form={form} preserve={false} layout="vertical" disabled={saving}
-      initialValues={{ enabled: account.enabled, credential: 'keep' }} onFinish={(values) => {
+      initialValues={{ enabled: account.enabled, credential: 'keep', tagRows: tagRows(account) }} onFinish={(values) => {
         const payload = updateSecondaryAccount(snapshot, values);
         form.setFieldValue('secret', undefined);
         submit(payload);
@@ -177,6 +214,7 @@ function SecondaryAccountEditor({ snapshot, t, saving, submit, cancel }: {
         <Input.Password autoComplete="new-password" spellCheck={false} visibilityToggle={false}
           maxLength={maxProviderAccountKeyLength} />
       </Form.Item>}
+      <LlmResourceTagFields name="tagRows" t={t} addLabel="llmAccountResourceTagAdd" />
       <Space>
         <Button onClick={cancel}>{t('cancel')}</Button>
         <Button type="primary" htmlType="submit" loading={saving} disabled={cannotSave}>

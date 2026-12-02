@@ -28,7 +28,7 @@ test('registry pages check team scope and retain only display metadata', () => {
   assert.equal(registryPayload('providers', fields, p).version, 3);
 });
 
-test('native cloud providers limit alias and fallback selection to chat and embeddings', () => {
+test('native cloud providers restrict aliases to supported model capabilities', () => {
   const supported = [
     'chat', 'gemini_generate', 'video', 'realtime', 'passthrough', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
     'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
@@ -39,15 +39,27 @@ test('native cloud providers limit alias and fallback selection to chat and embe
   assert.ok(supportsModelCapability('openai', 'gemini_generate'));
   assert.equal(supportsModelCapability('openai', 'video'), false);
   for (const capability of ['realtime', 'passthrough']) assert.ok(supportsModelCapability('openai', capability));
-  assert.deepEqual(supported.filter(capability => supportsModelCapability('zhipuai', capability)), ['video']);
+  for (const adapter of ['zhipuai', 'runwayml', 'alibaba', 'volcengine']) {
+    assert.ok(providerAdapters.includes(adapter));
+    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['video']);
+  }
+  for (const adapter of ['cohere', 'jina']) {
+    assert.ok(providerAdapters.includes(adapter));
+    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['rerank']);
+    const row = { id: adapter, team_id: null, name: adapter, adapter, base_url: 'https://provider.example', enabled: true, has_secret: true, version: 0 };
+    assert.deepEqual(registryPage('providers', null, { items: [row] }).rows, [row]);
+  }
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));
     assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)),
-      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings'] : ['chat', 'embeddings']);
+      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings'] : ['chat', 'embeddings', 'rerank']);
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
-    ['chat', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
+    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings']);
+  assert.ok(providerAdapters.includes('azure-cohere'));
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-cohere', capability)),
+    ['embeddings', 'rerank']);
 });
 
 test('native cloud credentials are write-only and replaced or cleared explicitly', () => {

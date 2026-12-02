@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
-/** Text-to-video caller input and the CogVideoX-3 asynchronous protocol. */
+/** Shared video request and asset rules, plus the CogVideoX-3 provider wire. */
 final class OpenAiVideoWire {
     static final String ADAPTER = "zhipuai";
     static final String KIND = "video";
@@ -27,12 +27,12 @@ final class OpenAiVideoWire {
 
     private OpenAiVideoWire() {}
 
-    record Submit(String alias, String prompt, int seconds, String size) {
+    record Submit(String alias, String prompt, Integer seconds, String size) {
         ObjectNode upstream(String providerModel, String requestId) {
             return JSON.createObjectNode()
                     .put("model", providerModel)
                     .put("prompt", prompt)
-                    .put("duration", seconds)
+                    .put("duration", seconds.intValue())
                     .put("size", size)
                     .put("request_id", requestId);
         }
@@ -49,7 +49,7 @@ final class OpenAiVideoWire {
                     && !body.path("seconds").isTextual()
                     && !(body.path("seconds").isIntegralNumber()
                             && body.path("seconds").canConvertToInt()))
-                throw Failure.invalid("seconds", "Expected a duration of 5 or 10 seconds.");
+                throw Failure.invalid("seconds", "Expected a whole number of seconds.");
             return fields(
                     text(body, "model"),
                     text(body, "prompt"),
@@ -82,13 +82,22 @@ final class OpenAiVideoWire {
             throw Failure.invalid("model", "Expected one Video model alias.");
         if (prompt == null
                 || prompt.isBlank()
-                || prompt.codePointCount(0, prompt.length()) > 512
+                || prompt.codePointCount(0, prompt.length()) > 1000
                 || prompt.codePoints().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t'))
+            throw Failure.invalid("prompt", "Expected a nonblank video prompt of at most 1000 characters.");
+        if (seconds != null && !seconds.matches("[1-9][0-9]?"))
+            throw Failure.invalid("seconds", "Expected a whole number of seconds.");
+        return new Submit(alias, prompt, seconds == null ? null : Integer.valueOf(seconds), size);
+    }
+
+    static Submit zhipu(Submit submitted) {
+        if (submitted.prompt().codePointCount(0, submitted.prompt().length()) > 512)
             throw Failure.invalid("prompt", "Expected a video prompt of 1 to 512 characters.");
-        if (seconds != null && !"5".equals(seconds) && !"10".equals(seconds))
-            throw Failure.invalid("seconds", "Expected a duration of 5 or 10 seconds.");
-        if (size != null && !SIZES.contains(size)) throw Failure.invalid("size", "Unsupported video size.");
-        return new Submit(alias, prompt, "10".equals(seconds) ? 10 : 5, size == null ? "1280x720" : size);
+        int seconds = submitted.seconds() == null ? 5 : submitted.seconds();
+        if (seconds != 5 && seconds != 10) throw Failure.invalid("seconds", "Expected a duration of 5 or 10 seconds.");
+        String size = submitted.size() == null ? "1280x720" : submitted.size();
+        if (!SIZES.contains(size)) throw Failure.invalid("size", "Unsupported video size.");
+        return new Submit(submitted.alias(), submitted.prompt(), seconds, size);
     }
 
     static boolean publicId(String id) {
@@ -125,6 +134,10 @@ final class OpenAiVideoWire {
                     case "FAIL" -> "failed";
                     case null, default -> throw Failure.provider();
                 };
+        return status(prior, status);
+    }
+
+    static ObjectNode status(ObjectNode prior, String status) {
         var result = prior.deepCopy().put("status", status).put("progress", "completed".equals(status) ? 100 : 0);
         if ("failed".equals(status))
             result.putObject("error")
@@ -148,8 +161,12 @@ final class OpenAiVideoWire {
     }
 
     static Set<Origin> assetOrigins(String configured) {
+        return assetOriginsWithDefaults(configured, "sfile.chatglm.cn");
+    }
+
+    static Set<Origin> assetOriginsWithDefaults(String configured, String... defaultHosts) {
         var origins = new HashSet<Origin>();
-        origins.add(new Origin("sfile.chatglm.cn", 443));
+        for (String host : defaultHosts) origins.add(new Origin(host, 443));
         if (configured == null || configured.isBlank()) return Set.copyOf(origins);
         for (var item : configured.split(",", -1)) {
             URI uri;
@@ -186,7 +203,11 @@ final class OpenAiVideoWire {
         String url = results.isArray() && results.size() == 1
                 ? results.path(0).path("url").stringValue(null)
                 : null;
-        if (url == null || url.length() > 4096) throw Failure.provider();
+        return assetUri(url, origins);
+    }
+
+    static URI assetUri(String url, Set<Origin> origins) {
+        requireAssetUrl(url);
         URI uri;
         try {
             uri = URI.create(url);
@@ -194,11 +215,17 @@ final class OpenAiVideoWire {
             throw Failure.provider();
         }
         Origin origin = origin(uri);
+        String path = uri.getRawPath();
         if (origin == null
                 || !origins.contains(origin)
-                || !ASSET_PATH.matcher(uri.getRawPath()).matches()
+                || !ASSET_PATH.matcher(path).matches()
+                || path.startsWith("/../")
                 || !uri.normalize().equals(uri)) throw Failure.provider();
         return uri;
+    }
+
+    static void requireAssetUrl(String url) {
+        if (url == null || url.isBlank() || url.length() > 4096) throw Failure.provider();
     }
 
     static int contentLength(HttpHeaders headers, int limit) {

@@ -29,6 +29,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -42,6 +43,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OpenAiRerankContractTest {
     private static final String PATH = "/v1/rerank";
@@ -225,6 +227,26 @@ class OpenAiRerankContractTest {
                     assertThat(totals.input()).isEqualByComparingTo("42");
                     assertThat(totals.output()).isEqualByComparingTo("0");
 
+                    for (String fields : List.of(
+                            "\"usage\":{\"input_tokens\":21}",
+                            "\"meta\":{\"billed_units\":{\"input_tokens\":21,\"search_units\":1}}")) {
+                        primaryReply.set(new Reply(200, ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", fields)));
+                        var counted = json(gateway.post(PATH, token, REQUEST), 200);
+                        assertThat(counted.path("usage").path("prompt_tokens").asLong())
+                                .isEqualTo(21);
+                        assertThat(counted.toString()).doesNotContain("billed_units", "search_units");
+                        assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                    }
+                    for (String fields : List.of(
+                            "\"usage\":{\"input_tokens\":20,\"total_tokens\":21}",
+                            "\"meta\":{\"billed_units\":{\"search_units\":1}}")) {
+                        primaryReply.set(new Reply(200, ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", fields)));
+                        assertThat(json(gateway.post(PATH, token, REQUEST), 200).has("usage"))
+                                .isFalse();
+                        assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                    }
+                    assertThat(usage.aggregate(team, tokenId, modelId).input()).isEqualByComparingTo("84");
+
                     var spend = usage.spend();
                     spend.replacePricing(primary.id(), "private-model", 0, price("1", "999"));
                     spend.replacePricing(backup.id(), "backup-native", 0, price("10", "0"));
@@ -248,11 +270,402 @@ class OpenAiRerankContractTest {
                             gateway,
                             token,
                             observed);
+                    assertNativeAdapters(
+                            registry, usage, gateway, session, team, base, observed, primaryReply, backupReply);
+                    assertCloudAdapters(registry, usage, gateway, session, team, base, observed, primaryReply);
                 }
             }
         } finally {
             upstream.stop(0);
         }
+    }
+
+    @Test
+    void resolvesNativePathsWhilePreservingProxyPrefixesAndGenericBases() {
+        for (String path : List.of("", "/", "/v1", "/v2/", "/compatibility/v1", "/v2/rerank/")) {
+            assertThat(OpenAiRerank.endpoint(URI.create("https://api.cohere.com/proxy" + path), "cohere"))
+                    .hasToString("https://api.cohere.com/proxy/v2/rerank");
+        }
+        for (String path : List.of("", "/", "/v1/", "/v1/rerank/")) {
+            assertThat(OpenAiRerank.endpoint(URI.create("https://api.jina.ai" + path), "jina"))
+                    .hasToString("https://api.jina.ai/v1/rerank");
+        }
+        assertThat(OpenAiRerank.endpoint(URI.create("https://v1"), "jina")).hasToString("https://v1/v1/rerank");
+        assertThat(OpenAiRerank.endpoint(URI.create("https://api.cohere.com/v2"), "openai"))
+                .hasToString("https://api.cohere.com/v2/rerank");
+    }
+
+    @Test
+    void validatesCohereSpanOffsetsInUnicodeCodePoints() {
+        String request = REQUEST.replace("vector index", "索引📚")
+                .replace("}", ",\"relevant_spans\":{\"mode\":\"enabled\",\"max_spans\":1}}");
+        var input = OpenAiRerank.request(request.getBytes(StandardCharsets.UTF_8));
+        assertThat(input.supportedBy("cohere")).isTrue();
+        assertThat(input.supportedBy("jina")).isFalse();
+        assertThat(input.supportedBy("openai")).isFalse();
+        String span = "{\"start\":1,\"end\":3,\"score\":0.8}";
+        String response = ONE_RESULT.replace("\"document\":", "\"relevant_spans\":[" + span + "],\"document\":");
+        var result = OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", input);
+        assertThat(result.body().at("/results/0/relevant_spans/0/end").intValue())
+                .isEqualTo(3);
+        for (String malformed : List.of(
+                response.replace("\"end\":3", "\"end\":4"),
+                response.replace("\"end\":3", "\"end\":1"),
+                response.replace("\"start\":1", "\"start\":-1"),
+                response.replace("\"score\":0.8", "\"score\":1.1"),
+                response.replace(span, span + "," + span))) {
+            assertThatThrownBy(() -> OpenAiRerank.response(malformed.getBytes(StandardCharsets.UTF_8), "rank", input))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        var disabled =
+                OpenAiRerank.request(request.replace("enabled", "disabled").getBytes(StandardCharsets.UTF_8));
+        assertThat(OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", disabled)
+                        .body()
+                        .at("/results/0")
+                        .has("relevant_spans"))
+                .isFalse();
+    }
+
+    private static void assertNativeAdapters(
+            JdbcLlmRegistry registry,
+            JdbcLlmUsageStore usage,
+            NettyHttp1TestServer gateway,
+            String session,
+            String team,
+            String base,
+            ConcurrentLinkedQueue<Wire> observed,
+            AtomicReference<Reply> primaryReply,
+            AtomicReference<Reply> backupReply)
+            throws Exception {
+        String configPath = "/teams/" + team + "/llm";
+        var cohere = nativeProvider(gateway, session, configPath, "cohere", base + "/cohere/compatibility/v1/");
+        var jina = nativeProvider(gateway, session, configPath, "jina", base + "/backup/jina/v1/");
+        var body = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", "native-rank")
+                .put("provider_id", cohere)
+                .put("provider_model", "rerank-v3.5")
+                .put("capability", "chat");
+        json(gateway.post(configPath + "/models", session, body.toString()), 400);
+        body.put("capability", "rerank");
+        String aliasId = json(gateway.post(configPath + "/models", session, body.toString()), 201)
+                .path("id")
+                .asText();
+
+        var tokenRequest = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", "native-rank-caller")
+                .put("team_id", team);
+        tokenRequest.putArray("permissions").add("llm.invoke");
+        tokenRequest.putArray("allowed_model_ids").add(aliasId);
+        var issued = json(gateway.post("/tokens", session, tokenRequest.toString()), 201);
+        String token = issued.path("access_token").asText();
+        String tokenId = issued.path("token").path("id").asText();
+        assertThat(registry.discover(tokenId, team))
+                .extracting(LlmCallerStore.Alias::name)
+                .containsExactly("native-rank");
+        String request = REQUEST.replace("\"rank\"", "\"native-rank\"");
+        for (String option : List.of(
+                ",\"max_tokens_per_doc\":0",
+                ",\"max_tokens_per_doc\":2.5",
+                ",\"priority\":1000",
+                ",\"priority\":1.5",
+                ",\"relevant_spans\":{\"threshold\":0.5}",
+                ",\"relevant_spans\":{\"mode\":\"enabled\",\"threshold\":1.2}",
+                ",\"relevant_spans\":{\"mode\":\"enabled\",\"max_spans\":0}",
+                ",\"priority\":2,\"return_documents\":false",
+                ",\"return_documents\":1",
+                ",\"return_documents\":true",
+                ",\"return_documents\":true,\"max_tokens_per_doc\":512")) {
+            json(gateway.post(PATH, token, request.replace("}", option + "}")), 400);
+        }
+        String structured = request.replace("\"vector index\"", "{\"text\":\" 向量索引 📚 \"}");
+        json(gateway.post(PATH, token, structured), 400);
+        json(
+                gateway.post(PATH, token, structured.replace("\"top_n\":1", "\"top_n\":1,\"max_tokens_per_doc\":512")),
+                400);
+        assertThat(observed).isEmpty();
+        assertThat(usage.aggregate(team, tokenId, aliasId).attempts()).isZero();
+
+        primaryReply.set(new Reply(
+                200,
+                ONE_RESULT.replace(
+                        "\"usage\":{\"total_tokens\":21}",
+                        "\"meta\":{\"billed_units\":{\"input_tokens\":13,\"search_units\":1}}")));
+        primaryReply.set(
+                new Reply(
+                        200,
+                        primaryReply
+                                .get()
+                                .body()
+                                .replace(
+                                        "\"document\":",
+                                        "\"relevant_spans\":[{\"start\":0,\"end\":12,\"score\":0.91,\"internal\":\"private\"}],\"document\":")));
+        String cohereRequest = request.replace(
+                "}",
+                ",\"max_tokens_per_doc\":512,\"priority\":17,\"relevant_spans\":{\"mode\":\"enabled\",\"threshold\":0.1,\"max_spans\":1}}");
+        var cohereResult = json(gateway.post(PATH, token, cohereRequest), 200);
+        assertThat(cohereResult.path("model").asText()).isEqualTo("native-rank");
+        assertThat(cohereResult.path("usage").path("prompt_tokens").asLong()).isEqualTo(13);
+        assertThat(cohereResult.toString()).doesNotContain("search_units", "provider-metadata");
+        var cohereWire = observed.remove();
+        assertWire(cohereWire, "/cohere/v2/rerank", "cohere-key", "rerank-v3.5", 1);
+        assertThat(cohereWire.body().path("max_tokens_per_doc").asInt()).isEqualTo(512);
+        assertThat(cohereWire.body().path("priority").asInt()).isEqualTo(17);
+        assertThat(cohereWire.body().at("/relevant_spans/max_spans").intValue()).isOne();
+        assertThat(cohereResult.at("/results/0/relevant_spans/0").propertyNames())
+                .containsExactly("start", "end", "score");
+        assertThat(cohereResult.at("/results/0/relevant_spans/0/end").intValue())
+                .isEqualTo(12);
+        assertThat(cohereWire.body().has("return_documents")).isFalse();
+
+        registry.replaceFallbacks(
+                team, aliasId, new LlmRegistry.Fallbacks(0, List.of(new LlmRegistry.Target(jina, "jina-reranker-v3"))));
+        backupReply.set(new Reply(200, ONE_RESULT));
+        for (String invalid : List.of(
+                "{}",
+                "{\"text\":null}",
+                "{\"text\":5}",
+                "{\"text\":\" \"}",
+                "{\"text\":\"x\",\"id\":\"document-1\"}",
+                "{\"image\":\"https://example.test/image.png\"}",
+                "{\"text\":\"x\",\"text\":\"y\"}",
+                "{\"text\":\"" + "d".repeat(32769) + "\"}")) {
+            json(gateway.post(PATH, token, request.replace("\"vector index\"", invalid)), 400);
+        }
+        assertThat(observed).isEmpty();
+        var jinaResult = json(gateway.post(PATH, token, request.replace("}", ",\"return_documents\":true}")), 200);
+        assertThat(jinaResult.path("model").asText()).isEqualTo("native-rank");
+        assertThat(jinaResult.path("usage").path("total_tokens").asLong()).isEqualTo(21);
+        assertThat(jinaResult
+                        .path("results")
+                        .get(0)
+                        .path("document")
+                        .path("text")
+                        .asText())
+                .isEqualTo("vector index");
+        assertThat(jinaResult.toString()).doesNotContain("private-model", "not in public response");
+        var jinaWire = observed.remove();
+        assertWire(jinaWire, "/backup/jina/v1/rerank", "jina-key", "jina-reranker-v3", 1);
+        assertThat(jinaWire.body().path("return_documents").asBoolean()).isTrue();
+        assertThat(jinaWire.body().has("max_tokens_per_doc")).isFalse();
+        assertThat(observed).isEmpty();
+
+        var structuredResult = json(gateway.post(PATH, token, structured), 200);
+        assertThat(structuredResult.path("results").get(0).has("document")).isFalse();
+        assertThat(structuredResult.path("usage").path("prompt_tokens").asLong())
+                .isEqualTo(21);
+        var structuredWire = observed.remove();
+        assertThat(structuredWire.path()).isEqualTo("/backup/jina/v1/rerank");
+        assertThat(structuredWire.authorization()).containsExactly("Bearer jina-key");
+        assertThat(structuredWire.body().path("model").asText()).isEqualTo("jina-reranker-v3");
+        var structuredDocuments = structuredWire.body().path("documents");
+        assertThat(structuredDocuments.get(0).asText()).isEqualTo("keyword search");
+        assertThat(structuredDocuments.get(1).propertyNames()).containsExactly("text");
+        assertThat(structuredDocuments.get(1).path("text").asText()).isEqualTo(" 向量索引 📚 ");
+        assertThat(structuredWire.body().path("return_documents").booleanValue())
+                .isFalse();
+
+        String structuredWithDocuments = structured.replace("\"top_n\":1", "\"top_n\":1,\"return_documents\":true");
+        var withDocuments = json(gateway.post(PATH, token, structuredWithDocuments), 200);
+        var ranked = withDocuments.path("results").get(0).path("document");
+        assertThat(ranked.propertyNames()).containsExactly("text");
+        assertThat(ranked.path("text").asText()).isEqualTo(" 向量索引 📚 ");
+        var withDocumentsWire = observed.remove();
+        assertThat(withDocumentsWire.path()).isEqualTo("/backup/jina/v1/rerank");
+        assertThat(withDocumentsWire.body().path("documents")).isEqualTo(structuredDocuments);
+        assertThat(withDocumentsWire.body().path("return_documents").booleanValue())
+                .isTrue();
+        assertThat(observed).isEmpty();
+
+        primaryReply.set(new Reply(429, "{}"));
+        var defaultResult = json(gateway.post(PATH, token, request), 200);
+        assertThat(defaultResult.path("results").get(0).has("document")).isFalse();
+        assertWire(observed.remove(), "/cohere/v2/rerank", "cohere-key", "rerank-v3.5", 1);
+        var backupWire = observed.remove();
+        assertWire(backupWire, "/backup/jina/v1/rerank", "jina-key", "jina-reranker-v3", 1);
+        assertThat(backupWire.body().path("return_documents").booleanValue()).isFalse();
+        assertThat(observed).isEmpty();
+
+        var totals = usage.aggregate(team, tokenId, aliasId);
+        assertThat(totals.requests()).isEqualTo(5);
+        assertThat(totals.attempts()).isEqualTo(6);
+        assertThat(totals.reported()).isEqualTo(5);
+        assertThat(totals.input()).isEqualByComparingTo("97");
+        assertThat(totals.output()).isEqualByComparingTo("0");
+
+        json(gateway.post(PATH, token, cohereRequest), 429);
+        assertWire(observed.remove(), "/cohere/v2/rerank", "cohere-key", "rerank-v3.5", 1);
+        assertThat(observed).isEmpty();
+    }
+
+    private static void assertCloudAdapters(
+            JdbcLlmRegistry registry,
+            JdbcLlmUsageStore usage,
+            NettyHttp1TestServer gateway,
+            String session,
+            String team,
+            String base,
+            ConcurrentLinkedQueue<Wire> observed,
+            AtomicReference<Reply> reply)
+            throws Exception {
+        String configPath = "/teams/" + team + "/llm";
+        String foundry =
+                nativeProvider(gateway, session, configPath, AzureCohere.ADAPTER, base + "/providers/cohere/v2/");
+        var aws = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", "aws-rerank")
+                .put("adapter", "bedrock")
+                .put("base_url", base)
+                .put(
+                        "secret",
+                        """
+                        {"region":"us-east-1","access_key_id":"AKIDEXAMPLE123456","secret_access_key":"0123456789012345678901234567890123456789"}
+                        """
+                                .trim());
+        String bedrock = json(gateway.post(configPath + "/providers", session, aws.toString()), 201)
+                .path("id")
+                .asText();
+
+        String rankFoundry =
+                cloudAlias(gateway, session, configPath, foundry, "foundry-rank", "Cohere-rerank", "rerank");
+        String rankBedrock =
+                cloudAlias(gateway, session, configPath, bedrock, "bedrock-rank", BedrockLlm.COHERE_RERANK, "rerank");
+        String embedFoundry =
+                cloudAlias(gateway, session, configPath, foundry, "foundry-embed", "Cohere-embed", "embeddings");
+        String embedBedrock =
+                cloudAlias(gateway, session, configPath, bedrock, "bedrock-embed", "cohere.embed-v4:0", "embeddings");
+
+        var tokenRequest = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", "cloud-search")
+                .put("team_id", team);
+        tokenRequest.putArray("permissions").add("llm.invoke");
+        tokenRequest
+                .putArray("allowed_model_ids")
+                .add(rankFoundry)
+                .add(rankBedrock)
+                .add(embedFoundry)
+                .add(embedBedrock);
+        var issued = json(gateway.post("/tokens", session, tokenRequest.toString()), 201);
+        String token = issued.path("access_token").asText();
+        String tokenId = issued.path("token").path("id").asText();
+        assertThat(registry.discover(tokenId, team))
+                .extracting(LlmCallerStore.Alias::name)
+                .containsExactlyInAnyOrder("foundry-rank", "bedrock-rank", "foundry-embed", "bedrock-embed");
+
+        reply.set(new Reply(200, ONE_RESULT));
+        String foundryRequest = REQUEST.replace("\"rank\"", "\"foundry-rank\"").replace("}", ",\"priority\":17}");
+        String bedrockRequest = REQUEST.replace("\"rank\"", "\"bedrock-rank\"");
+        json(gateway.post(PATH, token, bedrockRequest.replace("}", ",\"priority\":17}")), 400);
+        assertThat(observed).isEmpty();
+        assertThat(json(gateway.post(PATH, token, foundryRequest), 200)
+                        .path("model")
+                        .asText())
+                .isEqualTo("foundry-rank");
+        var foundryWire = observed.remove();
+        assertWire(foundryWire, "/providers/cohere/v2/rerank", "azure-cohere-key", "Cohere-rerank", 1);
+        assertThat(foundryWire.body().path("priority").intValue()).isEqualTo(17);
+
+        assertThat(json(gateway.post(PATH, token, bedrockRequest), 200)
+                        .path("model")
+                        .asText())
+                .isEqualTo("bedrock-rank");
+        var bedrockWire = observed.remove();
+        assertThat(bedrockWire.path()).isEqualTo("/model/cohere.rerank-v3-5:0/invoke");
+        assertThat(bedrockWire.authorization())
+                .singleElement()
+                .asString()
+                .matches("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE123456/[0-9]{8}/us-east-1/bedrock/aws4_request,.*");
+        assertThat(bedrockWire.body().propertyNames())
+                .containsExactlyInAnyOrder("query", "documents", "top_n", "api_version");
+        assertThat(bedrockWire.body().path("api_version").intValue()).isEqualTo(2);
+        assertThat(usage.aggregate(team, tokenId, rankFoundry).input()).isEqualByComparingTo("21");
+        assertThat(usage.aggregate(team, tokenId, rankBedrock).input()).isEqualByComparingTo("21");
+
+        reply.set(
+                new Reply(
+                        200,
+                        """
+                {"embeddings":{"float":[[0.5,-1.5]]},"meta":{"billed_units":{"input_tokens":7}}}
+                """));
+        String embed = "/v1/embeddings";
+        assertThat(json(
+                                gateway.post(
+                                        embed,
+                                        token,
+                                        """
+                {"model":"foundry-embed","input":"向量","input_type":"search_query","dimensions":2,"encoding_format":"base64"}
+                """),
+                                200)
+                        .at("/data/0/embedding")
+                        .asText())
+                .isEqualTo("AAAAPwAAwL8=");
+        var foundryEmbed = observed.remove();
+        assertThat(foundryEmbed.path()).isEqualTo("/providers/cohere/v2/embed");
+        assertThat(foundryEmbed.authorization()).containsExactly("Bearer azure-cohere-key");
+        assertThat(foundryEmbed.body().at("/texts/0").asText()).isEqualTo("向量");
+        assertThat(foundryEmbed.body().path("model").asText()).isEqualTo("Cohere-embed");
+        assertThat(foundryEmbed.body().path("input_type").asText()).isEqualTo("search_query");
+        assertThat(foundryEmbed.body().path("output_dimension").intValue()).isEqualTo(2);
+
+        json(gateway.post(embed, token, "{\"model\":\"foundry-embed\",\"input\":[1,2]}"), 400);
+        json(gateway.post(embed, token, "{\"model\":\"bedrock-embed\",\"input\":\"text\",\"dimensions\":2}"), 400);
+        assertThat(observed).isEmpty();
+        String row = "0.5,".repeat(255) + "0.5";
+        reply.set(new Reply(200, "{\"embeddings\":{\"float\":[[" + row + "]]}}"));
+        var result = json(
+                gateway.post(
+                        embed,
+                        token,
+                        """
+                {"model":"bedrock-embed","input":"text","input_type":"search_query","dimensions":256}
+                """),
+                200);
+        assertThat(result.at("/data/0/embedding").size()).isEqualTo(256);
+        var awsEmbed = observed.remove();
+        assertThat(awsEmbed.path()).isEqualTo("/model/cohere.embed-v4:0/invoke");
+        assertThat(awsEmbed.body().path("input_type").asText()).isEqualTo("search_query");
+        assertThat(awsEmbed.body().path("output_dimension").intValue()).isEqualTo(256);
+        assertThat(awsEmbed.body().at("/embedding_types/0").asText()).isEqualTo("float");
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).input()).isEqualByComparingTo("7");
+        assertThat(usage.aggregate(team, tokenId, embedBedrock).reported()).isZero();
+        assertThat(observed).isEmpty();
+    }
+
+    private static String cloudAlias(
+            NettyHttp1TestServer gateway,
+            String session,
+            String configPath,
+            String provider,
+            String alias,
+            String providerModel,
+            String capability)
+            throws Exception {
+        var body = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", alias)
+                .put("provider_id", provider)
+                .put("provider_model", providerModel)
+                .put("capability", capability);
+        return json(gateway.post(configPath + "/models", session, body.toString()), 201)
+                .path("id")
+                .asText();
+    }
+
+    private static String nativeProvider(
+            NettyHttp1TestServer gateway, String session, String configPath, String adapter, String base)
+            throws Exception {
+        var body = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("name", adapter)
+                .put("adapter", adapter)
+                .put("base_url", base)
+                .put("secret", adapter + "-key");
+        var response = json(gateway.post(configPath + "/providers", session, body.toString()), 201);
+        assertThat(response.path("adapter").asText()).isEqualTo(adapter);
+        assertThat(response.toString()).doesNotContain(adapter + "-key");
+        return response.path("id").asText();
     }
 
     private static void assertRoutingSignals(

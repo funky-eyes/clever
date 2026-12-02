@@ -564,6 +564,54 @@ class LlmProviderAccountStoreContractTest {
             assertThat(call(router, "GET", providerPath, administrator, "", 200).toString())
                     .doesNotContain(PRIMARY, SECONDARY);
 
+            String primaryPath = providerPath + "/primary";
+            String primaryTags =
+                    """
+                    {"provider_version":0,"tags":{"region":"CN"}}
+                    """;
+            call(router, "PUT", primaryPath, teamAdministrator, primaryTags, 403);
+            call(router, "PUT", primaryPath, administrator, primaryTags.replace("\"CN\"", "42"), 400);
+            var tagged = call(router, "PUT", primaryPath, administrator, primaryTags, 200);
+            assertThat(tagged.path("provider_version").longValue()).isOne();
+            assertThat(tagged.path("accounts")
+                            .path(0)
+                            .path("tags")
+                            .path("region")
+                            .asText())
+                    .isEqualTo("CN");
+            call(router, "PUT", primaryPath, administrator, primaryTags, 409);
+            var backupTags = call(
+                    router,
+                    "PUT",
+                    configPath,
+                    administrator,
+                    """
+                    {"version":1,"provider_version":1,"enabled":true,"tags":{"region":"cn"}}
+                    """,
+                    200);
+            assertThat(backupTags
+                            .path("accounts")
+                            .path(1)
+                            .path("tags")
+                            .path("region")
+                            .asText())
+                    .isEqualTo("cn");
+            assertThat(backupTags.path("accounts").path(1).path("has_secret").booleanValue())
+                    .isTrue();
+            assertThat(backupTags.toString()).doesNotContain(PRIMARY, SECONDARY);
+
+            String budgetsPath = "/teams/" + team + "/llm/conditional-budgets";
+            String conditional =
+                    """
+                    {"match":{"member_id":"%s","provider_account_tag:region":"cn"},
+                     "currency":"USD","limit":"10","period":"month","timezone":"UTC"}
+                    """;
+            call(router, "POST", budgetsPath, teamAdministrator, conditional.formatted(admin.id()), 404);
+            var budget = call(router, "POST", budgetsPath, teamAdministrator, conditional.formatted(member.id()), 201);
+            assertThat(budget.path("match").path("member_id").asText()).isEqualTo(member.id());
+            assertThat(budget.path("match").path("provider_account_tag:region").asText())
+                    .isEqualTo("cn");
+
             String accountId = created.path("accounts").path(1).path("id").asText();
             String platformLookup =
                     "?request_id=" + recordedAttempt(db, usage, LlmRegistry.PLATFORM, providerId, accountId);

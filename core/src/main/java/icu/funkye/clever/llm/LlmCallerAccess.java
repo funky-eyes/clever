@@ -54,6 +54,10 @@ public final class LlmCallerAccess {
         this.targets = targets;
     }
 
+    UpstreamTargetPolicy targetPolicy() {
+        return targets;
+    }
+
     public List<LlmCallerStore.Alias> discover(GatewayRequest request) throws Exception {
         return discover(verify(request));
     }
@@ -123,6 +127,8 @@ public final class LlmCallerAccess {
         return store.dispatchGranted(
                 id,
                 route,
+                null,
+                caller.localTokenOwner(),
                 targets,
                 () -> recheck(caller, route),
                 (model, adapter, uri, key) -> transport.send(id, model, adapter, uri, key));
@@ -146,6 +152,7 @@ public final class LlmCallerAccess {
                 id,
                 route,
                 account,
+                caller.localTokenOwner(),
                 targets,
                 () -> recheck(caller, route),
                 (model, adapter, uri, secret) -> LlmProviderThrottle.inspectOpenAi(

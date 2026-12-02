@@ -316,7 +316,11 @@ public final class AuthService {
         if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent())
             throw new AuthenticationException("An API token is required");
         return new ApiCaller(
-                claims.jti(), claims.teams(), "local:" + claims.jti(), () -> requireActiveApiToken(claims));
+                claims.jti(),
+                claims.teams(),
+                "local:" + claims.jti(),
+                claims.subject(),
+                () -> requireActiveApiToken(claims));
     }
 
     static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
@@ -339,7 +343,7 @@ public final class AuthService {
                                         callerId, StableKeyHash.composite(identity.issuer(), identity.subject()))
                         : null;
         long oidcExpiresAt = verified.expiresAt();
-        return new ApiCaller(callerId, teams, cacheIdentity, () -> {
+        return new ApiCaller(callerId, teams, cacheIdentity, null, () -> {
             long now = Instant.now().getEpochSecond();
             if (oidcExpiresAt <= now) throw new AuthenticationException("OIDC JWT expired");
             ApiTokenRecord record = findApiToken(callerId);
@@ -364,12 +368,19 @@ public final class AuthService {
         private final String credentialId;
         private final Set<String> teams;
         private final String cacheIdentity;
+        private final String localTokenOwner;
         private final CurrentApiToken current;
 
-        private ApiCaller(String credentialId, Set<String> teams, String cacheIdentity, CurrentApiToken current) {
+        private ApiCaller(
+                String credentialId,
+                Set<String> teams,
+                String cacheIdentity,
+                String localTokenOwner,
+                CurrentApiToken current) {
             this.credentialId = credentialId;
             this.teams = teams;
             this.cacheIdentity = cacheIdentity;
+            this.localTokenOwner = localTokenOwner;
             this.current = current;
         }
 
@@ -385,6 +396,11 @@ public final class AuthService {
         /** Local token or verified issuer/subject binding, even when external subjects share a managed caller. */
         public String cacheIdentity() {
             return cacheIdentity;
+        }
+
+        /** Signed local token owner. External identities do not inherit the mapped caller's owner. */
+        public String localTokenOwner() {
+            return localTokenOwner;
         }
 
         /** Read the current catalog and owner delegation from the shared authority. */

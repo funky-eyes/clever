@@ -15,6 +15,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private final String alias;
     private final boolean includeUsage;
     private final boolean azure;
+    private final boolean logprobs;
     private final OpenAiChatAudio.Stream audio;
     private String id;
     private long created;
@@ -35,7 +36,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     OpenAiStreamChunks(
             String alias, boolean includeUsage, LlmUsageAttempt attempt, OpenAiTools.Selection tools, boolean azure) {
-        this(alias, includeUsage, attempt, tools, azure, null);
+        this(alias, includeUsage, attempt, tools, azure, null, false);
     }
 
     OpenAiStreamChunks(
@@ -44,13 +45,15 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
             LlmUsageAttempt attempt,
             OpenAiTools.Selection tools,
             boolean azure,
-            OpenAiChatAudio.Stream audio) {
+            OpenAiChatAudio.Stream audio,
+            boolean logprobs) {
         this.audio = audio;
         this.tools = tools;
         this.attempt = attempt;
         this.alias = alias;
         this.includeUsage = includeUsage;
         this.azure = azure;
+        this.logprobs = logprobs;
     }
 
     @Override
@@ -144,6 +147,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
                     || !delta.isObject()
                     || delta.has("function_call")) throw OpenAiApi.Failure.provider();
             var item = output.addObject().put("index", 0);
+            if (logprobs) OpenAiChatLogprobs.copy(choice, item);
             var target = item.putObject("delta");
             var role = delta.get("role");
             if (role != null && !role.isNull()) {

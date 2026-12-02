@@ -28,6 +28,7 @@ final class LlmRealtimeWire {
             "response.cancel");
     private static final int MAX_RESPONSES = 512;
     private static final long MAX_RESPONSE_TOKENS = Integer.MAX_VALUE;
+    private static final String AZURE_PREVIEW_VERSION = "2024-10-01-preview";
 
     private LlmRealtimeWire() {}
 
@@ -48,17 +49,35 @@ final class LlmRealtimeWire {
                 || base.getRawFragment() != null
                 || providerModel == null
                 || !MODEL.matcher(providerModel).matches()) throw OpenAiApi.Failure.provider();
+        String rawPath = base.getRawPath();
+        if (rawPath == null || !rawPath.matches("(?:/[A-Za-z0-9_-]+)*/?")) throw OpenAiApi.Failure.provider();
+        if (rawPath.endsWith("/")) rawPath = rawPath.substring(0, rawPath.length() - 1);
+        return pin(base, rawPath + "/realtime?model=" + providerModel, policy);
+    }
+
+    static Target azureTarget(URI base, String deployment, UpstreamTargetPolicy policy) {
+        if (deployment == null || !AzureOpenAi.deployment(deployment)) throw OpenAiApi.Failure.provider();
+        final String version;
+        try {
+            String configured = AzureOpenAi.version(base);
+            version = base.getRawQuery() == null ? AZURE_PREVIEW_VERSION : configured;
+        } catch (IllegalArgumentException invalid) {
+            throw OpenAiApi.Failure.provider();
+        }
+        String path = "v1".equals(version)
+                ? "/openai/v1/realtime?model=" + deployment
+                : "/openai/realtime?api-version=" + version + "&deployment=" + deployment;
+        return pin(base, path, policy);
+    }
+
+    private static Target pin(URI base, String operation, UpstreamTargetPolicy policy) {
         boolean tls = "https".equalsIgnoreCase(base.getScheme());
         if (!tls && !"http".equalsIgnoreCase(base.getScheme())) throw OpenAiApi.Failure.provider();
         int port = base.getPort() < 0 ? (tls ? 443 : 80) : base.getPort();
         var pinned = policy.resolveHostPort(base.getHost(), port);
         if (!tls && pinned.addresses().stream().anyMatch(address -> !address.isLoopbackAddress()))
             throw OpenAiApi.Failure.provider();
-        String rawPath = base.getRawPath();
-        if (rawPath == null || !rawPath.matches("(?:/[A-Za-z0-9_-]+)*/?")) throw OpenAiApi.Failure.provider();
-        if (rawPath.endsWith("/")) rawPath = rawPath.substring(0, rawPath.length() - 1);
-        var uri = URI.create(
-                (tls ? "wss://" : "ws://") + base.getRawAuthority() + rawPath + "/realtime?model=" + providerModel);
+        var uri = URI.create((tls ? "wss://" : "ws://") + base.getRawAuthority() + operation);
         // Use a validated address directly. The original authority is retained for SNI and HTTP Host.
         return new Target(
                 uri, base.getHost(), new InetSocketAddress(pinned.addresses().getFirst(), port), tls);

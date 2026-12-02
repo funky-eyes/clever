@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.security.SecretCipher;
 
 import javax.sql.DataSource;
@@ -72,10 +73,17 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         }
     }
 
-    static String readSecret(
+    record VerifiedCredential(String secret, Map<String, String> tags) {}
+
+    static VerifiedCredential readCredential(
             ResultSet rows, int first, LlmRegistry.Route route, Selection selection, SecretCipher cipher)
             throws SQLException {
-        return checkedSecret(readSnapshot(rows, first), route, selection, cipher);
+        var current = readSnapshot(rows, first);
+        var secret = checkedSecret(current, route, selection, cipher);
+        var tags = selection.primary()
+                ? current.primaryTags()
+                : current.secondary().tags();
+        return new VerifiedCredential(secret, tags);
     }
 
     private static String checkedSecret(
@@ -131,6 +139,40 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
     }
 
     @Override
+    public Settings replacePrimaryTags(String providerId, long providerVersion, Map<String, String> requested)
+            throws SQLException {
+        var tags = LlmResourceTags.immutable(requested);
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                if (!lock(c, providerId)) throw new NoSuchElementException();
+                var current = platformSnapshot(c, providerId);
+                if (!LlmProviderAccountStore.supports(current.adapter())) throw new IllegalArgumentException();
+                if (current.version() != providerVersion || providerVersion == Long.MAX_VALUE)
+                    throw new LlmRegistry.Conflict();
+                if (!current.primaryTags().equals(tags)) {
+                    try (var update = c.prepareStatement(
+                            """
+                            UPDATE clever_llm_provider SET primary_account_tags=?,version=version+1
+                            WHERE id=? AND version=?
+                            """)) {
+                        update.setString(1, LlmResourceTags.toStorage(tags));
+                        update.setString(2, providerId);
+                        update.setLong(3, providerVersion);
+                        if (update.executeUpdate() != 1) throw new LlmRegistry.Conflict();
+                    }
+                }
+                var result = settings(c, platformSnapshot(c, providerId));
+                c.commit();
+                return result;
+            } catch (SQLException | RuntimeException failure) {
+                c.rollback();
+                throw failure;
+            }
+        }
+    }
+
+    @Override
     public Settings replaceSecondary(
             String providerId,
             long providerVersion,
@@ -139,6 +181,20 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
             boolean replaceSecret,
             String secret)
             throws SQLException {
+        return replaceSecondary(providerId, providerVersion, version, enabled, replaceSecret, secret, null);
+    }
+
+    @Override
+    public Settings replaceSecondary(
+            String providerId,
+            long providerVersion,
+            long version,
+            boolean enabled,
+            boolean replaceSecret,
+            String secret,
+            Map<String, String> requestedTags)
+            throws SQLException {
+        var tags = requestedTags == null ? null : LlmResourceTags.immutable(requestedTags);
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -148,6 +204,8 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 var secondary = current.secondary();
                 if (current.version() != providerVersion || (secondary == null ? 0 : secondary.version()) != version)
                     throw new LlmRegistry.Conflict();
+                String storedTags = LlmResourceTags.toStorage(
+                        tags == null ? secondary == null ? Map.of() : secondary.tags() : tags);
                 String encrypted =
                         replaceSecret ? cipher.encrypt(secret) : secondary == null ? null : secondary.secret();
                 String adapter = replaceSecret
@@ -164,7 +222,7 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                     try (var insert = c.prepareStatement(
                             """
                             INSERT INTO clever_llm_provider_account
-                            (id,provider_id,version,enabled,secret_enc,bound_adapter,bound_base_url) VALUES (?,?,1,?,?,?,?)
+                            (id,provider_id,version,enabled,secret_enc,bound_adapter,bound_base_url,tags) VALUES (?,?,1,?,?,?,?,?)
                             """)) {
                         insert.setString(1, UUID.randomUUID().toString());
                         insert.setString(2, providerId);
@@ -172,20 +230,22 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                         insert.setString(4, encrypted);
                         insert.setString(5, adapter);
                         insert.setString(6, baseUrl);
+                        insert.setString(7, storedTags);
                         insert.executeUpdate();
                     }
                 } else {
                     try (var update = c.prepareStatement(
                             """
                             UPDATE clever_llm_provider_account SET version=version+1,enabled=?,
-                              secret_enc=?,bound_adapter=?,bound_base_url=? WHERE provider_id=? AND version=?
+                              secret_enc=?,bound_adapter=?,bound_base_url=?,tags=? WHERE provider_id=? AND version=?
                             """)) {
                         update.setBoolean(1, enabled);
                         update.setString(2, encrypted);
                         update.setString(3, adapter);
                         update.setString(4, baseUrl);
-                        update.setString(5, providerId);
-                        update.setLong(6, version);
+                        update.setString(5, storedTags);
+                        update.setString(6, providerId);
+                        update.setLong(7, version);
                         if (update.executeUpdate() != 1) throw new LlmRegistry.Conflict();
                     }
                 }
@@ -217,7 +277,8 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 primaryUsage.attempts(),
                 primaryUsage.input(),
                 primaryUsage.output(),
-                reason(current.primaryLimit()));
+                reason(current.primaryLimit()),
+                current.primaryTags());
         var secondary = current.secondary();
         var secondaryUsage = secondary == null ? Usage.EMPTY : usage.getOrDefault(secondary.id(), Usage.EMPTY);
         var backup = new Account(
@@ -233,7 +294,8 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 secondaryUsage.attempts(),
                 secondaryUsage.input(),
                 secondaryUsage.output(),
-                reason(current.secondaryLimit()));
+                reason(current.secondaryLimit()),
+                secondary == null ? Map.of() : secondary.tags());
         return new Settings(current.id(), current.version(), List.of(primary, backup));
     }
 
@@ -270,7 +332,7 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 p.id,p.team_id,p.version,p.adapter,p.base_url,p.enabled,p.secret_enc,
                 a.id,a.version,a.enabled,a.secret_enc,a.bound_adapter,a.bound_base_url,
                 lp.cooldown_until_ms,lp.last_rate_limit_at_ms,lp.rate_limit_count,lp.last_reason,
-                ls.cooldown_until_ms,ls.last_rate_limit_at_ms,ls.rate_limit_count,ls.last_reason,%s
+                ls.cooldown_until_ms,ls.last_rate_limit_at_ms,ls.rate_limit_count,ls.last_reason,%s,p.primary_account_tags,a.tags
                 """
                 .formatted(JdbcLlmQuotaStore.clockMillis(c));
     }
@@ -295,7 +357,8 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                         rows.getBoolean(first + 9),
                         rows.getString(first + 10),
                         rows.getString(first + 11),
-                        rows.getString(first + 12));
+                        rows.getString(first + 12),
+                        LlmResourceTags.fromStorage(rows.getString(first + 23)));
         return new Snapshot(
                 rows.getString(first),
                 rows.getString(first + 1),
@@ -307,7 +370,8 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 secondary,
                 limit(rows, first + 13),
                 limit(rows, first + 17),
-                rows.getLong(first + 21));
+                rows.getLong(first + 21),
+                LlmResourceTags.fromStorage(rows.getString(first + 22)));
     }
 
     private static Limit limit(ResultSet rows, int column) throws SQLException {
@@ -408,7 +472,14 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         private static final Usage EMPTY = new Usage(0, null, null);
     }
 
-    private record Secondary(String id, long version, boolean enabled, String secret, String adapter, String baseUrl) {}
+    private record Secondary(
+            String id,
+            long version,
+            boolean enabled,
+            String secret,
+            String adapter,
+            String baseUrl,
+            Map<String, String> tags) {}
 
     private record Snapshot(
             String id,
@@ -421,7 +492,8 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
             Secondary secondary,
             Limit primaryLimit,
             Limit secondaryLimit,
-            long now) {
+            long now,
+            Map<String, String> primaryTags) {
         boolean platform() {
             return LlmRegistry.PLATFORM.equals(team);
         }

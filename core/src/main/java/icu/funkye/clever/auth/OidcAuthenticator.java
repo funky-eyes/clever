@@ -124,10 +124,10 @@ public final class OidcAuthenticator {
     }
 
     public OidcIdentity verify(String token) throws AuthenticationException {
-        return verify(token, false).identity();
+        return verify(token, false).verified().identity();
     }
 
-    VerifiedIdentity verifyInference(String token) throws AuthenticationException {
+    VerifiedJwt verifyInference(String token) throws AuthenticationException {
         return verify(token, true);
     }
 
@@ -162,7 +162,7 @@ public final class OidcAuthenticator {
         }
     }
 
-    private VerifiedIdentity verify(String token, boolean inference) throws AuthenticationException {
+    private VerifiedJwt verify(String token, boolean inference) throws AuthenticationException {
         if (!configured()) throw new AuthenticationException("OIDC authentication is not configured");
         String[] parts = tokenParts(token);
         try {
@@ -213,7 +213,7 @@ public final class OidcAuthenticator {
                     optionalText(claims, "email"),
                     booleanClaim(claims, "email_verified"),
                     optionalText(claims, "name"));
-            return new VerifiedIdentity(identity, exp);
+            return new VerifiedJwt(new VerifiedIdentity(identity, exp), inference ? claims : null);
         } catch (AuthenticationException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/auth/OidcAuthenticator.java:156", e);
@@ -494,6 +494,13 @@ public final class OidcAuthenticator {
     }
 
     record VerifiedIdentity(OidcIdentity identity, long expiresAt) {}
+
+    record VerifiedJwt(VerifiedIdentity verified, JsonNode claims) {
+        @Override
+        public String toString() {
+            return "VerifiedJwt";
+        }
+    }
 
     public record OidcIdentity(
             String issuer,

@@ -16,9 +16,21 @@ final class OpenAiEmbeddings {
     private static final int MAX_TOKEN_IDS = 8192;
     private static final int MAX_DIMENSIONS = 8192;
     private static final int MAX_BASE64_CHARS = ((MAX_DIMENSIONS * Float.BYTES + 2) / 3) * 4;
-    private static final Set<String> FIELDS = Set.of("model", "input", "encoding_format", "dimensions", "user");
+    private static final Set<String> FIELDS =
+            Set.of("model", "input", "encoding_format", "dimensions", "user", "input_type");
+    private static final Set<String> INPUT_TYPES =
+            Set.of("search_document", "search_query", "classification", "clustering");
 
-    record Request(ObjectNode body, int count, boolean base64, int dimensions) {}
+    record Request(ObjectNode body, int count, boolean base64, int dimensions) {
+        String inputType() {
+            return body.path("input_type").stringValue(null);
+        }
+
+        boolean textInput() {
+            var input = body.path("input");
+            return input.isTextual() || (input.isArray() && input.path(0).isTextual());
+        }
+    }
 
     private OpenAiEmbeddings() {}
 
@@ -34,6 +46,9 @@ final class OpenAiEmbeddings {
         boolean base64 = format.isTextual() && "base64".equals(format.textValue());
         if (body.has("encoding_format") && !base64 && !matches(format, "float"))
             throw Failure.invalid("encoding_format", "Expected float or base64.");
+        var inputType = body.path("input_type");
+        if (body.has("input_type") && (!inputType.isTextual() || !INPUT_TYPES.contains(inputType.textValue())))
+            throw Failure.invalid("input_type", "Expected a supported Cohere text input type.");
         var length = body.path("dimensions");
         if (body.has("dimensions") && (!index(length, MAX_DIMENSIONS + 1) || length.intValue() == 0))
             throw Failure.invalid("dimensions", "Expected an integer from 1 to 8192.");
@@ -111,6 +126,13 @@ final class OpenAiEmbeddings {
             result.putObject("usage").put("prompt_tokens", prompt.longValue()).put("total_tokens", total.longValue());
         }
         return result;
+    }
+
+    static LlmUsageStore.Counts cohereCounts(JsonNode upstream) {
+        var reported = upstream.path("meta").path("billed_units").path("input_tokens");
+        return OpenAiChatJson.whole(reported)
+                ? new LlmUsageStore.Counts(reported.longValue(), 0, null, reported.longValue())
+                : null;
     }
 
     private static int floatDimensions(JsonNode vector) {

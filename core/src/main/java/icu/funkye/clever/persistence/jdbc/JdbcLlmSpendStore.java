@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
@@ -15,6 +16,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.stream.Collectors;
 
@@ -39,7 +41,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             """
             SELECT version,currency,daily_limit,budget_period,budget_timezone FROM clever_llm_team_budget WHERE team_id=?
             """;
-    private static final String SUMS =
+    static final String SUMS =
             """
             SELECT s.currency,
               SUM(CASE WHEN s.quote_state='estimated' THEN s.estimated_amount ELSE 0 END),
@@ -51,9 +53,11 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             WHERE s.team_id=?
             """;
     private final DataSource db;
+    private final JdbcLlmConditionalBudgets conditional;
 
     JdbcLlmSpendStore(DataSource db) {
         this.db = db;
+        this.conditional = new JdbcLlmConditionalBudgets(db);
     }
 
     @Override
@@ -245,6 +249,41 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     }
 
     @Override
+    public List<ConditionalBudgetState> conditionalBudgets(String team) throws SQLException {
+        return conditional.list(team);
+    }
+
+    @Override
+    public ConditionalBudgetState conditionalBudget(String team, String id) throws SQLException {
+        return conditional.get(team, id);
+    }
+
+    @Override
+    public ConditionalBudgetState createConditionalBudget(
+            String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
+            throws SQLException {
+        return createConditionalBudget(
+                team, new ConditionalSelectors(match, providerTags, null, Map.of(), null), terms);
+    }
+
+    @Override
+    public ConditionalBudgetState createConditionalBudget(
+            String team, ConditionalSelectors selectors, ConditionalTerms terms) throws SQLException {
+        return conditional.create(team, selectors, terms);
+    }
+
+    @Override
+    public ConditionalBudgetState replaceConditionalBudget(String team, String id, long version, ConditionalTerms terms)
+            throws SQLException {
+        return conditional.replace(team, id, version, terms);
+    }
+
+    @Override
+    public void deleteConditionalBudget(String team, String id, long version) throws SQLException {
+        conditional.delete(team, id, version);
+    }
+
+    @Override
     public List<Alert> alerts(String team, int limit) throws SQLException {
         return JdbcLlmBudgetAlerts.history(db, team, limit);
     }
@@ -272,7 +311,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             throw new IllegalArgumentException("Invalid budget scope or target");
     }
 
-    private static void verifyCaller(Connection c, String team, Scope scope, String subject) throws SQLException {
+    static void verifyCaller(Connection c, String team, Scope scope, String subject) throws SQLException {
         if (scope != Scope.CALLER) return;
         try (var s = statement(c, "SELECT jti,teams_json,permissions_json FROM clever_api_token WHERE jti=?", subject);
                 var row = s.executeQuery()) {
@@ -291,7 +330,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    private static void lockTeam(Connection c, String team) throws SQLException {
+    static void lockTeam(Connection c, String team) throws SQLException {
         if (LlmRegistry.PLATFORM.equals(team)) return;
         try (var s = statement(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
                 var row = s.executeQuery()) {
@@ -348,16 +387,20 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 throw zeroLimitExceeded(c, match.scope(), scoped.period(), scoped.timezone());
         }
 
+        var conditionalMatches = JdbcLlmConditionalBudgets.matching(c, caller, model);
+        long now = JdbcLlmQuotaStore.now(c);
+        for (var policy : conditionalMatches) {
+            if (policy.terms().limit().signum() == 0) throw JdbcLlmConditionalBudgets.exceeded(policy.terms(), now);
+        }
         var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
         var price = pricing.price();
         if (expectedPriceVersion != null && (price == null || pricing.version() != expectedPriceVersion))
             throw new PriceChanged();
-        long now = JdbcLlmQuotaStore.now(c);
         if (budget.limit() != null) {
             var window = budget.period().window(now, budget.timezone());
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
             var charged = period(c, team, budget.currency(), now, window).charged();
-            if ((budget.period() == Period.QUARTER && charged.compareTo(budget.limit()) >= 0)
+            if ((!budget.period().isUtcDay(budget.timezone()) && charged.compareTo(budget.limit()) >= 0)
                     || charged.add(price.hold()).compareTo(budget.limit()) > 0)
                 throw exhausted(null, budget.period(), window, now);
         }
@@ -372,6 +415,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     || charged.add(price.hold()).compareTo(scoped.limit()) > 0)
                 throw exhausted(match.scope(), scoped.period(), window, now);
         }
+        for (var policy : conditionalMatches) JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now);
         if (price == null) return;
         try (var s = statement(
                 c,
@@ -588,7 +632,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    private static Window union(Window first, Window second) {
+    static Window union(Window first, Window second) {
         return new Window(
                 Math.min(first.startsAtMs(), second.startsAtMs()), Math.max(first.resetsAtMs(), second.resetsAtMs()));
     }
@@ -615,7 +659,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    private static Totals totals(ResultSet r) throws SQLException {
+    static Totals totals(ResultSet r) throws SQLException {
         return new Totals(Currency.valueOf(r.getString(1)), r.getBigDecimal(2), r.getBigDecimal(3), r.getBigDecimal(4));
     }
 

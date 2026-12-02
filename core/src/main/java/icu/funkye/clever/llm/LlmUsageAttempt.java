@@ -143,7 +143,13 @@ final class LlmUsageAttempt {
                     case "azure-openai" -> "azure.ai.openai";
                     case "bedrock" -> "aws.bedrock";
                     case "vertex" -> "gcp.vertex_ai";
-                    case "zhipuai" -> "zhipuai";
+                    case OpenAiVideoWire.ADAPTER,
+                            RunwayVideoWire.ADAPTER,
+                            WanVideoWire.ADAPTER,
+                            SeedanceVideoWire.ADAPTER,
+                            OpenAiRerank.COHERE,
+                            OpenAiRerank.JINA,
+                            AzureCohere.ADAPTER -> route.adapter();
                     case null, default -> "openai";
                 };
         Map<String, Object> dimensions = new LinkedHashMap<>();

@@ -5,6 +5,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.net.URI;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** LLM catalog and team grants. Management projections never contain credential material. */
@@ -19,7 +20,24 @@ public interface LlmRegistry {
             String adapter,
             boolean enabled,
             boolean hasSecret,
-            long version) {}
+            long version,
+            Map<String, String> tags) {
+        public Provider {
+            tags = LlmResourceTags.immutable(tags);
+        }
+
+        public Provider(
+                String id,
+                String teamId,
+                String name,
+                String baseUrl,
+                String adapter,
+                boolean enabled,
+                boolean hasSecret,
+                long version) {
+            this(id, teamId, name, baseUrl, adapter, enabled, hasSecret, version, Map.of());
+        }
+    }
 
     enum Capability {
         CHAT("chat"),
@@ -114,7 +132,70 @@ public interface LlmRegistry {
             long version,
             Capability capability,
             String catalogModelId,
-            AnthropicPromptCache anthropicPromptCache) {
+            AnthropicPromptCache anthropicPromptCache,
+            Map<String, String> selectedProviderTags,
+            String selectedAccountId,
+            Map<String, String> selectedAccountTags,
+            String selectedMemberId) {
+        public Model {
+            selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
+            selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    null,
+                    Map.of(),
+                    null);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    Map.of());
+        }
+
         public Model(
                 String id,
                 String teamId,
@@ -153,9 +234,18 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
-        if (capability == Capability.VIDEO || "zhipuai".equals(adapter))
-            return capability == Capability.VIDEO && "zhipuai".equals(adapter);
-        if (capability == Capability.REALTIME || capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
+        if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
+            return capability == Capability.RERANK;
+        if (AzureCohere.ADAPTER.equals(adapter))
+            return capability == Capability.RERANK || capability == Capability.EMBEDDINGS;
+        if ("bedrock".equals(adapter) && capability == Capability.RERANK) return true;
+        boolean videoAdapter = OpenAiVideoWire.ADAPTER.equals(adapter)
+                || RunwayVideoWire.ADAPTER.equals(adapter)
+                || WanVideoWire.ADAPTER.equals(adapter)
+                || SeedanceVideoWire.ADAPTER.equals(adapter);
+        if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
+        if (capability == Capability.REALTIME) return openAiChatWire(adapter);
+        if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
@@ -173,11 +263,14 @@ public interface LlmRegistry {
             return providerModel != null && providerModel.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
         return switch (adapter) {
             case "bedrock" -> BedrockLlm.supportsModel(capability, providerModel);
-            case "zhipuai" -> "cogvideox-3".equals(providerModel);
+            case OpenAiVideoWire.ADAPTER -> "cogvideox-3".equals(providerModel);
+            case RunwayVideoWire.ADAPTER -> RunwayVideoWire.supportsModel(providerModel);
+            case WanVideoWire.ADAPTER -> WanVideoWire.supportsModel(providerModel);
+            case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.supportsModel(providerModel);
             case "vertex" ->
                 VertexLlm.supportsModel(
                         capability == Capability.GEMINI_GENERATE ? Capability.CHAT : capability, providerModel);
-            case AzureOpenAi.ADAPTER -> AzureOpenAi.deployment(providerModel);
+            case AzureOpenAi.ADAPTER, AzureCohere.ADAPTER -> AzureOpenAi.deployment(providerModel);
             default -> true;
         };
     }
@@ -194,7 +287,8 @@ public interface LlmRegistry {
             String inspectorCredential,
             LlmSemanticChatCache.Settings semanticCache,
             LlmSemanticRouting.Settings semanticRouting,
-            LlmChatEnsemble.Settings ensemble) {
+            LlmChatEnsemble.Settings ensemble,
+            LlmHeadroom.Policy headroom) {
         public static final int MAX_CACHE_TTL_SECONDS = 3600;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
@@ -220,6 +314,27 @@ public interface LlmRegistry {
                     null);
         }
 
+        public ChatPolicy(
+                long version,
+                LlmChatGuardrails.Policy guardrails,
+                int cacheTtlSeconds,
+                LlmExternalChatInspector.Config externalGuardrails,
+                String inspectorCredential,
+                LlmSemanticChatCache.Settings semanticCache,
+                LlmSemanticRouting.Settings semanticRouting,
+                LlmChatEnsemble.Settings ensemble) {
+            this(
+                    version,
+                    guardrails,
+                    cacheTtlSeconds,
+                    externalGuardrails,
+                    inspectorCredential,
+                    semanticCache,
+                    semanticRouting,
+                    ensemble,
+                    null);
+        }
+
         public ChatPolicy {
             if (version < 0
                     || cacheTtlSeconds < 0
@@ -230,6 +345,8 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("External guardrail configuration is required");
             if (semanticRouting != null && ensemble != null)
                 throw new IllegalArgumentException("Select a single Chat routing mode");
+            if (ensemble != null && headroom != null)
+                throw new IllegalArgumentException("Headroom requires direct Chat routing.");
             LlmExternalChatInspector.validateCredential(inspectorCredential);
         }
 

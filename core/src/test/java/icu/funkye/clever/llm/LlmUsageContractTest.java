@@ -3,24 +3,35 @@ package icu.funkye.clever.llm;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LlmOidcCallers;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmProviderAccountStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
@@ -222,6 +233,9 @@ class LlmUsageContractTest {
             exerciseSpending(db, writer, reader, threads, team, counts);
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseQuarterlyBudgets(db, writer, reader);
+            exerciseConditionalBudgets(db, writer, reader, threads);
+            exerciseProviderTagBudgets(db, replica, writer, reader);
+            exerciseAccountAndMemberBudgets(db, replica, writer, reader);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
         }
@@ -964,6 +978,406 @@ class LlmUsageContractTest {
         assertQuarterlyDenial(writer, caller, unpriced, "team", teamBudget.resetsAtMs());
         assertThat(reader.aggregate(team, caller, null).attempts()).isEqualTo(3);
         assertThat(peer.alerts(team, 100)).hasSize(5);
+        var daily = LlmSpendStore.Period.DAY;
+        String localZone = "America/New_York";
+        long localReset = daily.window(System.currentTimeMillis(), localZone).resetsAtMs();
+        var localDisabled = spend.replaceBudget(
+                team, new LlmSpendStore.Budget(teamBudget.budget().version() + 2, usd, null, daily, localZone));
+        var localCaller = peer.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        warnedCaller.budget().version() + 1, usd, BigDecimal.ZERO, block, List.of(), daily, localZone));
+        assertThat(spend.scopedBudget(team, callerScope, caller).budget()).isEqualTo(localCaller.budget());
+        assertSpendDenial(writer, caller, unpriced, "caller", daily, localReset);
+        peer.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        localCaller.budget().version(), usd, null, block, List.of(), daily, localZone));
+
+        var localProvider = spend.replaceScopedBudget(
+                team,
+                providerScope,
+                provider,
+                new LlmSpendStore.ScopedBudget(2, usd, BigDecimal.ZERO, block, List.of(), daily, localZone));
+        assertThat(peer.scopedBudget(team, providerScope, provider).budget()).isEqualTo(localProvider.budget());
+        assertSpendDenial(reader, caller, unpriced, "provider", daily, localReset);
+
+        var localTeam = peer.replaceBudget(
+                team,
+                new LlmSpendStore.Budget(localDisabled.budget().version(), usd, BigDecimal.ZERO, daily, localZone));
+        assertThat(spend.budget(team).budget()).isEqualTo(localTeam.budget());
+        assertSpendDenial(writer, caller, unpriced, "team", daily, localReset);
+        assertThat(reader.aggregate(team, caller, null).attempts()).isEqualTo(3);
+    }
+
+    private static void exerciseConditionalBudgets(
+            HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, ExecutorService threads) throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("conditional-budgets-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String caller = issueBudgetCaller(db, team);
+        String provider = UUID.randomUUID().toString();
+        String otherProvider = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        for (String id : List.of(provider, otherProvider))
+            registry.createProvider(
+                    new LlmRegistry.Provider(id, team, id, "https://example.invalid/v1", "openai", true, false, 0),
+                    null);
+        var model = new LlmRegistry.Model(
+                "a" + UUID.randomUUID().toString().substring(1), team, "one", provider, "priced", true, 0);
+        var differentModel =
+                new LlmRegistry.Model(model.id().toUpperCase(Locale.ROOT), team, "two", provider, "priced", true, 0);
+        var differentProvider = new LlmRegistry.Model(model.id(), team, "one", otherProvider, "priced", true, 0);
+        String differentCaller = caller.toUpperCase(Locale.ROOT);
+        if (caller.equals(differentCaller)) differentCaller = caller + "-other";
+        var match = new LlmQuotaPolicy.Match(caller, model.id(), provider);
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var usd = LlmSpendStore.Currency.USD;
+        var day = LlmSpendStore.Period.DAY;
+        var zero = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ZERO, day, "UTC");
+        var one = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ONE, day, "UTC");
+        var saved = spend.createConditionalBudget(team, match, zero);
+        String id = saved.budget().id();
+        assertThat(peer.conditionalBudgets(team)).containsExactly(saved);
+        assertSpendDenial(reader, caller, model, "conditional", day, saved.resetsAtMs());
+        assertThat(writer.aggregate(team, null, null).attempts()).isZero();
+        assertThat(peer.conditionalBudget(team, id).totals().held()).isZero();
+        assertThatThrownBy(() -> reader.begin(budgetAttempt(), caller, model, false, 0))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+
+        var enabled = peer.replaceConditionalBudget(team, id, saved.budget().version(), one);
+        assertThatThrownBy(() -> writer.begin(budgetAttempt(), caller, model, false, 0))
+                .isInstanceOfSatisfying(
+                        LlmSpendStore.PriceRequired.class, e -> assertThat(e).hasMessageContaining("conditional"));
+        assertThat(writer.aggregate(team, null, null).attempts()).isZero();
+        for (String target : List.of(provider, otherProvider))
+            spend.replacePricing(
+                    target,
+                    "priced",
+                    0,
+                    new LlmSpendStore.Price(usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
+        var used = new LlmUsageStore.Counts(1, 0, 0L, 1);
+        var misCaller = budgetAttempt();
+        var misModel = budgetAttempt();
+        var misProvider = budgetAttempt();
+        assertThat(writer.begin(misCaller, differentCaller, model, false, 0)).isTrue();
+        assertThat(reader.begin(misModel, caller, differentModel, false, 0)).isTrue();
+        assertThat(writer.begin(misProvider, caller, differentProvider, false, 0))
+                .isTrue();
+        for (var usage : List.of(misCaller, misModel, misProvider))
+            assertThat(reader.finish(usage, SUCCESS, used, 1, null)).isTrue();
+        assertThat(peer.conditionalBudget(team, id).totals().charged()).isZero();
+
+        var simultaneous = new CountDownLatch(1);
+        var keys = List.of(budgetAttempt(), budgetAttempt());
+        var first = threads.submit(() -> beginConditionalAttempt(writer, simultaneous, keys.getFirst(), caller, model));
+        var second = threads.submit(() -> beginConditionalAttempt(reader, simultaneous, keys.getLast(), caller, model));
+        simultaneous.countDown();
+        boolean firstAdmitted = first.get();
+        assertThat(second.get()).isNotEqualTo(firstAdmitted);
+        assertThat(peer.conditionalBudget(team, id).totals().held()).isEqualByComparingTo("1");
+        assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(4);
+        assertThat(writer.finish(firstAdmitted ? keys.getFirst() : keys.getLast(), SUCCESS, used, 1, null))
+                .isTrue();
+        var settled = peer.conditionalBudget(team, id).totals();
+        assertThat(settled.estimated()).isEqualByComparingTo("1");
+        assertThat(settled.held()).isZero();
+        assertSpendDenial(reader, caller, model, "conditional", day, saved.resetsAtMs());
+        assertThatThrownBy(() -> peer.replaceConditionalBudget(
+                        team,
+                        id,
+                        enabled.budget().version(),
+                        new LlmSpendStore.ConditionalTerms(LlmSpendStore.Currency.EUR, BigDecimal.ONE, day, "UTC")))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThatThrownBy(() ->
+                        peer.deleteConditionalBudget(team, id, saved.budget().version()))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        peer.deleteConditionalBudget(team, id, enabled.budget().version());
+        assertThat(spend.conditionalBudgets(team)).isEmpty();
+        assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(4);
+        assertThat(peer.createConditionalBudget(team, match, one).totals().estimated())
+                .isEqualByComparingTo("1");
+    }
+
+    private static void exerciseProviderTagBudgets(
+            HikariDataSource db, HikariDataSource replica, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("tagged-spend-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String caller = issueBudgetCaller(db, team);
+        String providerId = UUID.randomUUID().toString();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var owningRegistry = new JdbcLlmRegistry(db, cipher);
+        var servingRegistry = new JdbcLlmRegistry(replica, cipher);
+        var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        String base = "http://127.0.0.1:21222/v1";
+        var original = new LlmRegistry.Provider(providerId, team, "tag fixture", base, "openai", true, true, 0);
+        owningRegistry.createProvider(original, "test-key");
+        var alias = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "tagged", providerId, "priced", true, 0);
+        owningRegistry.createModel(alias);
+        var usd = LlmSpendStore.Currency.USD;
+        var day = LlmSpendStore.Period.DAY;
+        writer.spend()
+                .replacePricing(
+                        providerId,
+                        "priced",
+                        0,
+                        new LlmSpendStore.Price(
+                                usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
+        var counted = new LlmUsageStore.Counts(1, 0, 0L, 1);
+        var legacy = budgetAttempt();
+        assertThat(writer.begin(legacy, caller, alias, false, 0)).isTrue();
+        assertThat(reader.finish(legacy, SUCCESS, counted, 1, null)).isTrue();
+        var firstTags = Map.of("region", "CN", "tier", "沙盒");
+        var secondTags = Map.of("region", "cn", "tier", "沙盒");
+        var any = new LlmQuotaPolicy.Match(null, alias.id(), null);
+        var terms = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ONE, day, "UTC");
+        var firstBudget = reader.spend().createConditionalBudget(team, any, firstTags, terms);
+        String firstId = firstBudget.budget().id();
+        assertThat(firstBudget.totals().charged()).isZero();
+        owningRegistry.updateProvider(
+                new LlmRegistry.Provider(
+                        providerId, team, original.name(), base, original.adapter(), true, true, 0, firstTags),
+                false,
+                null);
+        var firstRoute = servingRegistry.resolve(team, "tagged");
+        var firstModel = servingRegistry.dispatchCurrent(firstRoute, policy, (model, wire, endpoint, secret) -> model);
+        assertThat(firstModel.selectedProviderTags()).isEqualTo(firstTags);
+        var firstKey = budgetAttempt();
+        assertThat(writer.begin(firstKey, caller, firstModel, true, 0)).isTrue();
+        assertThat(reader.spend().conditionalBudget(team, firstId).totals().held())
+                .isEqualByComparingTo("1");
+
+        servingRegistry.updateProvider(
+                new LlmRegistry.Provider(
+                        providerId, team, original.name(), base, original.adapter(), true, true, 1, secondTags),
+                false,
+                null);
+        assertThatThrownBy(() ->
+                        servingRegistry.dispatchCurrent(firstRoute, policy, (model, wire, endpoint, secret) -> model))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(reader.finish(firstKey, SUCCESS, counted, 1, null)).isTrue();
+        assertThat(reader.spend().conditionalBudget(team, firstId).totals().estimated())
+                .isEqualByComparingTo("1");
+
+        var secondModel = servingRegistry.dispatchCurrent(
+                servingRegistry.resolve(team, "tagged"), policy, (model, wire, endpoint, secret) -> model);
+        assertThat(secondModel.selectedProviderTags()).isEqualTo(secondTags);
+        var secondBudget = writer.spend().createConditionalBudget(team, any, secondTags, terms);
+        String secondId = secondBudget.budget().id();
+        assertThat(secondBudget.totals().charged()).isZero();
+        var secondKey = budgetAttempt();
+        assertThat(reader.begin(secondKey, caller, secondModel, false, 0)).isTrue();
+        assertThat(writer.finish(secondKey, SUCCESS, counted, 1, null)).isTrue();
+        assertThat(writer.spend().conditionalBudget(team, secondId).totals().estimated())
+                .isEqualByComparingTo("1");
+        assertThat(writer.spend().conditionalBudget(team, firstId).totals().estimated())
+                .isEqualByComparingTo("1");
+        assertSpendDenial(reader, caller, secondModel, "conditional", day, secondBudget.resetsAtMs());
+        assertThat(writer.aggregate(team, null, null).attempts()).isEqualTo(3);
+        try (var c = db.getConnection();
+                var select = c.prepareStatement(
+                        "SELECT COUNT(*) FROM clever_llm_usage_provider_tag WHERE request_id IN (?,?)")) {
+            select.setString(1, firstKey.requestId());
+            select.setString(2, secondKey.requestId());
+            try (var rows = select.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(4);
+            }
+        }
+    }
+
+    private static void exerciseAccountAndMemberBudgets(
+            HikariDataSource db, HikariDataSource replica, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        var identities = new JdbcIdentityStore(db);
+        identities.ensureBuiltInRoles();
+        var owner = identities.createUser("spend-owner-" + UUID.randomUUID(), null, null, "hash", true, List.of());
+        var outsider = identities.createUser("spend-other-" + UUID.randomUUID(), null, null, "hash", true, List.of());
+        var team = identities
+                .createTeam("member-spend-" + UUID.randomUUID(), "", owner.id(), List.of())
+                .id();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var catalog = new JdbcLlmRegistry(db, cipher);
+        var registry = new JdbcLlmRegistry(replica, cipher);
+        var accounts = new JdbcLlmProviderAccountStore(db, cipher);
+        String provider = UUID.randomUUID().toString();
+        String model = UUID.randomUUID().toString();
+        String alias = "credential-spend-" + UUID.randomUUID();
+        var registered = new LlmRegistry.Provider(
+                provider,
+                LlmRegistry.PLATFORM,
+                provider,
+                "http://127.0.0.1:21222/v1",
+                "openai",
+                true,
+                true,
+                0,
+                Map.of("region", "provider"));
+        catalog.createProvider(registered, "primary-fixture");
+        catalog.createModel(new LlmRegistry.Model(model, LlmRegistry.PLATFORM, alias, provider, "priced", true, 0));
+        catalog.grantModel(model, team);
+        var grant = catalog.models(team, "", 10).getFirst();
+        assertThat(accounts.replacePrimaryTags(provider, 0, Map.of("region", "CN"))
+                        .providerVersion())
+                .isEqualTo(1);
+        assertThatThrownBy(() -> accounts.replacePrimaryTags(provider, 0, Map.of()))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        var secondary = accounts.replaceSecondary(
+                        provider, 1, 0, true, true, "secondary-fixture", Map.of("region", "cn"))
+                .accounts()
+                .getLast();
+        var jwt = new LocalJwtService(Optional.of("llm-member-budget-test-only-signing-key"));
+        var auth = new AuthService(
+                CleverConfig.fromSystem(),
+                jwt,
+                new JdbcApiTokenStore(db),
+                identities,
+                new SessionTokenService(new JdbcSessionTokenStore(db)));
+        var access = new LlmCallerAccess(
+                auth,
+                registry,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                LlmOidcCallers.disabled(),
+                registry,
+                new JdbcLlmProviderAccountStore(replica, cipher));
+        var firstCaller = budgetCaller(catalog, access, jwt, team, owner.id(), grant.id());
+        var secondCaller = budgetCaller(catalog, access, jwt, team, owner.id(), grant.id());
+        var nonMember = budgetCaller(catalog, access, jwt, team, outsider.id(), grant.id());
+        var usd = LlmSpendStore.Currency.USD;
+        var day = LlmSpendStore.Period.DAY;
+        var terms = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ONE, day, "UTC");
+        var any = new LlmQuotaPolicy.Match(null, null, null);
+        var member = new LlmSpendStore.ConditionalSelectors(any, Map.of(), null, Map.of(), owner.id());
+        var memberBudget = writer.spend().createConditionalBudget(team, member, terms);
+        var selectors = new LlmSpendStore.ConditionalSelectors(
+                any, Map.of("region", "provider"), provider, Map.of("region", "CN"), owner.id());
+        var tagged = reader.spend().createConditionalBudget(team, selectors, terms);
+        assertThatThrownBy(() -> reader.spend()
+                        .createConditionalBudget(
+                                team,
+                                new LlmSpendStore.ConditionalSelectors(any, Map.of(), null, Map.of(), outsider.id()),
+                                terms))
+                .isInstanceOf(NoSuchElementException.class);
+        writer.spend()
+                .replacePricing(
+                        provider,
+                        "priced",
+                        0,
+                        new LlmSpendStore.Price(
+                                usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
+
+        var route = access.candidates(firstCaller, alias).getFirst();
+        var primarySelection = access.providerAccounts(route).choices().getFirst();
+        var primaryModel =
+                access.dispatchAccount(firstCaller, route, primarySelection, (id, picked, wire, uri, secret) -> {
+                    assertThat(secret).isEqualTo("primary-fixture");
+                    return picked;
+                });
+        assertThat(primaryModel.selectedAccountId()).isEqualTo(provider);
+        assertThat(primaryModel.selectedAccountTags()).containsExactly(Map.entry("region", "CN"));
+        assertThat(primaryModel.selectedMemberId()).isEqualTo(owner.id());
+        var first = budgetAttempt();
+        assertThat(writer.begin(first, firstCaller.credentialId(), primaryModel, false, 0))
+                .isTrue();
+        assertThat(reader.spend()
+                        .conditionalBudget(team, tagged.budget().id())
+                        .totals()
+                        .held())
+                .isEqualByComparingTo("1");
+
+        accounts.replacePrimaryTags(provider, 1, Map.of("region", "new"));
+        assertThat(reader.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 0, 0L, 1), 1, null))
+                .isTrue();
+        assertThat(reader.spend()
+                        .conditionalBudget(team, tagged.budget().id())
+                        .totals()
+                        .estimated())
+                .isEqualByComparingTo("1");
+
+        var fresh = access.candidates(secondCaller, alias).getFirst();
+        var backup = access.providerAccounts(fresh).choices().getLast();
+        var secondModel = access.dispatchAccount(secondCaller, fresh, backup, (id, picked, wire, uri, secret) -> {
+            assertThat(secret).isEqualTo("secondary-fixture");
+            return picked;
+        });
+        assertThat(secondModel.selectedAccountId()).isEqualTo(secondary.id());
+        assertThat(secondModel.selectedAccountTags()).containsExactly(Map.entry("region", "cn"));
+        assertThat(secondModel.selectedMemberId()).isEqualTo(owner.id());
+        assertSpendDenial(
+                reader, secondCaller.credentialId(), secondModel, "conditional", day, memberBudget.resetsAtMs());
+
+        var unrelated = access.dispatchAccount(nonMember, fresh, backup, (id, picked, wire, uri, secret) -> picked);
+        assertThat(unrelated.selectedMemberId()).isNull();
+        var unrelatedAttempt = budgetAttempt();
+        assertThat(reader.begin(unrelatedAttempt, nonMember.credentialId(), unrelated, false, 0))
+                .isTrue();
+        assertThat(writer.finish(unrelatedAttempt, SUCCESS, new LlmUsageStore.Counts(1, 0, 0L, 1), 1, null))
+                .isTrue();
+        var backupTags =
+                new LlmSpendStore.ConditionalSelectors(any, Map.of(), secondary.id(), Map.of("region", "cn"), null);
+        var backupBudget = writer.spend().createConditionalBudget(team, backupTags, terms);
+        assertThat(backupBudget.totals().estimated()).isEqualByComparingTo("1");
+        var caseVariant = reader.spend()
+                .createConditionalBudget(
+                        team,
+                        new LlmSpendStore.ConditionalSelectors(
+                                any, Map.of(), secondary.id(), Map.of("region", "CN"), null),
+                        terms);
+        assertThat(caseVariant.totals().estimated()).isZero();
+        assertThat(reader.spend()
+                        .conditionalBudget(team, memberBudget.budget().id())
+                        .totals()
+                        .estimated())
+                .isEqualByComparingTo("1");
+        assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(2);
+    }
+
+    private static AuthService.ApiCaller budgetCaller(
+            JdbcLlmRegistry registry,
+            LlmCallerAccess access,
+            LocalJwtService jwt,
+            String team,
+            String owner,
+            String model)
+            throws Exception {
+        long now = Instant.now().getEpochSecond();
+        var token = new ApiTokenRecord(
+                UUID.randomUUID().toString(),
+                owner,
+                "member-budget-fixture-" + UUID.randomUUID(),
+                Set.of("llm.invoke"),
+                Set.of(team),
+                false,
+                now,
+                now + 3600,
+                null);
+        registry.issue(token, Set.of(model));
+        return access.verify(new GatewayRequest(
+                "GET",
+                "/v1/models",
+                null,
+                Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                new byte[0],
+                null));
+    }
+
+    private static boolean beginConditionalAttempt(
+            LlmUsageStore store, CountDownLatch start, LlmUsageStore.Key key, String caller, LlmRegistry.Model model)
+            throws Exception {
+        start.await();
+        try {
+            return store.begin(key, caller, model, false, 0);
+        } catch (LlmSpendStore.Exceeded denied) {
+            assertThat(denied).hasMessageContaining("conditional");
+            return false;
+        }
     }
 
     private static String insertLegacyDailyAlert(HikariDataSource db, String team, String caller, long startsAt)
@@ -1000,10 +1414,20 @@ class LlmUsageContractTest {
 
     private static void assertQuarterlyDenial(
             LlmUsageStore store, String caller, LlmRegistry.Model model, String scope, long resetsAt) {
+        assertSpendDenial(store, caller, model, scope, LlmSpendStore.Period.QUARTER, resetsAt);
+    }
+
+    private static void assertSpendDenial(
+            LlmUsageStore store,
+            String caller,
+            LlmRegistry.Model model,
+            String scope,
+            LlmSpendStore.Period period,
+            long resetsAt) {
         assertThatThrownBy(() -> store.begin(budgetAttempt(), caller, model, false, 0))
                 .isInstanceOfSatisfying(LlmSpendStore.Exceeded.class, exceeded -> {
                     assertThat(exceeded).hasMessageContaining(scope);
-                    assertThat(exceeded.period()).isEqualTo(LlmSpendStore.Period.QUARTER);
+                    assertThat(exceeded.period()).isEqualTo(period);
                     assertThat(exceeded.resetsAtMs()).isEqualTo(resetsAt);
                     assertThat(exceeded.retryAfter()).isPositive();
                     assertThat(resetsAt - exceeded.retryAfter() * 1_000)

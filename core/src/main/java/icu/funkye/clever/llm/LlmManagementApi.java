@@ -34,9 +34,11 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 public final class LlmManagementApi {
@@ -292,7 +294,7 @@ public final class LlmManagementApi {
             }
             if (b.has("daily_limit")) {
                 var current = spend.budget(team(r)).budget();
-                requireLegacyDayVersion(budget.version(), current.version(), current.period());
+                requireLegacyDayVersion(budget.version(), current.version(), current.period(), current.timezone());
             }
             return json(200, budgetView(spend.replaceBudget(team(r), budget)));
         }));
@@ -317,19 +319,144 @@ public final class LlmManagementApi {
                 var budget = scopedBudget(input);
                 if (input.has("daily_limit")) {
                     var current = spend.scopedBudget(team(r), scope, subject).budget();
-                    requireLegacyDayVersion(budget.version(), current.version(), current.period());
+                    requireLegacyDayVersion(budget.version(), current.version(), current.period(), current.timezone());
                 }
                 return json(
                         200,
                         scopedBudgetView(scope, subject, spend.replaceScopedBudget(team(r), scope, subject, budget)));
             }));
         }
+        registerConditionalBudgets(router, spend);
         router.get(BASE + "budget-alerts", secure("llm_budget_alert", AuditAction.READ, r -> {
             var result = JSON.createObjectNode();
             var items = result.putArray("items");
             for (var alert : spend.alerts(team(r), budgetAlertLimit(r))) items.add(budgetAlertView(alert));
             return json(200, result);
         }));
+    }
+
+    private void registerConditionalBudgets(Router router, LlmSpendStore spend) {
+        var path = BASE + "conditional-budgets";
+        var item = path + "/{id}";
+        var resource = "llm_conditional_budget";
+        router.get(path, secure(resource, AuditAction.READ, r -> {
+            var result = JSON.createObjectNode();
+            var items = result.putArray("items");
+            for (var policy : spend.conditionalBudgets(team(r))) items.add(conditionalBudgetView(policy));
+            return json(200, result);
+        }));
+        router.get(
+                item,
+                secure(
+                        resource,
+                        AuditAction.READ,
+                        r -> json(
+                                200, conditionalBudgetView(spend.conditionalBudget(team(r), conditionalBudgetId(r))))));
+        router.post(path, secure(resource, AuditAction.CREATE, r -> {
+            var input = body(r, "match", "currency", "period", "timezone", "limit");
+            var match = conditionalBudgetMatch(team(r), input.get("match"));
+            return json(
+                    201, conditionalBudgetView(spend.createConditionalBudget(team(r), match, conditionalTerms(input))));
+        }));
+        router.put(item, secure(resource, AuditAction.UPDATE, r -> {
+            var input = body(r, "version", "currency", "period", "timezone", "limit");
+            return json(
+                    200,
+                    conditionalBudgetView(spend.replaceConditionalBudget(
+                            team(r), conditionalBudgetId(r), version(input, false), conditionalTerms(input))));
+        }));
+        router.delete(item, secure(resource, AuditAction.DELETE, r -> {
+            if (r.queryParams().size() != 1) throw new BadInput("Delete requires exactly one version");
+            spend.deleteConditionalBudget(team(r), conditionalBudgetId(r), deleteVersion(r));
+            return GatewayResponse.empty(204);
+        }));
+    }
+
+    private static String conditionalBudgetId(GatewayRequest request) {
+        String id = id(request);
+        if (id == null || !id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+            throw new BadInput("Invalid conditional budget ID");
+        return id;
+    }
+
+    private LlmSpendStore.ConditionalSelectors conditionalBudgetMatch(String team, JsonNode value) throws SQLException {
+        if (!(value instanceof ObjectNode object) || object.isEmpty())
+            throw new BadInput("Expected at least one conditional spend selector");
+        var providerTags = new TreeMap<String, String>();
+        var accountTags = new TreeMap<String, String>();
+        for (var entry : object.properties()) {
+            String key = entry.getKey();
+            if (Set.of("caller_id", "model_id", "provider_id", "provider_account_id", "member_id")
+                    .contains(key)) continue;
+            if (!entry.getValue().isTextual()) throw new BadInput("Invalid conditional spend selector");
+            if (key.startsWith(LlmResourceTags.PROVIDER_CONDITION_PREFIX))
+                providerTags.put(
+                        key.substring(LlmResourceTags.PROVIDER_CONDITION_PREFIX.length()),
+                        entry.getValue().textValue());
+            else if (key.startsWith(LlmResourceTags.ACCOUNT_CONDITION_PREFIX))
+                accountTags.put(
+                        key.substring(LlmResourceTags.ACCOUNT_CONDITION_PREFIX.length()),
+                        entry.getValue().textValue());
+            else throw new BadInput("Invalid conditional spend selector");
+        }
+        String caller = object.has("caller_id") ? field(object, "caller_id", 64, null) : null;
+        String model = object.has("model_id") ? field(object, "model_id", 36, null) : null;
+        String provider = object.has("provider_id") ? field(object, "provider_id", 36, null) : null;
+        String account = object.has("provider_account_id") ? field(object, "provider_account_id", 36, null) : null;
+        String member = object.has("member_id") ? field(object, "member_id", 36, null) : null;
+        LlmSpendStore.ConditionalSelectors match;
+        try {
+            match = new LlmSpendStore.ConditionalSelectors(
+                    new LlmQuotaPolicy.Match(caller, model, provider), providerTags, account, accountTags, member);
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
+        if (model != null)
+            registry.model(team, model).filter(row -> model.equals(row.id())).orElseThrow();
+        if (provider != null)
+            registry.provider(team, provider)
+                    .filter(row -> provider.equals(row.id()))
+                    .orElseThrow();
+        return match;
+    }
+
+    private static LlmSpendStore.ConditionalTerms conditionalTerms(ObjectNode input) {
+        var terms = budgetTerms(input);
+        try {
+            return new LlmSpendStore.ConditionalTerms(currency(input), terms.limit(), terms.period(), terms.timezone());
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
+    }
+
+    private static ObjectNode conditionalBudgetView(LlmSpendStore.ConditionalBudgetState state) {
+        var budget = state.budget();
+        var terms = budget.terms();
+        var result = budgetView(
+                        budget.version(),
+                        terms.limit(),
+                        terms.period(),
+                        terms.timezone(),
+                        state.startsAtMs(),
+                        state.resetsAtMs(),
+                        state.totals())
+                .put("id", budget.id());
+        result.remove("daily_limit");
+        var match = result.putObject("match");
+        var selectors = budget.selectors();
+        var ids = selectors.ids();
+        if (ids.callerId() != null) match.put("caller_id", ids.callerId());
+        if (ids.modelId() != null) match.put("model_id", ids.modelId());
+        if (ids.providerId() != null) match.put("provider_id", ids.providerId());
+        if (selectors.accountId() != null) match.put("provider_account_id", selectors.accountId());
+        if (selectors.memberId() != null) match.put("member_id", selectors.memberId());
+        selectors
+                .providerTags()
+                .forEach((key, value) -> match.put(LlmResourceTags.PROVIDER_CONDITION_PREFIX + key, value));
+        selectors
+                .accountTags()
+                .forEach((key, value) -> match.put(LlmResourceTags.ACCOUNT_CONDITION_PREFIX + key, value));
+        return result;
     }
 
     private String budgetSubject(GatewayRequest request, LlmSpendStore.Scope scope) throws SQLException {
@@ -348,8 +475,9 @@ public final class LlmManagementApi {
 
     private record BudgetTerms(BigDecimal limit, LlmSpendStore.Period period, String timezone) {}
 
-    private static void requireLegacyDayVersion(long requested, long current, LlmSpendStore.Period period) {
-        if (requested != current || period != LlmSpendStore.Period.DAY) throw new LlmRegistry.Conflict();
+    private static void requireLegacyDayVersion(
+            long requested, long current, LlmSpendStore.Period period, String timezone) {
+        if (requested != current || !period.isUtcDay(timezone)) throw new LlmRegistry.Conflict();
     }
 
     private static BudgetTerms budgetTerms(ObjectNode input) {
@@ -550,7 +678,7 @@ public final class LlmManagementApi {
                 .put("resets_at_ms", resetsAt)
                 .putNull("daily_limit");
         if (limit == null) return result.putNull("limit").putNull("remaining").putNull("overrun");
-        if (period == LlmSpendStore.Period.DAY) result.put("daily_limit", moneyText(limit));
+        if (period.isUtcDay(timezone)) result.put("daily_limit", moneyText(limit));
         BigDecimal balance = limit.subtract(totals.charged());
         return result.put("limit", moneyText(limit))
                 .put("remaining", moneyText(balance.max(BigDecimal.ZERO)))
@@ -589,16 +717,22 @@ public final class LlmManagementApi {
                         "llm_provider_account",
                         AuditAction.READ,
                         r -> json(200, accountView(accounts.settings(id(r))))));
+        router.put(path + "/primary", secure("llm_provider_account", AuditAction.UPDATE, r -> {
+            var input = body(r, "provider_version", "tags");
+            if (!input.has("tags")) throw new BadInput("Expected provider account tags");
+            var provider = requireAccountProvider(r, accountProviderVersion(input));
+            return json(
+                    200,
+                    accountView(accounts.replacePrimaryTags(provider.id(), provider.version(), accountTags(input))));
+        }));
         router.put(path + "/secondary", secure("llm_provider_account", AuditAction.UPDATE, r -> {
-            var input = body(r, "provider_version", "version", "enabled", "secret");
+            var input = body(r, "provider_version", "version", "enabled", "secret", "tags");
             if (!input.has("enabled")) throw new BadInput("Expected boolean enabled");
             boolean enabled = enabled(input, false);
             long version = version(input, false);
             long providerVersion = accountProviderVersion(input);
-            var provider = registry.provider(LlmRegistry.PLATFORM, id(r)).orElseThrow();
-            if (!LlmProviderAccountStore.supports(provider.adapter()))
-                throw new BadInput("Provider adapter does not support API-key accounts");
-            if (provider.version() != providerVersion) throw new LlmRegistry.Conflict();
+            var provider = requireAccountProvider(r, providerVersion);
+            var tags = accountTags(input);
             boolean replace = input.has("secret");
             String secret = replace && !input.get("secret").isNull() ? field(input, "secret", 8192, null) : null;
             if (secret != null) validateProviderSecret(provider.adapter(), provider.baseUrl(), secret);
@@ -606,11 +740,28 @@ public final class LlmManagementApi {
                 return json(
                         200,
                         accountView(accounts.replaceSecondary(
-                                provider.id(), providerVersion, version, enabled, replace, secret)));
+                                provider.id(), providerVersion, version, enabled, replace, secret, tags)));
             } catch (IllegalArgumentException invalid) {
                 throw new BadInput("An enabled secondary account requires a key for the current provider endpoint");
             }
         }));
+    }
+
+    private LlmRegistry.Provider requireAccountProvider(GatewayRequest request, long providerVersion)
+            throws SQLException {
+        var provider = registry.provider(LlmRegistry.PLATFORM, id(request)).orElseThrow();
+        if (!LlmProviderAccountStore.supports(provider.adapter()))
+            throw new BadInput("Provider adapter does not support API-key accounts");
+        if (provider.version() != providerVersion) throw new LlmRegistry.Conflict();
+        return provider;
+    }
+
+    private static Map<String, String> accountTags(ObjectNode input) {
+        try {
+            return input.has("tags") ? LlmResourceTags.read(input.get("tags")) : null;
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
     }
 
     private static long accountProviderVersion(ObjectNode input) {
@@ -626,7 +777,7 @@ public final class LlmManagementApi {
                 .put("provider_version", settings.providerVersion());
         var accounts = result.putArray("accounts");
         for (var account : settings.accounts()) {
-            accounts.addObject()
+            var row = accounts.addObject()
                     .put("id", account.id())
                     .put("slot", account.primary() ? "primary" : "secondary")
                     .put("version", account.version())
@@ -640,6 +791,7 @@ public final class LlmManagementApi {
                     .put("input_tokens_24h", account.inputTokens24h())
                     .put("output_tokens_24h", account.outputTokens24h())
                     .put("last_reason", account.lastReason());
+            account.tags().forEach(row.putObject("tags")::put);
         }
         return result;
     }
@@ -774,7 +926,8 @@ public final class LlmManagementApi {
                 "external_guardrails",
                 "semantic_cache",
                 "semantic_routing",
-                "ensemble");
+                "ensemble",
+                "headroom");
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
@@ -802,10 +955,18 @@ public final class LlmManagementApi {
                     external.credential(),
                     semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()),
                     semanticRouting,
-                    ensemble);
+                    ensemble,
+                    headroomPolicy(input.get("headroom"), current.headroom()));
         } catch (IllegalArgumentException invalid) {
             throw new BadInput("Invalid Chat policy");
         }
+        if (responsesPolicy(model.capability())
+                && (policy.guardrails() != null
+                        || policy.externalGuardrails() != null
+                        || policy.cacheTtlSeconds() != 0
+                        || policy.semanticRouting() != null
+                        || policy.ensemble() != null))
+            throw new BadInput("Only Headroom is supported for this model alias");
         var routing = semanticInput == null ? null : policy.semanticRouting();
         var ensemble = ensembleInput == null ? null : policy.ensemble();
         if (routing == null && ensemble == null)
@@ -870,6 +1031,31 @@ public final class LlmManagementApi {
                 config, credential == null ? current.inspectorCredential() : credential.textValue());
     }
 
+    private LlmHeadroom.Policy headroomPolicy(JsonNode input, LlmHeadroom.Policy current) {
+        if (input == null) return current;
+        if (input.isNull()) return null;
+        if (!(input instanceof ObjectNode object)) throw new BadInput("Invalid Headroom configuration");
+        var configJson = object.deepCopy();
+        var credential = configJson.remove("credential");
+        var config = LlmHeadroom.Config.parse(configJson);
+        boolean changedEndpoint =
+                current == null || !current.config().endpoint().equals(config.endpoint());
+        if (changedEndpoint) {
+            if (current != null && current.credential() != null && credential == null)
+                throw new BadInput(
+                        "Changing the Headroom endpoint requires a replacement credential or explicit clear");
+            try {
+                targets.validate(config.endpoint());
+            } catch (RuntimeException invalid) {
+                throw new BadInput("Invalid or disallowed Headroom endpoint");
+            }
+        }
+        if (credential != null && !credential.isNull() && !credential.isTextual())
+            throw new BadInput("Invalid Headroom credential");
+        String retained = current == null ? null : current.credential();
+        return new LlmHeadroom.Policy(config, credential == null ? retained : credential.textValue());
+    }
+
     private LlmSemanticChatCache.Settings semanticChatPolicy(
             JsonNode input, LlmRegistry.ChatPolicy current, String team, int ttl) throws SQLException {
         if (input == null) return ttl == 0 ? null : current.semanticCache();
@@ -897,15 +1083,28 @@ public final class LlmManagementApi {
                 .orElseThrow();
         if (model.capability() != LlmRegistry.Capability.CHAT
                 && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
-                && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT)
-            throw new BadInput("This policy requires a Chat model alias");
+                && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT
+                && model.capability() != LlmRegistry.Capability.GEMINI_GENERATE
+                && !responsesPolicy(model.capability()))
+            throw new BadInput("This policy requires a Chat or stateless Responses model alias");
         return model;
+    }
+
+    private static boolean responsesPolicy(LlmRegistry.Capability capability) {
+        return capability == LlmRegistry.Capability.RESPONSES || capability == LlmRegistry.Capability.RESPONSES_BRIDGE;
     }
 
     private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {
         var value = JSON.createObjectNode()
                 .put("version", policy.version())
                 .put("cache_ttl_seconds", policy.cacheTtlSeconds());
+        if (policy.headroom() != null)
+            value.set(
+                    "headroom",
+                    policy.headroom()
+                            .config()
+                            .toJson()
+                            .put("has_credential", policy.headroom().credential() != null));
         if (policy.guardrails() == null) value.putNull("guardrails");
         else value.set("guardrails", policy.guardrails().toJson());
         if (policy.externalGuardrails() != null)
@@ -1077,7 +1276,7 @@ public final class LlmManagementApi {
 
     private GatewayResponse saveProvider(GatewayRequest r) throws Exception {
         boolean create = id(r) == null;
-        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version");
+        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version", "tags");
         LlmRegistry.Provider old =
                 create ? null : registry.provider(team(r), id(r)).orElseThrow();
         long version = version(b, create);
@@ -1086,7 +1285,8 @@ public final class LlmManagementApi {
         String base = field(b, "base_url", 2048, create ? null : old.baseUrl());
         String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
         if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)
-                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO))
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
@@ -1097,6 +1297,12 @@ public final class LlmManagementApi {
         if (!create && changedUrl && old.hasSecret() && !replace)
             throw new BadInput("Changing base_url requires a replacement secret or an explicit clear");
         boolean hasSecret = replace ? secret != null : !create && old.hasSecret();
+        Map<String, String> tags;
+        try {
+            tags = b.has("tags") ? LlmResourceTags.read(b.get("tags")) : create ? Map.of() : old.tags();
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
         var p = new LlmRegistry.Provider(
                 create ? newId() : old.id(),
                 team(r),
@@ -1105,7 +1311,8 @@ public final class LlmManagementApi {
                 adapter,
                 enabled(b, create || old.enabled()),
                 hasSecret,
-                version);
+                version,
+                tags);
         if (create) registry.createProvider(p, secret);
         else registry.updateProvider(p, replace, secret);
         return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
@@ -1114,7 +1321,7 @@ public final class LlmManagementApi {
     private static void validateProviderSecret(String adapter, String base, String secret) {
         try {
             switch (adapter) {
-                case AzureOpenAi.ADAPTER -> AzureOpenAi.validateCredential(secret);
+                case AzureOpenAi.ADAPTER, AzureCohere.ADAPTER -> AzureOpenAi.validateCredential(secret);
                 case "bedrock" -> BedrockLlm.validateCredential(URI.create(base), secret);
                 case "vertex" -> VertexLlm.validateCredential(URI.create(base), secret);
                 default -> {
@@ -1132,6 +1339,7 @@ public final class LlmManagementApi {
             URI uri = new URI(base);
             switch (adapter) {
                 case AzureOpenAi.ADAPTER -> AzureOpenAi.version(uri);
+                case AzureCohere.ADAPTER -> AzureCohere.validateBase(uri);
                 case "bedrock" -> BedrockLlm.validateBase(uri);
                 case "vertex" -> VertexLlm.validateBase(uri);
                 default -> {
@@ -1258,6 +1466,10 @@ public final class LlmManagementApi {
                 .put("enabled", p.enabled())
                 .put("has_secret", !shared && p.hasSecret())
                 .put("version", p.version());
+        if (!p.tags().isEmpty()) {
+            var tags = view.putObject("tags");
+            p.tags().forEach(tags::put);
+        }
         return shared ? view.put("shared", true) : view;
     }
 

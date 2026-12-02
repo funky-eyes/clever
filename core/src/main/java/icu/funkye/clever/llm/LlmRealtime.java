@@ -9,6 +9,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.WebSocketEndpoint;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
@@ -25,6 +26,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -55,6 +57,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
 
     private final LlmCallerAccess callers;
     private final UpstreamTargetPolicy targets;
+    private final AzureOpenAi azure;
     private final LlmUsageStore usageStore;
     private final PlatformRuntimeMetrics metrics;
     private final Duration connectTimeout;
@@ -74,8 +77,19 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             UpstreamTargetPolicy targets,
             LlmUsageStore usageStore,
             PlatformRuntimeMetrics metrics,
-            Duration connectTimeout) {
-        this(callers, targets, usageStore, metrics, connectTimeout, SESSION_LIMIT, IDLE_LIMIT, GRANT_AGE, MAX_SESSIONS);
+            Duration connectTimeout,
+            ApacheLlmTransport http) {
+        this(
+                callers,
+                targets,
+                usageStore,
+                metrics,
+                connectTimeout,
+                SESSION_LIMIT,
+                IDLE_LIMIT,
+                GRANT_AGE,
+                MAX_SESSIONS,
+                new AzureOpenAi(http));
     }
 
     LlmRealtime(
@@ -87,9 +101,11 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             Duration sessionLimit,
             Duration idleLimit,
             Duration grantAge,
-            int maxSessions) {
+            int maxSessions,
+            AzureOpenAi azure) {
         this.callers = callers;
         this.targets = targets;
+        this.azure = azure;
         this.usageStore = usageStore;
         this.metrics = metrics;
         this.connectTimeout = connectTimeout;
@@ -123,7 +139,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             String alias = LlmRealtimeWire.alias(request.query());
             var route = callers.candidates(caller, alias).stream()
                     .filter(candidate -> candidate.priority() == 0
-                            && "openai".equals(candidate.adapter())
+                            && LlmRegistry.openAiChatWire(candidate.adapter())
                             && LlmRegistry.Capability.REALTIME == candidate.capability())
                     .findFirst()
                     .orElseThrow(LlmCallerAccess.Denied::new);
@@ -185,8 +201,11 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             long deadline,
             Admission admission)
             throws Exception {
-        if (!LlmRealtimeWire.validSecret(secret)) throw OpenAiApi.Failure.provider();
-        var target = LlmRealtimeWire.target(base, model.providerModel(), targets);
+        boolean azureTarget = AzureOpenAi.ADAPTER.equals(route.adapter());
+        if (!azureTarget && !LlmRealtimeWire.validSecret(secret)) throw OpenAiApi.Failure.provider();
+        var target = azureTarget
+                ? LlmRealtimeWire.azureTarget(base, model.providerModel(), targets)
+                : LlmRealtimeWire.target(base, model.providerModel(), targets);
         if (request.requestAborted().isAborted() || !client.isOpen()) throw new InterruptedException();
         long lease = Math.addExact(sessionLimit.toMillis(), connectTimeout.toMillis() + 5_000);
         var observation = new LlmRoutingSignal.Attempt(
@@ -212,6 +231,12 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                 sessions.add(session);
                 registered = true;
             }
+            long authBudget = deadline - System.nanoTime();
+            if (authBudget <= 0) throw new HttpTimeoutException("Realtime upgrade timed out");
+            Map<String, String> headers = azureTarget
+                    ? azure.authorize(base, secret, Duration.ofNanos(authBudget), request.requestAborted())
+                            .headers()
+                    : Map.of("Authorization", "Bearer " + secret);
             callers.dispatch(caller, route, (fresh, current, wire, endpoint, providerSecret) -> {
                 session.verifyBinding(current, wire, endpoint, providerSecret);
                 long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
@@ -223,7 +248,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                         eventLoops,
                         tls,
                         target,
-                        secret,
+                        headers,
                         Math.min(MAX_CONNECT_MILLIS, remaining),
                         request.requestAborted());
                 if (!session.socket.isOpen() || session.ended()) throw new IOException("Realtime upstream closed");
@@ -431,7 +456,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
         }
 
         private void verifyBinding(LlmRegistry.Model current, String adapter, URI endpoint, String secret) {
-            if (!"openai".equals(adapter)
+            if (!route.adapter().equals(adapter)
                     || !model.equals(current)
                     || !base.equals(endpoint)
                     || secret == null

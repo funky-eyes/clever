@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 
@@ -47,11 +48,11 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
             provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
-            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id)
+            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id,member_id)
             """;
     private static final String UNMETERED = INSERT
             + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,? WHERE NOT EXISTS (
+            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,? WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
             AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE)
@@ -60,10 +61,15 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
               AND NOT EXISTS (SELECT 1 FROM clever_llm_scoped_budget
                   WHERE team_id=? AND daily_limit IS NOT NULL AND enforcement='BLOCK'
                     AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?)))
+              AND NOT EXISTS (SELECT 1 FROM clever_llm_conditional_budget
+                  WHERE team_id=? AND spend_limit IS NOT NULL AND provider_tags IS NULL AND account_tags IS NULL
+                    AND (caller_id IS NULL OR caller_id=?) AND (model_id IS NULL OR model_id=?)
+                    AND (provider_id IS NULL OR provider_id=?) AND (account_id IS NULL OR account_id=?)
+                    AND (member_id IS NULL OR member_id=?))
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
     private static final String METERED =
-            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?,?)";
+            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?,?,?)";
     private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
     private static final String FINISH =
             """
@@ -139,6 +145,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
         try (var c = db.getConnection()) {
             if (expectedPriceVersion == null
+                    && model.selectedProviderTags().isEmpty()
+                    && model.selectedAccountTags().isEmpty()
                     && insert(
                             c,
                             key,
@@ -195,6 +203,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         meteredTokens,
                         attempt,
                         accountId);
+                recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
+                recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
                 if (meteredTokens)
                     JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
                 c.commit();
@@ -286,7 +296,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setString(index++, attempt == null ? null : modelKey);
             s.setLong(index++, attempt == null ? 0 : attempt.leaseMillis());
             s.setObject(index++, attempt == null ? null : attempt.fallback(), Types.BOOLEAN);
-            s.setString(index++, accountId);
+            s.setString(index++, model.selectedAccountId() == null ? accountId : model.selectedAccountId());
+            s.setString(index++, model.selectedMemberId());
             if (unmetered) {
                 s.setString(index++, model.teamId());
                 s.setString(index++, credential);
@@ -298,10 +309,31 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 s.setString(index++, model.teamId());
                 s.setString(index++, StableKeyHash.sha256(credential));
                 s.setString(index++, StableKeyHash.sha256(model.providerId()));
+                s.setString(index++, model.teamId());
+                s.setString(index++, credential);
+                s.setString(index++, model.id());
+                s.setString(index++, model.providerId());
+                s.setString(index++, model.selectedAccountId());
+                s.setString(index++, model.selectedMemberId());
                 s.setString(index++, model.providerId());
                 s.setString(index, modelKey);
             }
             return s.executeUpdate() == 1;
+        }
+    }
+
+    private static void recordTags(Connection c, Key key, String table, Map<String, String> tags) throws SQLException {
+        if (tags.isEmpty()) return;
+        try (var statement = c.prepareStatement(
+                "INSERT INTO " + table + " (request_id,attempt_no,tag_key,tag_value) VALUES (?,?,?,?)")) {
+            statement.setString(1, key.requestId());
+            statement.setInt(2, key.attempt());
+            for (var tag : tags.entrySet()) {
+                statement.setString(3, tag.getKey());
+                statement.setString(4, tag.getValue());
+                statement.addBatch();
+            }
+            statement.executeBatch();
         }
     }
 

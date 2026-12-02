@@ -168,8 +168,12 @@ class BedrockLlmTest {
                      "tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
                      "messages":[{"role":"system","content":"Check the weather."},{"role":"user","content":"Weather?"},
                        {"role":"assistant","content":null,"tool_calls":[{"id":"id-1","type":"function",
+                         "function":{"name":"weather","arguments":"{}"}}, {"id":"id-2","type":"function",
                          "function":{"name":"weather","arguments":"{}"}}]},
-                       {"role":"tool","tool_call_id":"id-1","content":"initial result"}]}
+                       {"role":"tool","tool_call_id":"id-1","content":"initial result"},
+                       {"role":"developer","content":[{"type":"text","text":"Use Celsius."}]},
+                       {"role":"tool","tool_call_id":"id-2","content":"second result"},
+                       {"role":"user","content":"Summarize both."}]}
                     """);
             var request = provider.prepare(
                     chat,
@@ -193,6 +197,14 @@ class BedrockLlmTest {
                     "id-1",
                     wire.at("/messages/2/content/0/toolResult/toolUseId").asText());
             assertEquals("Check the weather.", wire.at("/system/0/text").asText());
+            assertEquals(1, wire.path("system").size());
+            assertEquals(
+                    "id-2",
+                    wire.at("/messages/2/content/1/toolResult/toolUseId").asText());
+            assertTrue(wire.at("/messages/2/content/2/text").asText().contains("application instruction"));
+            assertEquals("Use Celsius.", wire.at("/messages/2/content/3/text").asText());
+            assertEquals(
+                    "Summarize both.", wire.at("/messages/2/content/4/text").asText());
             assertTrue(wire.at("/toolConfig/toolChoice/any").isObject());
             assertEquals(20, wire.at("/inferenceConfig/maxTokens").asInt());
             var output = OpenAiChatJson.response(

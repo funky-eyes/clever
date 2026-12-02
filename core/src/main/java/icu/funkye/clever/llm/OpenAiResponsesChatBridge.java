@@ -48,7 +48,7 @@ final class OpenAiResponsesChatBridge {
     private static void history(JsonNode input, ArrayNode messages) {
         var pending = new HashSet<String>();
         ArrayNode calls = null;
-        for (var item : input) {
+        for (var item : LlmInstructionHistory.responsesItems(input)) {
             String type = item.path("type").asText("message");
             if ("function_call".equals(type)) {
                 if (calls == null) {

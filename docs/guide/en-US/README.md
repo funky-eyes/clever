@@ -353,7 +353,7 @@ Both quota scopes must admit each attempt. RPM/TPM use UTC minutes and daily tok
 
 In **Model aliases → Routing policy**, add up to two other team providers, enter their native model IDs and save them in priority order. Ordered failover starts with the primary. Set a shared provider budget in **Quotas** and filter **Usage** by provider to see actual attempts. An interrupted stream ends without switching providers. Choose ordered failover, weighted round robin or session affinity. Assign weights from 1 to 100 and send `X-Clever-Session-ID` when using session affinity. In the same editor, set the maximum fallback targets, retries per target, retry delay, retryable upstream statuses and Retry-After limit. Enable target health checks in the same editor to set the failure threshold and cooldown and see each target's status. A normal inference request verifies recovery. The routing editor also offers lowest cost, lowest latency and lowest load. Lowest cost uses current prices in one currency. Lowest latency and lowest load use shared signals for the calling team and model alias.
 
-In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily or calendar-quarter limit. Estimated spend, live holds and uncertain holds are shown separately by currency.
+In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily, calendar-week, monthly or quarterly limit. Estimated spend, live holds and uncertain holds are shown separately by currency.
 
 For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools)
 
@@ -367,7 +367,7 @@ For Chat audio input, choose **Chat Completions with audio input** on an alias w
 
 For Chat audio output, select the audio-output capability and request `modalities=["text","audio"]`. Read buffered audio from `message.audio` or PCM16 chunks from `delta.audio`. [Audio output contract](../../llm-registry.md#chat-audio-output)
 
-Under **Spend & budgets**, set warning or blocking budgets for a team caller or provider. Choose a UTC day or a calendar quarter in an IANA timezone. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
+Under **Spend & budgets**, set warning or blocking budgets for a team caller or provider. Choose a UTC day or a calendar week, month or quarter in an IANA timezone. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 

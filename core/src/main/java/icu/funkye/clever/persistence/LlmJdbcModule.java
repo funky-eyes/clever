@@ -131,7 +131,18 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs),
                 new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations),
                 new JdbcMigration(25, "LLM provider key accounts", LlmJdbcModule::createProviderAccounts),
-                new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods));
+                new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods),
+                new JdbcMigration(27, "Conditional LLM spend budgets", LlmJdbcModule::createConditionalBudgets),
+                new JdbcMigration(
+                        28, "LLM provider resource tags and spend attribution", LlmJdbcModule::createProviderTags),
+                new JdbcMigration(29, "Headroom Chat compression policy", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_headroom", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_headroom_secret_enc", "TEXT");
+                }),
+                new JdbcMigration(
+                        30,
+                        "LLM credential account and team member attribution",
+                        LlmJdbcModule::addCredentialAttribution));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -333,6 +344,22 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         }
         JdbcSchemaMigrator.ensureIndex(
                 c, "idx_llm_spend_team_day", "clever_llm_spend", false, "team_id", "currency", "admitted_ms");
+    }
+
+    private static void createConditionalBudgets(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_conditional_budget (
+                      team_id VARCHAR(36) NOT NULL, id VARCHAR(36) NOT NULL, version BIGINT NOT NULL,
+                      caller_id VARCHAR(64), model_id VARCHAR(36), provider_id VARCHAR(36),
+                      currency VARCHAR(3) NOT NULL, spend_limit DECIMAL(38,12),
+                      budget_period VARCHAR(8) NOT NULL, budget_timezone VARCHAR(64) NOT NULL,
+                      PRIMARY KEY(team_id,id),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
     }
 
     private static void createScopedBudgets(Connection c) throws SQLException {
@@ -559,6 +586,44 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
             JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", lease, "BIGINT");
             JdbcSchemaMigrator.ensureIndex(
                     c, "idx_llm_lease_" + scope, "clever_llm_usage", false, "team_id", scope + "_id", "outcome", lease);
+        }
+    }
+
+    private static void createProviderTags(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_provider", "resource_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "provider_tags", "TEXT");
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_usage_provider_tag (
+                      request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL,
+                      tag_key VARCHAR(63) NOT NULL, tag_value VARCHAR(256) NOT NULL,
+                      PRIMARY KEY (request_id,attempt_no,tag_key),
+                      FOREIGN KEY (request_id,attempt_no)
+                        REFERENCES clever_llm_usage(request_id,attempt_no) ON DELETE CASCADE
+                    )
+                    """);
+        }
+    }
+
+    private static void addCredentialAttribution(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_provider", "primary_account_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_provider_account", "tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "account_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "account_id", "VARCHAR(36)");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "member_id", "VARCHAR(36)");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_usage", "member_id", "VARCHAR(36)");
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_usage_account_tag (
+                      request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL,
+                      tag_key VARCHAR(63) NOT NULL, tag_value VARCHAR(256) NOT NULL,
+                      PRIMARY KEY (request_id,attempt_no,tag_key),
+                      FOREIGN KEY (request_id,attempt_no)
+                        REFERENCES clever_llm_usage(request_id,attempt_no) ON DELETE CASCADE
+                    )
+                    """);
         }
     }
 

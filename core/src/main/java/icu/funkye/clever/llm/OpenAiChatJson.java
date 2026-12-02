@@ -42,6 +42,8 @@ final class OpenAiChatJson {
             "parallel_tool_calls",
             "response_format",
             "reasoning_effort",
+            "logprobs",
+            "top_logprobs",
             "n");
     private static final Set<String> REASONING_EFFORTS =
             Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
@@ -92,6 +94,7 @@ final class OpenAiChatJson {
         OpenAiChatAudio.validateRequest(body);
         OpenAiTools.validateOptions(body);
         validateResponseFormat(body.get("response_format"));
+        OpenAiChatLogprobs.validate(body);
         var effort = body.path("reasoning_effort");
         if (effort.isNull()) body.remove("reasoning_effort");
         else if (!effort.isMissingNode() && (!effort.isTextual() || !REASONING_EFFORTS.contains(effort.textValue())))
@@ -221,6 +224,11 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode response(ObjectNode src, String alias, OpenAiTools.Selection tools, String audioFormat) {
+        return response(src, alias, tools, audioFormat, false);
+    }
+
+    static ObjectNode response(
+            ObjectNode src, String alias, OpenAiTools.Selection tools, String audioFormat, boolean logprobs) {
         if (src == null
                 || !textEquals(src.path("object"), "chat.completion")
                 || !nonempty(src.path("id"))
@@ -261,6 +269,7 @@ final class OpenAiChatJson {
                 .put("created", src.get("created").longValue())
                 .put("model", alias);
         var item = result.putArray("choices").addObject().put("index", 0).put("finish_reason", finish.textValue());
+        if (logprobs) OpenAiChatLogprobs.copy(choice, item);
         var message = item.putObject("message").put("role", "assistant");
         if (content.isMissingNode()) message.putNull("content");
         else message.set("content", content);

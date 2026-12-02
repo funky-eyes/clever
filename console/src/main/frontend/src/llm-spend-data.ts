@@ -1,6 +1,7 @@
 export const currencies = ['USD', 'CNY', 'EUR'] as const;
 export type Currency = typeof currencies[number];
-export type BudgetPeriod = 'day' | 'quarter';
+export const budgetPeriods = ['day', 'week', 'month', 'quarter'] as const;
+export type BudgetPeriod = typeof budgetPeriods[number];
 export type Totals = { currency: Currency; estimated: string; held: string; uncertain: string };
 export type Budget = Totals & {
   version: number; period: BudgetPeriod; timezone: string; limit: string | null; daily_limit: string | null;
@@ -42,10 +43,10 @@ export function readBudget(raw: unknown): Budget {
     || (value.period_start_ms !== undefined
       && (!timestamp(value.period_start_ms) || value.period_start_ms >= value.resets_at_ms)))
     throw new Error('invalid_llm_budget');
-  const terms = readBudgetTerms(value);
   const legacy = value.period === undefined && value.limit === undefined && value.timezone === undefined;
   const timezone = legacy ? 'UTC' : value.timezone;
-  if (!terms || !validBudgetTimezone(timezone) || (terms.period === 'day' && timezone !== 'UTC')
+  const terms = readBudgetTerms(value, timezone === 'UTC');
+  if (!terms || !validBudgetTimezone(timezone)
     || (!legacy && value.period_start_ms === undefined))
     throw new Error('invalid_llm_budget');
   return { ...value, ...terms, timezone };
@@ -92,13 +93,86 @@ export function readBudgetAlerts(raw: unknown): BudgetAlert[] {
   });
 }
 
-function readBudgetTerms(value: { period?: BudgetPeriod; limit?: string | null; daily_limit: string | null }) {
+function readBudgetTerms(
+  value: { period?: BudgetPeriod; limit?: string | null; daily_limit: string | null }, legacyDailyLimit = true,
+) {
   const legacy = value.period === undefined && value.limit === undefined;
   const period = legacy ? 'day' : value.period;
   const limit = legacy ? value.daily_limit : value.limit;
-  if ((period !== 'day' && period !== 'quarter') || (limit !== null && (typeof limit !== 'string' || !monetary(limit))))
+  if (period === undefined || !budgetPeriods.includes(period)
+    || (limit !== null && (typeof limit !== 'string' || !monetary(limit))))
     return null;
-  if (period === 'day' ? value.daily_limit !== limit || isZeroBudgetLimit(limit) : value.daily_limit !== null)
+  if (period === 'day' && legacyDailyLimit ? value.daily_limit !== limit || isZeroBudgetLimit(limit) : value.daily_limit !== null)
     return null;
   return { period, limit };
+}
+
+export const maxConditionalBudgets = 32;
+export const conditionalBudgetSelectors = { caller_id: 64, model_id: 36, provider_id: 36, provider_account_id: 36, member_id: 36 } as const;
+export type ConditionalBudgetSelector = keyof typeof conditionalBudgetSelectors;
+export const providerTagConditionPrefix = 'provider_key_tag:';
+export const accountTagConditionPrefix = 'provider_account_tag:';
+export const maxResourceTags = 32;
+export const resourceTagKey = /^[a-z][a-z0-9_]{0,62}$/;
+export type ResourceTagRow = { key: string; value: string };
+export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector | `${typeof providerTagConditionPrefix | typeof accountTagConditionPrefix}${string}`, string>>;
+
+export function validResourceTagValue(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || !value.isWellFormed()) return false;
+  return [...value].length <= 128 && !/\p{Cc}|^\p{White_Space}|\p{White_Space}$/u.test(value);
+}
+
+export function resourceTagsFromRows(rows: ResourceTagRow[]) {
+  const seen = new Set<string>();
+  if (rows.length > maxResourceTags || !rows.every(({ key, value }) => {
+    if (!resourceTagKey.test(key) || !validResourceTagValue(value) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })) throw new Error('invalid_llm_resource_tags');
+  return Object.fromEntries(rows.map(({ key, value }) => [key, value]));
+}
+
+export function tagConditionRows(
+  match: ConditionalBudgetMatch, prefix: typeof providerTagConditionPrefix | typeof accountTagConditionPrefix,
+): ResourceTagRow[] {
+  return Object.entries(match).filter(([key]) => key.startsWith(prefix))
+    .map(([key, value]) => ({ key: key.slice(prefix.length), value: value! }));
+}
+
+export function providerTagRows(match: ConditionalBudgetMatch): ResourceTagRow[] {
+  return tagConditionRows(match, providerTagConditionPrefix);
+}
+export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> & {
+  id: string; period_start_ms: number; match: ConditionalBudgetMatch;
+};
+
+export function validConditionalBudgetMatch(raw: unknown): raw is ConditionalBudgetMatch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const entries = Object.entries(raw);
+  const prefixes = [providerTagConditionPrefix, accountTagConditionPrefix];
+  return entries.length > 0
+    && prefixes.every(prefix => entries.filter(([key]) => key.startsWith(prefix)).length <= maxResourceTags)
+    && entries.every(([key, value]) => {
+    const prefix = prefixes.find(prefix => key.startsWith(prefix));
+    if (prefix) return resourceTagKey.test(key.slice(prefix.length)) && validResourceTagValue(value);
+    return Object.hasOwn(conditionalBudgetSelectors, key)
+      && typeof value === 'string' && value.length <= conditionalBudgetSelectors[key as ConditionalBudgetSelector]
+      && /^[A-Za-z0-9_-]+$/.test(value);
+  });
+}
+
+export function readConditionalBudgets(raw: unknown): ConditionalBudget[] {
+  const items = (raw as { items?: ConditionalBudget[] } | null)?.items;
+  const ids = new Set<string>();
+  if (!Array.isArray(items) || items.length > maxConditionalBudgets) throw new Error('invalid_llm_conditional_budgets');
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string' || !/^[a-z0-9-]{36}$/.test(item.id) || ids.has(item.id)
+      || !version(item.version) || !validTotals(item) || !validConditionalBudgetMatch(item.match)
+      || !budgetPeriods.includes(item.period) || !validBudgetTimezone(item.timezone)
+      || !timestamp(item.period_start_ms) || !timestamp(item.resets_at_ms) || item.period_start_ms >= item.resets_at_ms
+      || ![item.limit, item.remaining, item.overrun].every(value => value === null || monetary(value)))
+      throw new Error('invalid_llm_conditional_budget');
+    ids.add(item.id);
+  }
+  return items;
 }

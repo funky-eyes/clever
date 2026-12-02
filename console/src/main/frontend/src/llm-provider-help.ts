@@ -5,26 +5,44 @@ export const adapterLabels = {
   openai: 'llmAdapterOpenAi',
   anthropic: 'llmAdapterAnthropic',
   'azure-openai': 'llmAdapterAzure',
+  'azure-cohere': 'llmAdapterAzureCohere',
   bedrock: 'llmAdapterBedrock',
   vertex: 'llmAdapterVertex',
   zhipuai: 'llmAdapterZhipuAi',
+  runwayml: 'llmAdapterRunway',
+  alibaba: 'llmAdapterAlibaba',
+  volcengine: 'llmAdapterVolcengine',
+  cohere: 'llmAdapterCohere',
+  jina: 'llmAdapterJina',
 } as const satisfies Record<ProviderAdapter, MessageKey>;
 
 export const adapterEndpointHelp: Partial<Record<ProviderAdapter, MessageKey>> = {
   'azure-openai': 'llmAzureEndpointHelp',
+  'azure-cohere': 'llmAzureCohereEndpointHelp',
   bedrock: 'llmBedrockEndpointHelp',
   vertex: 'llmVertexEndpointHelp',
   zhipuai: 'llmZhipuAiEndpointHelp',
+  runwayml: 'llmRunwayEndpointHelp',
+  alibaba: 'llmAlibabaEndpointHelp',
+  volcengine: 'llmVolcengineEndpointHelp',
+  cohere: 'llmCohereEndpointHelp',
+  jina: 'llmJinaEndpointHelp',
 };
 
 export const adapterCredentialHelp: Partial<Record<ProviderAdapter, MessageKey>> = {
   'azure-openai': 'llmAzureCredentialHelp',
+  'azure-cohere': 'llmAzureCredentialHelp',
   bedrock: 'llmBedrockCredentialHelp',
   vertex: 'llmVertexCredentialHelp',
 };
 
 export function upstreamModelHelp(adapter: ProviderAdapter | undefined, capability: ModelCapability): MessageKey | undefined {
   if (capability === 'passthrough') return 'llmPassthroughOperationHelp';
-  if (adapter === 'bedrock') return capability === 'embeddings' ? 'llmBedrockEmbeddingsHelp' : 'llmBedrockChatHelp';
+  if (adapter === 'azure-cohere') return 'llmAzureCohereModelHelp';
+  if (adapter === 'bedrock') {
+    if (capability === 'embeddings') return 'llmBedrockEmbeddingsHelp';
+    if (capability === 'rerank') return 'llmBedrockRerankHelp';
+    return 'llmBedrockChatHelp';
+  }
   if (adapter === 'vertex') return capability === 'embeddings' ? 'llmVertexEmbeddingsHelp' : 'llmVertexChatHelp';
 }

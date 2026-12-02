@@ -72,6 +72,34 @@ class AnthropicMessagesTest {
     }
 
     @Test
+    void acceptsStableSystemTextForGenerationAndCountingWithoutInterruptingTools() {
+        String history =
+                """
+                "messages":[
+                  {"role":"user","content":"question"},
+                  {"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"get","input":{}}]},
+                  {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"result"}]},
+                  {"role":"system","content":[{"type":"text","text":"Use the result."}]}
+                ]
+                """;
+        var generate = AnthropicMessages.request(bytes("{\"model\":\"alias\",\"max_tokens\":64," + history + "}"));
+        var count = AnthropicMessages.countRequest(bytes("{\"model\":\"alias\"," + history + "}"));
+        assertThat(generate.options().enabled()).isFalse();
+        assertThat(generate.body().path("messages")).isEqualTo(count.body().path("messages"));
+        assertThat(count.body().at("/messages/3/content/0/text").asText()).isEqualTo("Use the result.");
+
+        String pending = history.replace(
+                "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"result\"}]},",
+                "");
+        assertThatThrownBy(() -> AnthropicMessages.countRequest(bytes("{\"model\":\"alias\"," + pending + "}")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        String unsupported = history.replace(
+                "{\"type\":\"text\",\"text\":\"Use the result.\"}", "{\"type\":\"tool_removal\",\"name\":\"get\"}");
+        assertThatThrownBy(() -> AnthropicMessages.countRequest(bytes("{\"model\":\"alias\"," + unsupported + "}")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
     void acceptsBoundedBetaListsAndRejectsAmbiguousProtocolSettings() {
         var valid = AnthropicRequestOptions.read(new GatewayRequest(
                 "POST",

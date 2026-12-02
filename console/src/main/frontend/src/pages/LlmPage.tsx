@@ -18,6 +18,8 @@ import {
   Typography,
 } from 'antd';
 import type { MessageKey } from '../i18n';
+import { resourceTagsFromRows } from '../llm-spend-data';
+import { LlmResourceTagFields } from './LlmResourceTagFields';
 import { readTeams, type TeamRecord } from '../identity-data';
 import { ApiHttpError } from '../api-error';
 import {
@@ -307,7 +309,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
             {
               key: 'spend',
               label: t('llmSpendTab'),
-              children: <LlmSpendPanel api={api} t={t} root={root} team={team} providers={providers} manage={manage} refreshAccess={refresh} />,
+              children: <LlmSpendPanel api={api} t={t} root={root} team={team} models={models} providers={providers} manage={manage} refreshAccess={refresh} />,
             },
             {
               key: 'usage',
@@ -531,6 +533,7 @@ function RegistryPanel({
       secretMode: !row && isProvider ? 'replace' : 'keep',
       base_url: row && 'base_url' in row ? row.base_url : undefined,
       adapter: row && 'adapter' in row ? row.adapter : 'openai',
+      tagRows: row && 'adapter' in row ? Object.entries(row.tags ?? {}).map(([key, value]) => ({ key, value })) : [],
       provider_id: row && 'provider_id' in row ? row.provider_id : undefined,
       provider_model: row && 'provider_model' in row ? row.provider_model : undefined,
       capability: !isProvider && row && 'capability' in row ? row.capability : 'chat',
@@ -545,10 +548,15 @@ function RegistryPanel({
     try {
       const path =
         root + kind + (row ? '/' + enc(row.id) : '') + (method === 'DELETE' ? '?version=' + row!.version : '');
+      let payload = values;
+      if (values && isProvider) {
+        const tags = resourceTagsFromRows(values.tagRows ?? []);
+        if (Object.keys(tags).length || (row && 'adapter' in row && row.tags)) payload = { ...values, tags };
+      }
       await api(path, {
         method,
         signal: c.signal,
-        body: values ? JSON.stringify(registryPayload(kind, values, row)) : undefined,
+        body: payload ? JSON.stringify(registryPayload(kind, payload, row)) : undefined,
       });
       if (!c.signal.aborted) {
         close();
@@ -596,6 +604,9 @@ function RegistryPanel({
                 <Space orientation="vertical" size={0}>
                   {row.base_url}
                   <Typography.Text type="secondary">{t(adapterLabels[row.adapter])}</Typography.Text>
+                  {Object.entries(row.tags ?? {}).map(([key, value]) => (
+                    <Typography.Text key={key} type="secondary">{key} = {value}</Typography.Text>
+                  ))}
                 </Space>
               ) : (
                 <Space direction="vertical" size={0}>
@@ -633,8 +644,10 @@ function RegistryPanel({
                 ) : model && model.capability !== 'realtime' && model.capability !== 'passthrough' && (
                   <Button onClick={() => setRouting(model)}>{t('llmFallbacks')}</Button>
                 )}
-                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output'].includes(row.capability) && (
-                  <Button onClick={() => setChatPolicy(row)}>{t('llmChatPolicy')}</Button>
+                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge'].includes(row.capability) && (
+                  <Button onClick={() => setChatPolicy(row)}>
+                    {t(row.capability === 'responses' || row.capability === 'responses_bridge' ? 'llmHeadroomPolicy' : 'llmChatPolicy')}
+                  </Button>
                 )}
                 {platform && manage && 'provider_id' in row && (
                   <Button onClick={() => setGranting(row)}>{t('llmGrantTeams')}</Button>
@@ -662,6 +675,7 @@ function RegistryPanel({
       {platform && manage && accountProvider && (
         <LlmProviderAccounts key={accountProvider.id} api={api} provider={accountProvider} t={t}
           close={() => setAccountProvider(undefined)} refreshAccess={handleAccountAccessDenied}
+          primaryTagsSaved={() => refresh()}
           editPrimary={() => { setAccountProvider(undefined); open(accountProvider); }} />
       )}
       {granting && (
@@ -688,6 +702,7 @@ function RegistryPanel({
           t={t}
           path={root + 'models/' + enc(chatPolicy.id) + '/chat-policy'}
           modelName={chatPolicy.name}
+          headroomOnly={chatPolicy.capability === 'responses' || chatPolicy.capability === 'responses_bridge'}
           primaryProviderId={chatPolicy.provider_id}
           fallbackPath={root + 'models/' + enc(chatPolicy.id) + '/fallbacks'}
           providers={providers}
@@ -741,6 +756,7 @@ function RegistryPanel({
                 extra={endpointHelp && t(endpointHelp)}>
                 <Input maxLength={2048} placeholder={adapter === 'anthropic' ? 'https://api.anthropic.com/v1' : undefined} />
               </Form.Item>
+              <LlmResourceTagFields name="tagRows" t={t} />
               <Form.Item label={t('llmCredential')} name="secretMode">
                 <Select
                   options={(['keep', 'replace', 'clear'] as const).map((value) => ({

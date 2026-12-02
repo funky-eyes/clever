@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -20,6 +21,8 @@ public interface LlmSpendStore {
 
     enum Period {
         DAY("day"),
+        WEEK("week"),
+        MONTH("month"),
         QUARTER("quarter");
 
         private static final long DAY_MILLIS = 86_400_000L;
@@ -37,31 +40,48 @@ public interface LlmSpendStore {
         public static Period fromWireName(String value) {
             return switch (value) {
                 case "day" -> DAY;
+                case "week" -> WEEK;
+                case "month" -> MONTH;
                 case "quarter" -> QUARTER;
-                default -> throw new IllegalArgumentException("Expected day or quarter budget period");
+                default -> throw new IllegalArgumentException("Expected day, week, month or quarter budget period");
             };
         }
 
-        private void validateTimezone(String timezone) {
-            if (this == DAY
-                    ? !"UTC".equals(timezone)
-                    : timezone == null || timezone.length() > 64 || !TIMEZONES.contains(timezone))
-                throw new IllegalArgumentException(
-                        "Daily budgets use UTC and quarterly budgets require an IANA timezone");
+        public boolean isUtcDay(String timezone) {
+            return this == DAY && "UTC".equals(timezone);
+        }
+
+        private static void validateTimezone(String timezone) {
+            if (timezone == null || timezone.length() > 64 || !TIMEZONES.contains(timezone))
+                throw new IllegalArgumentException("Expected an IANA budget timezone");
         }
 
         public Window window(long instantMillis, String timezone) {
-            if (this == DAY) {
+            if (isUtcDay(timezone)) {
                 long start = Math.floorDiv(instantMillis, DAY_MILLIS) * DAY_MILLIS;
                 return new Window(start, start + DAY_MILLIS);
             }
             ZoneId zone = ZoneId.of(timezone);
             LocalDate local = Instant.ofEpochMilli(instantMillis).atZone(zone).toLocalDate();
-            int firstMonth = ((local.getMonthValue() - 1) / 3) * 3 + 1;
-            LocalDate first = LocalDate.of(local.getYear(), firstMonth, 1);
+            LocalDate first;
+            LocalDate reset;
+            if (this == DAY) {
+                first = local;
+                reset = local.plusDays(1);
+            } else if (this == WEEK) {
+                first = local.minusDays(local.getDayOfWeek().getValue() - 1);
+                reset = first.plusWeeks(1);
+            } else if (this == MONTH) {
+                first = local.withDayOfMonth(1);
+                reset = first.plusMonths(1);
+            } else {
+                int firstMonth = ((local.getMonthValue() - 1) / 3) * 3 + 1;
+                first = LocalDate.of(local.getYear(), firstMonth, 1);
+                reset = first.plusMonths(3);
+            }
             return new Window(
                     first.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    first.plusMonths(3).atStartOfDay(zone).toInstant().toEpochMilli());
+                    reset.atStartOfDay(zone).toInstant().toEpochMilli());
         }
     }
 
@@ -99,19 +119,20 @@ public interface LlmSpendStore {
 
     record Pricing(long version, Price price) {}
 
-    private static BigDecimal budgetLimit(Period period, BigDecimal limit) {
+    private static BigDecimal budgetLimit(Period period, String timezone, BigDecimal limit) {
         if (limit == null) return null;
         limit = amount(limit);
-        if (period == Period.DAY && limit.signum() == 0)
-            throw new IllegalArgumentException("Daily limit must be positive");
+        if (period.isUtcDay(timezone) && limit.signum() == 0)
+            throw new IllegalArgumentException("UTC daily limit must be positive");
         return limit;
     }
 
     record Budget(long version, Currency currency, BigDecimal limit, Period period, String timezone) {
         public Budget {
             Objects.requireNonNull(currency);
-            Objects.requireNonNull(period).validateTimezone(timezone);
-            limit = budgetLimit(period, limit);
+            Objects.requireNonNull(period);
+            Period.validateTimezone(timezone);
+            limit = budgetLimit(period, timezone, limit);
         }
 
         public Budget(long version, Currency currency, BigDecimal dailyLimit) {
@@ -119,7 +140,7 @@ public interface LlmSpendStore {
         }
 
         public BigDecimal dailyLimit() {
-            return period == Period.DAY ? limit : null;
+            return period.isUtcDay(timezone) ? limit : null;
         }
     }
 
@@ -152,13 +173,14 @@ public interface LlmSpendStore {
         public ScopedBudget {
             Objects.requireNonNull(currency);
             Objects.requireNonNull(enforcement);
-            Objects.requireNonNull(period).validateTimezone(timezone);
+            Objects.requireNonNull(period);
+            Period.validateTimezone(timezone);
             if (version < 0 || thresholds == null || thresholds.size() > 20)
                 throw new IllegalArgumentException("Invalid scoped budget");
             if (thresholds.stream().anyMatch(value -> value == null || value < 1 || value > 200)
                     || new HashSet<>(thresholds).size() != thresholds.size())
                 throw new IllegalArgumentException("Thresholds must be distinct percentages from 1 through 200");
-            limit = budgetLimit(period, limit);
+            limit = budgetLimit(period, timezone, limit);
             if (limit != null && limit.signum() == 0 && enforcement != Enforcement.BLOCK)
                 throw new IllegalArgumentException("A zero limit requires blocking enforcement");
             if (!thresholds.isEmpty() && (limit == null || limit.signum() == 0))
@@ -176,11 +198,80 @@ public interface LlmSpendStore {
         }
 
         public BigDecimal dailyLimit() {
-            return period == Period.DAY ? limit : null;
+            return period.isUtcDay(timezone) ? limit : null;
         }
     }
 
     record ScopedBudgetState(ScopedBudget budget, long startsAtMs, long resetsAtMs, Totals totals) {}
+
+    record ConditionalTerms(Currency currency, BigDecimal limit, Period period, String timezone) {
+        public ConditionalTerms {
+            Objects.requireNonNull(currency);
+            Objects.requireNonNull(period);
+            Period.validateTimezone(timezone);
+            if (limit != null) limit = amount(limit);
+        }
+    }
+
+    record ConditionalSelectors(
+            LlmQuotaPolicy.Match ids,
+            Map<String, String> providerTags,
+            String accountId,
+            Map<String, String> accountTags,
+            String memberId) {
+        public ConditionalSelectors {
+            Objects.requireNonNull(ids);
+            providerTags = LlmResourceTags.immutable(providerTags);
+            accountTags = LlmResourceTags.immutable(accountTags);
+            if (accountId != null && !accountId.matches("[A-Za-z0-9_-]{1,36}")
+                    || memberId != null && !memberId.matches("[A-Za-z0-9_-]{1,36}"))
+                throw new IllegalArgumentException("Invalid provider account or member ID");
+            if (ids.callerId() == null
+                    && ids.modelId() == null
+                    && ids.providerId() == null
+                    && providerTags.isEmpty()
+                    && accountId == null
+                    && accountTags.isEmpty()
+                    && memberId == null)
+                throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
+        }
+
+        public boolean matches(String caller, LlmRegistry.Model model) {
+            return ids.includes(caller, model)
+                    && (accountId == null || accountId.equals(model.selectedAccountId()))
+                    && (memberId == null || memberId.equals(model.selectedMemberId()))
+                    && model.selectedProviderTags().entrySet().containsAll(providerTags.entrySet())
+                    && model.selectedAccountTags().entrySet().containsAll(accountTags.entrySet());
+        }
+    }
+
+    record ConditionalBudget(String id, long version, ConditionalSelectors selectors, ConditionalTerms terms) {
+        public static final int MAX_PER_TEAM = 32;
+
+        public ConditionalBudget {
+            Objects.requireNonNull(selectors);
+            Objects.requireNonNull(terms);
+        }
+
+        public ConditionalBudget(
+                String id,
+                long version,
+                LlmQuotaPolicy.Match match,
+                Map<String, String> providerTags,
+                ConditionalTerms terms) {
+            this(id, version, new ConditionalSelectors(match, providerTags, null, Map.of(), null), terms);
+        }
+
+        public LlmQuotaPolicy.Match match() {
+            return selectors.ids();
+        }
+
+        public Map<String, String> providerTags() {
+            return selectors.providerTags();
+        }
+    }
+
+    record ConditionalBudgetState(ConditionalBudget budget, long startsAtMs, long resetsAtMs, Totals totals) {}
 
     enum AlertStatus {
         PENDING,
@@ -251,6 +342,31 @@ public interface LlmSpendStore {
     ScopedBudgetState replaceScopedBudget(String team, Scope scope, String subject, ScopedBudget budget)
             throws SQLException;
 
+    List<ConditionalBudgetState> conditionalBudgets(String team) throws SQLException;
+
+    ConditionalBudgetState conditionalBudget(String team, String id) throws SQLException;
+
+    default ConditionalBudgetState createConditionalBudget(
+            String team, LlmQuotaPolicy.Match match, ConditionalTerms terms) throws SQLException {
+        return createConditionalBudget(team, match, Map.of(), terms);
+    }
+
+    ConditionalBudgetState createConditionalBudget(
+            String team, LlmQuotaPolicy.Match match, Map<String, String> providerTags, ConditionalTerms terms)
+            throws SQLException;
+
+    default ConditionalBudgetState createConditionalBudget(
+            String team, ConditionalSelectors selectors, ConditionalTerms terms) throws SQLException {
+        if (selectors.accountId() != null || !selectors.accountTags().isEmpty() || selectors.memberId() != null)
+            throw new UnsupportedOperationException("Credential account and member spend selectors are unavailable");
+        return createConditionalBudget(team, selectors.ids(), selectors.providerTags(), terms);
+    }
+
+    ConditionalBudgetState replaceConditionalBudget(String team, String id, long version, ConditionalTerms terms)
+            throws SQLException;
+
+    void deleteConditionalBudget(String team, String id, long version) throws SQLException;
+
     List<Alert> alerts(String team, int limit) throws SQLException;
 
     /** Claims a bounded batch. The incremented attempt is the completion fence for its lease. */
@@ -274,7 +390,15 @@ public interface LlmSpendStore {
         }
 
         public Exceeded(long retryAfter, Scope scope, Period period, long resetsAtMs) {
-            super("The " + budgetScope(scope) + " LLM spend budget is exhausted.");
+            this(retryAfter, period, resetsAtMs, budgetScope(scope));
+        }
+
+        public static Exceeded conditional(long retryAfter, Period period, long resetsAtMs) {
+            return new Exceeded(retryAfter, period, resetsAtMs, "conditional");
+        }
+
+        private Exceeded(long retryAfter, Period period, long resetsAtMs, String description) {
+            super("The " + description + " LLM spend budget is exhausted.");
             this.retryAfter = retryAfter;
             this.period = period;
             this.resetsAtMs = resetsAtMs;
@@ -301,11 +425,19 @@ public interface LlmSpendStore {
 
     final class PriceRequired extends RuntimeException {
         public PriceRequired() {
-            this(null);
+            this("team");
         }
 
         public PriceRequired(Scope scope) {
-            super("The selected model target needs a price in the " + budgetScope(scope) + " budget currency.");
+            this(budgetScope(scope));
+        }
+
+        public static PriceRequired conditional() {
+            return new PriceRequired("conditional");
+        }
+
+        private PriceRequired(String description) {
+            super("The selected model target needs a price in the " + description + " budget currency.");
         }
     }
 
