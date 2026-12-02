@@ -122,7 +122,7 @@ def observe_inference(gateway_url, token, *, inspection=None, local_token=None):
                         self.wfile.write(chunk)
             except (OSError, HTTPException):
                 if inspection is not None:
-                    inspection.failed("gateway_transport")
+                    inspection.transport_failed()
                 if not started:
                     self.send_error(502)
             finally:
@@ -133,6 +133,8 @@ def observe_inference(gateway_url, token, *, inspection=None, local_token=None):
         try:
             yield f"http://127.0.0.1:{observer.server_port}", requests
         finally:
+            if inspection is not None:
+                inspection.seal()
             observer.shutdown()
 
 

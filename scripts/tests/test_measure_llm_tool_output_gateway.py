@@ -154,6 +154,9 @@ class Gateway(BaseHTTPRequestHandler):
                        "total": None if missing else 7},
         }]
         self.server.rows[request_id] = {"actor": actor, "alias": alias, "caller": caller, "attempts": attempts}
+        if self.server.withhold_headers:
+            self.server.release_headers.wait(20)
+            return
         self.send_json({"never_output": actor}, 429 if fails else 200, request_id)
 
 
@@ -166,6 +169,8 @@ class ApprovedGatewayExperimentTest(unittest.TestCase):
         self.gateway.callers = {}
         self.gateway.redirect = self.gateway.wrong_alias = self.gateway.wrong_owner = False
         self.gateway.fail_codex = self.gateway.no_usage = False
+        self.gateway.withhold_headers = False
+        self.gateway.release_headers = threading.Event()
         safe_env = ("PATH", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "LOGNAME")
         self.env = {key: os.environ[key] for key in safe_env if key in os.environ}
         self.env.update(CLEVER_EXPERIMENT_MANAGER_TOKEN=MANAGER, OPENAI_API_KEY="never-inherit")
@@ -184,6 +189,7 @@ class ApprovedGatewayExperimentTest(unittest.TestCase):
         threading.Thread(target=self.gateway.serve_forever, daemon=True).start()
         self.addCleanup(self.gateway.server_close)
         self.addCleanup(self.gateway.shutdown)
+        self.addCleanup(self.gateway.release_headers.set)
 
     def run_experiment(self, pairs=1):
         return subprocess.run(
@@ -250,6 +256,18 @@ class ApprovedGatewayExperimentTest(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual("incomplete_attribution", report["stopped"])
         self.assertEqual(2, len(self.gateway.posts))
+
+    def test_forwarded_request_without_response_stops_before_the_next_arm(self):
+        self.gateway.withhold_headers = True
+        result = self.run_experiment(2)
+        self.assertEqual(1, result.returncode, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual("incomplete_attribution", report["stopped"])
+        arms = report["results"][0]["pairs"][0]["arms"]
+        self.assertEqual(1, len(arms))
+        self.assertEqual([], arms[0]["requests"])
+        self.assertIn("attribution_failed", arms[0]["failures"])
+        self.assertEqual(1, len(self.gateway.posts))
 
 
 if __name__ == "__main__":

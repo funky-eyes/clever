@@ -174,14 +174,27 @@ class Capture:
         self.tool_output_verified = False
         self.admitted = 0
         self.inference = 0
+        self.billable = 0
+        self.sealed = False
         self.lock = threading.Lock()
 
     def failed(self, reason):
         with self.lock:
             self.problems.add(reason)
 
+    def transport_failed(self):
+        with self.lock:
+            if not self.sealed:
+                self.problems.add("gateway_transport")
+
+    def seal(self):
+        with self.lock:
+            self.sealed = True
+
     def accept(self, path, raw):
         with self.lock:
+            if self.sealed:
+                return False
             generation = path.path == ROUTES[self.arm.client]
             count = self.arm.client == "claude" and path.path == "/v1/messages/count_tokens"
             if not (generation or count or path.path == "/v1/models") or (
@@ -208,10 +221,13 @@ class Capture:
                     return False
             self.admitted += 1
             self.inference += int(generation)
+            self.billable += int(generation or count)
             return True
 
     def response(self, path, request_id, status):
         with self.lock:
+            if self.sealed:
+                return
             if path != "/v1/models":
                 self.requests.append((path, request_id, status))
             if 300 <= status < 400:
@@ -278,6 +294,8 @@ def read_attempt(row, arm, manager):
 
 
 def collect(origin, base, manager, arm, capture, before):
+    if capture.billable != len(capture.requests):
+        raise ExperimentError("A forwarded request has no observed response")
     requests = []
     ids = set()
     for path, request_id, status in capture.requests:
