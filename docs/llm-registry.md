@@ -849,6 +849,23 @@ This mode accepts one nonblank plain-text user message of up to 1,024 UTF-16 uni
 
 Panel targets run in parallel within a limited portion of the shared deadline. The judge uses the remaining deadline when enough panel replies succeed. A panel that is unavailable, denied by quota, times out, or returns an unusable reply contributes no answer. Each provider dispatch has its own grant and configuration check, quota and spend admission, and usage record. Diagnostics list panel attempts in their configured ordinal slots and the judge at the next ordinal. The gateway returns the judge's completion with the public Chat alias. Cached responses and retries are bypassed in ensemble mode.
 
+## Files
+
+Create a model alias with capability `files` on an OpenAI-compatible provider that implements the Files API. Grant this alias to each caller that needs access. The alias selects the primary provider for uploads. If the caller has exactly one eligible Files alias, the SDK can omit the header. The file content stays with that provider. Clever persists the tenant, alias, owner provider revision, public and upstream IDs, and file metadata.
+
+```python
+with open("dataset.jsonl", "rb") as data:
+    uploaded = client.files.create(file=data, purpose="batch",
+                                   extra_headers={"X-Clever-Model": "training-files"})
+for item in client.files.list(purpose="batch", limit=20):
+    print(item.id, item.filename)
+with client.files.with_streaming_response.content(uploaded.id) as response:
+    response.stream_to_file("download.jsonl")
+client.files.delete(uploaded.id)
+```
+
+Use `GET /v1/files/{id}` for current provider metadata. List pages use stored upload metadata and accept `after`, `limit`, `order` and `purpose`. Files with a recorded expiry disappear from the list when they expire. File IDs work across replicas sharing the registry. Callers within the same tenant need the current alias grant. Updating the owning provider increments its version and invalidates existing handles, including after credential rotation. Delete files before rotating a provider if you need Clever to remove their upstream content. Uploads, including multipart overhead, are bounded by `CLEVER_MAX_REQUEST_BYTES`. Downloads are bounded by `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the recorded file size. If the provider accepts an upload and Clever cannot persist the ownership record, the provider may retain a file without a public handle. Check the provider inventory before retrying an upload with an uncertain outcome.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

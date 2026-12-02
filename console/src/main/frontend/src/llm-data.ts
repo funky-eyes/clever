@@ -14,7 +14,7 @@ export type Provider = {
   version: number;
   shared?: boolean;
 };
-export type ModelCapability = 'chat' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
+export type ModelCapability = 'chat' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'files' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability) =>
   adapter === 'openai' || capability === 'chat' ||
   (adapter === 'anthropic' && capability === 'responses_bridge') ||
@@ -106,7 +106,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       (v.capability === undefined || v.capability === 'chat' || v.capability === 'chat_audio_input' || v.capability === 'chat_audio_output' ||
         v.capability === 'embeddings' ||
         v.capability === 'responses' || v.capability === 'responses_bridge' ||
-        v.capability === 'responses_state' || v.capability === 'rerank' || v.capability === 'speech' || v.capability === 'image_generation' || v.capability === 'image_editing' || v.capability === 'transcription' || v.capability === 'translation' || v.capability === 'completions') &&
+        v.capability === 'responses_state' || v.capability === 'files' || v.capability === 'rerank' || v.capability === 'speech' || v.capability === 'image_generation' || v.capability === 'image_editing' || v.capability === 'transcription' || v.capability === 'translation' || v.capability === 'completions') &&
       (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0)) &&
       (v.anthropic_prompt_cache === undefined || promptCache(v.anthropic_prompt_cache))
     )

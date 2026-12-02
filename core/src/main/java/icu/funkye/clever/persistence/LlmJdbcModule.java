@@ -1,9 +1,11 @@
 package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
@@ -23,6 +25,7 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
         var registry = new JdbcLlmRegistry(context.dataSource(), context.secretCipher());
         stores.add(LlmRegistry.class, registry);
+        stores.add(LlmFileStore.class, new JdbcLlmFileStore(context.dataSource()));
         stores.add(LlmQuotaStore.class, new JdbcLlmQuotaStore(context.dataSource()));
         stores.add(LlmCallerStore.class, registry);
         stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
@@ -115,7 +118,29 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                                         ? "ALTER TABLE clever_llm_model MODIFY COLUMN capability VARCHAR(24) NOT NULL DEFAULT 'chat'"
                                         : "ALTER TABLE clever_llm_model ALTER COLUMN capability SET DATA TYPE VARCHAR(24)");
                     }
-                }));
+                }),
+                new JdbcMigration(22, "Provider-backed LLM file ownership", LlmJdbcModule::createFiles));
+    }
+
+    private static void createFiles(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_file (
+                      id VARCHAR(64) PRIMARY KEY, team_id VARCHAR(36) NOT NULL,
+                      alias_name VARCHAR(128) NOT NULL, model_id VARCHAR(36) NOT NULL,
+                      provider_id VARCHAR(36) NOT NULL, provider_version BIGINT NOT NULL,
+                      upstream_id VARCHAR(255) NOT NULL, upstream_id_hash CHAR(64) NOT NULL,
+                      filename VARCHAR(255) NOT NULL, purpose VARCHAR(32) NOT NULL,
+                      size_bytes BIGINT NOT NULL, created_at BIGINT NOT NULL, file_status VARCHAR(16),
+                      expires_at BIGINT,
+                      UNIQUE(provider_id,upstream_id_hash),
+                      FOREIGN KEY(team_id,model_id) REFERENCES clever_llm_model(team_id,id) ON DELETE CASCADE,
+                      FOREIGN KEY(provider_id) REFERENCES clever_llm_provider(id) ON DELETE CASCADE)
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                connection, "idx_llm_file_page", "clever_llm_file", false, "team_id", "created_at", "id");
     }
 
     private static void createRatePolicies(Connection connection) throws SQLException {

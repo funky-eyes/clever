@@ -494,7 +494,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
-    private static URI endpoint(URI base, String path) {
+    OpenAiFiles files(LlmCallerAccess callers, LlmFileStore store, int maxUploadBytes) {
+        return new OpenAiFiles(callers, store, http, timeout, maxUploadBytes, maxResponseBytes, streams);
+    }
+
+    static URI endpoint(URI base, String path) {
         if (base.getRawQuery() != null || base.getRawFragment() != null || base.getRawUserInfo() != null)
             throw Failure.provider();
         String prefix = base.toASCIIString();

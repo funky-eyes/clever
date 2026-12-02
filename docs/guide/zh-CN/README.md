@@ -315,6 +315,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `max_tokens` 或 `max_completion_tokens`、`n`、`stop` | 一个正 32 位上限、一个候选、一个字符串或 1–4 个字符串 |
 | `stream`、`stream_options.include_usage` | 布尔值。最终用量取决于供应商报告 |
 
+为 OpenAI 兼容提供方创建“文件”别名并授权给调用方。上传时用 `X-Clever-Model` 指定别名，再用返回的文件 ID 查询元数据、下载或删除文件。[文件 API](../../llm-registry.md#files)
+
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
 
 将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)

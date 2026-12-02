@@ -45,7 +45,23 @@ public final class ApacheLlmTransport implements AutoCloseable {
     private final ApacheHttpRuntime.Profile profile;
     private final boolean ownsRuntime;
 
-    public record Request(URI target, Map<String, String> headers, byte[] body, ContentType contentType) {
+    public record Request(
+            URI target, Map<String, String> headers, byte[] body, ContentType contentType, String method) {
+        public Request {
+            switch (method) {
+                case "POST" -> java.util.Objects.requireNonNull(contentType);
+                case "GET", "DELETE" -> {
+                    if (contentType != null || body.length != 0)
+                        throw new IllegalArgumentException("Unexpected file request entity");
+                }
+                default -> throw new IllegalArgumentException("Unsupported provider request method");
+            }
+        }
+
+        public Request(URI target, Map<String, String> headers, byte[] body, ContentType contentType) {
+            this(target, headers, body, contentType, "POST");
+        }
+
         public Request(URI target, Map<String, String> headers, byte[] body) {
             this(target, headers, body, ContentType.APPLICATION_JSON);
         }
@@ -147,11 +163,14 @@ public final class ApacheLlmTransport implements AutoCloseable {
                 .setConnectionRequestTimeout(timeout)
                 .setResponseTimeout(timeout)
                 .build());
-        var outgoing = new BasicHttpRequest("POST", request.target());
-        outgoing.setHeader("Content-Type", request.contentType().getMimeType());
+        var outgoing = new BasicHttpRequest(request.method(), request.target());
+        if (request.contentType() != null)
+            outgoing.setHeader("Content-Type", request.contentType().getMimeType());
         request.headers().forEach(outgoing::setHeader);
-        var producer =
-                new BasicRequestProducer(outgoing, AsyncEntityProducers.create(request.body(), request.contentType()));
+        var entity = request.contentType() == null
+                ? null
+                : AsyncEntityProducers.create(request.body(), request.contentType());
+        var producer = new BasicRequestProducer(outgoing, entity);
         return profile.execute(producer, consumer, context, new FutureCallback<>() {
             @Override
             public void completed(T value) {
