@@ -323,6 +323,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 用已授权的智谱视频生成别名提交文本提示词、查询任务并下载 MP4。Gemini GenerateContent 别名支持 Gemini SDK 的文本生成和受支持的函数调用。[视频任务](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)
 
+使用已授权的 Realtime 别名建立文本和音频 WebSocket 会话。受控透传可将供应商的固定 HTTP 方法和路径授权给调用方。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透传](../../llm-registry.md#governed-passthrough)
+
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
 
 将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)

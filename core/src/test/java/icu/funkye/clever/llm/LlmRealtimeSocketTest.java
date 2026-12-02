@@ -1,0 +1,282 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.routing.WebSocketEndpoint;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.channel.nio.NioIoHandler;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolConfig;
+import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpTimeoutException;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class LlmRealtimeSocketTest {
+    static final UpstreamTargetPolicy POLICY = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+    static final String SECRET = "fixture-provider-key";
+    static final String CREATED = "{\"type\":\"session.created\",\"session\":{\"model\":\"supplier\"}}";
+
+    @Test
+    void negotiatesActualFramesAndAppliesBackpressureBeforeAndAfterTheDownstreamUpgrade() throws Exception {
+        try (var upstream = new Supplier()) {
+            var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+            var blocker = new CompletableFuture<Void>();
+            var received = new LinkedBlockingQueue<String>();
+            var close = new CompletableFuture<Integer>();
+            var socket = new LlmRealtimeSocket(new LlmRealtimeSocket.Listener() {
+                @Override
+                public CompletionStage<Void> textFromUpstream(String message) {
+                    received.add(message);
+                    return CREATED.equals(message) ? blocker : CompletableFuture.completedFuture(null);
+                }
+
+                @Override
+                public void closed(int status) {
+                    close.complete(status);
+                }
+            });
+            try {
+                var target = LlmRealtimeWire.target(upstream.base(), "supplier", POLICY);
+                socket.connect(eventLoops, null, target, SECRET, 3_000, RequestAbortSignal.NONE);
+                var handshake = take(upstream.opened);
+                assertThat(handshake.requestUri()).isEqualTo("/v1/realtime?model=supplier");
+                assertThat(handshake.requestHeaders().getAll("Authorization")).containsExactly("Bearer " + SECRET);
+                assertThat(handshake.requestHeaders().getAll("Origin")).isEmpty();
+                assertThat(socket.isOpen()).isTrue();
+                assertThat(received.poll(100, TimeUnit.MILLISECONDS)).isNull();
+                socket.start();
+                assertThat(take(received)).isEqualTo(CREATED);
+                socket.text("text and audio AQD/fw== 好").toCompletableFuture().get(3, TimeUnit.SECONDS);
+                assertThat(take(upstream.inbound)).isEqualTo("text and audio AQD/fw== 好");
+                upstream.send(new TextWebSocketFrame("supplier text"));
+                upstream.send(new CloseWebSocketFrame(1000, ""));
+                assertThat(received.poll(100, TimeUnit.MILLISECONDS)).isNull();
+                assertThat(close).isNotDone();
+                blocker.complete(null);
+                assertThat(take(received)).isEqualTo("supplier text");
+                assertThat(close.get(3, TimeUnit.SECONDS)).isEqualTo(1000);
+                socket.close(1000);
+                take(upstream.disconnected);
+                assertThatThrownBy(() ->
+                                socket.text("closed").toCompletableFuture().get(3, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(IOException.class);
+            } finally {
+                socket.close(1001);
+                eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+            }
+        }
+    }
+
+    @Test
+    void abortClosesAnUpgradedSupplierSocketWithoutSendingApplicationData() throws Exception {
+        try (var upstream = new Supplier()) {
+            var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+            var aborted = new CompletableFuture<Void>();
+            var closed = new CompletableFuture<Integer>();
+            var socket = new LlmRealtimeSocket(new LlmRealtimeSocket.Listener() {
+                @Override
+                public CompletionStage<Void> textFromUpstream(String message) {
+                    throw new AssertionError("downstream never upgraded");
+                }
+
+                @Override
+                public void closed(int status) {
+                    closed.complete(status);
+                }
+            });
+            var abort = new RequestAbortSignal() {
+                @Override
+                public boolean isAborted() {
+                    return aborted.isDone();
+                }
+
+                @Override
+                public CompletionStage<Void> whenAborted() {
+                    return aborted;
+                }
+            };
+            try {
+                socket.connect(
+                        eventLoops,
+                        null,
+                        LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                        SECRET,
+                        3_000,
+                        abort);
+                take(upstream.opened);
+                aborted.complete(null);
+                take(upstream.disconnected);
+                assertThat(closed.get(3, TimeUnit.SECONDS)).isEqualTo(1011);
+                assertThat(upstream.inbound).isEmpty();
+                assertThatThrownBy(() -> socket.connect(
+                                eventLoops,
+                                null,
+                                LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                                SECRET,
+                                3_000,
+                                abort))
+                        .isInstanceOf(IOException.class);
+            } finally {
+                socket.close(1001);
+                eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+            }
+        }
+    }
+
+    @Test
+    void rejectsStalledAndOversizedSupplierTraffic() throws Exception {
+        var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        var received = new LinkedBlockingQueue<String>();
+        var closed = new LinkedBlockingQueue<Integer>();
+        var listener = new LlmRealtimeSocket.Listener() {
+            @Override
+            public CompletionStage<Void> textFromUpstream(String message) {
+                received.add(message);
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public void closed(int status) {
+                closed.add(status);
+            }
+        };
+        try (var stalled = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                var upstream = new Supplier()) {
+            var base = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/v1");
+            var timeout = new LlmRealtimeSocket(listener);
+            assertThatThrownBy(() -> timeout.connect(
+                            eventLoops,
+                            null,
+                            LlmRealtimeWire.target(base, "supplier", POLICY),
+                            SECRET,
+                            150,
+                            RequestAbortSignal.NONE))
+                    .isInstanceOf(HttpTimeoutException.class);
+            var socket = new LlmRealtimeSocket(listener);
+            socket.connect(
+                    eventLoops,
+                    null,
+                    LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                    SECRET,
+                    3_000,
+                    RequestAbortSignal.NONE);
+            take(upstream.opened);
+            socket.start();
+            assertThat(take(received)).isEqualTo(CREATED);
+            // The gateway can close as soon as it reads the declared size, while the write is still pending.
+            upstream.peer.writeAndFlush(new TextWebSocketFrame("x".repeat(WebSocketEndpoint.MAX_MESSAGE_BYTES + 1)));
+            assertThat(take(closed)).isEqualTo(1009);
+            assertThat(received).isEmpty();
+        } finally {
+            eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+
+    static <T> T take(BlockingQueue<T> queue) throws InterruptedException {
+        T event = queue.poll(3, TimeUnit.SECONDS);
+        assertThat(event).isNotNull();
+        return event;
+    }
+
+    static final class Supplier implements AutoCloseable {
+        private final MultiThreadIoEventLoopGroup loops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        private final Channel listener;
+        private volatile Channel peer;
+        final BlockingQueue<WebSocketServerProtocolHandler.HandshakeComplete> opened = new LinkedBlockingQueue<>();
+        final BlockingQueue<String> inbound = new LinkedBlockingQueue<>();
+        final BlockingQueue<Boolean> disconnected = new LinkedBlockingQueue<>();
+
+        Supplier() throws InterruptedException {
+            listener = new ServerBootstrap()
+                    .group(loops)
+                    .channelFactory(NioServerSocketChannel::new)
+                    .childHandler(new ChannelInitializer<SocketChannel>() {
+                        @Override
+                        protected void initChannel(SocketChannel socket) {
+                            var config = WebSocketServerProtocolConfig.newBuilder()
+                                    .websocketPath("/v1/realtime")
+                                    .checkStartsWith(true)
+                                    .maxFramePayloadLength(WebSocketEndpoint.MAX_MESSAGE_BYTES)
+                                    .build();
+                            socket.pipeline()
+                                    .addLast(
+                                            new HttpServerCodec(),
+                                            new HttpObjectAggregator(4096),
+                                            new WebSocketServerProtocolHandler(config),
+                                            new SimpleChannelInboundHandler<WebSocketFrame>() {
+                                                @Override
+                                                public void userEventTriggered(
+                                                        ChannelHandlerContext ctx, Object event) {
+                                                    if (event
+                                                            instanceof
+                                                            WebSocketServerProtocolHandler.HandshakeComplete accepted) {
+                                                        peer = ctx.channel();
+                                                        opened.add(accepted);
+                                                        ctx.writeAndFlush(new TextWebSocketFrame(CREATED));
+                                                    }
+                                                    ctx.fireUserEventTriggered(event);
+                                                }
+
+                                                @Override
+                                                protected void channelRead0(
+                                                        ChannelHandlerContext ctx, WebSocketFrame frame) {
+                                                    if (frame instanceof TextWebSocketFrame text)
+                                                        inbound.add(text.text());
+                                                }
+
+                                                @Override
+                                                public void channelInactive(ChannelHandlerContext ctx) {
+                                                    disconnected.add(true);
+                                                    ctx.fireChannelInactive();
+                                                }
+                                            });
+                        }
+                    })
+                    .bind("127.0.0.1", 0)
+                    .sync()
+                    .channel();
+        }
+
+        URI base() {
+            var address = (java.net.InetSocketAddress) listener.localAddress();
+            return URI.create("http://127.0.0.1:" + address.getPort() + "/v1");
+        }
+
+        void send(WebSocketFrame frame) throws InterruptedException {
+            peer.writeAndFlush(frame).sync();
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            var socket = peer;
+            if (socket != null) socket.close().sync();
+            listener.close().sync();
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+}

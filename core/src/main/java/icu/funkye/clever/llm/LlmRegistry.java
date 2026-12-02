@@ -25,6 +25,8 @@ public interface LlmRegistry {
         CHAT("chat"),
         GEMINI_GENERATE("gemini_generate"),
         VIDEO("video"),
+        REALTIME("realtime"),
+        PASSTHROUGH("passthrough"),
         CHAT_AUDIO_INPUT("chat_audio_input"),
         CHAT_AUDIO_OUTPUT("chat_audio_output"),
         EMBEDDINGS("embeddings"),
@@ -58,6 +60,8 @@ public interface LlmRegistry {
                 case DECISIONS,
                         GEMINI_GENERATE,
                         VIDEO,
+                        REALTIME,
+                        PASSTHROUGH,
                         FILES,
                         BATCH,
                         FINE_TUNING,
@@ -76,6 +80,8 @@ public interface LlmRegistry {
                 case "chat" -> CHAT;
                 case "gemini_generate" -> GEMINI_GENERATE;
                 case "video" -> VIDEO;
+                case "realtime" -> REALTIME;
+                case "passthrough" -> PASSTHROUGH;
                 case "chat_audio_input" -> CHAT_AUDIO_INPUT;
                 case "chat_audio_output" -> CHAT_AUDIO_OUTPUT;
                 case "embeddings" -> EMBEDDINGS;
@@ -149,6 +155,7 @@ public interface LlmRegistry {
     static boolean supports(String adapter, Capability capability) {
         if (capability == Capability.VIDEO || "zhipuai".equals(adapter))
             return capability == Capability.VIDEO && "zhipuai".equals(adapter);
+        if (capability == Capability.REALTIME || capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
@@ -161,6 +168,9 @@ public interface LlmRegistry {
 
     static boolean supportsModel(String adapter, Capability capability, String providerModel) {
         if (!supports(adapter, capability)) return false;
+        if (capability == Capability.PASSTHROUGH) return LlmPassthrough.validOperation(providerModel);
+        if (capability == Capability.REALTIME)
+            return providerModel != null && providerModel.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
         return switch (adapter) {
             case "bedrock" -> BedrockLlm.supportsModel(capability, providerModel);
             case "zhipuai" -> "cogvideox-3".equals(providerModel);

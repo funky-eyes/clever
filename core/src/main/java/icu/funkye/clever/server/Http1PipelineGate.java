@@ -3,6 +3,7 @@ package icu.funkye.clever.server;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.util.ReferenceCountUtil;
 
@@ -12,12 +13,23 @@ import java.util.ArrayDeque;
 final class Http1PipelineGate extends ChannelInboundHandlerAdapter {
     private static final int MAX_BUFFERED_BYTES = 1024 * 1024;
     private static final int MAX_BUFFERED_OBJECTS = 4096;
+    private final boolean websocketEnabled;
     private final ArrayDeque<Object> waiting = new ArrayDeque<>();
     private ChannelHandlerContext context;
     private boolean responsePending;
     private boolean draining;
     private boolean pausedReads;
+    private boolean upgrading;
+    private boolean upgradeAccepted;
     private int bufferedBytes;
+
+    Http1PipelineGate() {
+        this(false);
+    }
+
+    Http1PipelineGate(boolean websocketEnabled) {
+        this.websocketEnabled = websocketEnabled;
+    }
 
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
@@ -26,6 +38,11 @@ final class Http1PipelineGate extends ChannelInboundHandlerAdapter {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object message) {
+        if (upgrading) {
+            ReferenceCountUtil.release(message);
+            if (upgradeAccepted) ctx.close();
+            return;
+        }
         if (!responsePending && waiting.isEmpty()) {
             forward(message);
             return;
@@ -68,7 +85,24 @@ final class Http1PipelineGate extends ChannelInboundHandlerAdapter {
         }
     }
 
+    boolean startUpgrade() {
+        if (upgrading || !responsePending || !waiting.isEmpty()) return false;
+        upgrading = true;
+        upgradeAccepted = true;
+        return true;
+    }
+
     private void forward(Object message) {
+        if (websocketEnabled
+                && message instanceof HttpRequest request
+                && Http1WebSocketUpgrade.matches(request)
+                && Http1WebSocketUpgrade.invalidFraming(request)) {
+            upgrading = true;
+            responsePending = true;
+            ReferenceCountUtil.release(message);
+            Http1WebSocketUpgrade.reject(context, Http1WebSocketUpgrade.badHandshake());
+            return;
+        }
         if (message instanceof LastHttpContent) responsePending = true;
         context.fireChannelRead(message);
     }

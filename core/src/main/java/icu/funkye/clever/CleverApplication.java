@@ -40,7 +40,7 @@ public final class CleverApplication {
             var routes = ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle);
             var server = lifecycle.own(
                     ApplicationLifecycle.Resource.SERVER,
-                    new CleverServer(core.config(), routes.router(), core.platformMetrics()));
+                    new CleverServer(core.config(), routes.router(), core.platformMetrics(), routes.realtime()));
             server.start();
             core.notificationOutboxDispatcher().start();
             core.notificationJournalRetention().start();

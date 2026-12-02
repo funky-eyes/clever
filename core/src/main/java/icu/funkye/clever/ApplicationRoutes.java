@@ -51,6 +51,7 @@ import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
+import icu.funkye.clever.llm.LlmRealtime;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
 import icu.funkye.clever.llm.LlmUsageStore;
@@ -102,6 +103,7 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.search.SearchApi;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerManagementApi;
@@ -128,7 +130,8 @@ final class ApplicationRoutes {
             Router router,
             DirectProxyMrtrCleanupService directMrtrCleanup,
             LlmBudgetNotifier budgetNotifier,
-            LlmRequestExplanationCleanup explanationCleanup) {}
+            LlmRequestExplanationCleanup explanationCleanup,
+            WebSocketEndpoint realtime) {}
 
     private ApplicationRoutes() {}
 
@@ -503,6 +506,7 @@ final class ApplicationRoutes {
         }
         LlmBudgetNotifier budgetNotifier = null;
         LlmRequestExplanationCleanup explanationCleanup = null;
+        WebSocketEndpoint realtime = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
         if (llm != null) {
             var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
@@ -527,14 +531,17 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             usage));
+            var callers = new LlmCallerAccess(
+                    auth,
+                    llm,
+                    targets,
+                    oidcCallers,
+                    stores.find(LlmRegistry.class).orElse(null));
+            realtime = lifecycle.own(
+                    ApplicationLifecycle.Resource.LLM_REALTIME,
+                    new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout()));
             new OpenAiApi(
-                            new LlmCallerAccess(
-                                    auth,
-                                    llm,
-                                    targets,
-                                    oidcCallers,
-                                    stores.find(LlmRegistry.class).orElse(null),
-                                    stores.find(LlmProviderAccountStore.class).orElse(null)),
+                            callers,
                             adapter,
                             requestLimit,
                             config.maxRequestBytes(),
@@ -553,7 +560,7 @@ final class ApplicationRoutes {
         GrpcReflectionService grpcReflection =
                 registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
-        return new Routes(router, directMrtrCleanup, budgetNotifier, explanationCleanup);
+        return new Routes(router, directMrtrCleanup, budgetNotifier, explanationCleanup, realtime);
     }
 
     record ProductionSnapshot(
