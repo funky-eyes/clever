@@ -9,6 +9,7 @@ import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
+import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmRoutingSignal;
@@ -114,10 +115,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String VERIFY_META = ",m.enabled," + MODEL_VERSION
             + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url," + PROMPT_CACHE;
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
-    private static final String VERIFIED = VERIFY_COLUMNS + "COALESCE(s.provider_model,m.provider_model)" + VERIFY_META
-            + PRIMARY + BY_ALIAS + VERSIONS;
-    private static final String VERIFIED_BACKUP =
-            VERIFY_COLUMNS + "f.provider_model" + VERIFY_META + BACKUP + BY_ALIAS + VERSIONS;
+    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 13;
 
     private final DataSource db;
     private final SecretCipher cipher;
@@ -671,29 +669,46 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     @Override
     public <T> T dispatchCurrent(Route selected, UpstreamTargetPolicy policy, Dispatch<T> dispatch) throws Exception {
         URI endpoint = policy.validate(selected.baseUrl());
-        return dispatchVerified(null, selected, endpoint, dispatch);
+        return dispatchVerified(null, selected, endpoint, null, dispatch);
     }
 
     @Override
     public <T> T dispatchGranted(
             String tokenId, Route selected, UpstreamTargetPolicy targets, Recheck caller, Dispatch<T> dispatch)
             throws Exception {
-        java.util.Objects.requireNonNull(tokenId);
-        URI endpoint = targets.validate(selected.baseUrl());
-        caller.run();
-        return dispatchVerified(tokenId, selected, endpoint, dispatch);
+        return dispatchGranted(tokenId, selected, null, targets, caller, dispatch);
     }
 
-    private <T> T dispatchVerified(String tokenId, Route selected, URI endpoint, Dispatch<T> dispatch)
+    @Override
+    public <T> T dispatchGranted(
+            String tokenId,
+            Route selected,
+            LlmProviderAccountStore.Selection account,
+            UpstreamTargetPolicy targets,
+            Recheck caller,
+            Dispatch<T> dispatch)
             throws Exception {
-        // After DNS/policy preparation recheck both identities, eligibility and versions on a fresh connection.
+        Objects.requireNonNull(tokenId);
+        URI endpoint = targets.validate(selected.baseUrl());
+        caller.run();
+        return dispatchVerified(tokenId, selected, endpoint, account, dispatch);
+    }
+
+    private <T> T dispatchVerified(
+            String tokenId,
+            Route selected,
+            URI endpoint,
+            LlmProviderAccountStore.Selection account,
+            Dispatch<T> dispatch)
+            throws Exception {
+        // Verify the exact grant, registration and selected credential from one statement after DNS and caller checks.
         // Release the JDBC connection before transport I/O.
         Model model;
         String adapter;
         String secret;
-        String verify = selected.priority() == 0 ? VERIFIED : VERIFIED_BACKUP;
         try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(tokenId == null ? verify : verify + GRANTED)) {
+                var ps = c.prepareStatement(
+                        verificationQuery(c, selected.priority() == 0, tokenId != null, account != null))) {
             ps.setString(1, selected.teamId());
             ps.setString(2, selected.alias());
             ps.setString(3, selected.modelId());
@@ -713,11 +728,27 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 if (!selected.adapter().equals(adapter)
                         || !LlmRegistry.supportsModel(adapter, model.capability(), model.providerModel()))
                     throw new Conflict();
-                secret = cipher.decrypt(rows.getString(10));
+                secret = account == null
+                        ? cipher.decrypt(rows.getString(10))
+                        : JdbcLlmProviderAccountStore.readSecret(
+                                rows, VERIFIED_ACCOUNT_FIRST_COLUMN, selected, account, cipher);
                 if (secret == null) throw new Conflict();
             }
         }
         return dispatch.send(model, adapter, endpoint, secret);
+    }
+
+    private static String verificationQuery(Connection c, boolean primary, boolean granted, boolean account)
+            throws SQLException {
+        return VERIFY_COLUMNS
+                + (primary ? "COALESCE(s.provider_model,m.provider_model)" : "f.provider_model")
+                + VERIFY_META
+                + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
+                + (primary ? PRIMARY : BACKUP)
+                + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
+                + BY_ALIAS
+                + VERSIONS
+                + (granted ? GRANTED : "");
     }
 
     private static void bindGrant(PreparedStatement ps, int index, String tokenId) throws SQLException {

@@ -16,14 +16,24 @@ final class LlmHealthAttempt {
     private final LlmHealthStore store;
     private final LlmHealthStore.Permit permit;
     private final RequestAbortSignal abort;
+    private final boolean accountScopedRateLimit;
     private final AtomicBoolean completed = new AtomicBoolean();
     private volatile boolean dispatched;
     private int status;
 
     LlmHealthAttempt(LlmHealthStore store, LlmHealthStore.Permit permit, RequestAbortSignal abort) {
+        this(store, permit, abort, false);
+    }
+
+    LlmHealthAttempt(
+            LlmHealthStore store,
+            LlmHealthStore.Permit permit,
+            RequestAbortSignal abort,
+            boolean accountScopedRateLimit) {
         this.store = store;
         this.permit = permit;
         this.abort = abort;
+        this.accountScopedRateLimit = accountScopedRateLimit;
     }
 
     static LlmHealthAttempt current() {
@@ -53,6 +63,7 @@ final class LlmHealthAttempt {
 
     private LlmHealthStore.Outcome dispatchOutcome(Exception error) {
         if (!dispatched || abort.isAborted() || error instanceof InterruptedException) return NEUTRAL;
+        if (status == 429 && accountScopedRateLimit) return NEUTRAL;
         if (status == 408 || status == 429 || status >= 500 && status <= 599) return FAILURE;
         return status < 400 && error instanceof IOException ? FAILURE : NEUTRAL;
     }

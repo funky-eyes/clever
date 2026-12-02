@@ -556,6 +556,9 @@ public final class OpenAiApi {
         int index = 0;
         int fallbacksTried = 0;
         int primaryIndex = 0;
+        int accountRefreshes = 0;
+        String retryAccountId = null;
+        boolean accountFallback = false;
         Exception retryFailure = null;
         while (index < routes.size()) {
             var route = routes.get(index);
@@ -563,6 +566,33 @@ public final class OpenAiApi {
             var key = new LlmUsageStore.Key(requestId, attempt + embeddingOrdinal);
             var remaining = adapter.remaining(deadline);
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
+            LlmProviderAccountStore.Plan accountPlan;
+            try {
+                accountPlan = callers.providerAccounts(route);
+            } catch (LlmProviderAccountStore.Unavailable stale) {
+                if (binding != null) throw LlmResponsesAffinity.notFound();
+                throw new LlmRegistry.Conflict();
+            }
+            var account = selectAccount(accountPlan, binding, retryAccountId);
+            if (account == null
+                    && (retryAccountId != null
+                            || !accountPlan.choices().isEmpty()
+                            || binding != null && !binding.matchesAccount(null, route.providerVersion(), true))) {
+                if (binding != null) throw LlmResponsesAffinity.notFound();
+                trace.skip(route, "provider_account_unavailable");
+                if (retryFailure != null && (last || fallbacksTried >= policy.maxFallbacks())) throw retryFailure;
+                if (last) {
+                    caller.current();
+                    throw upstreamUnavailable();
+                }
+                if (attempt == 1 && index == primaryIndex) primaryIndex++;
+                index++;
+                repeats = 0;
+                retryAccountId = null;
+                accountFallback = false;
+                accountRefreshes = 0;
+                continue;
+            }
             LlmHealthAttempt health = null;
             if (route.health() != null) {
                 var store = callers.healthStore();
@@ -580,9 +610,12 @@ public final class OpenAiApi {
                     if (attempt == 1 && index == primaryIndex) primaryIndex++;
                     index++;
                     repeats = 0;
+                    retryAccountId = null;
+                    accountFallback = false;
+                    accountRefreshes = 0;
                     continue;
                 }
-                health = new LlmHealthAttempt(store, permit, request.requestAborted());
+                health = new LlmHealthAttempt(store, permit, request.requestAborted(), accountPlan.pooled());
             }
             LlmCallerAccess.Dispatch<GatewayResponse> send = (credentialId, model, wire, base, secret) -> {
                 if (chat) requireCurrentChatPolicy(route, chatPolicy);
@@ -693,7 +726,12 @@ public final class OpenAiApi {
                             : new OpenAiResponses.NativeIds(
                                     binding == null ? null : binding.upstreamId(),
                                     stored
-                                            ? id -> affinity.issue(route, credentialId, id)
+                                            ? id -> affinity.issue(
+                                                    route,
+                                                    credentialId,
+                                                    id,
+                                                    account == null ? null : account.id(),
+                                                    account == null ? 0 : account.version())
                                             : java.util.function.UnaryOperator.identity());
                     return adapter.respond(
                             responses, model, base, secret, request.requestAborted(), key, credentialId, deadline, ids);
@@ -722,14 +760,20 @@ public final class OpenAiApi {
                         route.providerVersion(),
                         remaining.toMillis() + 1_000,
                         priceVersion,
-                        index > primaryIndex);
+                        index > primaryIndex || accountFallback);
                 response = LlmUsageAttempt.withRoute(
                         observation,
                         telemetry,
                         route.adapter(),
+                        account == null ? null : account.id(),
                         () -> healthAttempt == null
-                                ? callers.dispatch(caller, route, send)
-                                : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
+                                ? callers.dispatchAccount(caller, route, account, send)
+                                : healthAttempt.execute(() -> callers.dispatchAccount(caller, route, account, send)));
+            } catch (LlmProviderAccountStore.Unavailable e) {
+                if (binding != null) throw LlmResponsesAffinity.notFound();
+                if (accountRefreshes++ == 0) continue;
+                trace.skip(route, "provider_account_unavailable");
+                throw upstreamUnavailable();
             } catch (LlmQuotaStore.Exceeded e) {
                 trace.skip(route, e.targetOnly() ? "target_quota_exceeded" : "request_quota_exceeded");
                 if (!e.targetOnly() || last || fallbacksTried >= policy.maxFallbacks()) {
@@ -740,6 +784,9 @@ public final class OpenAiApi {
                 // No admission row or provider attempt was committed.
                 index++;
                 repeats = 0;
+                retryAccountId = null;
+                accountFallback = false;
+                accountRefreshes = 0;
                 continue;
             } catch (LlmSpendStore.Exceeded e) {
                 trace.skip(route, "budget_exceeded");
@@ -747,26 +794,53 @@ public final class OpenAiApi {
                 throw e;
             } catch (IOException | Failure e) {
                 trace.attemptFailure(key.attempt(), e);
+                boolean accountLimited = account != null && e instanceof Failure f && f.upstreamStatus == 429;
+                if (accountLimited) callers.accountLimited(route, account, (Failure) e, accountPlan.pooled());
                 if (binding != null || (stored && !refundableRejection(e)) || !policy.permits(e)) {
                     trace.skipRemaining(routes, index + 1, "retry_not_permitted");
                     throw e;
                 }
-                if (index > primaryIndex && repeats == 0) fallbacksTried++;
-                boolean sameTarget = repeats < policy.sameTargetRetries();
+                if (index > primaryIndex && repeats == 0 && !accountFallback) fallbacksTried++;
+                boolean pooledThrottle = accountLimited && accountPlan.pooled();
+                var alternateAccount = pooledThrottle && account.primary() && fallbacksTried < policy.maxFallbacks()
+                        ? selectSecondary(accountPlan)
+                        : null;
+                if (alternateAccount != null) {
+                    if (!policy.pauseWithoutProviderHint(adapter.remaining(deadline), request.requestAborted())) {
+                        trace.skipRemaining(routes, index + 1, "retry_window_exhausted");
+                        throw e;
+                    }
+                    retryFailure = e;
+                    attempt++;
+                    fallbacksTried++;
+                    repeats = 0;
+                    retryAccountId = alternateAccount.id();
+                    accountFallback = true;
+                    continue;
+                }
+                boolean sameTarget = !pooledThrottle && repeats < policy.sameTargetRetries();
                 if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) {
                     trace.skipRemaining(routes, index + 1, "fallback_limit");
                     throw e;
                 }
-                if (!policy.pause(e, adapter.remaining(deadline), request.requestAborted())) {
+                boolean retry = pooledThrottle
+                        ? policy.pauseWithoutProviderHint(adapter.remaining(deadline), request.requestAborted())
+                        : policy.pause(e, adapter.remaining(deadline), request.requestAborted());
+                if (!retry) {
                     trace.skipRemaining(routes, index + 1, "retry_window_exhausted");
                     throw e;
                 }
                 retryFailure = e;
                 attempt++;
-                if (sameTarget) repeats++;
-                else {
+                if (sameTarget) {
+                    repeats++;
+                    if (account != null) retryAccountId = account.id();
+                } else {
                     index++;
                     repeats = 0;
+                    retryAccountId = null;
+                    accountFallback = false;
+                    accountRefreshes = 0;
                 }
                 continue;
             }
@@ -1034,6 +1108,24 @@ public final class OpenAiApi {
         return null;
     }
 
+    private static LlmProviderAccountStore.Selection selectAccount(
+            LlmProviderAccountStore.Plan plan, LlmResponsesAffinity.Binding binding, String requestedAccount) {
+        for (var choice : plan.choices()) {
+            if (plan.pooled() && choice.cooldownRemainingMillis() > 0) continue;
+            if (requestedAccount != null && !requestedAccount.equals(choice.id())) continue;
+            if (binding != null && !binding.matchesAccount(choice.id(), choice.version(), choice.primary())) continue;
+            return choice;
+        }
+        return null;
+    }
+
+    private static LlmProviderAccountStore.Selection selectSecondary(LlmProviderAccountStore.Plan plan) {
+        return plan.choices().stream()
+                .filter(choice -> !choice.primary() && choice.cooldownRemainingMillis() <= 0)
+                .findFirst()
+                .orElse(null);
+    }
+
     private static AnthropicMessages.Request anthropicBody(GatewayRequest request, AnthropicAction action) {
         return AnthropicMessages.parseRequest(
                 request.body(), action == AnthropicAction.COUNT, AnthropicRequestOptions.read(request));
@@ -1133,9 +1225,10 @@ public final class OpenAiApi {
         final String type, code, param;
         final int upstreamStatus;
         final long retryAfterMs;
+        final boolean quotaExhausted;
 
         Failure(int status, String type, String code, String param, String message) {
-            this(status, type, code, param, message, 0, 0);
+            this(status, type, code, param, message, 0, 0, false);
         }
 
         private Failure(
@@ -1145,7 +1238,8 @@ public final class OpenAiApi {
                 String param,
                 String message,
                 int upstreamStatus,
-                long retryAfterMs) {
+                long retryAfterMs,
+                boolean quotaExhausted) {
             super(message);
             this.status = status;
             this.type = type;
@@ -1153,9 +1247,14 @@ public final class OpenAiApi {
             this.param = param;
             this.upstreamStatus = upstreamStatus;
             this.retryAfterMs = retryAfterMs;
+            this.quotaExhausted = quotaExhausted;
         }
 
         static Failure rejectedByProvider(int status, long retryAfterMs) {
+            return rejectedByProvider(status, retryAfterMs, false);
+        }
+
+        static Failure rejectedByProvider(int status, long retryAfterMs, boolean quotaExhausted) {
             if (status == 429)
                 return new Failure(
                         429,
@@ -1164,7 +1263,8 @@ public final class OpenAiApi {
                         null,
                         "The model provider rate limit was reached.",
                         status,
-                        retryAfterMs);
+                        retryAfterMs,
+                        quotaExhausted);
             return new Failure(
                     502,
                     "server_error",
@@ -1172,7 +1272,8 @@ public final class OpenAiApi {
                     null,
                     "The model provider returned an invalid response.",
                     status,
-                    retryAfterMs);
+                    retryAfterMs,
+                    false);
         }
 
         static Failure invalid(String param, String message) {

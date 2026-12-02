@@ -49,4 +49,16 @@ public interface LlmCallerStore {
             Recheck caller,
             LlmRegistry.Dispatch<T> send)
             throws Exception;
+
+    default <T> T dispatchGranted(
+            String tokenId,
+            LlmRegistry.Route route,
+            LlmProviderAccountStore.Selection account,
+            UpstreamTargetPolicy targets,
+            Recheck caller,
+            LlmRegistry.Dispatch<T> send)
+            throws Exception {
+        if (account != null) throw new LlmProviderAccountStore.Unavailable();
+        return dispatchGranted(tokenId, route, targets, caller, send);
+    }
 }

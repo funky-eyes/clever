@@ -399,7 +399,10 @@ final class OpenAiStreams implements AutoCloseable {
             var response = input.headers(binary ? Math.min(firstDeadline, deadline) : firstDeadline);
             if (fileSize >= 0 && response.statusCode() == 404) throw OpenAiFiles.notFound();
             if (responses != null) responses.checkStatus(response.statusCode());
-            OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
+            byte[] rejection = LlmProviderThrottle.readsBody(response.statusCode(), response.headers())
+                    ? readRateLimitBody(Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100)))
+                    : null;
+            OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers(), rejection);
             if (binary) {
                 int length = fileSize >= 0
                         ? OpenAiFilesWire.contentLength(response.headers(), (int) fileSize)
@@ -444,6 +447,21 @@ final class OpenAiStreams implements AutoCloseable {
                     checkActive();
                     handedOff = true;
                 }
+            }
+        }
+
+        private byte[] readRateLimitBody(long deadline) throws InterruptedException {
+            var bytes = new java.io.ByteArrayOutputStream();
+            int limit = Math.min(responseLimit, LlmProviderThrottle.MAX_BODY_BYTES);
+            try {
+                for (ByteBuffer batch; (batch = input.readOrEnd(deadline)) != null; ) {
+                    int count = batch.remaining();
+                    if (count > limit - bytes.size()) return null;
+                    bytes.write(batch.array(), batch.arrayOffset() + batch.position(), count);
+                }
+                return bytes.toByteArray();
+            } catch (IOException incomplete) {
+                return null;
             }
         }
 

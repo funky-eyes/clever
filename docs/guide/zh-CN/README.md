@@ -371,6 +371,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在聊天策略中配置语义选模，或让有限数量的模型共同回答并由评审模型生成最终回复。 [语义路由](../../llm-registry.md#semantic-model-routing) · [多模型评审](../../llm-registry.md#multi-model-ensemble-and-judge)
 
+在平台目录的 OpenAI 兼容或 Anthropic 提供方上打开 **API Key 账号**，可以配置备用密钥、查看冷却和供应商上报用量。[供应商账号](../../llm-registry.md#manage-a-secondary-provider-api-key)
+
 在团队的**模型别名**页打开**客户端配置**，复制 Claude Code 或 Codex 命令，并使用已获该别名授权的 Clever 调用令牌。[客户端接入](../../llm-registry.md#connect-claude-code-or-codex)
 
 在 24 小时内将 SDK 响应里的 `x-clever-request-id` 粘贴到**路由解释**。调用者可查看自己的摘要，具备相应范围 `llm.manage` 权限的运维可查看选中目标及尝试时间线。[请求和尝试诊断](../../llm-registry.md#request-and-attempt-diagnostics)

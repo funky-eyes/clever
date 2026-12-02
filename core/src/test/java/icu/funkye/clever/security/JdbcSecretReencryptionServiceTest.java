@@ -243,11 +243,24 @@ final class JdbcSecretReencryptionServiceTest {
                 new icu.funkye.clever.llm.LlmRegistry.Provider(
                         "provider", team.id(), "shared", "https://example.org", "openai", true, true, 0),
                 "provider-key");
+        registry.createProvider(
+                new icu.funkye.clever.llm.LlmRegistry.Provider(
+                        "provider-pool",
+                        icu.funkye.clever.llm.LlmRegistry.PLATFORM,
+                        "pool",
+                        "https://example.org",
+                        "openai",
+                        true,
+                        true,
+                        0),
+                "primary-pool-key");
+        var accounts = new icu.funkye.clever.persistence.jdbc.JdbcLlmProviderAccountStore(ds, oldCipher);
+        accounts.replaceSecondary("provider-pool", 0, 0, true, true, "secondary-pool-key");
 
         SecretMaintenance.WriteFenceResult wide = service.widenWriteFenceToConfiguredKeyring();
         assertThat(wide.mode()).isEqualTo("keyring");
         assertThat(wide.legacyV1Allowed()).isTrue();
-        assertThat(wide.protectedColumns()).isEqualTo(22);
+        assertThat(wide.protectedColumns()).isEqualTo(23);
         assertThat(wide.retirementReady()).isFalse();
         setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("historical-v2"));
         setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "historical-v1"));
@@ -257,9 +270,14 @@ final class JdbcSecretReencryptionServiceTest {
         assertThat(narrow.mode()).isEqualTo("current");
         assertThat(narrow.allowedKeyIds()).containsExactly(rotated.currentKeyId());
         assertThat(narrow.legacyV1Allowed()).isFalse();
-        assertThat(narrow.protectedColumns()).isEqualTo(22);
+        assertThat(narrow.protectedColumns()).isEqualTo(23);
         assertEncryptedValue(
                 ds, rotated, "SELECT secret_enc FROM clever_llm_provider WHERE id='provider'", "provider-key");
+        assertEncryptedValue(
+                ds,
+                rotated,
+                "SELECT secret_enc FROM clever_llm_provider_account WHERE provider_id='provider-pool'",
+                "secondary-pool-key");
         assertThat(narrow.retirementReady()).isTrue();
 
         assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("blocked-old-v2")))

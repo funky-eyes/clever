@@ -9,13 +9,16 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.HexFormat;
+import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
 /** Authenticated Responses IDs contain the upstream binding. The caller, team and alias are authenticated context. */
 final class LlmResponsesAffinity {
     static final int MAX_ID_LENGTH = 1024;
-    private static final String PREFIX = "resp_clever1_";
+    private static final String LEGACY_PREFIX = "resp_clever1_";
+    private static final String ACCOUNT_PREFIX = "resp_clever2_";
+    private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     private static final String TTL_SETTING = "CLEVER_LLM_RESPONSE_AFFINITY_TTL_SECONDS";
 
     private final SecretCipher cipher;
@@ -43,24 +46,37 @@ final class LlmResponsesAffinity {
     }
 
     String issue(LlmRegistry.Route route, String callerId, String upstreamId) {
+        return issue(route, callerId, upstreamId, null, 0);
+    }
+
+    String issue(LlmRegistry.Route route, String callerId, String upstreamId, String accountId, long accountVersion) {
+        boolean legacy = accountId == null;
         var value = JSON.createObjectNode()
                 .put("id", upstreamId)
                 .put("provider", route.providerId())
                 .put("version", route.providerVersion())
                 .put("target", fingerprint(route))
                 .put("expires", clock.instant().getEpochSecond() + lifetimeSeconds);
-        String sealed = cipher.seal(context(route, callerId), value.toString());
-        return PREFIX + sealed.substring(3).replace(':', '_');
+        if (!legacy) {
+            if (accountVersion < 0 || !ACCOUNT_ID.matcher(accountId).matches())
+                throw new IllegalArgumentException("Invalid Responses account binding");
+            value.put("account", accountId).put("account_version", accountVersion);
+        }
+        String sealed = cipher.seal(context(route, callerId, legacy), value.toString());
+        return (legacy ? LEGACY_PREFIX : ACCOUNT_PREFIX) + sealed.substring(3).replace(':', '_');
     }
 
     Binding open(String id, LlmRegistry.Route alias, String callerId) {
-        int separator = PREFIX.length() + 12;
-        if (!id.startsWith(PREFIX)
+        boolean legacy = id.startsWith(LEGACY_PREFIX);
+        String prefix = legacy ? LEGACY_PREFIX : ACCOUNT_PREFIX;
+        int separator = prefix.length() + 12;
+        if (!id.startsWith(prefix)
                 || id.length() <= separator + 1
                 || id.length() > MAX_ID_LENGTH
                 || id.charAt(separator) != '_') throw notFound();
-        String sealed = "v2:" + id.substring(PREFIX.length(), separator) + ":" + id.substring(separator + 1);
-        String value = cipher.open(context(alias, callerId), sealed).orElseThrow(LlmResponsesAffinity::notFound);
+        String sealed = "v2:" + id.substring(prefix.length(), separator) + ":" + id.substring(separator + 1);
+        String value =
+                cipher.open(context(alias, callerId, legacy), sealed).orElseThrow(LlmResponsesAffinity::notFound);
         JsonNode node = OpenAiChatJson.object(value.getBytes(StandardCharsets.UTF_8));
         if (node == null
                 || !OpenAiResponses.id(node.path("id"))
@@ -68,12 +84,20 @@ final class LlmResponsesAffinity {
                 || !node.path("target").isTextual()
                 || !node.path("provider").isTextual()
                 || !OpenAiChatJson.whole(node.path("expires"))) throw notFound();
+        var account = node.path("account");
+        var accountVersion = node.path("account_version");
+        if (!legacy
+                && (!account.isTextual()
+                        || !ACCOUNT_ID.matcher(account.textValue()).matches()
+                        || !OpenAiChatJson.whole(accountVersion))) throw notFound();
         var binding = new Binding(
                 node.get("id").textValue(),
                 node.get("provider").textValue(),
                 node.get("version").longValue(),
                 node.get("target").textValue(),
-                node.get("expires").longValue());
+                node.get("expires").longValue(),
+                legacy ? null : account.textValue(),
+                legacy ? 0 : accountVersion.longValue());
         current(binding);
         return binding;
     }
@@ -82,12 +106,26 @@ final class LlmResponsesAffinity {
         if (binding.expiry() <= clock.instant().getEpochSecond()) throw notFound();
     }
 
-    record Binding(String upstreamId, String provider, long version, String target, long expiry) {
+    record Binding(
+            String upstreamId,
+            String provider,
+            long version,
+            String target,
+            long expiry,
+            String accountId,
+            long accountVersion) {
         boolean matches(LlmRegistry.Route route) {
+            // The provider generation also covers disable/re-enable and changes to the target registration.
             return provider.equals(route.providerId())
                     && version == route.providerVersion()
                     && "openai".equals(route.adapter())
                     && target.equals(fingerprint(route));
+        }
+
+        boolean matchesAccount(String candidateId, long candidateVersion, boolean legacyPrimary) {
+            return accountId == null
+                    ? legacyPrimary && version == candidateVersion
+                    : accountId.equals(candidateId) && accountVersion == candidateVersion;
         }
     }
 
@@ -101,8 +139,8 @@ final class LlmResponsesAffinity {
         }
     }
 
-    private static String context(LlmRegistry.Route route, String callerId) {
-        return "clever/llm/responses/1:"
+    private static String context(LlmRegistry.Route route, String callerId, boolean legacy) {
+        return (legacy ? "clever/llm/responses/1:" : "clever/llm/responses/2:")
                 + JSON.createArrayNode()
                         .add(route.teamId())
                         .add(route.modelId())

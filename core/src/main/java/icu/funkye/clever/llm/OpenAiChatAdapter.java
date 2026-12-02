@@ -147,7 +147,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
             ids.checkStatus(response.statusCode());
-            checkStatus(response.statusCode(), response.headers());
+            checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiResponses.response(response.body(), model.name(), input);
@@ -185,7 +185,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (input.stream()) return streams.openText(request, model.name(), input, abort, usage, deadline);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(response.statusCode(), response.headers());
+            checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiTextCompletions.response(response.body(), model.name(), input);
@@ -232,7 +232,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         try {
             var upstreamResponse = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(upstreamResponse.statusCode(), upstreamResponse.headers());
+            checkStatus(upstreamResponse.statusCode(), upstreamResponse.headers(), upstreamResponse.body());
             var types = upstreamResponse.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiEmbeddings.response(upstreamResponse.body(), model.name(), input);
@@ -303,7 +303,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var usage = begin(key, credential, model, false);
         try {
             var upstream = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(upstream.statusCode(), upstream.headers());
+            checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
             var result = input.response(upstream);
             if (result.response().body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
@@ -370,7 +370,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var usage = begin(key, credential, model, false);
         try {
             var upstream = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(upstream.statusCode(), upstream.headers());
+            checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
             var types = upstream.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = decode.apply(upstream.body());
@@ -466,7 +466,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                     input.options().enabled());
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(response.statusCode(), response.headers());
+            checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var body = AnthropicMessages.message(OpenAiChatJson.object(response.body()), model.name());
@@ -520,7 +520,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 : LlmUsageAttempt.beginCount(usageStore, key, credential, model, timeout.toMillis() + 1000L, metrics);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(response.statusCode(), response.headers());
+            checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body()));
@@ -777,7 +777,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
         try {
             var upstream = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(upstream.statusCode(), upstream.headers());
+            checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
             var types = upstream.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
             if (embeddings != null) {
@@ -922,7 +922,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String audioFormat)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget, usage);
-        checkStatus(response.statusCode(), response.headers());
+        checkStatus(response.statusCode(), response.headers(), response.body());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
         return anthropic
@@ -936,9 +936,16 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     static void checkStatus(int status, java.net.http.HttpHeaders headers) throws HttpTimeoutException {
+        checkStatus(status, headers, null);
+    }
+
+    static void checkStatus(int status, java.net.http.HttpHeaders headers, byte[] body) throws HttpTimeoutException {
         LlmHealthAttempt.status(status);
         if (LlmRetryPolicy.providerRejection(status))
-            throw Failure.rejectedByProvider(status, LlmRetryPolicy.retryAfterMillis(headers, java.time.Instant.now()));
+            throw Failure.rejectedByProvider(
+                    status,
+                    LlmRetryPolicy.retryAfterMillis(headers, java.time.Instant.now()),
+                    LlmProviderThrottle.quotaExhausted(status, headers, body));
         if (status == 408 || status == 504) throw new HttpTimeoutException("Provider timed out");
         if (status != 200) throw Failure.provider();
     }

@@ -1,11 +1,14 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.routing.RequestAbortSignal;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpHeaders;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,6 +32,19 @@ class LlmRetryPolicyTest {
                 List.of("Wed, 21 Oct 2015 07:28:00 +0100"))) {
             assertThat(LlmRetryPolicy.retryAfterMillis(headers(invalid), now)).isZero();
         }
+    }
+
+    @Test
+    void aDifferentAccountDoesNotInheritTheRejectedAccountsRetryAfter() throws Exception {
+        var policy = new LlmRetryPolicy(1, 0, 0, Set.of(429), 1000);
+        var throttled = OpenAiApi.Failure.rejectedByProvider(429, 8000);
+        var remaining = Duration.ofSeconds(2);
+        assertThat(policy.pause(throttled, remaining, RequestAbortSignal.NONE)).isFalse();
+        assertThat(policy.pauseWithoutProviderHint(remaining, RequestAbortSignal.NONE))
+                .isTrue();
+        var delayed = new LlmRetryPolicy(1, 0, 2000, Set.of(429), 1000);
+        assertThat(delayed.pauseWithoutProviderHint(remaining, RequestAbortSignal.NONE))
+                .isFalse();
     }
 
     private static HttpHeaders headers(List<String> values) {
