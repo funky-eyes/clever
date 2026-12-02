@@ -3,8 +3,10 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.llm.LlmSpendStore.Alert;
 import icu.funkye.clever.llm.LlmSpendStore.AlertStatus;
 import icu.funkye.clever.llm.LlmSpendStore.Currency;
+import icu.funkye.clever.llm.LlmSpendStore.Period;
 import icu.funkye.clever.llm.LlmSpendStore.Scope;
 import icu.funkye.clever.llm.LlmSpendStore.ScopedBudget;
+import icu.funkye.clever.llm.LlmSpendStore.Window;
 import icu.funkye.clever.persistence.StableKeyHash;
 
 import javax.sql.DataSource;
@@ -24,7 +26,7 @@ final class JdbcLlmBudgetAlerts {
     private static final String SELECT =
             """
             SELECT id,team_id,scope_kind,target_id,threshold_percent,period_start_ms,currency,budget_limit,charged_amount,
-                   created_at_ms,status,attempts,next_attempt_ms
+                   created_at_ms,status,attempts,next_attempt_ms,budget_period,period_reset_ms
             FROM clever_llm_budget_alert
             """;
 
@@ -37,21 +39,26 @@ final class JdbcLlmBudgetAlerts {
             String subject,
             ScopedBudget budget,
             BigDecimal charged,
-            long periodStart,
+            Window window,
             long now)
             throws SQLException {
         var hundredTimesCharged = charged.movePointRight(2);
         String target = StableKeyHash.composite(team, StableKeyHash.composite(scope.name(), subject));
+        // Preserve the daily outbox keys already issued to webhook consumers.
+        String intervalKey = budget.period() == Period.DAY
+                ? Long.toString(window.startsAtMs())
+                : budget.period().wireName() + ":" + window.startsAtMs() + ":" + window.resetsAtMs();
         for (int percent : budget.thresholds()) {
-            if (hundredTimesCharged.compareTo(budget.dailyLimit().multiply(BigDecimal.valueOf(percent))) < 0) break;
-            String id = StableKeyHash.composite(target, periodStart + ":" + percent);
+            if (hundredTimesCharged.compareTo(budget.limit().multiply(BigDecimal.valueOf(percent))) < 0) break;
+            String id = StableKeyHash.composite(target, intervalKey + ":" + percent);
             try (var s = statement(
                     c,
                     """
                     INSERT INTO clever_llm_budget_alert
                       (id,team_id,scope_kind,target_id,threshold_percent,period_start_ms,currency,budget_limit,
-                       charged_amount,created_at_ms,status,attempts,next_attempt_ms,lease_active)
-                    SELECT ?,?,?,?,?,?,?,?,?,?,'PENDING',0,?,FALSE
+                       charged_amount,created_at_ms,status,attempts,next_attempt_ms,lease_active,
+                       budget_period,period_reset_ms)
+                    SELECT ?,?,?,?,?,?,?,?,?,?,'PENDING',0,?,FALSE,?,?
                     WHERE NOT EXISTS (SELECT 1 FROM clever_llm_budget_alert WHERE id=?)
                     """,
                     id,
@@ -59,12 +66,14 @@ final class JdbcLlmBudgetAlerts {
                     scope.name(),
                     subject,
                     percent,
-                    periodStart,
+                    window.startsAtMs(),
                     budget.currency().name(),
-                    budget.dailyLimit(),
+                    budget.limit(),
                     charged,
                     now,
                     now,
+                    budget.period().name(),
+                    window.resetsAtMs(),
                     id)) {
                 s.executeUpdate();
             }
@@ -126,7 +135,8 @@ final class JdbcLlmBudgetAlerts {
                             row.createdAtMs(),
                             AlertStatus.PENDING,
                             attempt,
-                            expires));
+                            expires,
+                            row.period()));
                 }
                 c.commit();
                 return List.copyOf(claimed);
@@ -181,6 +191,8 @@ final class JdbcLlmBudgetAlerts {
 
     private static Alert read(ResultSet row) throws SQLException {
         long periodStart = row.getLong(6);
+        long periodReset = row.getLong(15);
+        if (row.wasNull()) periodReset = periodStart + DAY;
         return new Alert(
                 row.getString(1),
                 row.getString(2),
@@ -188,13 +200,14 @@ final class JdbcLlmBudgetAlerts {
                 row.getString(4),
                 row.getInt(5),
                 periodStart,
-                periodStart + DAY,
+                periodReset,
                 Currency.valueOf(row.getString(7)),
                 row.getBigDecimal(8),
                 row.getBigDecimal(9),
                 row.getLong(10),
                 AlertStatus.valueOf(row.getString(11)),
                 row.getInt(12),
-                row.getLong(13));
+                row.getLong(13),
+                Period.valueOf(row.getString(14)));
     }
 }

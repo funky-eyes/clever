@@ -26,7 +26,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             new ScopedBudget(0, Currency.USD, null, Enforcement.BLOCK, List.of());
     private static final String SCOPED_BUDGET =
             """
-            SELECT scope_kind,version,currency,daily_limit,enforcement,thresholds
+            SELECT scope_kind,version,currency,daily_limit,enforcement,thresholds,budget_period,budget_timezone
             FROM clever_llm_scoped_budget WHERE team_id=?
             """;
     private static final BigDecimal ZERO = BigDecimal.ZERO;
@@ -37,7 +37,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             """;
     private static final String BUDGET =
             """
-            SELECT version,currency,daily_limit FROM clever_llm_team_budget WHERE team_id=?
+            SELECT version,currency,daily_limit,budget_period,budget_timezone FROM clever_llm_team_budget WHERE team_id=?
             """;
     private static final String SUMS =
             """
@@ -120,19 +120,38 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 var old = budget(c, team);
                 if (old.version() != requested.version()) throw new LlmRegistry.Conflict();
                 long now = JdbcLlmQuotaStore.now(c);
-                if (old.version() > 0
-                        && old.currency() != requested.currency()
-                        && period(c, team, old.currency(), now).charged().signum() > 0)
-                    throw new LlmRegistry.Conflict();
-                var next = new Budget(old.version() + 1, requested.currency(), requested.dailyLimit());
+                if (old.version() > 0 && old.currency() != requested.currency()) {
+                    var window = union(
+                            old.period().window(now, old.timezone()),
+                            requested.period().window(now, requested.timezone()));
+                    if (period(c, team, old.currency(), now, window).charged().signum() > 0)
+                        throw new LlmRegistry.Conflict();
+                }
+                var next = new Budget(
+                        old.version() + 1,
+                        requested.currency(),
+                        requested.limit(),
+                        requested.period(),
+                        requested.timezone());
                 String sql = old.version() == 0
                         ? """
-                        INSERT INTO clever_llm_team_budget (version,currency,daily_limit,team_id) VALUES (?,?,?,?)
+                        INSERT INTO clever_llm_team_budget
+                          (version,currency,daily_limit,budget_period,budget_timezone,team_id)
+                        VALUES (?,?,?,?,?,?)
                         """
                         : """
-                        UPDATE clever_llm_team_budget SET version=?,currency=?,daily_limit=? WHERE team_id=?
+                        UPDATE clever_llm_team_budget
+                        SET version=?,currency=?,daily_limit=?,budget_period=?,budget_timezone=? WHERE team_id=?
                         """;
-                try (var s = statement(c, sql, next.version(), next.currency().name(), next.dailyLimit(), team)) {
+                try (var s = statement(
+                        c,
+                        sql,
+                        next.version(),
+                        next.currency().name(),
+                        next.limit(),
+                        next.period().name(),
+                        next.timezone(),
+                        team)) {
                     s.executeUpdate();
                 }
                 var result = state(c, team, next, now);
@@ -169,27 +188,33 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 if (old.version() != requested.version() || old.version() == Long.MAX_VALUE)
                     throw new LlmRegistry.Conflict();
                 long now = JdbcLlmQuotaStore.now(c);
-                if (old.version() > 0
-                        && old.currency() != requested.currency()
-                        && scopedPeriod(c, team, scope, subject, old.currency(), now, dayStart(now), false)
-                                        .charged()
-                                        .signum()
-                                > 0) throw new LlmRegistry.Conflict();
+                if (old.version() > 0 && old.currency() != requested.currency()) {
+                    var window = union(
+                            old.period().window(now, old.timezone()),
+                            requested.period().window(now, requested.timezone()));
+                    if (scopedPeriod(c, team, scope, subject, old.currency(), now, window, false)
+                                    .charged()
+                                    .signum()
+                            > 0) throw new LlmRegistry.Conflict();
+                }
                 var next = new ScopedBudget(
                         old.version() + 1,
                         requested.currency(),
-                        requested.dailyLimit(),
+                        requested.limit(),
                         requested.enforcement(),
-                        requested.thresholds());
+                        requested.thresholds(),
+                        requested.period(),
+                        requested.timezone());
                 String sql = old.version() == 0
                         ? """
                         INSERT INTO clever_llm_scoped_budget
-                          (version,currency,daily_limit,enforcement,thresholds,team_id,scope_kind,target_key)
-                        VALUES (?,?,?,?,?,?,?,?)
+                          (version,currency,daily_limit,enforcement,thresholds,budget_period,budget_timezone,
+                           team_id,scope_kind,target_key)
+                        VALUES (?,?,?,?,?,?,?,?,?,?)
                         """
                         : """
                         UPDATE clever_llm_scoped_budget
-                        SET version=?,currency=?,daily_limit=?,enforcement=?,thresholds=?
+                        SET version=?,currency=?,daily_limit=?,enforcement=?,thresholds=?,budget_period=?,budget_timezone=?
                         WHERE team_id=? AND scope_kind=? AND target_key=?
                         """;
                 try (var s = statement(
@@ -197,16 +222,18 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         sql,
                         next.version(),
                         next.currency().name(),
-                        next.dailyLimit(),
+                        next.limit(),
                         next.enforcement().name(),
                         next.thresholds().stream().map(String::valueOf).collect(Collectors.joining(",")),
+                        next.period().name(),
+                        next.timezone(),
                         team,
                         scope.name(),
                         StableKeyHash.sha256(subject))) {
                     s.executeUpdate();
                 }
                 var result = scopedState(c, team, scope, subject, next, now);
-                recordThresholds(c, team, new ScopedMatch(scope, subject, next), dayStart(now), now);
+                recordThresholds(c, team, new ScopedMatch(scope, subject, next), now, now);
                 c.commit();
                 return result;
             } catch (SQLException | RuntimeException e) {
@@ -312,28 +339,38 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         // The team row exists independently of its budget policies and serializes first publication too.
         lockTeam(c, team);
         var budget = budget(c, team);
+        if (budget.limit() != null && budget.limit().signum() == 0)
+            throw zeroLimitExceeded(c, null, budget.period(), budget.timezone());
+        var matches = matching(c, team, caller, model.providerId());
+        for (var match : matches) {
+            var scoped = match.budget();
+            if (scoped.limit().signum() == 0)
+                throw zeroLimitExceeded(c, match.scope(), scoped.period(), scoped.timezone());
+        }
+
         var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
         var price = pricing.price();
         if (expectedPriceVersion != null && (price == null || pricing.version() != expectedPriceVersion))
             throw new PriceChanged();
         long now = JdbcLlmQuotaStore.now(c);
-        long periodStart = dayStart(now);
-        long retryAfter = (periodStart + DAY - now + 999) / 1000;
-        if (budget.dailyLimit() != null) {
+        if (budget.limit() != null) {
+            var window = budget.period().window(now, budget.timezone());
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
-            var charged = period(c, team, budget.currency(), now).charged();
-            if (charged.add(price.hold()).compareTo(budget.dailyLimit()) > 0) throw new Exceeded(retryAfter);
+            var charged = period(c, team, budget.currency(), now, window).charged();
+            if ((budget.period() == Period.QUARTER && charged.compareTo(budget.limit()) >= 0)
+                    || charged.add(price.hold()).compareTo(budget.limit()) > 0)
+                throw exhausted(null, budget.period(), window, now);
         }
-        for (var match : matching(c, team, caller, model.providerId())) {
+        for (var match : matches) {
             var scoped = match.budget();
             if (scoped.enforcement() != Enforcement.BLOCK) continue;
+            var window = scoped.period().window(now, scoped.timezone());
             if (price == null || price.currency() != scoped.currency()) throw new PriceRequired(match.scope());
-            var charged = scopedPeriod(
-                            c, team, match.scope(), match.subject(), scoped.currency(), now, periodStart, false)
+            var charged = scopedPeriod(c, team, match.scope(), match.subject(), scoped.currency(), now, window, false)
                     .charged();
-            if (charged.compareTo(scoped.dailyLimit()) >= 0
-                    || charged.add(price.hold()).compareTo(scoped.dailyLimit()) > 0)
-                throw new Exceeded(retryAfter, match.scope());
+            if (charged.compareTo(scoped.limit()) >= 0
+                    || charged.add(price.hold()).compareTo(scoped.limit()) > 0)
+                throw exhausted(match.scope(), scoped.period(), window, now);
         }
         if (price == null) return;
         try (var s = statement(
@@ -357,6 +394,16 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 Math.addExact(now, leaseMillis))) {
             s.executeUpdate();
         }
+    }
+
+    private static Exceeded exhausted(Scope scope, Period period, Window window, long now) {
+        return new Exceeded((window.resetsAtMs() - now + 999) / 1000, scope, period, window.resetsAtMs());
+    }
+
+    private static Exceeded zeroLimitExceeded(Connection c, Scope scope, Period period, String timezone)
+            throws SQLException {
+        long now = JdbcLlmQuotaStore.now(c);
+        return exhausted(scope, period, period.window(now, timezone), now);
     }
 
     static void settle(Connection c, LlmUsageStore.Key key, LlmUsageStore.Counts counts, boolean refundable)
@@ -412,20 +459,21 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
         if (!"refunded".equals(state)) {
             long now = JdbcLlmQuotaStore.now(c);
-            long periodStart = dayStart(admittedMillis);
             for (var match : matching(c, team, caller, provider)) {
-                if (match.budget().currency() == price.currency()) recordThresholds(c, team, match, periodStart, now);
+                if (match.budget().currency() == price.currency())
+                    recordThresholds(c, team, match, admittedMillis, now);
             }
         }
     }
 
-    private static void recordThresholds(Connection c, String team, ScopedMatch match, long periodStart, long now)
+    private static void recordThresholds(Connection c, String team, ScopedMatch match, long admittedMillis, long now)
             throws SQLException {
         var policy = match.budget();
         if (policy.thresholds().isEmpty()) return;
-        var committed = scopedPeriod(c, team, match.scope(), match.subject(), policy.currency(), now, periodStart, true)
+        var window = policy.period().window(admittedMillis, policy.timezone());
+        var committed = scopedPeriod(c, team, match.scope(), match.subject(), policy.currency(), now, window, true)
                 .charged();
-        JdbcLlmBudgetAlerts.record(c, team, match.scope(), match.subject(), policy, committed, periodStart, now);
+        JdbcLlmBudgetAlerts.record(c, team, match.scope(), match.subject(), policy, committed, window, now);
     }
 
     static Pricing pricing(Connection c, String provider, String modelKey, boolean lock) throws SQLException {
@@ -452,7 +500,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         try (var s = statement(c, BUDGET, team);
                 var r = s.executeQuery()) {
             return r.next()
-                    ? new Budget(r.getLong(1), Currency.valueOf(r.getString(2)), r.getBigDecimal(3))
+                    ? new Budget(
+                            r.getLong(1),
+                            Currency.valueOf(r.getString(2)),
+                            r.getBigDecimal(3),
+                            Period.valueOf(r.getString(4)),
+                            r.getString(5))
                     : new Budget(0, Currency.USD, null);
         }
     }
@@ -479,7 +532,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 Currency.valueOf(row.getString(3)),
                 row.getBigDecimal(4),
                 Enforcement.valueOf(row.getString(5)),
-                thresholds);
+                thresholds,
+                Period.valueOf(row.getString(7)),
+                row.getString(8));
     }
 
     private record ScopedMatch(Scope scope, String subject, ScopedBudget budget) {}
@@ -503,9 +558,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
 
     private static ScopedBudgetState scopedState(
             Connection c, String team, Scope scope, String subject, ScopedBudget budget, long now) throws SQLException {
-        long start = dayStart(now);
-        var usage = scopedPeriod(c, team, scope, subject, budget.currency(), now, start, false);
-        return new ScopedBudgetState(budget, start, start + DAY, usage);
+        var window = budget.period().window(now, budget.timezone());
+        var usage = scopedPeriod(c, team, scope, subject, budget.currency(), now, window, false);
+        return new ScopedBudgetState(budget, window.startsAtMs(), window.resetsAtMs(), usage);
     }
 
     private static Totals scopedPeriod(
@@ -515,7 +570,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             String subject,
             Currency currency,
             long now,
-            long periodStart,
+            Window window,
             boolean completedOnly)
             throws SQLException {
         // MySQL's default string collation may otherwise attribute a differently cased caller or provider ID.
@@ -526,22 +581,26 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         String sql = SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? AND " + exact
                 + (completedOnly ? " AND s.quote_state IN ('estimated','uncertain')" : "")
                 + " GROUP BY s.currency";
-        try (var s = statement(c, sql, now, now, team, currency.name(), periodStart, periodStart + DAY, subject);
+        try (var s = statement(
+                        c, sql, now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs(), subject);
                 var row = s.executeQuery()) {
             return row.next() ? totals(row) : new Totals(currency, ZERO, ZERO, ZERO);
         }
     }
 
-    private static long dayStart(long now) {
-        return Math.floorDiv(now, DAY) * DAY;
+    private static Window union(Window first, Window second) {
+        return new Window(
+                Math.min(first.startsAtMs(), second.startsAtMs()), Math.max(first.resetsAtMs(), second.resetsAtMs()));
     }
 
     private static BudgetState state(Connection c, String team, Budget budget, long now) throws SQLException {
-        long start = dayStart(now);
-        return new BudgetState(budget, start, start + DAY, period(c, team, budget.currency(), now));
+        var window = budget.period().window(now, budget.timezone());
+        return new BudgetState(
+                budget, window.startsAtMs(), window.resetsAtMs(), period(c, team, budget.currency(), now, window));
     }
 
-    private static Totals period(Connection c, String team, Currency currency, long now) throws SQLException {
+    private static Totals period(Connection c, String team, Currency currency, long now, Window window)
+            throws SQLException {
         try (var s = statement(
                         c,
                         SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? GROUP BY s.currency",
@@ -549,8 +608,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         now,
                         team,
                         currency.name(),
-                        dayStart(now),
-                        dayStart(now) + DAY);
+                        window.startsAtMs(),
+                        window.resetsAtMs());
                 var r = s.executeQuery()) {
             return r.next() ? totals(r) : new Totals(currency, ZERO, ZERO, ZERO);
         }

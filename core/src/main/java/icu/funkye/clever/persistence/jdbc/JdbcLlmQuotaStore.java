@@ -185,8 +185,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         return switch (c.getMetaData().getDatabaseProductName()) {
             case "PostgreSQL" -> "FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)";
             case "MySQL" -> "FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)";
-            case "H2" ->
-                "DATEDIFF('MILLISECOND', TIMESTAMP WITH TIME ZONE '1970-01-01 00:00:00+00:00', CURRENT_TIMESTAMP)";
+            case "H2" -> "FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)*1000)";
             default -> throw new SQLException("Unsupported LLM quota clock");
         };
     }

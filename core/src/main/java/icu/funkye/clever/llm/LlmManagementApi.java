@@ -275,13 +275,18 @@ public final class LlmManagementApi {
                 BASE + "budget",
                 secure("llm_budget", AuditAction.READ, r -> json(200, budgetView(spend.budget(team(r))))));
         router.put(BASE + "budget", secure("llm_budget", AuditAction.UPDATE, r -> {
-            var b = body(r, "version", "currency", "daily_limit");
-            if (!b.has("daily_limit")) throw new BadInput("Expected daily_limit or explicit null");
+            var b = body(r, "version", "currency", "daily_limit", "period", "timezone", "limit");
+            var terms = budgetTerms(b);
             LlmSpendStore.Budget budget;
             try {
-                budget = new LlmSpendStore.Budget(version(b, false), currency(b), money(b, "daily_limit", true));
+                budget = new LlmSpendStore.Budget(
+                        version(b, false), currency(b), terms.limit(), terms.period(), terms.timezone());
             } catch (IllegalArgumentException e) {
                 throw new BadInput(e.getMessage());
+            }
+            if (b.has("daily_limit")) {
+                var current = spend.budget(team(r)).budget();
+                requireLegacyDayVersion(budget.version(), current.version(), current.period());
             }
             return json(200, budgetView(spend.replaceBudget(team(r), budget)));
         }));
@@ -293,8 +298,21 @@ public final class LlmManagementApi {
             }));
             router.put(path, secure("llm_budget", AuditAction.UPDATE, r -> {
                 String subject = budgetSubject(r, scope);
-                var input = body(r, "version", "currency", "daily_limit", "enforcement", "thresholds_pct");
+                var input = body(
+                        r,
+                        "version",
+                        "currency",
+                        "daily_limit",
+                        "period",
+                        "timezone",
+                        "limit",
+                        "enforcement",
+                        "thresholds_pct");
                 var budget = scopedBudget(input);
+                if (input.has("daily_limit")) {
+                    var current = spend.scopedBudget(team(r), scope, subject).budget();
+                    requireLegacyDayVersion(budget.version(), current.version(), current.period());
+                }
                 return json(
                         200,
                         scopedBudgetView(scope, subject, spend.replaceScopedBudget(team(r), scope, subject, budget)));
@@ -322,8 +340,29 @@ public final class LlmManagementApi {
         return subject;
     }
 
+    private record BudgetTerms(BigDecimal limit, LlmSpendStore.Period period, String timezone) {}
+
+    private static void requireLegacyDayVersion(long requested, long current, LlmSpendStore.Period period) {
+        if (requested != current || period != LlmSpendStore.Period.DAY) throw new LlmRegistry.Conflict();
+    }
+
+    private static BudgetTerms budgetTerms(ObjectNode input) {
+        if (input.has("daily_limit")) {
+            if (input.has("limit") || input.has("period") || input.has("timezone"))
+                throw new BadInput("Use daily_limit alone or specify period and limit");
+            return new BudgetTerms(money(input, "daily_limit", true), LlmSpendStore.Period.DAY, "UTC");
+        }
+        if (!input.has("limit")) throw new BadInput("Expected a budget limit or explicit null");
+        try {
+            var period = LlmSpendStore.Period.fromWireName(field(input, "period", 7, null));
+            return new BudgetTerms(money(input, "limit", true), period, field(input, "timezone", 64, "UTC"));
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
+    }
+
     private static LlmSpendStore.ScopedBudget scopedBudget(ObjectNode input) {
-        if (!input.has("daily_limit")) throw new BadInput("Expected daily_limit or explicit null");
+        var terms = budgetTerms(input);
         var enforcement =
                 switch (field(input, "enforcement", 5, null)) {
                     case "block" -> LlmSpendStore.Enforcement.BLOCK;
@@ -341,9 +380,15 @@ public final class LlmManagementApi {
         }
         try {
             return new LlmSpendStore.ScopedBudget(
-                    version(input, false), currency(input), money(input, "daily_limit", true), enforcement, thresholds);
+                    version(input, false),
+                    currency(input),
+                    terms.limit(),
+                    enforcement,
+                    thresholds,
+                    terms.period(),
+                    terms.timezone());
         } catch (IllegalArgumentException e) {
-            throw new BadInput("Invalid scoped budget");
+            throw new BadInput(e.getMessage());
         }
     }
 
@@ -362,7 +407,7 @@ public final class LlmManagementApi {
     }
 
     private static ObjectNode budgetAlertView(LlmSpendStore.Alert alert) {
-        return JSON.createObjectNode()
+        var result = JSON.createObjectNode()
                 .put("id", alert.id())
                 .put("scope", alert.scope().name().toLowerCase(Locale.ROOT))
                 .put("subject_id", alert.subject())
@@ -370,12 +415,16 @@ public final class LlmManagementApi {
                 .put("period_start_ms", alert.startsAtMs())
                 .put("resets_at_ms", alert.resetsAtMs())
                 .put("currency", alert.currency().name())
-                .put("daily_limit", moneyText(alert.limit()))
+                .put("period", alert.period().wireName())
+                .put("limit", moneyText(alert.limit()))
                 .put("charged", moneyText(alert.charged()))
                 .put("created_at_ms", alert.createdAtMs())
                 .put("status", alert.status().name().toLowerCase(Locale.ROOT))
                 .put("attempts", alert.attempts())
                 .put("next_attempt_at_ms", alert.nextAttemptAtMs());
+        return alert.period() == LlmSpendStore.Period.DAY
+                ? result.put("daily_limit", moneyText(alert.limit()))
+                : result.putNull("daily_limit");
     }
 
     private String pricedModel(GatewayRequest r) throws SQLException {
@@ -449,9 +498,12 @@ public final class LlmManagementApi {
     }
 
     private static ObjectNode budgetView(LlmSpendStore.BudgetState state) {
+        var budget = state.budget();
         return budgetView(
-                state.budget().version(),
-                state.budget().dailyLimit(),
+                budget.version(),
+                budget.limit(),
+                budget.period(),
+                budget.timezone(),
                 state.startsAtMs(),
                 state.resetsAtMs(),
                 state.totals());
@@ -461,7 +513,13 @@ public final class LlmManagementApi {
             LlmSpendStore.Scope scope, String subject, LlmSpendStore.ScopedBudgetState state) {
         var budget = state.budget();
         var result = budgetView(
-                        budget.version(), budget.dailyLimit(), state.startsAtMs(), state.resetsAtMs(), state.totals())
+                        budget.version(),
+                        budget.limit(),
+                        budget.period(),
+                        budget.timezone(),
+                        state.startsAtMs(),
+                        state.resetsAtMs(),
+                        state.totals())
                 .put("scope", scope.name().toLowerCase(Locale.ROOT))
                 .put("subject_id", subject)
                 .put("enforcement", budget.enforcement().name().toLowerCase(Locale.ROOT));
@@ -471,15 +529,24 @@ public final class LlmManagementApi {
     }
 
     private static ObjectNode budgetView(
-            long version, BigDecimal limit, long startsAt, long resetsAt, LlmSpendStore.Totals totals) {
+            long version,
+            BigDecimal limit,
+            LlmSpendStore.Period period,
+            String timezone,
+            long startsAt,
+            long resetsAt,
+            LlmSpendStore.Totals totals) {
         var result = spendView(totals)
                 .put("version", version)
+                .put("period", period.wireName())
+                .put("timezone", timezone)
                 .put("period_start_ms", startsAt)
-                .put("resets_at_ms", resetsAt);
-        if (limit == null)
-            return result.putNull("daily_limit").putNull("remaining").putNull("overrun");
+                .put("resets_at_ms", resetsAt)
+                .putNull("daily_limit");
+        if (limit == null) return result.putNull("limit").putNull("remaining").putNull("overrun");
+        if (period == LlmSpendStore.Period.DAY) result.put("daily_limit", moneyText(limit));
         BigDecimal balance = limit.subtract(totals.charged());
-        return result.put("daily_limit", moneyText(limit))
+        return result.put("limit", moneyText(limit))
                 .put("remaining", moneyText(balance.max(BigDecimal.ZERO)))
                 .put("overrun", moneyText(balance.negate().max(BigDecimal.ZERO)));
     }

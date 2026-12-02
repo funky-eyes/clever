@@ -5,6 +5,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
@@ -31,6 +32,8 @@ import java.util.concurrent.Executors;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LlmUsageContractTest {
@@ -51,6 +54,62 @@ class LlmUsageContractTest {
     @Test
     void mysql() throws Exception {
         external(StandardDatabaseDialect.MYSQL, "MYSQL");
+    }
+
+    @Test
+    void h2BudgetAdmissionUsesEpochAcrossSessionZones() throws Exception {
+        for (String timezone : List.of("Asia/Shanghai", "America/New_York")) {
+            var cfg = new HikariConfig();
+            cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+            cfg.setUsername("sa");
+            cfg.setMaximumPoolSize(2);
+            cfg.setConnectionInitSql("SET TIME ZONE '" + timezone + "'");
+            try (var db = new HikariDataSource(cfg)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                String team = new JdbcIdentityStore(db)
+                        .createTeam("clock-" + UUID.randomUUID(), "", null, List.of())
+                        .id();
+                String provider = UUID.randomUUID().toString();
+                new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
+                        .createProvider(
+                                new LlmRegistry.Provider(
+                                        provider,
+                                        team,
+                                        "clock",
+                                        "https://example.invalid/v1",
+                                        "openai",
+                                        true,
+                                        false,
+                                        0),
+                                null);
+                var model =
+                        new LlmRegistry.Model(UUID.randomUUID().toString(), team, "clock", provider, "priced", true, 0);
+                var usage = new JdbcLlmUsageStore(db);
+                usage.spend()
+                        .replacePricing(
+                                provider,
+                                "priced",
+                                0,
+                                new LlmSpendStore.Price(
+                                        LlmSpendStore.Currency.USD,
+                                        BigDecimal.ONE,
+                                        null,
+                                        BigDecimal.ONE,
+                                        BigDecimal.ONE));
+                var attempt = budgetAttempt();
+                long before = System.currentTimeMillis();
+                assertThat(usage.begin(attempt, "clock", model, false, before)).isTrue();
+                long after = System.currentTimeMillis();
+                try (var c = db.getConnection();
+                        var query = c.prepareStatement("SELECT admitted_ms FROM clever_llm_spend WHERE request_id=?")) {
+                    query.setString(1, attempt.requestId());
+                    try (var rows = query.executeQuery()) {
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getLong(1)).as(timezone).isBetween(before, after);
+                    }
+                }
+            }
+        }
     }
 
     private void external(StandardDatabaseDialect dialect, String name) throws Exception {
@@ -162,6 +221,7 @@ class LlmUsageContractTest {
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
             exerciseScopedBudgets(db, writer, reader, threads);
+            exerciseQuarterlyBudgets(db, writer, reader);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
         }
@@ -680,6 +740,260 @@ class LlmUsageContractTest {
         });
         assertThat(peer.alerts(team, 2)).hasSize(2);
         exerciseAlertLeases(db, spend, peer, threads, team);
+    }
+
+    private static void exerciseQuarterlyBudgets(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("quarter-budgets-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String caller = issueBudgetCaller(db, team);
+        String provider = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        provider, team, "quarter-" + provider, "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "quarter", provider, "priced", true, 0);
+        var unpriced =
+                new LlmRegistry.Model(UUID.randomUUID().toString(), team, "unpriced", provider, "unpriced", true, 0);
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var usd = LlmSpendStore.Currency.USD;
+        var callerScope = LlmSpendStore.Scope.CALLER;
+        var providerScope = LlmSpendStore.Scope.PROVIDER;
+        var quarter = LlmSpendStore.Period.QUARTER;
+        var block = LlmSpendStore.Enforcement.BLOCK;
+        var warn = LlmSpendStore.Enforcement.WARN;
+        String teamTimezone = "America/New_York";
+        String callerTimezone = "UTC";
+        String providerTimezone = "Asia/Tokyo";
+        try (var connection = db.getConnection();
+                var insert = connection.prepareStatement(
+                        "INSERT INTO clever_llm_team_budget (team_id,version,currency,daily_limit) VALUES (?,1,'USD',1)")) {
+            insert.setString(1, team);
+            assertThat(insert.executeUpdate()).isOne();
+        }
+        var dailyState = peer.budget(team);
+        var day = dailyState.budget();
+        assertThat(day.period()).isEqualTo(LlmSpendStore.Period.DAY);
+        assertThat(day.timezone()).isEqualTo("UTC");
+        assertThat(day.dailyLimit()).isEqualByComparingTo("1");
+        var rate = new BigDecimal("1000000");
+        spend.replacePricing(provider, "priced", 0, new LlmSpendStore.Price(usd, rate, null, rate, BigDecimal.ONE));
+        var callerDay = spend.replaceScopedBudget(
+                team, callerScope, caller, new LlmSpendStore.ScopedBudget(0, usd, BigDecimal.ONE, block, List.of()));
+        var earlySpend = budgetAttempt();
+        assertThat(writer.begin(earlySpend, caller, model, false, 0)).isTrue();
+        // Select a current quarter that started before today's UTC window, even on the first day of a quarter.
+        long priorDay = dailyState.startsAtMs() - 1;
+        String widerQuarter =
+                quarter.window(System.currentTimeMillis(), providerTimezone).startsAtMs() <= priorDay
+                        ? providerTimezone
+                        : teamTimezone;
+        setSpendAdmission(db, earlySpend, priorDay);
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("0");
+        assertThat(peer.scopedBudget(team, callerScope, caller).totals().charged())
+                .isEqualByComparingTo("0");
+        var eur = LlmSpendStore.Currency.EUR;
+        assertThatThrownBy(() -> peer.replaceBudget(
+                        team, new LlmSpendStore.Budget(day.version(), eur, BigDecimal.ONE, quarter, widerQuarter)))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThatThrownBy(() -> peer.replaceScopedBudget(
+                        team,
+                        callerScope,
+                        caller,
+                        new LlmSpendStore.ScopedBudget(
+                                callerDay.budget().version(),
+                                eur,
+                                BigDecimal.ONE,
+                                block,
+                                List.of(),
+                                quarter,
+                                widerQuarter)))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(reader.finish(earlySpend, UPSTREAM_ERROR, null, 1, null, true))
+                .isTrue();
+
+        var teamBudget = spend.replaceBudget(
+                team, new LlmSpendStore.Budget(day.version(), usd, BigDecimal.ONE, quarter, teamTimezone));
+        var callerWrite = spend.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        callerDay.budget().version(),
+                        usd,
+                        BigDecimal.ONE,
+                        block,
+                        List.of(100),
+                        quarter,
+                        callerTimezone));
+        var providerWrite = peer.replaceScopedBudget(
+                team,
+                providerScope,
+                provider,
+                new LlmSpendStore.ScopedBudget(0, usd, BigDecimal.ONE, block, List.of(100), quarter, providerTimezone));
+
+        assertThat(peer.budget(team)).isEqualTo(teamBudget);
+        var callerBudget = peer.scopedBudget(team, callerScope, caller);
+        var providerBudget = spend.scopedBudget(team, providerScope, provider);
+        assertThat(callerBudget).isEqualTo(callerWrite);
+        assertThat(providerBudget).isEqualTo(providerWrite);
+        assertThat(List.of(teamBudget.resetsAtMs(), callerBudget.resetsAtMs(), providerBudget.resetsAtMs()))
+                .doesNotHaveDuplicates();
+        long sharedStart = callerBudget.startsAtMs();
+        String priorDailyAlert = insertLegacyDailyAlert(db, team, caller, sharedStart);
+        assertThat(peer.alerts(team, 100)).singleElement().satisfies(alert -> {
+            assertThat(alert.id()).isEqualTo(priorDailyAlert);
+            assertThat(alert.period()).isEqualTo(LlmSpendStore.Period.DAY);
+            assertThat(alert.resetsAtMs()).isEqualTo(sharedStart + 86_400_000);
+        });
+
+        // A held unit is visible to the second replica before settlement.
+        var prior = budgetAttempt();
+        assertThat(writer.begin(prior, caller, model, false, 0)).isTrue();
+        assertThat(peer.budget(team).totals().held()).isEqualByComparingTo("1");
+        assertThat(peer.scopedBudget(team, callerScope, caller).totals().held()).isEqualByComparingTo("1");
+        assertThat(peer.scopedBudget(team, providerScope, provider).totals().held())
+                .isEqualByComparingTo("1");
+        assertQuarterlyDenial(reader, caller, model, "team", teamBudget.resetsAtMs());
+        assertThat(peer.alerts(team, 100)).hasSize(1);
+
+        // Moving the pending attempt before the current boundary emulates late settlement.
+        long beforeAll =
+                Math.min(teamBudget.startsAtMs(), Math.min(callerBudget.startsAtMs(), providerBudget.startsAtMs())) - 1;
+        setSpendAdmission(db, prior, beforeAll);
+        var count = new LlmUsageStore.Counts(1, 0, null, 1);
+        assertThat(reader.finish(prior, SUCCESS, count, 1, null)).isTrue();
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("0");
+        assertThat(peer.scopedBudget(team, callerScope, caller).totals().charged())
+                .isEqualByComparingTo("0");
+        assertThat(peer.scopedBudget(team, providerScope, provider).totals().charged())
+                .isEqualByComparingTo("0");
+        var previousCaller = quarter.window(beforeAll, callerTimezone);
+        var previousProvider = quarter.window(beforeAll, providerTimezone);
+        assertThat(peer.alerts(team, 100))
+                .filteredOn(alert -> alert.period() == quarter)
+                .extracting(
+                        LlmSpendStore.Alert::scope,
+                        LlmSpendStore.Alert::period,
+                        LlmSpendStore.Alert::startsAtMs,
+                        LlmSpendStore.Alert::resetsAtMs)
+                .containsExactlyInAnyOrder(
+                        tuple(callerScope, quarter, previousCaller.startsAtMs(), previousCaller.resetsAtMs()),
+                        tuple(providerScope, quarter, previousProvider.startsAtMs(), previousProvider.resetsAtMs()));
+
+        var active = budgetAttempt();
+        assertThat(reader.begin(active, caller, model, false, 0)).isTrue();
+        long insideAll =
+                Math.max(teamBudget.startsAtMs(), Math.max(callerBudget.startsAtMs(), providerBudget.startsAtMs()));
+        setSpendAdmission(db, active, insideAll);
+        assertThat(writer.finish(active, SUCCESS, count, 1, null)).isTrue();
+        assertThat(writer.finish(active, SUCCESS, count, 1, null)).isFalse();
+        assertThat(peer.budget(team).totals().estimated()).isEqualByComparingTo("1");
+        var alerts = peer.alerts(team, 100);
+        assertThat(alerts).hasSize(5).allSatisfy(alert -> {
+            assertThat(alert.thresholdPercent()).isEqualTo(100);
+            assertThat(alert.charged()).isEqualByComparingTo("1");
+        });
+        assertThat(alerts)
+                .extracting(
+                        LlmSpendStore.Alert::scope,
+                        LlmSpendStore.Alert::period,
+                        LlmSpendStore.Alert::startsAtMs,
+                        LlmSpendStore.Alert::resetsAtMs)
+                .contains(
+                        tuple(callerScope, quarter, callerBudget.startsAtMs(), callerBudget.resetsAtMs()),
+                        tuple(providerScope, quarter, providerBudget.startsAtMs(), providerBudget.resetsAtMs()));
+
+        var disabledTeam = spend.replaceBudget(
+                team, new LlmSpendStore.Budget(teamBudget.budget().version(), usd, null, quarter, teamTimezone));
+        assertQuarterlyDenial(writer, caller, model, "caller", callerBudget.resetsAtMs());
+        var warnedCaller = peer.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        callerBudget.budget().version(),
+                        usd,
+                        BigDecimal.ONE,
+                        warn,
+                        List.of(100),
+                        quarter,
+                        callerTimezone));
+        assertQuarterlyDenial(writer, caller, model, "provider", providerBudget.resetsAtMs());
+
+        peer.replaceScopedBudget(
+                team,
+                providerScope,
+                provider,
+                new LlmSpendStore.ScopedBudget(1, usd, BigDecimal.ZERO, block, List.of(), quarter, providerTimezone));
+        assertQuarterlyDenial(writer, caller, unpriced, "provider", providerBudget.resetsAtMs());
+        spend.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        warnedCaller.budget().version(),
+                        usd,
+                        BigDecimal.ZERO,
+                        block,
+                        List.of(),
+                        quarter,
+                        callerTimezone));
+        assertQuarterlyDenial(reader, caller, unpriced, "caller", callerBudget.resetsAtMs());
+        peer.replaceBudget(
+                team,
+                new LlmSpendStore.Budget(disabledTeam.budget().version(), usd, BigDecimal.ZERO, quarter, teamTimezone));
+        assertQuarterlyDenial(writer, caller, unpriced, "team", teamBudget.resetsAtMs());
+        assertThat(reader.aggregate(team, caller, null).attempts()).isEqualTo(3);
+        assertThat(peer.alerts(team, 100)).hasSize(5);
+    }
+
+    private static String insertLegacyDailyAlert(HikariDataSource db, String team, String caller, long startsAt)
+            throws Exception {
+        String target = StableKeyHash.composite(team, StableKeyHash.composite("CALLER", caller));
+        String id = StableKeyHash.composite(target, startsAt + ":100");
+        try (var connection = db.getConnection();
+                var insert = connection.prepareStatement(
+                        """
+                        INSERT INTO clever_llm_budget_alert
+                          (id,team_id,scope_kind,target_id,threshold_percent,period_start_ms,currency,budget_limit,
+                           charged_amount,created_at_ms,status,attempts,next_attempt_ms,lease_active)
+                        VALUES (?,?,'CALLER',?,100,?,'USD',1,1,?,'DELIVERED',1,0,FALSE)
+                        """)) {
+            insert.setString(1, id);
+            insert.setString(2, team);
+            insert.setString(3, caller);
+            insert.setLong(4, startsAt);
+            insert.setLong(5, startsAt);
+            assertThat(insert.executeUpdate()).isOne();
+        }
+        return id;
+    }
+
+    private static void setSpendAdmission(HikariDataSource db, LlmUsageStore.Key request, long time) throws Exception {
+        try (var connection = db.getConnection();
+                var update =
+                        connection.prepareStatement("UPDATE clever_llm_spend SET admitted_ms=? WHERE request_id=?")) {
+            update.setLong(1, time);
+            update.setString(2, request.requestId());
+            assertThat(update.executeUpdate()).isOne();
+        }
+    }
+
+    private static void assertQuarterlyDenial(
+            LlmUsageStore store, String caller, LlmRegistry.Model model, String scope, long resetsAt) {
+        assertThatThrownBy(() -> store.begin(budgetAttempt(), caller, model, false, 0))
+                .isInstanceOfSatisfying(LlmSpendStore.Exceeded.class, exceeded -> {
+                    assertThat(exceeded).hasMessageContaining(scope);
+                    assertThat(exceeded.period()).isEqualTo(LlmSpendStore.Period.QUARTER);
+                    assertThat(exceeded.resetsAtMs()).isEqualTo(resetsAt);
+                    assertThat(exceeded.retryAfter()).isPositive();
+                    assertThat(resetsAt - exceeded.retryAfter() * 1_000)
+                            .isCloseTo(System.currentTimeMillis(), within(30_000L));
+                });
     }
 
     private static String issueBudgetCaller(HikariDataSource db, String team) throws Exception {

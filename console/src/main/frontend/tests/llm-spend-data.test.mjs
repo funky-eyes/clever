@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBudgetThresholds, readBudgetAlerts, readScopedBudget } from '../src/llm-spend-data.ts';
+import { parseBudgetThresholds, readBudget, readBudgetAlerts, readScopedBudget } from '../src/llm-spend-data.ts';
 import { registryPage, supportsModelCapability } from '../src/llm-data.ts';
 
 test('scoped budget settings retain exact monetary values and require the expected subject', () => {
@@ -10,6 +10,7 @@ test('scoped budget settings retain exact monetary values and require the expect
     period_start_ms: 0, resets_at_ms: 86400000, enforcement: 'warn', thresholds_pct: [80, 100],
   };
   assert.equal(readScopedBudget(value, 'caller', 'c').estimated, '0.000000000001');
+  assert.deepEqual(readBudget(value), { ...value, period: 'day', timezone: 'UTC', limit: '10' });
   assert.throws(() => readScopedBudget(value, 'provider', 'c'));
   assert.throws(() => readScopedBudget(value, 'caller', 'other'));
   assert.throws(() => readScopedBudget({ ...value, daily_limit: null }, 'caller', 'c'));
@@ -21,13 +22,51 @@ test('scoped budget settings retain exact monetary values and require the expect
   }
 });
 
+test('explicit budget windows retain authoritative boundaries and reject ambiguous limits', () => {
+  const day = {
+    currency: 'USD', estimated: '0', held: '0', uncertain: '0',
+    daily_limit: '10', limit: '10', period: 'day', timezone: 'UTC', version: 2,
+    remaining: '10', overrun: '0', period_start_ms: 0, resets_at_ms: 86400000,
+  };
+  const quarter = {
+    ...day, daily_limit: null, limit: '0', period: 'quarter', timezone: 'America/New_York', remaining: '0',
+    period_start_ms: Date.parse('2026-01-01T05:00:00Z'), resets_at_ms: Date.parse('2026-04-01T04:00:00Z'),
+  };
+  assert.deepEqual(readBudget(day), day);
+  assert.deepEqual(readBudget(quarter), quarter);
+  assert.equal(readBudget({ ...quarter, limit: null }).limit, null);
+  for (const invalid of [
+    { ...day, limit: '0', daily_limit: '0' }, { ...day, limit: '12' },
+    { ...day, timezone: 'Asia/Shanghai' }, { ...day, timezone: undefined },
+    { ...quarter, timezone: 'Europe / Paris' }, { ...quarter, daily_limit: '1' },
+    { ...quarter, limit: undefined }, { ...quarter, period_start_ms: undefined },
+    { ...quarter, resets_at_ms: quarter.period_start_ms },
+  ]) {
+    assert.throws(() => readBudget(invalid));
+  }
+  const scoped = { ...quarter, scope: 'provider', subject_id: 'p', enforcement: 'block', thresholds_pct: [] };
+  assert.deepEqual(readScopedBudget(scoped, 'provider', 'p'), scoped);
+  const warning = { ...scoped, limit: '25.50', enforcement: 'warn', thresholds_pct: [80] };
+  assert.deepEqual(readScopedBudget(warning, 'provider', 'p'), warning);
+  assert.throws(() => readScopedBudget({ ...scoped, enforcement: 'warn' }, 'provider', 'p'));
+  assert.throws(() => readScopedBudget({ ...scoped, thresholds_pct: [80] }, 'provider', 'p'));
+});
+
 test('budget alerts distinguish delivery status from charging and retain retry time', () => {
   const alert = {
     id: 'alert', scope: 'provider', subject_id: 'p', currency: 'EUR', daily_limit: '10', charged: '8.25',
     threshold_pct: 80, period_start_ms: 0, resets_at_ms: 86400000,
     created_at_ms: 1000, status: 'pending', attempts: 1, next_attempt_at_ms: 3000,
   };
-  assert.deepEqual(readBudgetAlerts({ items: [alert] }), [alert]);
+  const quarter = {
+    ...alert, id: 'quarter', period: 'quarter', limit: '10', daily_limit: null,
+    period_start_ms: Date.parse('2026-01-01T05:00:00Z'), resets_at_ms: Date.parse('2026-04-01T04:00:00Z'),
+  };
+  assert.deepEqual(readBudgetAlerts({ items: [alert, quarter] }), [
+    { ...alert, period: 'day', limit: '10' }, quarter,
+  ]);
+  assert.throws(() => readBudgetAlerts({ items: [{ ...quarter, daily_limit: '10' }] }));
+  assert.throws(() => readBudgetAlerts({ items: [{ ...quarter, limit: undefined }] }));
   assert.throws(() => readBudgetAlerts({ items: [{ ...alert, status: 'sent' }] }));
   assert.throws(() => readBudgetAlerts({ items: [{ ...alert, attempts: -1 }] }));
   assert.throws(() => readBudgetAlerts({ items: [{ ...alert, charged: 8.25 }] }));
