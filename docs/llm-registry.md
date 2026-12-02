@@ -502,6 +502,8 @@ curl https://clever.example/v1/rerank \
 
 Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text documents, each of up to 32,768 UTF-16 code units. The request limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES`. Clever bounds the upstream response with `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the shared request deadline. `top_n` is an integer between 1 and the number of documents and defaults to that number. Results contain unique zero-based document indices and finite relevance scores in descending order.
 
+Jina accepts `{"text":"document text"}` alongside plain strings in the same document array. The text in either form has the same length limit. If any document is an object, only Jina targets are eligible. [Jina OpenAPI](https://api.jina.ai/openapi.json)
+
 Use `max_tokens_per_doc` with Cohere to set the maximum tokens per document. Use `return_documents: true` with Jina to include each ranked document's original text at `results[].document.text`. Jina requests omit document text from the result by default. Requests with a native option use only targets that support that option and return HTTP 400 if none are eligible. Existing versioned bases such as `https://api.cohere.com/v2` and `https://api.jina.ai/v1` still support the common text request with the OpenAI-compatible adapter.
 
 The usage ledger accepts consistent `usage.prompt_tokens`, `usage.input_tokens` and `usage.total_tokens` counts, or Cohere’s `meta.billed_units.input_tokens` when the response has no top-level token counts. A provider that supplies only `search_units` leaves token usage unknown. The caller sees the public alias, ranked indices, scores and recognized token counts, plus the original document text when requested with Jina.

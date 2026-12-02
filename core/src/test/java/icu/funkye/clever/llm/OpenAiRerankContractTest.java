@@ -340,6 +340,11 @@ class OpenAiRerankContractTest {
                 ",\"return_documents\":true,\"max_tokens_per_doc\":512")) {
             json(gateway.post(PATH, token, request.replace("}", option + "}")), 400);
         }
+        String structured = request.replace("\"vector index\"", "{\"text\":\" 向量索引 📚 \"}");
+        json(gateway.post(PATH, token, structured), 400);
+        json(
+                gateway.post(PATH, token, structured.replace("\"top_n\":1", "\"top_n\":1,\"max_tokens_per_doc\":512")),
+                400);
         assertThat(observed).isEmpty();
         assertThat(usage.aggregate(team, tokenId, aliasId).attempts()).isZero();
 
@@ -361,6 +366,18 @@ class OpenAiRerankContractTest {
         registry.replaceFallbacks(
                 team, aliasId, new LlmRegistry.Fallbacks(0, List.of(new LlmRegistry.Target(jina, "jina-reranker-v3"))));
         backupReply.set(new Reply(200, ONE_RESULT));
+        for (String invalid : List.of(
+                "{}",
+                "{\"text\":null}",
+                "{\"text\":5}",
+                "{\"text\":\" \"}",
+                "{\"text\":\"x\",\"id\":\"document-1\"}",
+                "{\"image\":\"https://example.test/image.png\"}",
+                "{\"text\":\"x\",\"text\":\"y\"}",
+                "{\"text\":\"" + "d".repeat(32769) + "\"}")) {
+            json(gateway.post(PATH, token, request.replace("\"vector index\"", invalid)), 400);
+        }
+        assertThat(observed).isEmpty();
         var jinaResult = json(gateway.post(PATH, token, request.replace("}", ",\"return_documents\":true}")), 200);
         assertThat(jinaResult.path("model").asText()).isEqualTo("native-rank");
         assertThat(jinaResult.path("usage").path("total_tokens").asLong()).isEqualTo(21);
@@ -378,6 +395,33 @@ class OpenAiRerankContractTest {
         assertThat(jinaWire.body().has("max_tokens_per_doc")).isFalse();
         assertThat(observed).isEmpty();
 
+        var structuredResult = json(gateway.post(PATH, token, structured), 200);
+        assertThat(structuredResult.path("results").get(0).has("document")).isFalse();
+        assertThat(structuredResult.path("usage").path("prompt_tokens").asLong())
+                .isEqualTo(21);
+        var structuredWire = observed.remove();
+        assertThat(structuredWire.path()).isEqualTo("/backup/jina/v1/rerank");
+        assertThat(structuredWire.authorization()).containsExactly("Bearer jina-key");
+        assertThat(structuredWire.body().path("model").asText()).isEqualTo("jina-reranker-v3");
+        var structuredDocuments = structuredWire.body().path("documents");
+        assertThat(structuredDocuments.get(0).asText()).isEqualTo("keyword search");
+        assertThat(structuredDocuments.get(1).propertyNames()).containsExactly("text");
+        assertThat(structuredDocuments.get(1).path("text").asText()).isEqualTo(" 向量索引 📚 ");
+        assertThat(structuredWire.body().path("return_documents").booleanValue())
+                .isFalse();
+
+        String structuredWithDocuments = structured.replace("\"top_n\":1", "\"top_n\":1,\"return_documents\":true");
+        var withDocuments = json(gateway.post(PATH, token, structuredWithDocuments), 200);
+        var ranked = withDocuments.path("results").get(0).path("document");
+        assertThat(ranked.propertyNames()).containsExactly("text");
+        assertThat(ranked.path("text").asText()).isEqualTo(" 向量索引 📚 ");
+        var withDocumentsWire = observed.remove();
+        assertThat(withDocumentsWire.path()).isEqualTo("/backup/jina/v1/rerank");
+        assertThat(withDocumentsWire.body().path("documents")).isEqualTo(structuredDocuments);
+        assertThat(withDocumentsWire.body().path("return_documents").booleanValue())
+                .isTrue();
+        assertThat(observed).isEmpty();
+
         primaryReply.set(new Reply(429, "{}"));
         var defaultResult = json(gateway.post(PATH, token, request), 200);
         assertThat(defaultResult.path("results").get(0).has("document")).isFalse();
@@ -388,10 +432,10 @@ class OpenAiRerankContractTest {
         assertThat(observed).isEmpty();
 
         var totals = usage.aggregate(team, tokenId, aliasId);
-        assertThat(totals.requests()).isEqualTo(3);
-        assertThat(totals.attempts()).isEqualTo(4);
-        assertThat(totals.reported()).isEqualTo(3);
-        assertThat(totals.input()).isEqualByComparingTo("55");
+        assertThat(totals.requests()).isEqualTo(5);
+        assertThat(totals.attempts()).isEqualTo(6);
+        assertThat(totals.reported()).isEqualTo(5);
+        assertThat(totals.input()).isEqualByComparingTo("97");
         assertThat(totals.output()).isEqualByComparingTo("0");
     }
 

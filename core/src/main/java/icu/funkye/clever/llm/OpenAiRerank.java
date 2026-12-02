@@ -25,7 +25,7 @@ final class OpenAiRerank {
         boolean supportedBy(String adapter) {
             return switch (nativeOption) {
                 case "max_tokens_per_doc" -> COHERE.equals(adapter);
-                case "return_documents" -> JINA.equals(adapter);
+                case "return_documents", "documents" -> JINA.equals(adapter);
                 case null, default -> true;
             };
         }
@@ -45,9 +45,15 @@ final class OpenAiRerank {
         var documents = body.path("documents");
         if (!documents.isArray() || documents.isEmpty() || documents.size() > MAX_DOCUMENTS)
             throw Failure.invalid("documents", "Expected a list of 1 to 256 documents.");
-        for (var document : documents)
-            if (!text(document, MAX_DOCUMENT_LENGTH))
-                throw Failure.invalid("documents", "Expected nonblank text documents of up to 32768 characters.");
+        boolean structuredDocuments = false;
+        for (var document : documents) {
+            boolean textObject = document.isObject() && document.size() == 1;
+            if (!text(textObject ? document.path("text") : document, MAX_DOCUMENT_LENGTH))
+                throw Failure.invalid(
+                        "documents",
+                        "Expected nonblank strings or single-field text objects of up to 32768 characters.");
+            structuredDocuments |= textObject;
+        }
         var limit = body.path("top_n");
         if (body.has("top_n")
                 && (!OpenAiChatJson.whole(limit) || limit.longValue() == 0 || limit.longValue() > documents.size()))
@@ -63,8 +69,12 @@ final class OpenAiRerank {
             throw Failure.invalid("return_documents", "Expected a boolean.");
         if (maxTokens != null && returnDocuments != null)
             throw Failure.invalid("return_documents", "Cohere and Jina rerank options cannot be combined.");
-        String nativeOption =
-                maxTokens != null ? "max_tokens_per_doc" : returnDocuments != null ? "return_documents" : null;
+        if (maxTokens != null && structuredDocuments)
+            throw Failure.invalid("documents", "Cohere reranking requires string documents.");
+        String nativeOption = null;
+        if (maxTokens != null) nativeOption = "max_tokens_per_doc";
+        else if (structuredDocuments) nativeOption = "documents";
+        else if (returnDocuments != null) nativeOption = "return_documents";
         return new Request(body, documents.size(), topN, nativeOption);
     }
 
@@ -108,7 +118,10 @@ final class OpenAiRerank {
                 previous = number;
                 var result = output.addObject().put("index", position);
                 result.set("relevance_score", score);
-                if (returnDocuments) result.putObject("document").set("text", documents.get(position));
+                if (returnDocuments) {
+                    var document = documents.get(position);
+                    result.putObject("document").set("text", document.isTextual() ? document : document.get("text"));
+                }
             }
         } catch (JsonNodeException e) {
             throw Failure.provider();
