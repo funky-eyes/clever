@@ -901,6 +901,7 @@ public final class LlmManagementApi {
             current.responsesSurfaces().primary().write(result, "primary_responses_surface");
             if (!current.primaryNetworks().configured().isEmpty())
                 current.primaryNetworks().configured().forEach(result.putArray("primary_allowed_cidrs")::add);
+            current.effortMappings().primary().write(result, "primary_effort_mapping");
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -926,6 +927,7 @@ public final class LlmManagementApi {
                 current.responsesSurfaces().get(t.providerId()).write(item, "responses_surface");
                 if (!t.networks().configured().isEmpty())
                     t.networks().configured().forEach(item.putArray("allowed_cidrs")::add);
+                current.effortMappings().get(t.providerId()).write(item, "effort_mapping");
             }
             return json(200, result);
         }));
@@ -1190,6 +1192,7 @@ public final class LlmManagementApi {
                 "primary_stream_timeout_ms",
                 "primary_responses_surface",
                 "primary_allowed_cidrs",
+                "primary_effort_mapping",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1234,6 +1237,13 @@ public final class LlmManagementApi {
             var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
             requireResponsesSurface(primarySurface, model.capability(), primary.adapter(), model.providerModel());
         }
+        var primaryEffort = effortMapping(
+                b.get("primary_effort_mapping"), current.effortMappings().primary());
+        if (!primaryEffort.isEmpty()) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            requireEffortMapping(primaryEffort, model.capability(), primary.adapter());
+        }
+        var effortsByProvider = new java.util.LinkedHashMap<String, LlmEffortMapping>();
         var surfacesByProvider = new java.util.LinkedHashMap<String, LlmResponsesSurface>();
         var timeoutsByProvider = new java.util.LinkedHashMap<String, LlmTargetTimeouts>();
         for (var item : input) {
@@ -1247,7 +1257,8 @@ public final class LlmManagementApi {
                                     "timeout_ms",
                                     "stream_timeout_ms",
                                     "responses_surface",
-                                    "allowed_cidrs")
+                                    "allowed_cidrs",
+                                    "effort_mapping")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1270,6 +1281,10 @@ public final class LlmManagementApi {
                     o.get("responses_surface"), current.responsesSurfaces().get(provider));
             requireResponsesSurface(surface, model.capability(), candidate.adapter(), deployment);
             surfacesByProvider.put(provider, surface);
+            var efforts = effortMapping(
+                    o.get("effort_mapping"), current.effortMappings().get(provider));
+            requireEffortMapping(efforts, model.capability(), candidate.adapter());
+            effortsByProvider.put(provider, efforts);
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
@@ -1298,8 +1313,39 @@ public final class LlmManagementApi {
                         tagPolicy,
                         timeoutPolicy,
                         new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider),
-                        primaryNetworks));
+                        primaryNetworks,
+                        new LlmEffortMapping.Policy(primaryEffort, effortsByProvider)));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static LlmEffortMapping effortMapping(JsonNode input, LlmEffortMapping previous) {
+        try {
+            return LlmEffortMapping.read(input, previous);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+    }
+
+    private static void requireEffortMapping(
+            LlmEffortMapping mapping, LlmRegistry.Capability capability, String adapter) {
+        if (mapping.isEmpty()) return;
+        boolean supported =
+                switch (capability) {
+                    case CHAT ->
+                        LlmRegistry.openAiChatWire(adapter)
+                                || Set.of("anthropic", "bedrock", "vertex").contains(adapter);
+                    case CHAT_AUDIO_INPUT,
+                            CHAT_AUDIO_OUTPUT,
+                            RESPONSES,
+                            RESPONSES_STATE,
+                            RESPONSES_AUTO,
+                            RESPONSES_BRIDGE -> LlmRegistry.openAiChatWire(adapter);
+                    default -> false;
+                };
+        if (!supported) throw new BadInput("Effort mapping is unsupported for this alias capability and provider");
+        if (!LlmRegistry.openAiChatWire(adapter)
+                && !AnthropicRequestOptions.EFFORT.containsAll(mapping.entries().values()))
+            throw new BadInput("Mapped outputs must be valid Anthropic Messages efforts");
     }
 
     private static LlmResponsesSurface responsesSurface(JsonNode value, LlmResponsesSurface current) {
@@ -1604,9 +1650,15 @@ public final class LlmManagementApi {
         }
         if (match != null && capability != LlmRegistry.Capability.PASSTHROUGH)
             throw new BadInput("A passthrough match requires a passthrough model capability");
+        if (!create && !old.providerId().equals(provider) && old.capability() == capability) {
+            var routing = registry.fallbacks(team(r), old.id());
+            requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());
+        }
         if (!create && (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO || old.capability() != capability)) {
             var routing = registry.fallbacks(team(r), old.id());
             if (old.capability() != capability) {
+                if (!routing.effortMappings().equals(LlmEffortMapping.Policy.DEFAULT))
+                    throw new BadInput("Clear the effort mappings before changing the model capability");
                 if (!routing.responsesSurfaces().equals(LlmResponsesSurface.Policy.DEFAULT))
                     throw new BadInput("Clear the Responses surface overrides before changing the model capability");
                 requireTagRouting(capability, routing.routingTags());

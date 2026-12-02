@@ -187,7 +187,8 @@ class LlmResponsesAffinityTest {
                 "vendor/*",
                 LlmTargetTimeouts.DEFAULT,
                 LlmModelNetworks.NONE,
-                LlmResponsesSurface.AUTO);
+                LlmResponsesSurface.AUTO,
+                LlmEffortMapping.DEFAULT);
     }
 
     private static String snapshot(String type, String status, int sequence, String id) {

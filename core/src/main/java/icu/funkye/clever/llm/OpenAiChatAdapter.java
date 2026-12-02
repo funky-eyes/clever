@@ -96,7 +96,22 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline,
             boolean anthropic)
             throws IOException, InterruptedException {
-        var chat = OpenAiResponsesChatBridge.request(input);
+        return respondFromChat(input, model, base, secret, abort, key, credential, deadline, anthropic, false);
+    }
+
+    GatewayResponse respondFromChat(
+            OpenAiResponses.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            boolean anthropic,
+            boolean acceptsEffort)
+            throws IOException, InterruptedException {
+        var chat = OpenAiResponsesChatBridge.request(input, acceptsEffort);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
         var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target);
         var request = upstreamRequest(

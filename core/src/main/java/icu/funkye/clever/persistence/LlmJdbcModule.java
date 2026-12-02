@@ -194,7 +194,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(40, "LLM per-target caller IP restrictions", connection -> {
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "primary_allowed_cidrs", "TEXT");
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_fallback", "allowed_cidrs", "TEXT");
-                }));
+                }),
+                new JdbcMigration(
+                        41,
+                        "LLM per-target reasoning effort mappings",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "effort_mappings", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

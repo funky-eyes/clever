@@ -729,6 +729,11 @@ In an automatic Responses alias, open **Routing policy** to choose the Responses
 
 A native target is eligible when the adapter implements the Responses wire and the request fits that wire. Bridge-only tools require an eligible bridge target. The selected surface is checked on each attempt against the current model routing version. The Chat bridge retains its existing tool validation and Headroom continuation limits.
 
+Use `primary_effort_mapping` and `targets[].effort_mapping` in the versioned fallback policy to configure exact reasoning effort rewrites. For example, `{"medium":"high","high":"max"}` maps `medium` to `high` once. Missing or unmatched effort keeps the existing request behavior. Omit a map on update to keep it, or send `{}` to clear it. Each retry starts from the caller's original effort and applies that attempt's target map.
+
+OpenAI-compatible Chat and native Responses apply their normalized effort field. Native Anthropic Messages and CountTokens retain the existing beta, model and thinking requirements. OpenAI and Azure OpenAI Chat bridges accept a Responses effort when the selected target has an exact mapping for it. Requests containing Responses reasoning history still require the native Responses wire. [AISIX effort mapping](https://docs.api7.ai/ai-gateway/models/reasoning-effort-mapping)
+
+
 
 Chat adapters that report `reasoning_content` return it as a bounded `reasoning` item, with matching SSE events. Any provider-reported reasoning token count remains a breakdown of output tokens.
 

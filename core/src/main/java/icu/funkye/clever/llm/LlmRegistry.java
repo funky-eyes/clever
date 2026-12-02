@@ -615,8 +615,10 @@ public interface LlmRegistry {
             String registrationAlias,
             LlmTargetTimeouts timeouts,
             LlmModelNetworks networks,
-            LlmResponsesSurface responsesSurface) {
+            LlmResponsesSurface responsesSurface,
+            LlmEffortMapping effortMapping) {
         public Route {
+            java.util.Objects.requireNonNull(effortMapping);
             java.util.Objects.requireNonNull(responsesSurface);
             java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(networks);
@@ -667,7 +669,8 @@ public interface LlmRegistry {
                     registrationAlias,
                     timeouts,
                     LlmModelNetworks.NONE,
-                    LlmResponsesSurface.AUTO);
+                    LlmResponsesSurface.AUTO,
+                    LlmEffortMapping.DEFAULT);
         }
 
         public Route(
@@ -709,7 +712,8 @@ public interface LlmRegistry {
                     alias,
                     LlmTargetTimeouts.DEFAULT,
                     LlmModelNetworks.NONE,
-                    LlmResponsesSurface.AUTO);
+                    LlmResponsesSurface.AUTO,
+                    LlmEffortMapping.DEFAULT);
         }
 
         public boolean wildcard() {
@@ -968,8 +972,10 @@ public interface LlmRegistry {
             LlmRoutingTags routingTags,
             LlmTargetTimeouts.Policy timeouts,
             LlmResponsesSurface.Policy responsesSurfaces,
-            LlmModelNetworks primaryNetworks) {
+            LlmModelNetworks primaryNetworks,
+            LlmEffortMapping.Policy effortMappings) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(effortMappings);
             java.util.Objects.requireNonNull(responsesSurfaces);
             java.util.Objects.requireNonNull(primaryNetworks);
             java.util.Objects.requireNonNull(timeouts);
@@ -978,6 +984,32 @@ public interface LlmRegistry {
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags,
+                LlmTargetTimeouts.Policy timeouts,
+                LlmResponsesSurface.Policy surfaces) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts,
+                    surfaces,
+                    LlmModelNetworks.NONE,
+                    LlmEffortMapping.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -1001,7 +1033,8 @@ public interface LlmRegistry {
                     routingTags,
                     timeouts,
                     LlmResponsesSurface.Policy.DEFAULT,
-                    LlmModelNetworks.NONE);
+                    LlmModelNetworks.NONE,
+                    LlmEffortMapping.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -1096,7 +1129,8 @@ public interface LlmRegistry {
                         current.routingTags(),
                         current.timeouts().retain(targets),
                         current.responsesSurfaces().retain(targets),
-                        current.primaryNetworks()));
+                        current.primaryNetworks(),
+                        current.effortMappings().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;

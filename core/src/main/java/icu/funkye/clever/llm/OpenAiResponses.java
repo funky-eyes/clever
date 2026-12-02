@@ -55,7 +55,8 @@ final class OpenAiResponses {
             boolean stream,
             Selection tools,
             OpenAiResponsesBridgeTools bridgeTools,
-            OpenAiResponsesMedia.Input media) {}
+            OpenAiResponsesMedia.Input media,
+            String originalEffort) {}
 
     record Selection(Set<String> names, int limit, boolean required) {
         private static final Selection NONE = new Selection(Set.of(), 0, false);
@@ -92,6 +93,7 @@ final class OpenAiResponses {
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
             throw Failure.invalid(null, "Unsupported Responses request field.");
+        var effort = body.path("reasoning").path("effort").stringValue(null);
         discardClientHints(body);
         if (!text(body.path("model"), 128)) throw Failure.invalid("model", "Expected a model alias.");
         if (body.has("instructions") && !body.get("instructions").isTextual())
@@ -118,7 +120,7 @@ final class OpenAiResponses {
                 ? validateInput(body.path("input"), previous.isTextual())
                 : OpenAiResponsesMedia.Input.EMPTY;
         var tools = selection(body);
-        return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools, media);
+        return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools, media, effort);
     }
 
     // Codex sends these hints alongside ordinary text and function tools. Keep its local identifiers private.

@@ -215,6 +215,26 @@ class OpenAiResponsesCloudBridgeContractTest {
                     0,
                     LlmRegistry.Capability.CHAT);
             registry.createModel(bedrockChat);
+            var claudeProvider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "effort-claude",
+                    fixture.origin + "/claude",
+                    "anthropic",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(claudeProvider, "fixture-claude-key");
+            var claude = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "effort-claude",
+                    claudeProvider.id(),
+                    "claude-opus-4-6",
+                    true,
+                    0,
+                    LlmRegistry.Capability.CHAT);
+            registry.createModel(claude);
             var jwt = new LocalJwtService(Optional.of("cloud-responses-test-signing-key-longer-than-32"));
             var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
             var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(db), identities, sessions);
@@ -243,7 +263,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                             nativeAudio.id(),
                             autoAudio.id(),
                             azureAudio.id(),
-                            datedAudio.id()));
+                            datedAudio.id(),
+                            claude.id()));
             var router = new Router();
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
@@ -302,6 +323,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                         alternateProvider,
                         fixture,
                         adapter.usageStore());
+
+                verifyAnthropicEffort(gateway, bearer, router, session, team, claude, fixture);
 
                 var rawChat = gateway.post(
                         "/v1/chat/completions",
@@ -471,6 +494,64 @@ class OpenAiResponsesCloudBridgeContractTest {
         var reset = JSON.readTree(manage(router, "GET", policy, session, "").body());
         assertThat(reset.has("primary_responses_surface")).isFalse();
         assertThat(reset.at("/targets/0").has("responses_surface")).isFalse();
+        edit.put("version", 5);
+        edit.putObject("primary_effort_mapping").put("medium", "high").put("high", "max");
+        target.put("responses_surface", "bridge").putObject("effort_mapping").put("medium", "low");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var effort = gateway.post(
+                endpoint,
+                bearer,
+                """
+                {"model":"mixed","input":"Rate limit primary.","reasoning":{"effort":"medium"}}
+                """);
+        assertThat(effort.statusCode()).as(effort.body()).isEqualTo(200);
+        var primaryAttempt = fixture.calls.remove();
+        assertThat(primaryAttempt.path()).isEqualTo("/native/responses");
+        assertThat(primaryAttempt.body().at("/reasoning/effort").textValue()).isEqualTo("high");
+        var bridgedAttempt = fixture.calls.remove();
+        assertThat(bridgedAttempt.path()).isEqualTo("/alternate/chat/completions");
+        assertThat(bridgedAttempt.body().path("reasoning_effort").textValue()).isEqualTo("low");
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static void verifyAnthropicEffort(
+            NettyHttp1TestServer gateway,
+            String bearer,
+            Router router,
+            String session,
+            String team,
+            LlmRegistry.Model claude,
+            Fixture fixture)
+            throws Exception {
+        String policy = "/teams/" + team + "/llm/models/" + claude.id() + "/fallbacks";
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                policy,
+                                session,
+                                "{\"version\":0,\"targets\":[],\"primary_effort_mapping\":{\"high\":\"max\"}}")
+                        .status())
+                .isEqualTo(200);
+        String fields =
+                """
+                "model":"effort-claude","messages":[{"role":"user","content":"Hello"}],
+                "output_config":{"effort":"high"}
+                """;
+        var stable = gateway.post("/v1/messages", bearer, "{" + fields + ",\"max_tokens\":32}");
+        assertThat(stable.statusCode()).isEqualTo(400);
+        assertThat(fixture.calls).isEmpty();
+        var messages = gateway.post("/v1/messages?beta=true", bearer, "{" + fields + ",\"max_tokens\":32}");
+        assertThat(messages.statusCode()).as(messages.body()).isEqualTo(200);
+        var messageCall = fixture.calls.remove();
+        assertThat(messageCall.path()).isEqualTo("/claude/messages?beta=true");
+        assertThat(messageCall.body().at("/output_config/effort").textValue()).isEqualTo("max");
+        var count = gateway.post("/v1/messages/count_tokens?beta=true", bearer, "{" + fields + "}");
+        assertThat(count.statusCode()).as(count.body()).isEqualTo(200);
+        var countCall = fixture.calls.remove();
+        assertThat(countCall.path()).isEqualTo("/claude/messages/count_tokens?beta=true");
+        assertThat(countCall.body().at("/output_config/effort").textValue()).isEqualTo("max");
+        assertThat(fixture.calls).isEmpty();
     }
 
     private static GatewayResponse manage(Router router, String method, String path, String jwt, String body)
@@ -775,6 +856,18 @@ class OpenAiResponsesCloudBridgeContractTest {
                                 stream ? "text/event-stream" : "application/json",
                                 bytes(stream ? CHAT_STREAM : AZURE_REPLY));
                     }
+                } else if (path.equals("/claude/messages?beta=true")) {
+                    respond(
+                            exchange,
+                            "application/json",
+                            bytes(
+                                    """
+                            {"id":"msg_fixture","type":"message","role":"assistant","model":"claude-opus-4-6",
+                             "content":[{"type":"text","text":"Hello"}],"stop_reason":"end_turn",
+                             "usage":{"input_tokens":2,"output_tokens":1}}
+                            """));
+                } else if (path.equals("/claude/messages/count_tokens?beta=true")) {
+                    respond(exchange, "application/json", bytes("{\"input_tokens\":2}"));
                 } else if (path.startsWith("/openai/")) {
                     boolean stream = body.path("stream").asBoolean(false);
                     respond(
