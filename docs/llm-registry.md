@@ -707,15 +707,15 @@ Run `python3 scripts/smoke_llm_responses_bridge.py --jar <shaded-jar>` to verify
 
 ### Azure OpenAI provider
 
-In **Platform catalog → Providers**, choose **Azure OpenAI** (`adapter: "azure-openai"`). Set `base_url` to the Azure resource origin, for example `https://example.openai.azure.com`. Set the model alias's `provider_model` to its Azure deployment name. Use letters, digits, periods, underscores and hyphens, starting with a letter or digit. Configure **Chat** or **Embeddings** and grant the alias to the team as usual.
+In **Platform catalog → Providers**, choose **Azure OpenAI** (`adapter: "azure-openai"`). Set `base_url` to the Azure resource origin, for example `https://example.openai.azure.com`. Set the model alias's `provider_model` to its Azure deployment name. Use letters, digits, periods, underscores and hyphens, starting with a letter or digit. Select the alias capability for the deployment and grant the alias to the team as usual.
 
 | Resource URL option | Azure inference path |
 | --- | --- |
-| Omit the query | `/openai/deployments/{deployment}/{operation}?api-version=2024-10-21` |
+| Omit the query | Deployment path. The default is `2024-10-21` for Chat, Embeddings, Transcription and Translation, and `2025-04-01-preview` for Image Generation, Image Editing and Speech. Realtime has its own default. |
 | Add `?api-version=2025-01-01-preview` or a supported dated version | Deployment path with that version in its query. |
 | Add `?api-version=v1` | `/openai/v1/{operation}` with the deployment name in the request's `model`. |
 
-The supported operations are `chat/completions` (JSON and SSE) and `embeddings`. A Chat alias also supports translated Anthropic Messages requests using the existing Chat translation. Use a deployment that supports the operation and its chosen API version. Responses and native Anthropic token counting require their existing compatible adapters. [AISIX Azure OpenAI](https://docs.api7.ai/ai-gateway/providers/azure-openai) · [Microsoft Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
+Supported Azure inference includes Chat Completions (JSON and SSE), Embeddings, image generation and editing, speech synthesis, audio transcription and translation, and Realtime. Dated Azure image requests use the deployment from the URL. For audio uploads, Clever rewrites only the multipart model field and preserves the media and other fields. A Chat alias also supports translated Anthropic Messages requests using the existing Chat translation. Use a deployment that supports the operation and its chosen API version. Responses and native Anthropic token counting require their existing compatible adapters. [AISIX Azure OpenAI](https://docs.api7.ai/ai-gateway/providers/azure-openai) · [Microsoft Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
 
 Azure may start SSE with a prompt-filter annotation and empty choices. The adapter consumes filter metadata without answer content and preserves a terminal `content_filter` reason. Dated versions before September 2024 and image-input streams omit the upstream usage request for Azure compatibility. [Microsoft Azure streaming](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming)
 
