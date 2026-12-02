@@ -106,3 +106,35 @@ function readBudgetTerms(
     return null;
   return { period, limit };
 }
+
+export const maxConditionalBudgets = 32;
+export const conditionalBudgetSelectors = { caller_id: 64, model_id: 36, provider_id: 36 } as const;
+export type ConditionalBudgetSelector = keyof typeof conditionalBudgetSelectors;
+export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector, string>>;
+export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> & {
+  id: string; period_start_ms: number; match: ConditionalBudgetMatch;
+};
+
+export function validConditionalBudgetMatch(raw: unknown): raw is ConditionalBudgetMatch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const entries = Object.entries(raw);
+  return entries.length > 0 && entries.every(([key, value]) => Object.hasOwn(conditionalBudgetSelectors, key)
+    && typeof value === 'string' && value.length <= conditionalBudgetSelectors[key as ConditionalBudgetSelector]
+    && /^[A-Za-z0-9_-]+$/.test(value));
+}
+
+export function readConditionalBudgets(raw: unknown): ConditionalBudget[] {
+  const items = (raw as { items?: ConditionalBudget[] } | null)?.items;
+  const ids = new Set<string>();
+  if (!Array.isArray(items) || items.length > maxConditionalBudgets) throw new Error('invalid_llm_conditional_budgets');
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string' || !/^[a-z0-9-]{36}$/.test(item.id) || ids.has(item.id)
+      || !version(item.version) || !validTotals(item) || !validConditionalBudgetMatch(item.match)
+      || !budgetPeriods.includes(item.period) || !validBudgetTimezone(item.timezone)
+      || !timestamp(item.period_start_ms) || !timestamp(item.resets_at_ms) || item.period_start_ms >= item.resets_at_ms
+      || ![item.limit, item.remaining, item.overrun].every(value => value === null || monetary(value)))
+      throw new Error('invalid_llm_conditional_budget');
+    ids.add(item.id);
+  }
+  return items;
+}

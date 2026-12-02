@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AutoComplete, Button, Descriptions, Form, Input, Select, Space, Spin, Switch, Table, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
-import type { LlmApi, Provider } from '../llm-data';
+import type { LlmApi, Model, Provider } from '../llm-data';
 
 import {
   budgetPeriods, configuredAmount, currencies, isZeroBudgetLimit, parseBudgetThresholds, readBudget, readBudgetAlerts,
   readScopedBudget, validBudgetTimezone, validTotals, version, type Budget, type BudgetAlert, type BudgetPeriod,
   type BudgetScope, type Currency, type Enforcement, type ScopedBudget, type Totals,
 } from '../llm-spend-data';
+import { LlmConditionalBudgets } from './LlmConditionalBudgets';
 
 type Props = { api: LlmApi; t: (key: MessageKey) => string; root: string; manage: boolean };
 type AccessRefresh = (reason?: string) => void;
@@ -309,7 +310,7 @@ function PriceEditor(props: Props & { path: string }) {
   </>;
 }
 
-export function LlmSpendPanel(props: Props & { team: string | null; providers: Provider[]; refreshAccess: AccessRefresh }) {
+export function LlmSpendPanel(props: Props & { team: string | null; models: Model[]; providers: Provider[]; refreshAccess: AccessRefresh }) {
   const { t, root, team, providers } = props;
   const [provider, setProvider] = useState<string>();
   const [model, setModel] = useState('');
@@ -319,6 +320,8 @@ export function LlmSpendPanel(props: Props & { team: string | null; providers: P
     {team !== null && <>
       <BudgetEditor api={props.api} t={t} root={root} manage={props.manage} />
       <ScopedBudgets {...props} />
+      <LlmConditionalBudgets api={props.api} t={t} path={root + 'conditional-budgets'} manage={props.manage}
+        models={props.models} providers={providers} refreshAccess={props.refreshAccess} />
       <BudgetAlerts {...props} />
     </>}
     <Space orientation="vertical" style={{ width: '100%' }}>

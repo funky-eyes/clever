@@ -307,7 +307,7 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
             {
               key: 'spend',
               label: t('llmSpendTab'),
-              children: <LlmSpendPanel api={api} t={t} root={root} team={team} providers={providers} manage={manage} refreshAccess={refresh} />,
+              children: <LlmSpendPanel api={api} t={t} root={root} team={team} models={models} providers={providers} manage={manage} refreshAccess={refresh} />,
             },
             {
               key: 'usage',

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBudgetThresholds, readBudget, readBudgetAlerts, readScopedBudget } from '../src/llm-spend-data.ts';
+import { parseBudgetThresholds, readBudget, readBudgetAlerts, readConditionalBudgets, readScopedBudget } from '../src/llm-spend-data.ts';
 import { registryPage, supportsModelCapability } from '../src/llm-data.ts';
 
 test('scoped budget settings retain exact monetary values and require the expected subject', () => {
@@ -94,4 +94,19 @@ test('registry accepts explicitly audio-output-capable OpenAI-shaped models', ()
   assert.ok(supportsModelCapability('openai', 'chat_audio_output'));
   assert.ok(supportsModelCapability('azure-openai', 'chat_audio_output'));
   assert.ok(!supportsModelCapability('anthropic', 'chat_audio_output'));
+});
+
+test('conditional budgets keep exact AND selector IDs and support a disabled or zero UTC limit', () => {
+  const policy = {
+    id: 'cbc007d4-efa4-4a25-9687-d2a01e132620', version: 0, match: { caller_id: 'Caller-a', model_id: 'Model-a' },
+    currency: 'USD', period: 'day', timezone: 'UTC', limit: '0', estimated: '1', held: '0', uncertain: '0',
+    remaining: '0', overrun: '1', period_start_ms: 0, resets_at_ms: 86400000,
+  };
+  assert.deepEqual(readConditionalBudgets({ items: [policy] }), [policy]);
+  const disabled = { ...policy, limit: null, remaining: null, overrun: null };
+  assert.deepEqual(readConditionalBudgets({ items: [disabled] }), [disabled]);
+  assert.throws(() => readConditionalBudgets({ items: [policy, policy] }));
+  for (const match of [{}, { caller_id: null }, { provider_id: 'a/b' }, { team_id: 'a' }, ['Caller-a']]) {
+    assert.throws(() => readConditionalBudgets({ items: [{ ...policy, match }] }));
+  }
 });
