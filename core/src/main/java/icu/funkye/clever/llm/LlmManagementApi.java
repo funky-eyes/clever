@@ -19,6 +19,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -99,10 +100,37 @@ public final class LlmManagementApi {
                 return json(200, result);
             }));
         for (String base : List.of(BASE, CATALOG)) {
-            router.get(base + "usage/attempts", secure("llm_usage", AuditAction.READ, r -> diagnostics(r, usage)));
+            router.get(
+                    base + "usage/attempts",
+                    secure("llm_usage", AuditAction.READ, "llm.manage", r -> diagnostics(r, usage)));
+            router.get(base + "usage/explain", secure("llm_usage", AuditAction.READ, r -> {
+                String id = requestId(r);
+                if (id == null) throw new BadInput("Expected exactly one valid request_id");
+                var principal = r.principal();
+                String scope = team(r);
+                boolean operate =
+                        isPlatform(r) || PermissionPolicy.can(principal, "llm.manage", Visibility.TEAM, scope, null);
+                String owner =
+                        principal.managementSession() && principal.userIdentity() != null ? principal.subject() : null;
+                return explain(usage, scope, id, operate, null, owner);
+            }));
         }
         var spend = usage.spend();
         if (spend != null) registerSpend(router, spend);
+    }
+
+    static String requestId(GatewayRequest request) {
+        java.util.Map<String, List<String>> query;
+        try {
+            query = request.queryParams();
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+        if (!query.keySet().equals(Set.of("request_id"))) return null;
+        var ids = query.get("request_id");
+        if (ids.size() != 1) return null;
+        var id = ids.getFirst();
+        return id.length() == 36 && id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}") ? id : null;
     }
 
     private static GatewayResponse diagnostics(GatewayRequest request, LlmUsageStore usage) throws SQLException {
@@ -111,8 +139,72 @@ public final class LlmManagementApi {
         String id = filter(request, "request_id", 36);
         if (!id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) throw new BadInput("Invalid request_id");
         var result = JSON.createObjectNode().put("request_id", id);
-        var rows = result.putArray("attempts");
-        for (var attempt : usage.diagnostics(team(request), id)) {
+        appendAttempts(result.putArray("attempts"), usage.diagnostics(team(request), id), java.util.Map.of());
+        return json(200, result);
+    }
+
+    static GatewayResponse explain(
+            LlmUsageStore usage, String scope, String id, boolean operator, String identityKey, String sessionSubject)
+            throws SQLException {
+        var result = JSON.createObjectNode().put("request_id", id).putNull("explanation");
+        if (!(operator || identityKey != null || sessionSubject != null))
+            return json(200, result).withNoStore();
+        var explanation = usage.explanation(scope, id, identityKey, operator ? null : sessionSubject);
+        if (explanation == null) {
+            if (operator) {
+                var attempts = usage.explanationAttempts(scope, id);
+                if (!attempts.isEmpty()) {
+                    var historical = result.putObject("explanation")
+                            .put("alias", attempts.getFirst().alias())
+                            .putNull("strategy")
+                            .putNull("status")
+                            .putNull("selected_provider_id")
+                            .put("reason", "historical_attempts_only");
+                    historical.putArray("skips");
+                    appendAttempts(historical.putArray("attempts"), attempts, java.util.Map.of());
+                }
+            }
+            return json(200, result).withNoStore();
+        }
+        var view = result.putObject("explanation")
+                .put("alias", explanation.alias())
+                .put("strategy", explanation.strategy())
+                .put("status", explanation.status())
+                .put("reason", explanation.reason());
+        var rows = view.putArray("skips");
+        var summaryReasons = new HashSet<String>();
+        for (var skip : explanation.skips()) {
+            if (!operator && !summaryReasons.add(skip.reason())) continue;
+            var row = rows.addObject().put("reason", skip.reason());
+            if (operator) row.put("provider_id", skip.providerId());
+        }
+        boolean streaming = "stream_opened".equals(explanation.reason());
+        if (operator || streaming) {
+            var attempts = usage.explanationAttempts(scope, id);
+            var last = attempts.isEmpty() ? null : attempts.getLast();
+            if (streaming && last != null)
+                view.put("attempt_outcome", last.outcome().toLowerCase(Locale.ROOT));
+            if (operator) {
+                String reason = explanation.reason();
+                view.put(
+                        "selected_provider_id",
+                        last == null
+                                        || "cache_hit".equals(reason)
+                                        || "semantic_cache_hit".equals(reason)
+                                        || "ensemble".equals(explanation.strategy())
+                                ? null
+                                : last.providerId());
+                var failures = new java.util.HashMap<Integer, String>();
+                explanation.attemptFailures().forEach(failure -> failures.put(failure.ordinal(), failure.reason()));
+                appendAttempts(view.putArray("attempts"), attempts, failures);
+            }
+        }
+        return json(200, result).withNoStore();
+    }
+
+    private static void appendAttempts(
+            ArrayNode rows, List<LlmUsageStore.Attempt> attempts, java.util.Map<Integer, String> failures) {
+        for (var attempt : attempts) {
             var row = rows.addObject()
                     .put("attempt", attempt.ordinal())
                     .put(
@@ -130,12 +222,13 @@ public final class LlmManagementApi {
                     .put("usage_state", attempt.usageState())
                     .put("duration_ns", attempt.durationNanos())
                     .put("first_content_ns", attempt.firstContentNanos());
+            String failure = failures.get(attempt.ordinal());
+            if (failure != null) row.put("reason", failure);
             row.putObject("tokens")
                     .put("input", attempt.inputTokens())
                     .put("output", attempt.outputTokens())
                     .put("total", attempt.totalTokens());
         }
-        return json(200, result);
     }
 
     private void registerSpend(Router router, LlmSpendStore spend) {

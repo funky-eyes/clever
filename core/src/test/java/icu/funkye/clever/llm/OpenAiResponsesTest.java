@@ -55,6 +55,46 @@ class OpenAiResponsesTest {
     }
 
     @Test
+    void acceptsCodexFunctionReplayWithoutForwardingClientHints() {
+        var request = request(
+                """
+                "input":[{"type":"message","role":"developer","id":"msg_1",
+                          "content":[{"type":"input_text","text":"Use tools"}]},
+                         {"type":"function_call","name":"lookup","id":"fc_1",
+                          "call_id":"call_1","arguments":"{}","status":"completed"},
+                         {"type":"function_call_output","id":"output_1","call_id":"call_1","output":"result"}],
+                "stream":true,"store":false,
+                "client_metadata":{"session_id":"private-session","x-codex-turn-metadata":"opaque"},
+                "prompt_cache_key":"private-prompt-key","include":["reasoning.encrypted_content"],
+                "reasoning":{"summary":"auto","effort":"none"},
+                "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"},"strict":true}]
+                """);
+        assertThat(request.stream()).isTrue();
+        assertThat(request.body().path("input").path(2).path("output").asText()).isEqualTo("result");
+        assertThat(request.body().propertyNames())
+                .doesNotContain("client_metadata", "prompt_cache_key", "include", "reasoning");
+        assertThat(OpenAiResponsesChatBridge.request(request)
+                        .path("messages")
+                        .path(2)
+                        .path("content")
+                        .asText())
+                .isEqualTo("result");
+    }
+
+    @Test
+    void rejectsMalformedClientHintsAndUnimplementedControls() {
+        for (String field : new String[] {
+            "\"client_metadata\":[]", "\"client_metadata\":{\"session_id\":7}",
+            "\"prompt_cache_key\":true", "\"prompt_cache_key\":\"\"",
+            "\"include\":[\"file_search_call.results\"]", "\"include\":\"reasoning.encrypted_content\"",
+            "\"reasoning\":[]", "\"reasoning\":{\"effort\":\"high\"}",
+            "\"reasoning\":{\"summary\":\"detailed\"}"
+        }) {
+            assertThatThrownBy(() -> request("\"input\":\"hello\"," + field)).isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
     void projectsThePublicAliasValidatesUsageAndRejectsUndeclaredCalls() {
         var request = request("\"input\":\"hello\"," + TOOL);
         var source = object(RESPONSE.formatted("completed", "[" + CALL.formatted("completed", "{}") + "]"));

@@ -252,8 +252,29 @@ class LlmOidcCallerContractTest {
                             new LlmQuotaStore.Limits(null, null, null, null));
                     registry.replaceChatPolicy(team, model.id(), new LlmRegistry.ChatPolicy(0, null, 60));
                     String alternate = token(newKey, "new-key", issuer, AUDIENCE, "SecondSubject", now + 3600);
-                    assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(200);
+                    var ownerRequest = gateway.post(CHAT, rotated, PROMPT);
+                    assertThat(ownerRequest.statusCode()).isEqualTo(200);
+                    String explanationPath = "/v1/request-explanations?request_id="
+                            + ownerRequest
+                                    .headers()
+                                    .firstValue("x-clever-request-id")
+                                    .orElseThrow();
                     String refreshedSubject = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3590);
+                    var explanation = gateway.get(explanationPath, refreshedSubject);
+                    assertThat(explanation.statusCode()).isEqualTo(200);
+                    assertThat(JSON.readTree(explanation.body())
+                                    .path("explanation")
+                                    .path("alias")
+                                    .asText())
+                            .isEqualTo("chat");
+                    for (String differentIdentity : List.of(alternate, apiKey)) {
+                        var hiddenExplanation = gateway.get(explanationPath, differentIdentity);
+                        assertThat(hiddenExplanation.statusCode()).isEqualTo(200);
+                        assertThat(JSON.readTree(hiddenExplanation.body())
+                                        .path("explanation")
+                                        .isNull())
+                                .isTrue();
+                    }
                     assertThat(gateway.post(CHAT, refreshedSubject, PROMPT)
                                     .headers()
                                     .firstValue("x-clever-cache"))

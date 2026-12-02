@@ -28,7 +28,11 @@ final class OpenAiResponses {
             "top_p",
             "tools",
             "tool_choice",
-            "parallel_tool_calls");
+            "parallel_tool_calls",
+            "client_metadata",
+            "prompt_cache_key",
+            "include",
+            "reasoning");
     private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
     private static final Set<String> MESSAGE = Set.of("id", "type", "role", "content", "status");
     private static final Set<String> FUNCTION = Set.of("id", "type", "name", "call_id", "arguments", "status");
@@ -36,6 +40,7 @@ final class OpenAiResponses {
     private static final Set<String> DEFINITION = Set.of("type", "name", "description", "parameters", "strict");
     private static final Set<String> CHOICE = Set.of("type", "name");
     private static final Set<String> CHOICES = Set.of("auto", "none", "required");
+    private static final Set<String> REASONING_HINTS = Set.of("summary", "effort");
     private static final Set<String> ITEM_STATUSES = Set.of("in_progress", "completed", "incomplete");
 
     private OpenAiResponses() {}
@@ -70,6 +75,7 @@ final class OpenAiResponses {
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
             throw Failure.invalid(null, "Unsupported Responses request field.");
+        discardClientHints(body);
         if (!text(body.path("model"), 128)) throw Failure.invalid("model", "Expected a model alias.");
         if (body.has("instructions") && !body.get("instructions").isTextual())
             throw Failure.invalid("instructions", "Expected text instructions.");
@@ -90,6 +96,42 @@ final class OpenAiResponses {
         if (!previous.isTextual() || body.has("input")) validateInput(body.path("input"), previous.isTextual());
         var tools = selection(body);
         return new Request(body, body.path("stream").asBoolean(false), tools);
+    }
+
+    // Codex sends these hints alongside ordinary text and function tools. Keep client identifiers local
+    // and keep provider-specific reasoning state outside the supported text/function replay contract.
+    private static void discardClientHints(ObjectNode body) {
+        var metadata = body.remove("client_metadata");
+        if (metadata != null) {
+            if (!metadata.isObject() || metadata.size() > 32)
+                throw Failure.invalid("client_metadata", "Expected a bounded object of strings.");
+            for (var entry : metadata.properties()) {
+                var value = entry.getValue();
+                if (entry.getKey().length() > 128
+                        || !value.isTextual()
+                        || value.textValue().length() > 8192)
+                    throw Failure.invalid("client_metadata", "Expected a bounded object of strings.");
+            }
+        }
+        var cacheKey = body.remove("prompt_cache_key");
+        if (cacheKey != null && !text(cacheKey, 128))
+            throw Failure.invalid("prompt_cache_key", "Expected a bounded string.");
+
+        var include = body.remove("include");
+        if (include != null
+                && (!include.isArray()
+                        || include.size() > 1
+                        || (!include.isEmpty() && !matches(include.path(0), "reasoning.encrypted_content"))))
+            throw Failure.invalid("include", "Unsupported Responses include option.");
+
+        var reasoning = body.remove("reasoning");
+        if (reasoning == null) return;
+        var summary = reasoning.path("summary");
+        var effort = reasoning.path("effort");
+        if (!fields(reasoning, REASONING_HINTS)
+                || !(summary.isMissingNode() || matches(summary, "auto") || matches(summary, "none"))
+                || !(effort.isMissingNode() || matches(effort, "none")))
+            throw Failure.invalid("reasoning", "Unsupported Responses reasoning option.");
     }
 
     static void configure(Request request, boolean stateful) {

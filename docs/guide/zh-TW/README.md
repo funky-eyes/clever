@@ -371,6 +371,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
 
-從 SDK 原始回應讀取 `x-clever-request-id`，可在 24 小時內查詢一次推論請求的各次上游嘗試。團隊讀者可查詢所屬團隊的嘗試紀錄。[請求和嘗試診斷](../../llm-registry.md#request-and-attempt-diagnostics)
+在團隊的**模型別名**頁面開啟用戶端設定，複製 Claude Code 或 Codex 命令，並使用獲該別名授權的 Clever 呼叫權杖。[用戶端設定](../../llm-registry.md#connect-claude-code-or-codex)
+
+在 24 小時內將 SDK 回應的 `x-clever-request-id` 貼到路由解釋頁面。呼叫者可查閱自己的摘要，有相應範圍 `llm.manage` 權限的維運人員可查閱選取目標與嘗試時間軸。[請求和嘗試診斷](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)

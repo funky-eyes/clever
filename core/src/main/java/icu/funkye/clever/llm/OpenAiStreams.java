@@ -191,9 +191,11 @@ final class OpenAiStreams implements AutoCloseable {
             Set<String> tools,
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
-            long deadline)
+            long deadline,
+            boolean beta)
             throws IOException, InterruptedException {
-        return dispatch(request, abort, deadline, new Attempt(new AnthropicMessageEvents(alias, tools, usage), usage));
+        return dispatch(
+                request, abort, deadline, new Attempt(new AnthropicMessageEvents(alias, tools, usage, beta), usage));
     }
 
     GatewayResponse openMessagesFromChat(

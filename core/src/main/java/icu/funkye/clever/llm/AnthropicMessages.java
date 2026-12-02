@@ -41,23 +41,27 @@ final class AnthropicMessages {
             "model_context_window_exceeded");
     private static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/gif", "image/webp");
 
-    record Request(ObjectNode body, boolean stream, Set<String> outputTools) {}
+    record Request(ObjectNode body, boolean stream, Set<String> outputTools, AnthropicRequestOptions options) {}
 
     private AnthropicMessages() {}
 
     static Request request(byte[] bytes) {
-        return parseRequest(bytes, false);
+        return parseRequest(bytes, false, AnthropicRequestOptions.STABLE);
     }
 
     static Request countRequest(byte[] bytes) {
-        return parseRequest(bytes, true);
+        return parseRequest(bytes, true, AnthropicRequestOptions.STABLE);
     }
 
-    private static Request parseRequest(byte[] bytes, boolean countOnly) {
+    static Request parseRequest(byte[] bytes, boolean countOnly, AnthropicRequestOptions options) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
-        if (!(countOnly ? COUNT_FIELDS : FIELDS).containsAll(body.propertyNames()))
+        var fields = countOnly ? COUNT_FIELDS : FIELDS;
+        if (body.propertyNames().stream()
+                .anyMatch(name -> !fields.contains(name)
+                        && (!options.enabled() || !AnthropicRequestOptions.BETA_FIELDS.contains(name))))
             throw Failure.invalid(null, "Unsupported Messages field.");
+        if (options.enabled()) AnthropicRequestOptions.validateBody(body);
         if (!nonempty(body.path("model")) || body.path("model").textValue().length() > 128)
             throw Failure.invalid("model", "Expected a model alias.");
         if (!countOnly) {
@@ -68,8 +72,9 @@ final class AnthropicMessages {
         }
         if (body.has("system") && !textContent(body.path("system")))
             throw Failure.invalid("system", "Expected system text or text blocks.");
-        if (!conversation(body.path("messages"))) throw Failure.invalid("messages", "Invalid message or tool history.");
-        return new Request(body, body.path("stream").asBoolean(false), tools(body));
+        if (!conversation(body.path("messages"), options.enabled()))
+            throw Failure.invalid("messages", "Invalid message or tool history.");
+        return new Request(body, body.path("stream").asBoolean(false), tools(body), options);
     }
 
     private static void validateGeneration(ObjectNode body) {
@@ -151,15 +156,16 @@ final class AnthropicMessages {
         };
     }
 
-    private static boolean conversation(JsonNode messages) {
+    private static boolean conversation(JsonNode messages, boolean beta) {
         if (!messages.isArray() || messages.isEmpty()) return false;
         var pending = new HashSet<String>();
         for (var message : messages) {
             var role = message.path("role");
             boolean user = textEquals(role, "user");
+            boolean system = beta && textEquals(role, "system");
             if (!message.isObject()
                     || !Set.of("role", "content").containsAll(message.propertyNames())
-                    || (!user && !textEquals(role, "assistant"))
+                    || (!user && !system && !textEquals(role, "assistant"))
                     || (!pending.isEmpty() && !user)) return false;
             var content = message.path("content");
             if (content.isTextual()) {
@@ -175,7 +181,9 @@ final class AnthropicMessages {
                     return false;
                 } else if (textBlock(block) || (user && imageBlock(block))) {
                     continue;
-                } else if (!user && toolBlock(block) && cacheControl(block)) {
+                } else if (beta && !user && !system && AnthropicRequestOptions.thinkingBlock(block)) {
+                    continue;
+                } else if (!user && !system && toolBlock(block) && cacheControl(block)) {
                     if (!pending.add(block.path("id").textValue())) return false;
                 } else return false;
             }
