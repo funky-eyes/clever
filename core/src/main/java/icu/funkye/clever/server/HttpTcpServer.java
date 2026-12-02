@@ -5,6 +5,7 @@ import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
@@ -27,7 +28,8 @@ final class HttpTcpServer {
             BusinessExecutor businessExecutor,
             HttpSecurityGuard securityGuard,
             Router router,
-            PlatformRuntimeMetrics metrics)
+            PlatformRuntimeMetrics metrics,
+            WebSocketEndpoint websocket)
             throws Exception {
         SslContext sslContext = TlsContexts.tcp(config);
         ServerBootstrap bootstrap = new ServerBootstrap()
@@ -46,10 +48,15 @@ final class HttpTcpServer {
                                     .addLast(
                                             "alpn",
                                             new HttpProtocolNegotiationHandler(
-                                                    config, businessExecutor, securityGuard, router, metrics));
+                                                    config,
+                                                    businessExecutor,
+                                                    securityGuard,
+                                                    router,
+                                                    metrics,
+                                                    websocket));
                         } else if (config.h2cEnabled()) {
                             CleartextHttp2Initializer.configure(
-                                    ch.pipeline(), config, businessExecutor, securityGuard, router, metrics);
+                                    ch.pipeline(), config, businessExecutor, securityGuard, router, metrics, websocket);
                         } else {
                             ch.pipeline().addLast("http1-codec", new HttpServerCodec());
                             ch.pipeline()
@@ -57,9 +64,20 @@ final class HttpTcpServer {
                                             "http1-timing",
                                             new HttpTransportMetricsHandler(
                                                     metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
-                            ch.pipeline().addLast("http1-order", new Http1PipelineGate());
+                            ch.pipeline().addLast("http1-order", new Http1PipelineGate(websocket != null));
                             ch.pipeline()
                                     .addLast("http1-aggregate", new Http1RequestAggregator(config.maxRequestBytes()));
+                            if (websocket != null)
+                                ch.pipeline()
+                                        .addLast(
+                                                "websocket-upgrade",
+                                                new Http1WebSocketUpgrade(
+                                                        businessExecutor,
+                                                        securityGuard,
+                                                        router,
+                                                        "http",
+                                                        metrics,
+                                                        websocket));
                             ch.pipeline()
                                     .addLast(
                                             "dispatch",

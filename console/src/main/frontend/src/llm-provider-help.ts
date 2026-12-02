@@ -24,6 +24,7 @@ export const adapterCredentialHelp: Partial<Record<ProviderAdapter, MessageKey>>
 };
 
 export function upstreamModelHelp(adapter: ProviderAdapter | undefined, capability: ModelCapability): MessageKey | undefined {
+  if (capability === 'passthrough') return 'llmPassthroughOperationHelp';
   if (adapter === 'bedrock') return capability === 'embeddings' ? 'llmBedrockEmbeddingsHelp' : 'llmBedrockChatHelp';
   if (adapter === 'vertex') return capability === 'embeddings' ? 'llmVertexEmbeddingsHelp' : 'llmVertexChatHelp';
 }

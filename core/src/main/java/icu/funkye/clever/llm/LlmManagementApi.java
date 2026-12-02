@@ -873,6 +873,7 @@ public final class LlmManagementApi {
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
+        requirePrimaryOnlyRouting(model.capability(), input.isEmpty(), strategy, primaryWeight, retry, health);
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         for (var item : input) {
@@ -895,6 +896,22 @@ public final class LlmManagementApi {
         registry.replaceFallbacks(
                 team(r), id(r), new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry, health));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static void requirePrimaryOnlyRouting(
+            LlmRegistry.Capability capability,
+            boolean noFallbacks,
+            LlmRegistry.RoutingStrategy strategy,
+            int primaryWeight,
+            LlmRetryPolicy retry,
+            LlmHealthPolicy health) {
+        if ((capability == LlmRegistry.Capability.REALTIME || capability == LlmRegistry.Capability.PASSTHROUGH)
+                && (!noFallbacks
+                        || strategy != LlmRegistry.RoutingStrategy.FAILOVER
+                        || primaryWeight != 1
+                        || !LlmRetryPolicy.DEFAULT.equals(retry)
+                        || health != null))
+            throw new BadInput("This model capability uses a single provider without routing overrides");
     }
 
     private static int routingWeight(ObjectNode body, String field, int fallback) {
@@ -1087,9 +1104,18 @@ public final class LlmManagementApi {
                 : create ? null : old.anthropicPromptCache();
         if (cache != null && !AnthropicPromptCache.supportsModel(selected.adapter(), upstream))
             throw new BadInput("Anthropic prompt caching requires a native Claude primary model");
-        if (!create && old.capability() != capability)
-            for (var target : registry.fallbacks(team(r), old.id()).targets())
+        if (!create && old.capability() != capability) {
+            var routing = registry.fallbacks(team(r), old.id());
+            requirePrimaryOnlyRouting(
+                    capability,
+                    routing.targets().isEmpty(),
+                    routing.strategy(),
+                    routing.primaryWeight(),
+                    routing.retryPolicy(),
+                    routing.healthPolicy());
+            for (var target : routing.targets())
                 requireCompatible(team(r), target.providerId(), capability, target.providerModel());
+        }
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),
@@ -1137,9 +1163,15 @@ public final class LlmManagementApi {
             throw new BadInput("Provider adapter does not support this model capability");
         if (!LlmRegistry.supportsModel(provider.adapter(), capability, upstream))
             throw new BadInput(
-                    AzureOpenAi.ADAPTER.equals(provider.adapter())
-                            ? "Invalid Azure deployment name"
-                            : "The upstream model is unsupported for this provider and capability");
+                    switch (capability) {
+                        case PASSTHROUGH ->
+                            "Expected an allowed HTTP method and an exact provider path, such as POST /rank.";
+                        case REALTIME -> "Expected a Realtime provider model ID.";
+                        default ->
+                            AzureOpenAi.ADAPTER.equals(provider.adapter())
+                                    ? "Invalid Azure deployment name"
+                                    : "The upstream model is unsupported for this provider and capability";
+                    });
     }
 
     private static ObjectNode view(LlmRegistry.Provider p, String scope) {

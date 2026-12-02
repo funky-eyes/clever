@@ -450,6 +450,8 @@ const capabilityLabels = {
   chat: 'llmCapabilityChat',
   gemini_generate: 'llmCapabilityGeminiGenerate',
   video: 'llmCapabilityVideo',
+  realtime: 'llmCapabilityRealtime',
+  passthrough: 'llmCapabilityPassthrough',
   chat_audio_input: 'llmCapabilityChatAudioInput',
   chat_audio_output: 'llmCapabilityChatAudioOutput',
   embeddings: 'llmCapabilityEmbeddings',
@@ -628,8 +630,8 @@ function RegistryPanel({
                 )}
                 {'catalog_model_id' in row && row.catalog_model_id ? (
                   <Typography.Text type="secondary">{t('llmPlatformManaged')}</Typography.Text>
-                ) : 'provider_id' in row && (
-                  <Button onClick={() => setRouting(row)}>{t('llmFallbacks')}</Button>
+                ) : model && model.capability !== 'realtime' && model.capability !== 'passthrough' && (
+                  <Button onClick={() => setRouting(model)}>{t('llmFallbacks')}</Button>
                 )}
                 {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output'].includes(row.capability) && (
                   <Button onClick={() => setChatPolicy(row)}>{t('llmChatPolicy')}</Button>
@@ -777,6 +779,8 @@ function RegistryPanel({
                     { value: 'chat', label: t('llmCapabilityChat') },
                     { value: 'gemini_generate', label: t('llmCapabilityGeminiGenerate') },
                     { value: 'video', label: t('llmCapabilityVideo') },
+                    { value: 'realtime', label: t('llmCapabilityRealtime') },
+                    { value: 'passthrough', label: t('llmCapabilityPassthrough') },
                     { value: 'chat_audio_input', label: t('llmCapabilityChatAudioInput') },
                     { value: 'chat_audio_output', label: t('llmCapabilityChatAudioOutput') },
                     { value: 'embeddings', label: t('llmCapabilityEmbeddings') },
@@ -797,7 +801,7 @@ function RegistryPanel({
                   ]}
                 />
               </Form.Item>
-              <Form.Item label={t('llmUpstreamModel')} name="provider_model" rules={[{ required: true }]}
+              <Form.Item label={t(capability === 'passthrough' ? 'llmPassthroughOperation' : 'llmUpstreamModel')} name="provider_model" rules={[{ required: true }]}
                 extra={modelHelp && t(modelHelp)}>
                 <Input maxLength={255} />
               </Form.Item>

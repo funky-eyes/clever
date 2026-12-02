@@ -5,6 +5,7 @@ import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.ssl.ApplicationProtocolNames;
@@ -16,19 +17,22 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
     private final HttpSecurityGuard securityGuard;
     private final Router router;
     private final PlatformRuntimeMetrics metrics;
+    private final WebSocketEndpoint websocket;
 
     HttpProtocolNegotiationHandler(
             CleverConfig config,
             BusinessExecutor businessExecutor,
             HttpSecurityGuard securityGuard,
             Router router,
-            PlatformRuntimeMetrics metrics) {
+            PlatformRuntimeMetrics metrics,
+            WebSocketEndpoint websocket) {
         super(ApplicationProtocolNames.HTTP_1_1);
         this.config = config;
         this.businessExecutor = businessExecutor;
         this.securityGuard = securityGuard;
         this.router = router;
         this.metrics = metrics;
+        this.websocket = websocket;
     }
 
     @Override
@@ -46,8 +50,14 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
                     .addLast(
                             "http1-timing",
                             new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
-            ctx.pipeline().addLast("http1-order", new Http1PipelineGate());
+            ctx.pipeline().addLast("http1-order", new Http1PipelineGate(websocket != null));
             ctx.pipeline().addLast("http1-aggregate", new Http1RequestAggregator(config.maxRequestBytes()));
+            if (websocket != null)
+                ctx.pipeline()
+                        .addLast(
+                                "websocket-upgrade",
+                                new Http1WebSocketUpgrade(
+                                        businessExecutor, securityGuard, router, "https", metrics, websocket));
             ctx.pipeline()
                     .addLast(
                             "dispatch",

@@ -5,6 +5,7 @@ import icu.funkye.clever.execution.BusinessExecutor;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.HttpMessage;
@@ -28,6 +29,17 @@ final class CleartextHttp2Initializer {
             HttpSecurityGuard securityGuard,
             Router router,
             PlatformRuntimeMetrics metrics) {
+        configure(pipeline, config, businessExecutor, securityGuard, router, metrics, null);
+    }
+
+    static void configure(
+            io.netty.channel.ChannelPipeline pipeline,
+            CleverConfig config,
+            BusinessExecutor businessExecutor,
+            HttpSecurityGuard securityGuard,
+            Router router,
+            PlatformRuntimeMetrics metrics,
+            WebSocketEndpoint websocket) {
         HttpServerCodec sourceCodec = new HttpServerCodec();
         HttpServerUpgradeHandler.UpgradeCodecFactory factory = protocol -> {
             if (!AsciiString.contentEquals(Http2CodecUtil.HTTP_UPGRADE_PROTOCOL_NAME, protocol)) return null;
@@ -53,15 +65,25 @@ final class CleartextHttp2Initializer {
                                     ctx.name(),
                                     "http1-timing",
                                     new HttpTransportMetricsHandler(metrics, PlatformRuntimeMetrics.Protocol.HTTP1));
-                    ctx.pipeline().addAfter("http1-timing", "http1-order", new Http1PipelineGate());
+                    ctx.pipeline().addAfter("http1-timing", "http1-order", new Http1PipelineGate(websocket != null));
                     ctx.pipeline()
                             .addAfter(
                                     "http1-order",
                                     "http1-aggregate",
                                     new Http1RequestAggregator(config.maxRequestBytes()));
+                    String last = "http1-aggregate";
+                    if (websocket != null) {
+                        ctx.pipeline()
+                                .addAfter(
+                                        last,
+                                        "websocket-upgrade",
+                                        new Http1WebSocketUpgrade(
+                                                businessExecutor, securityGuard, router, "http", metrics, websocket));
+                        last = "websocket-upgrade";
+                    }
                     ctx.pipeline()
                             .addAfter(
-                                    "http1-aggregate",
+                                    last,
                                     "dispatch",
                                     new HttpRequestDispatcher(
                                             businessExecutor, securityGuard, router, "http", metrics));

@@ -79,7 +79,18 @@ final class LlmUsageAttempt {
             LlmRegistry.Model model,
             long leaseMillis,
             PlatformRuntimeMetrics metrics) {
-        return begin(store, key, credential, model, false, leaseMillis, metrics, true);
+        return beginCount(store, key, credential, model, false, leaseMillis, metrics);
+    }
+
+    static LlmUsageAttempt beginCount(
+            LlmUsageStore store,
+            LlmUsageStore.Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean stream,
+            long leaseMillis,
+            PlatformRuntimeMetrics metrics) {
+        return begin(store, key, credential, model, stream, leaseMillis, metrics, true);
     }
 
     private static LlmUsageAttempt begin(

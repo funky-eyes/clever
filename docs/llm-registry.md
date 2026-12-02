@@ -955,6 +955,27 @@ The gateway records the original team, creator, alias and provider version. A ca
 
 Video creation consumes request and concurrency quota, and the usage ledger records the submitted attempt. The provider bills per video generation. Use the provider invoice to reconcile video charges. A lost submission acknowledgement may leave a billable job at the provider. Check the provider before resubmitting.
 
+## Realtime WebSocket
+
+Create an OpenAI-compatible model alias with capability `realtime`, enter its upstream Realtime model ID, and grant the alias to the caller. Use the gateway URL `wss://clever.example/v1/realtime?model=voice-alias` with a bearer token and an HTTP/1.1 WebSocket upgrade. The upstream base URL uses HTTPS. For reverse-proxy deployments, enable the HTTP/1.1 upgrade on this path.
+
+The gateway opens one upstream session for the alias’s provider and model. Text and audio use Realtime JSON events. Audio chunks carry Base64 in the protocol event. Session updates cannot switch models. The bridge allows up to 32 concurrent or pending sessions per JVM. It limits messages to 1 MiB, idle sessions to 5 minutes, and total session length to 60 minutes. It closes the peer on disconnect, revocation or provider change. Established sessions use one upstream connection for their lifetime.
+
+Session admission uses the caller, alias and provider quotas. The gateway aggregates provider-reported usage from distinct completed responses and settles one usage record when the session closes. Sessions with a missing usage report on any terminal response are marked as having unavailable usage. [OpenAI Realtime WebSocket guide](https://developers.openai.com/api/docs/guides/realtime-websocket)
+
+## Governed passthrough
+
+Create an OpenAI-compatible provider for a service that accepts bearer authentication. Create a `passthrough` alias in the owning team. Set its provider operation to the exact HTTP method and path, such as `POST /rerank`, and grant the alias to the caller. With provider base URL `https://provider.example/v1`, this operation calls `https://provider.example/v1/rerank`.
+
+```sh
+curl -X POST https://clever.example/v1/passthrough/rank-native \
+  -H "Authorization: Bearer $CLEVER_CALLER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"shipping","documents":["Free shipping","Return policy"]}'
+```
+
+Each registration allows exactly one operation. Choose GET, POST, PUT, PATCH or DELETE and a fixed path under the provider base URL. The gateway matches the incoming method and uses the alias’s provider with its registered credential. Caller cookies, authorization headers and proxy headers stay at the gateway. The gateway never follows upstream redirects. Requests can carry JSON, NDJSON, plain text or binary bodies where the selected method permits a body. Successful responses can also carry SSE. Streaming output shares the gateway response deadline and byte limit. The quota system records an attempt and concurrency without estimating vendor token usage. Realtime and passthrough aliases use a single provider with the default routing settings.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

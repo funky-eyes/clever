@@ -1,0 +1,490 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class LlmPassthroughHttpTest {
+    private static final String PATH = "/v1/passthrough/";
+    private static final String PRIVATE_KEY = "provider-test-key";
+    private static final LocalJwtService JWT =
+            new LocalJwtService(Optional.of("passthrough-fixture-jwt-signing-key-long-enough"));
+    private static final Duration TIMEOUT = Duration.ofSeconds(6);
+    private static final int LIMIT = 320 * 1024;
+
+    @Test
+    void acceptsOnlyExactRegisteredMethodsAndPaths() {
+        for (String valid : List.of(
+                "GET /native/x", "POST /native", "PUT /files/1", "PATCH /v2/hello.world", "DELETE /teams/a-b_c/")) {
+            assertThat(LlmPassthrough.validOperation(valid)).as(valid).isTrue();
+        }
+        for (String invalid : List.of(
+                "",
+                "GET",
+                "GET /",
+                "GET native",
+                "GET /native?x=y",
+                "GET /native#x",
+                "GET //other/native",
+                "GET /a//b",
+                "GET /a/..",
+                "GET /./x",
+                "GET /a/%2E%2E",
+                "GET /a%2Fb",
+                "GET /a;foo",
+                "GET /x:y",
+                "POST  /x",
+                "post /x",
+                "CONNECT /x",
+                "TRACE /x",
+                "HEAD /x",
+                "GET /中文",
+                "GET /x y",
+                "GET /x\\y",
+                "GET /" + "x".repeat(255))) {
+            assertThat(LlmPassthrough.validOperation(invalid)).as(invalid).isFalse();
+        }
+        assertThat(LlmPassthrough.validOperation(null)).isFalse();
+    }
+
+    @Test
+    @Timeout(20)
+    void dispatchesOnlyTheGrantedOperationWithAnOwnedCredential() throws Exception {
+        try (var fixture = new Fixture()) {
+            var patch = fixture.alias("patch", "PATCH /native/item");
+            var empty = fixture.alias("delete", "DELETE /native/empty");
+            var files = fixture.alias("get", "GET /native/read");
+            var put = fixture.alias("put", "PUT /native/item");
+            var limited = fixture.alias("limited", "DELETE /native/quota");
+            String allowed =
+                    fixture.issue(fixture.team, Set.of(patch.id(), empty.id(), files.id(), put.id(), limited.id()));
+            var payload = new byte[] {0, (byte) 0xff, 3};
+            assertThat(fixture.request("PATCH", "patch", null, payload, "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(401);
+            assertThat(fixture.request(
+                                    "PATCH",
+                                    "patch",
+                                    fixture.issue(fixture.other, Set.of()),
+                                    payload,
+                                    "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(403);
+            assertThat(fixture.request(
+                                    "PATCH",
+                                    "patch",
+                                    fixture.issue(fixture.team, Set.of(files.id())),
+                                    payload,
+                                    "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(403);
+            var method = fixture.request("POST", "patch", allowed, payload, "application/octet-stream");
+            assertThat(method.statusCode()).isEqualTo(405);
+            assertThat(method.headers().allValues("allow")).containsExactly("PATCH");
+            assertThat(fixture.request("PATCH", "patch?unregistered=1", allowed, payload, "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(400);
+            assertThat(fixture.request("PATCH", "patch", allowed, new byte[LIMIT + 1], "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(413);
+            assertThat(fixture.request("PATCH", "patch", allowed, payload, null).statusCode())
+                    .isEqualTo(415);
+            assertThat(fixture.client
+                            .send(
+                                    fixture.call("PATCH", "patch", allowed, payload)
+                                            .headers(
+                                                    "Content-Type",
+                                                    "application/json",
+                                                    "content-type",
+                                                    "application/json")
+                                            .build(),
+                                    HttpResponse.BodyHandlers.discarding())
+                            .statusCode())
+                    .isEqualTo(415);
+            assertThat(fixture.client
+                            .send(
+                                    fixture.call("PATCH", "patch", allowed, payload)
+                                            .headers("Content-Type", "application/json", "Content-Encoding", "gzip")
+                                            .build(),
+                                    HttpResponse.BodyHandlers.discarding())
+                            .statusCode())
+                    .isEqualTo(415);
+            assertThat(fixture.request("GET", "get", allowed, payload, "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(400);
+            assertThat(fixture.provider.calls).hasValue(0);
+
+            var patched = fixture.client.send(
+                    fixture.call("PATCH", "patch", allowed, payload)
+                            .headers(
+                                    "Content-Type",
+                                    "application/octet-stream",
+                                    "Cookie",
+                                    "caller-private",
+                                    "X-API-Key",
+                                    "caller-private",
+                                    "X-HTTP-Method-Override",
+                                    "DELETE")
+                            .build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(patched.statusCode()).isEqualTo(202);
+            assertThat(patched.body()).containsExactly(payload);
+            assertThat(patched.headers().firstValue("content-type")).contains("application/octet-stream");
+            assertThat(patched.headers().firstValue("cache-control")).contains("no-store");
+            assertThat(patched.headers().firstValue("x-content-type-options")).contains("nosniff");
+            assertThat(patched.headers().firstValue("set-cookie")).isEmpty();
+            assertThat(patched.headers().firstValue("location")).isEmpty();
+            assertThat(fixture.provider.request.get()).isEqualTo("PATCH /upstream/native/item");
+            assertThat(fixture.provider.authorization.get()).containsExactly("Bearer " + PRIVATE_KEY);
+            assertThat(fixture.provider.callerHeaders.get()).isEmpty();
+            var attempt = fixture.awaitAttempt(patched);
+            assertThat(attempt.operation()).isEqualTo("PASSTHROUGH");
+            assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+            assertThat(attempt.streaming()).isTrue();
+            assertThat(attempt.usageState()).isEqualTo("unavailable");
+            assertThat(attempt.totalTokens()).isNull();
+
+            assertThat(fixture.request("DELETE", "delete", allowed, new byte[0], null)
+                            .statusCode())
+                    .isEqualTo(204);
+            assertThat(fixture.provider.request.get()).isEqualTo("DELETE /upstream/native/empty");
+            assertThat(fixture.request("GET", "get", allowed, new byte[0], null).statusCode())
+                    .isEqualTo(202);
+            assertThat(fixture.provider.request.get()).isEqualTo("GET /upstream/native/read");
+            var largerPayload = new byte[LIMIT];
+            for (int i = 0; i < largerPayload.length; i++) largerPayload[i] = (byte) i;
+            assertThat(fixture.request("PUT", "put", allowed, largerPayload, "application/octet-stream")
+                            .body())
+                    .containsExactly(largerPayload);
+            assertThat(fixture.provider.request.get()).isEqualTo("PUT /upstream/native/item");
+
+            fixture.registry.updateProvider(fixture.registration, true, "rotated-provider-key");
+            assertThat(fixture.request("PATCH", "patch", allowed, payload, "application/octet-stream")
+                            .statusCode())
+                    .isEqualTo(202);
+            assertThat(fixture.provider.authorization.get()).containsExactly("Bearer rotated-provider-key");
+            var quotas = new JdbcLlmQuotaStore(fixture.db);
+            quotas.replace(
+                    fixture.team,
+                    LlmQuotaStore.Scope.MODEL,
+                    limited.id(),
+                    0,
+                    new LlmQuotaStore.Limits(1L, null, null, null));
+            assertThat(fixture.request("DELETE", "limited", allowed, new byte[0], null)
+                            .statusCode())
+                    .isEqualTo(204);
+            int previous = fixture.provider.calls.get();
+            assertThat(fixture.request("DELETE", "limited", allowed, new byte[0], null)
+                            .statusCode())
+                    .isEqualTo(429);
+            assertThat(fixture.provider.calls).hasValue(previous);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void boundsResponsesAndClosesTheProviderAfterADownstreamAbort() throws Exception {
+        try (var fixture = new Fixture()) {
+            var model = fixture.alias("feed", "POST /native/events");
+            String client = fixture.issue(fixture.team, Set.of(model.id()));
+            for (String mode : List.of(
+                    "redirect", "too-long", "wrong-media", "encoded", "duplicate-media", "missing-media", "partial")) {
+                fixture.provider.mode.set(mode);
+                var rejected = fixture.request("POST", "feed", client, new byte[0], null);
+                assertThat(rejected.statusCode()).as(mode).isEqualTo(502);
+                assertThat(rejected.headers().firstValue("location")).isEmpty();
+                assertThat(new String(rejected.body(), StandardCharsets.UTF_8)).doesNotContain("secret-upstream-body");
+            }
+            assertThat(fixture.provider.calls).hasValue(7);
+
+            fixture.provider.mode.set("chunked");
+            var streamed = fixture.request("POST", "feed", client, new byte[0], null);
+            assertThat(streamed.statusCode()).isEqualTo(200);
+            assertThat(streamed.body()).isEqualTo(Provider.EVENT);
+            int upstreamPort = fixture.provider.remotePort.get();
+            var reused = fixture.request("POST", "feed", client, new byte[0], null);
+            assertThat(reused.body()).isEqualTo(Provider.EVENT);
+            assertThat(fixture.provider.remotePort).hasValue(upstreamPort);
+
+            fixture.provider.mode.set("overflow");
+            var overflow = fixture.client.send(
+                    fixture.call("POST", "feed", client, new byte[0]).build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            assertThat(overflow.statusCode()).isEqualTo(200);
+            try (var input = overflow.body()) {
+                assertThat(input.readNBytes(Provider.EVENT.length)).isEqualTo(Provider.EVENT);
+                fixture.provider.releaseOverflow.countDown();
+                assertThatThrownBy(input::readAllBytes).isInstanceOf(IOException.class);
+            }
+
+            fixture.provider.mode.set("hold");
+            var held = fixture.client.send(
+                    fixture.call("POST", "feed", client, new byte[0]).build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            try (var input = held.body()) {
+                assertThat(input.readNBytes(Provider.EVENT.length)).isEqualTo(Provider.EVENT);
+            }
+            assertThat(fixture.provider.disconnected.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(fixture.awaitAttempt(held).outcome()).isEqualTo("CLIENT_CLOSED");
+        }
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        final HikariDataSource db = database();
+        final Provider provider = new Provider();
+        final ApacheLlmTransport transport = new ApacheLlmTransport(2, TIMEOUT);
+        final JdbcLlmUsageStore usage = new JdbcLlmUsageStore(db);
+        final OpenAiChatAdapter adapter =
+                new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, PlatformRuntimeMetrics.disabled(), usage);
+        final HttpClient client =
+                HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        final JdbcLlmRegistry registry;
+        final NettyHttp1TestServer gateway;
+        final URI gatewayBase;
+        final String team;
+        final String other;
+        final String user;
+        final LlmRegistry.Provider registration;
+
+        Fixture() throws Exception {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            user = identities
+                    .createUser("native-operation-user", null, null, "hash", false, List.of())
+                    .id();
+            team = identities.createTeam("own-scope", "", user, List.of()).id();
+            other = identities.createTeam("foreign-scope", "", user, List.of()).id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            registry = new JdbcLlmRegistry(db, cipher);
+            registration =
+                    new LlmRegistry.Provider(id(), team, "provider", provider.endpoint(), "openai", true, true, 0);
+            registry.createProvider(registration, PRIVATE_KEY);
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    JWT,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var router = new Router();
+            var callers = new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            new OpenAiApi(callers, adapter, LIMIT).register(router);
+            gateway = new NettyHttp1TestServer(router);
+            gatewayBase = gateway.get("/passthrough-fixture-probe", null).uri();
+        }
+
+        LlmRegistry.Model alias(String alias, String operation) throws Exception {
+            var model = new LlmRegistry.Model(
+                    id(), team, alias, registration.id(), operation, true, 0, LlmRegistry.Capability.PASSTHROUGH);
+            registry.createModel(model);
+            return model;
+        }
+
+        String issue(String scope, Set<String> grants) throws Exception {
+            long now = Instant.now().getEpochSecond();
+            var record = new ApiTokenRecord(
+                    id(), user, id(), Set.of("llm.invoke"), Set.of(scope), false, now, now + 3600, null);
+            registry.issue(record, grants);
+            return JWT.issueApiToken(record);
+        }
+
+        HttpRequest.Builder call(String method, String path, String token, byte[] payload) {
+            var request = HttpRequest.newBuilder(gatewayBase.resolve(PATH + path))
+                    .timeout(TIMEOUT.plusSeconds(2))
+                    .method(
+                            method,
+                            payload.length == 0
+                                    ? HttpRequest.BodyPublishers.noBody()
+                                    : HttpRequest.BodyPublishers.ofByteArray(payload));
+            if (token != null) request.header("Authorization", "Bearer " + token);
+            return request;
+        }
+
+        HttpResponse<byte[]> request(String method, String alias, String token, byte[] payload, String type)
+                throws Exception {
+            var request = call(method, alias, token, payload);
+            if (type != null) request.header("Content-Type", type);
+            return client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        }
+
+        LlmUsageStore.Attempt awaitAttempt(HttpResponse<?> response) throws Exception {
+            String id = response.headers().firstValue("x-clever-request-id").orElseThrow();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            do {
+                var rows = usage.diagnostics(team, id);
+                if (!rows.isEmpty() && !rows.getFirst().outcome().equals("pending")) return rows.getFirst();
+                Thread.sleep(10);
+            } while (System.nanoTime() < deadline);
+            throw new AssertionError("Missing terminal usage record");
+        }
+
+        @Override
+        public void close() {
+            try (db;
+                    provider;
+                    transport;
+                    adapter;
+                    client;
+                    gateway) {
+                provider.releaseOverflow.countDown();
+            }
+        }
+
+        private static HikariDataSource database() {
+            var config = new HikariConfig();
+            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+            config.setUsername("sa");
+            config.setMaximumPoolSize(4);
+            return new HikariDataSource(config);
+        }
+    }
+
+    private static final class Provider implements AutoCloseable {
+        static final byte[] EVENT = "data: hello\n\n".getBytes(StandardCharsets.UTF_8);
+        final HttpServer server;
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger remotePort = new AtomicInteger();
+        final AtomicReference<String> request = new AtomicReference<>();
+        final AtomicReference<String> mode = new AtomicReference<>("default");
+        final AtomicReference<List<String>> authorization = new AtomicReference<>();
+        final AtomicReference<List<String>> callerHeaders = new AtomicReference<>();
+        final CountDownLatch releaseOverflow = new CountDownLatch(1);
+        final CountDownLatch disconnected = new CountDownLatch(1);
+
+        Provider() throws IOException {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/upstream", this::serve);
+            server.start();
+        }
+
+        String endpoint() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/upstream";
+        }
+
+        private void serve(HttpExchange exchange) throws IOException {
+            calls.incrementAndGet();
+            remotePort.set(exchange.getRemoteAddress().getPort());
+            request.set(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            authorization.set(exchange.getRequestHeaders().get("Authorization"));
+            callerHeaders.set(List.of("Cookie", "X-API-Key", "X-HTTP-Method-Override").stream()
+                    .map(exchange.getRequestHeaders()::getFirst)
+                    .filter(Objects::nonNull)
+                    .toList());
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            var headers = exchange.getResponseHeaders();
+            headers.add("Set-Cookie", "provider-secret=secret-upstream-body");
+            headers.add("Location", "/upstream/redirected");
+            String behavior = mode.get();
+            try (exchange) {
+                switch (behavior) {
+                    case "redirect" -> exchange.sendResponseHeaders(302, -1);
+                    case "too-long" -> {
+                        headers.add("Content-Type", "text/plain");
+                        exchange.sendResponseHeaders(200, LIMIT + 1);
+                    }
+                    case "wrong-media" -> reply(exchange, 200, "text/html", EVENT);
+                    case "encoded" -> {
+                        headers.add("Content-Encoding", "gzip");
+                        reply(exchange, 200, "text/plain", EVENT);
+                    }
+                    case "duplicate-media" -> {
+                        headers.add("Content-Type", "text/plain");
+                        reply(exchange, 200, "application/json", EVENT);
+                    }
+                    case "missing-media" -> reply(exchange, 200, null, EVENT);
+                    case "partial" -> reply(exchange, 206, "text/plain", EVENT);
+                    case "chunked", "overflow", "hold" -> chunked(exchange, behavior);
+                    default -> {
+                        if (exchange.getRequestMethod().equals("DELETE")) exchange.sendResponseHeaders(204, -1);
+                        else reply(exchange, 202, "application/octet-stream", body.length > 0 ? body : EVENT);
+                    }
+                }
+            }
+        }
+
+        private static void reply(HttpExchange exchange, int status, String type, byte[] body) throws IOException {
+            if (type != null) exchange.getResponseHeaders().add("Content-Type", type);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+        }
+
+        private void chunked(HttpExchange exchange, String behavior) throws IOException {
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=utf-8");
+            exchange.sendResponseHeaders(200, 0);
+            var output = exchange.getResponseBody();
+            output.write(EVENT);
+            output.flush();
+            if (behavior.equals("chunked")) return;
+            try {
+                if (behavior.equals("overflow")) {
+                    if (releaseOverflow.await(4, TimeUnit.SECONDS)) output.write(new byte[LIMIT + 1]);
+                } else {
+                    for (int index = 0; index < 70; index++) {
+                        // Stay below the byte limit so only client cancellation can end the upstream exchange.
+                        Thread.sleep(50);
+                        output.write(EVENT);
+                        output.flush();
+                    }
+                }
+            } catch (IOException cancelled) {
+                if (behavior.equals("hold")) disconnected.countDown();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private static String id() {
+        return UUID.randomUUID().toString();
+    }
+}
