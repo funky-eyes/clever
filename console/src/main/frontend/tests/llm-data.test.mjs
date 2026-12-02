@@ -32,9 +32,9 @@ test('native cloud providers limit alias and fallback selection to chat and embe
   const supported = [
     'chat', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
     'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
-    'image_editing', 'transcription', 'translation', 'completions', 'files', 'decisions',
+    'image_editing', 'transcription', 'translation', 'completions', 'files', 'batch', 'fine_tuning', 'decisions',
   ];
-  assert.ok(supportsModelCapability('openai', 'files'));
+  for (const capability of ['files', 'batch', 'fine_tuning']) assert.ok(supportsModelCapability('openai', capability));
   assert.ok(supportsModelCapability('openai', 'decisions'));
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));

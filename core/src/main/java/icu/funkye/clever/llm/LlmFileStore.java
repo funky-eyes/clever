@@ -32,7 +32,10 @@ public interface LlmFileStore {
     /** Loads an ownership binding. The caller must verify the current alias and provider before dispatch. */
     Optional<Entry> find(String teamId, String id) throws SQLException;
 
-    /** Returns currently authorized upload metadata. An invisible or unknown cursor throws NoSuchElementException. */
+    /** Checks that a generated file's source job is currently visible. An existing ordinary upload has no job to check. */
+    boolean originVisible(String teamId, String callerId, String id) throws SQLException;
+
+    /** Returns currently authorized file metadata. An invisible or unknown cursor throws NoSuchElementException. */
     Page list(String teamId, String callerId, String purpose, String after, boolean ascending, int limit)
             throws SQLException;
 

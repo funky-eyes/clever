@@ -319,6 +319,8 @@ Grant a Decisions alias on an OpenAI-compatible provider to classify text or sco
 
 Use a Files alias on an OpenAI-compatible provider and grant it to the caller. Select it with `X-Clever-Model` on upload. Use the returned file ID to read metadata, download content or delete the file. [Files API](../../llm-registry.md#files)
 
+Grant the caller a Batch or Fine-tuning alias and a Files alias on the same provider. Upload the dataset, then use its public file ID to create the job. Retrieve the job to refresh its status. [Asynchronous jobs](../../llm-registry.md#batch-and-fine-tuning-jobs)
+
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
 Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)
