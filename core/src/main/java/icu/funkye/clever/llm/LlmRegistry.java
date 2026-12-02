@@ -21,9 +21,24 @@ public interface LlmRegistry {
             boolean enabled,
             boolean hasSecret,
             long version,
-            Map<String, String> tags) {
+            Map<String, String> tags,
+            LlmProviderParameters requestParameters) {
         public Provider {
             tags = LlmResourceTags.immutable(tags);
+            java.util.Objects.requireNonNull(requestParameters).requireAdapter(adapter);
+        }
+
+        public Provider(
+                String id,
+                String teamId,
+                String name,
+                String baseUrl,
+                String adapter,
+                boolean enabled,
+                boolean hasSecret,
+                long version,
+                Map<String, String> tags) {
+            this(id, teamId, name, baseUrl, adapter, enabled, hasSecret, version, tags, LlmProviderParameters.NONE);
         }
 
         public Provider(
@@ -153,11 +168,50 @@ public interface LlmRegistry {
             Map<String, String> selectedAccountTags,
             String selectedMemberId,
             LlmModelNetworks networks,
-            LlmPassthroughMatch passthroughMatch) {
+            LlmPassthroughMatch passthroughMatch,
+            LlmProviderParameters requestParameters) {
         public Model {
             java.util.Objects.requireNonNull(networks);
+            java.util.Objects.requireNonNull(requestParameters);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
             selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags,
+                String selectedAccountId,
+                Map<String, String> selectedAccountTags,
+                String selectedMemberId,
+                LlmModelNetworks networks,
+                LlmPassthroughMatch passthroughMatch) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    networks,
+                    passthroughMatch,
+                    LlmProviderParameters.NONE);
         }
 
         public Model(

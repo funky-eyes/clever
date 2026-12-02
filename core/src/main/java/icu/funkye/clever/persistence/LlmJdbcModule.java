@@ -200,7 +200,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         "LLM per-target reasoning effort mappings",
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_model", "effort_mappings", "TEXT")),
-                new JdbcMigration(42, "LLM background target health", LlmJdbcModule::createBackgroundHealth));
+                new JdbcMigration(42, "LLM background target health", LlmJdbcModule::createBackgroundHealth),
+                new JdbcMigration(
+                        43,
+                        "LLM provider request parameters",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_provider", "request_parameters", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

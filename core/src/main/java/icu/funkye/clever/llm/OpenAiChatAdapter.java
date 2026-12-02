@@ -286,7 +286,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
         if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
-        var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
+        var request = upstreamRequest(
+                endpoint(base, "responses"),
+                payload(model.requestParameters().responses(upstream)),
+                secret,
+                input.stream(),
+                deadline);
         if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
         var usage = begin(key, credential, model, input.stream());
         verifyResponsesFiles(beforeSend, usage, abort);
@@ -741,7 +746,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         upstream.put("model", model.providerModel());
         var request = upstreamRequest(
                 endpoint(base, input.options().endpoint("messages")),
-                payload(AnthropicPromptCache.apply(upstream, model)),
+                payload(model.requestParameters().messages(AnthropicPromptCache.apply(upstream, model))),
                 secret,
                 input.stream(),
                 deadline,
@@ -1429,7 +1434,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 anthropic ? AnthropicChat.request(body, model.providerModel(), target) : modelPayload(body, model);
         if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
         else upstream.remove("stream_options");
-        return payload(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream);
+        return payload(model.requestParameters()
+                .chat(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream, anthropic));
     }
 
     private GatewayResponse complete(

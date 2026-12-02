@@ -154,6 +154,8 @@ class OpenAiResponsesCloudBridgeContractTest {
             var nativePdf = saveModel(
                     registry, team, "native-pdf", nativeProvider.id(), "gpt-4o", LlmRegistry.Capability.RESPONSES);
             var chatPdf = saveModel(registry, team, "chat-pdf", nativeProvider.id(), "gpt-4o");
+            var configuredChat = saveModel(
+                    registry, team, "configured-chat", nativeProvider.id(), "gpt-4o", LlmRegistry.Capability.CHAT);
             var nativeAudio = saveModel(
                     registry,
                     team,
@@ -260,6 +262,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                             mixed.id(),
                             nativePdf.id(),
                             chatPdf.id(),
+                            configuredChat.id(),
                             nativeAudio.id(),
                             autoAudio.id(),
                             azureAudio.id(),
@@ -339,8 +342,140 @@ class OpenAiResponsesCloudBridgeContractTest {
                         .doesNotContain("response.completed");
                 assertThat(fixture.calls.remove().path()).endsWith("/converse-stream");
                 assertThat(fixture.calls).isEmpty();
+                verifyProviderParameters(
+                        gateway, bearer, router, session, team, nativeProvider, claudeProvider, fixture);
             }
         }
+    }
+
+    private static void verifyProviderParameters(
+            NettyHttp1TestServer gateway,
+            String bearer,
+            Router router,
+            String session,
+            String team,
+            LlmRegistry.Provider nativeProvider,
+            LlmRegistry.Provider claudeProvider,
+            Fixture fixture)
+            throws Exception {
+        String path = "/teams/" + team + "/llm/providers/" + nativeProvider.id();
+        var configured = manage(
+                router,
+                "PUT",
+                path,
+                session,
+                """
+                {"version":0,"request_parameters":{
+                  "param_renames":{"max_completion_tokens":"max_tokens","max_output_tokens":"max_tokens"},
+                  "param_constraints":{"temperature_min":0.2,"temperature_max":0.7},
+                  "default_body_fields":{"temperature":0.9,"top_p":0.8,"presence_penalty":1}
+                }}
+                """);
+        assertThat(configured.status()).isEqualTo(400);
+        configured = manage(
+                router,
+                "PUT",
+                path,
+                session,
+                """
+                {"version":0,"request_parameters":{
+                  "param_renames":{"max_completion_tokens":"max_tokens"},
+                  "param_constraints":{"temperature_min":0.2,"temperature_max":0.7},
+                  "default_body_fields":{"temperature":0.9,"top_p":0.8,"presence_penalty":1}
+                }}
+                """);
+        assertThat(configured.status()).isEqualTo(200);
+        var managed = JSON.readTree(manage(router, "GET", path, session, "").body());
+        assertThat(managed.at("/request_parameters/param_renames/max_completion_tokens")
+                        .textValue())
+                .isEqualTo("max_tokens");
+        assertThat(managed.has("secret")).isFalse();
+        var chat = gateway.post(
+                "/v1/chat/completions",
+                bearer,
+                """
+                {"model":"configured-chat","max_completion_tokens":32,"temperature":1.5,
+                 "messages":[{"role":"user","content":"Question"}]}
+                """);
+        assertThat(chat.statusCode()).as(chat.body()).isEqualTo(200);
+        var call = fixture.calls.remove();
+        assertThat(call.path()).isEqualTo("/native/chat/completions");
+        assertThat(call.authorization()).isEqualTo("Bearer native-key");
+        assertThat(call.body().path("model").textValue()).isEqualTo("gpt-4o");
+        assertThat(call.body().path("max_tokens").intValue()).isEqualTo(32);
+        assertThat(call.body().has("max_completion_tokens")).isFalse();
+        assertThat(call.body().path("temperature").doubleValue()).isEqualTo(0.7);
+        assertThat(call.body().path("top_p").doubleValue()).isEqualTo(0.8);
+        assertThat(call.body().path("presence_penalty").intValue()).isEqualTo(1);
+        var responses = gateway.post(
+                "/v1/responses",
+                bearer,
+                """
+                {"model":"native-pdf","input":"Question","max_output_tokens":32,"top_p":0.4}
+                """);
+        assertThat(responses.statusCode()).as(responses.body()).isEqualTo(200);
+        call = fixture.calls.remove();
+        assertThat(call.path()).isEqualTo("/native/responses");
+        assertThat(call.body().path("temperature").doubleValue()).isEqualTo(0.9);
+        assertThat(call.body().path("top_p").doubleValue()).isEqualTo(0.4);
+        assertThat(call.body().has("presence_penalty")).isFalse();
+        assertThat(call.body().path("max_output_tokens").intValue()).isEqualTo(32);
+        assertThat(call.body().path("store").asBoolean(true)).isFalse();
+
+        path = "/teams/" + team + "/llm/providers/" + claudeProvider.id();
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                path,
+                                session,
+                                """
+                {"version":0,"request_parameters":{"default_body_fields":{"model":"unauthorized"}}}
+                """)
+                        .status())
+                .isEqualTo(400);
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                path,
+                                session,
+                                """
+                {"version":0,"request_parameters":{"default_body_fields":{"top_k":4}}}
+                """)
+                        .status())
+                .isEqualTo(200);
+        var messages = gateway.post(
+                "/v1/messages?beta=true",
+                bearer,
+                """
+                {"model":"effort-claude","max_tokens":32,"messages":[{"role":"user","content":"Hello"}]}
+                """);
+        assertThat(messages.statusCode()).as(messages.body()).isEqualTo(200);
+        call = fixture.calls.remove();
+        assertThat(call.path()).isEqualTo("/claude/messages?beta=true");
+        assertThat(call.body().path("top_k").intValue()).isEqualTo(4);
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                path,
+                                session,
+                                """
+                {"version":0,"request_parameters":{}}
+                """)
+                        .status())
+                .isEqualTo(409);
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                path,
+                                session,
+                                """
+                {"version":1,"request_parameters":{}}
+                """)
+                        .status())
+                .isEqualTo(200);
+        var reset = JSON.readTree(manage(router, "GET", path, session, "").body());
+        assertThat(reset.has("request_parameters")).isFalse();
+        assertThat(fixture.calls).isEmpty();
     }
 
     private static void verifyMixedResponses(NettyHttp1TestServer gateway, String bearer, String route, Fixture fixture)

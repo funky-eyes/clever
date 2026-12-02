@@ -1529,7 +1529,8 @@ public final class LlmManagementApi {
 
     private GatewayResponse saveProvider(GatewayRequest r) throws Exception {
         boolean create = id(r) == null;
-        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version", "tags");
+        ObjectNode b =
+                body(r, "name", "base_url", "adapter", "enabled", "secret", "version", "tags", "request_parameters");
         LlmRegistry.Provider old =
                 create ? null : registry.provider(team(r), id(r)).orElseThrow();
         long version = version(b, create);
@@ -1554,8 +1555,13 @@ public final class LlmManagementApi {
             throw new BadInput("Changing base_url requires a replacement secret or an explicit clear");
         boolean hasSecret = replace ? secret != null : !create && old.hasSecret();
         Map<String, String> tags;
+        LlmProviderParameters requestParameters;
         try {
             tags = b.has("tags") ? LlmResourceTags.read(b.get("tags")) : create ? Map.of() : old.tags();
+            requestParameters = b.has("request_parameters")
+                    ? LlmProviderParameters.read(b.get("request_parameters"))
+                    : create ? LlmProviderParameters.NONE : old.requestParameters();
+            requestParameters.requireAdapter(adapter);
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -1568,7 +1574,8 @@ public final class LlmManagementApi {
                 enabled(b, create || old.enabled()),
                 hasSecret,
                 version,
-                tags);
+                tags,
+                requestParameters);
         if (create) registry.createProvider(p, secret);
         else registry.updateProvider(p, replace, secret);
         return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
@@ -1771,6 +1778,8 @@ public final class LlmManagementApi {
             var tags = view.putObject("tags");
             p.tags().forEach(tags::put);
         }
+        if (!shared && !LlmProviderParameters.NONE.equals(p.requestParameters()))
+            view.set("request_parameters", p.requestParameters().toJson());
         return shared ? view.put("shared", true) : view;
     }
 

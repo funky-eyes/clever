@@ -14,6 +14,7 @@ import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmModelNetworks;
 import icu.funkye.clever.llm.LlmPassthroughMatch;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
+import icu.funkye.clever.llm.LlmProviderParameters;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.llm.LlmResponsesSurface;
@@ -57,7 +58,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final String PROVIDER =
             """
-            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version,p.resource_tags
+            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version,p.resource_tags,p.request_parameters
             FROM clever_llm_provider p WHERE
             """;
     static final String TEAM_PROVIDER =
@@ -168,7 +169,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
                     + PROMPT_CACHE + ",p.resource_tags,p.team_id,p.primary_account_tags";
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
-    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 20;
+    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 21;
     private static final String VERIFIED_MEMBER =
             """
             ,(SELECT tm.user_id FROM clever_team_member tm JOIN clever_user owner ON owner.id=tm.user_id
@@ -222,7 +223,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getBoolean(6),
                 row.getBoolean(7),
                 row.getLong(8),
-                LlmResourceTags.fromStorage(row.getString(9)));
+                LlmResourceTags.fromStorage(row.getString(9)),
+                providerParameters(row.getString(10), row.getString(5)));
+    }
+
+    private static LlmProviderParameters providerParameters(String value, String adapter) throws SQLException {
+        try {
+            var parameters = LlmProviderParameters.fromStorage(value);
+            parameters.requireAdapter(adapter);
+            return parameters;
+        } catch (RuntimeException invalid) {
+            throw new SQLException("Invalid stored provider request parameters");
+        }
     }
 
     @Override
@@ -234,8 +246,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 try (var s = prepare(
                         c,
                         """
-                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version,resource_tags)
-                        VALUES(?,?,?,?,?,?,?,0,?)
+                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version,resource_tags,request_parameters)
+                        VALUES(?,?,?,?,?,?,?,0,?,?)
                         """,
                         p.id(),
                         p.teamId(),
@@ -244,7 +256,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         p.adapter(),
                         p.enabled(),
                         cipher.encrypt(secret),
-                        LlmResourceTags.toStorage(p.tags()))) {
+                        LlmResourceTags.toStorage(p.tags()),
+                        p.requestParameters().toStorage())) {
                     s.executeUpdate();
                 }
                 c.commit();
@@ -261,7 +274,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         if (replaceSecret) {
             write(
                     """
-                    UPDATE clever_llm_provider SET name=?,base_url=?,enabled=?,secret_enc=?,resource_tags=?,version=version+1
+                    UPDATE clever_llm_provider SET name=?,base_url=?,enabled=?,secret_enc=?,resource_tags=?,request_parameters=?,version=version+1
                     WHERE team_id=? AND id=? AND version=?
                     """,
                     p.name(),
@@ -269,6 +282,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                     p.enabled(),
                     cipher.encrypt(secret),
                     LlmResourceTags.toStorage(p.tags()),
+                    p.requestParameters().toStorage(),
                     p.teamId(),
                     p.id(),
                     p.version());
@@ -276,13 +290,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             // A retained credential may only be sent to its original configured endpoint.
             write(
                     """
-                    UPDATE clever_llm_provider SET name=?,base_url=CASE WHEN secret_enc IS NULL THEN ? ELSE base_url END,enabled=?,resource_tags=?,version=version+1
+                    UPDATE clever_llm_provider SET name=?,base_url=CASE WHEN secret_enc IS NULL THEN ? ELSE base_url END,enabled=?,resource_tags=?,request_parameters=?,version=version+1
                     WHERE team_id=? AND id=? AND version=? AND (base_url=? OR secret_enc IS NULL)
                     """,
                     p.name(),
                     p.baseUrl(),
                     p.enabled(),
                     LlmResourceTags.toStorage(p.tags()),
+                    p.requestParameters().toStorage(),
                     p.teamId(),
                     p.id(),
                     p.version(),
@@ -553,7 +568,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 Map.of(),
                 null,
                 LlmModelNetworks.fromStorage(row.getString(11), row.getString(12)),
-                LlmPassthroughMatch.fromStorage(row.getString(13)));
+                LlmPassthroughMatch.fromStorage(row.getString(13)),
+                LlmProviderParameters.NONE);
     }
 
     private static Model readModel(
@@ -567,7 +583,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             Map<String, String> accountTags,
             String memberId,
             LlmModelNetworks networks,
-            LlmPassthroughMatch passthroughMatch)
+            LlmPassthroughMatch passthroughMatch,
+            LlmProviderParameters requestParameters)
             throws SQLException {
         return new Model(
                 row.getString(1),
@@ -585,7 +602,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 accountTags,
                 memberId,
                 networks,
-                passthroughMatch);
+                passthroughMatch,
+                requestParameters);
     }
 
     private static String cacheValue(Model model) {
@@ -1003,7 +1021,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         accountTags,
                         memberId,
                         LlmModelNetworks.fromStorage(rows.getString(17), rows.getString(18), rows.getString(19)),
-                        null);
+                        null,
+                        providerParameters(rows.getString(20), adapter));
                 if (selected.providerModel() != null
                         && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
                 if (!selected.teamId().equals(model.teamId())) throw new Conflict();
@@ -1041,6 +1060,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 + (member ? VERIFIED_MEMBER : ",NULL")
                 + MODEL_NETWORKS
                 + (primary ? PRIMARY_TARGET_NETWORKS : BACKUP_TARGET_NETWORKS)
+                + ",p.request_parameters"
                 + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
                 + (primary ? PRIMARY : BACKUP)
                 + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
