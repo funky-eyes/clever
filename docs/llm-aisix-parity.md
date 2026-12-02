@@ -1,6 +1,6 @@
 # AISIX LLM compatibility audit
 
-This audit compares Clever `fb2d04f1db7eb76ccc8f3cb18e4db449d3de799d` and the changes in this branch with AISIX OSS main [a3fe40fb](https://github.com/api7/aisix/tree/a3fe40fb0a18d9c8d0c87513ad4a6dc3573883e0), checked on 2026-12-02. The later Clever main tip [acd5f76c](https://github.com/funky-eyes/clever/commit/acd5f76c768d9a072d3b90a46b6ce087d559cdec) adds tests, a MiniMax qualification probe and its documentation. The comparison covers public LLM inference and LLM traffic policy, including the documented Enterprise and Cloud budget controls. [Clever #178](https://github.com/funky-eyes/clever/issues/178) records the completed 0.4 release checklist. The tables below compare operator and caller behavior beyond that checklist.
+This audit compares Clever main [6bd6e40f](https://github.com/funky-eyes/clever/commit/6bd6e40f3b9194349f02532f688c8660785ea4f9) and the changes in this branch with AISIX OSS main [bc8bc6e](https://github.com/api7/aisix/tree/bc8bc6e51db5f81b034ef1ece96f6f121962f3b6), checked on 2026-12-02. The comparison covers public LLM inference and traffic policy, including documented Enterprise and Cloud budget controls. [Clever #178](https://github.com/funky-eyes/clever/issues/178) records the 0.4 release checklist. The tables below cover additional compatibility work.
 
 ## API families and provider behavior
 
@@ -11,7 +11,7 @@ This audit compares Clever `fb2d04f1db7eb76ccc8f3cb18e4db449d3de799d` and the ch
 | Anthropic Messages and count tokens | Native Anthropic Messages and token counting, plus a Messages-to-Chat translation path with support for stable text system turns. | Verify Messages inputs, tool and thinking payloads, and SSE usage across Azure, Bedrock and Vertex targets. |
 | Responses | Native stateless and stateful modes and a stateless Chat bridge. | Check the cross-provider matrix and extend Codex Lite-mode tool types, reasoning history, tool-search and media translation. |
 | Embeddings | OpenAI-compatible, Azure, Bedrock and Vertex paths for their documented input shapes. | Validate the AISIX provider/model input and response matrix, including specialized adapters and multimodal input. |
-| Rerank | Generic compatible rerank plus native Cohere v2 and Jina adapters, with candidate-specific parameters and usage. Jina accepts string and text-object documents. | Verify live provider behavior, Cohere relevance spans and Jina multimodal input. |
+| Rerank | Generic compatible rerank, native Cohere v2 with priority and relevant spans, and native Jina with structured text documents. | Verify live providers and Jina multimodal input. Add Cohere retrieval routes for Azure AI Foundry and Bedrock. [AISIX #1489](https://github.com/api7/aisix/pull/1489) |
 | Decisions and System One | Both caller formats and provider-format translation. | Verify the full AISIX provider matrix and provider-specific options with live contracts. |
 | Image generation and editing | Both routes exist with bounded OpenAI-shaped contracts. | Validate output formats, counts and the Azure deployment matrix. |
 | Speech, transcription and translation | All three routes exist with provider-specific limits on request and response fields. | Verify provider/model matrix, event-stream shapes and all documented audio options. |

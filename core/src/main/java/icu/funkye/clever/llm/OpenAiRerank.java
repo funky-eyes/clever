@@ -16,15 +16,23 @@ final class OpenAiRerank {
     private static final int MAX_QUERY_LENGTH = 4096;
     private static final int MAX_DOCUMENTS = 256;
     private static final int MAX_DOCUMENT_LENGTH = 32_768;
-    private static final Set<String> FIELDS =
-            Set.of("model", "query", "documents", "top_n", "max_tokens_per_doc", "return_documents");
+    private static final Set<String> FIELDS = Set.of(
+            "model",
+            "query",
+            "documents",
+            "top_n",
+            "max_tokens_per_doc",
+            "return_documents",
+            "priority",
+            "relevant_spans");
+    private static final Set<String> SPAN_OPTIONS = Set.of("mode", "threshold", "max_spans");
     private static final List<String> COHERE_SUFFIXES = List.of("/v2/rerank", "/compatibility/v1", "/v1", "/v2");
     private static final List<String> JINA_SUFFIXES = List.of("/v1/rerank", "/v1");
 
     record Request(ObjectNode body, int documents, int topN, String nativeOption) {
         boolean supportedBy(String adapter) {
             return switch (nativeOption) {
-                case "max_tokens_per_doc" -> COHERE.equals(adapter);
+                case "max_tokens_per_doc", "priority", "relevant_spans" -> COHERE.equals(adapter);
                 case "return_documents", "documents" -> JINA.equals(adapter);
                 case null, default -> true;
             };
@@ -67,15 +75,35 @@ final class OpenAiRerank {
         var returnDocuments = body.get("return_documents");
         if (returnDocuments != null && !returnDocuments.isBoolean())
             throw Failure.invalid("return_documents", "Expected a boolean.");
-        if (maxTokens != null && returnDocuments != null)
+        var priority = body.get("priority");
+        if (priority != null && (!OpenAiChatJson.whole(priority) || priority.longValue() > 999))
+            throw Failure.invalid("priority", "Expected an integer from 0 through 999.");
+        var spans = body.get("relevant_spans");
+        if (spans != null) validateSpanOptions(spans);
+        String cohereOption = maxTokens != null ? "max_tokens_per_doc" : priority != null ? "priority" : null;
+        if (spans != null) cohereOption = "relevant_spans";
+        if (cohereOption != null && returnDocuments != null)
             throw Failure.invalid("return_documents", "Cohere and Jina rerank options cannot be combined.");
-        if (maxTokens != null && structuredDocuments)
+        if (cohereOption != null && structuredDocuments)
             throw Failure.invalid("documents", "Cohere reranking requires string documents.");
-        String nativeOption = null;
-        if (maxTokens != null) nativeOption = "max_tokens_per_doc";
-        else if (structuredDocuments) nativeOption = "documents";
+        String nativeOption = cohereOption;
+        if (structuredDocuments) nativeOption = "documents";
         else if (returnDocuments != null) nativeOption = "return_documents";
         return new Request(body, documents.size(), topN, nativeOption);
+    }
+
+    private static void validateSpanOptions(JsonNode spans) {
+        var mode = spans.path("mode");
+        var threshold = spans.path("threshold");
+        var maximum = spans.path("max_spans");
+        if (!spans.isObject()
+                || !SPAN_OPTIONS.containsAll(spans.propertyNames())
+                || !(OpenAiChatJson.textEquals(mode, "enabled") || OpenAiChatJson.textEquals(mode, "disabled"))
+                || (!threshold.isMissingNode() && !normalizedScore(threshold))
+                || (!maximum.isMissingNode()
+                        && (!maximum.isIntegralNumber() || !maximum.canConvertToInt() || maximum.intValue() < 1)))
+            throw Failure.invalid(
+                    "relevant_spans", "Expected a valid span mode, threshold from 0 through 1, and positive maximum.");
     }
 
     static URI endpoint(URI base, String adapter) {
@@ -104,6 +132,8 @@ final class OpenAiRerank {
         var seen = new boolean[request.documents()];
         boolean returnDocuments = request.body().path("return_documents").asBoolean(false);
         var documents = request.body().path("documents");
+        var spanOptions = request.body().path("relevant_spans");
+        boolean spansEnabled = OpenAiChatJson.textEquals(spanOptions.path("mode"), "enabled");
         double previous = Double.POSITIVE_INFINITY;
         try {
             for (var item : results) {
@@ -118,10 +148,11 @@ final class OpenAiRerank {
                 previous = number;
                 var result = output.addObject().put("index", position);
                 result.set("relevance_score", score);
-                if (returnDocuments) {
-                    var document = documents.get(position);
+                var document = documents.get(position);
+                if (returnDocuments)
                     result.putObject("document").set("text", document.isTextual() ? document : document.get("text"));
-                }
+                if (spansEnabled && item.hasNonNull("relevant_spans"))
+                    appendSpans(result, item.path("relevant_spans"), document.textValue(), spanOptions);
             }
         } catch (JsonNodeException e) {
             throw Failure.provider();
@@ -130,6 +161,34 @@ final class OpenAiRerank {
         if (counts != null)
             body.putObject("usage").put("prompt_tokens", counts.input()).put("total_tokens", counts.total());
         return new Result(body, counts);
+    }
+
+    private static void appendSpans(ObjectNode result, JsonNode spans, String document, JsonNode options) {
+        int max = options.path("max_spans").asInt(Integer.MAX_VALUE);
+        if (!spans.isArray() || spans.size() > max) throw Failure.provider();
+        int length = document.codePointCount(0, document.length());
+        var projected = result.putArray("relevant_spans");
+        for (var span : spans) {
+            var start = span.path("start");
+            var end = span.path("end");
+            var score = span.path("score");
+            if (!OpenAiChatJson.whole(start)
+                    || !OpenAiChatJson.whole(end)
+                    || start.longValue() >= end.longValue()
+                    || end.longValue() > length
+                    || !normalizedScore(score)) throw Failure.provider();
+            projected
+                    .addObject()
+                    .put("start", start.intValue())
+                    .put("end", end.intValue())
+                    .set("score", score);
+        }
+    }
+
+    private static boolean normalizedScore(JsonNode value) {
+        if (!value.isNumber()) return false;
+        double score = value.doubleValue();
+        return Double.isFinite(score) && score >= 0 && score <= 1;
     }
 
     private static LlmUsageStore.Counts counts(JsonNode response) {

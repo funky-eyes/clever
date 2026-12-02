@@ -43,6 +43,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OpenAiRerankContractTest {
     private static final String PATH = "/v1/rerank";
@@ -293,6 +294,37 @@ class OpenAiRerankContractTest {
                 .hasToString("https://api.cohere.com/v2/rerank");
     }
 
+    @Test
+    void validatesCohereSpanOffsetsInUnicodeCodePoints() {
+        String request = REQUEST.replace("vector index", "索引📚")
+                .replace("}", ",\"relevant_spans\":{\"mode\":\"enabled\",\"max_spans\":1}}");
+        var input = OpenAiRerank.request(request.getBytes(StandardCharsets.UTF_8));
+        assertThat(input.supportedBy("cohere")).isTrue();
+        assertThat(input.supportedBy("jina")).isFalse();
+        assertThat(input.supportedBy("openai")).isFalse();
+        String span = "{\"start\":1,\"end\":3,\"score\":0.8}";
+        String response = ONE_RESULT.replace("\"document\":", "\"relevant_spans\":[" + span + "],\"document\":");
+        var result = OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", input);
+        assertThat(result.body().at("/results/0/relevant_spans/0/end").intValue())
+                .isEqualTo(3);
+        for (String malformed : List.of(
+                response.replace("\"end\":3", "\"end\":4"),
+                response.replace("\"end\":3", "\"end\":1"),
+                response.replace("\"start\":1", "\"start\":-1"),
+                response.replace("\"score\":0.8", "\"score\":1.1"),
+                response.replace(span, span + "," + span))) {
+            assertThatThrownBy(() -> OpenAiRerank.response(malformed.getBytes(StandardCharsets.UTF_8), "rank", input))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        var disabled =
+                OpenAiRerank.request(request.replace("enabled", "disabled").getBytes(StandardCharsets.UTF_8));
+        assertThat(OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", disabled)
+                        .body()
+                        .at("/results/0")
+                        .has("relevant_spans"))
+                .isFalse();
+    }
+
     private static void assertNativeAdapters(
             JdbcLlmRegistry registry,
             JdbcLlmUsageStore usage,
@@ -335,6 +367,12 @@ class OpenAiRerankContractTest {
         for (String option : List.of(
                 ",\"max_tokens_per_doc\":0",
                 ",\"max_tokens_per_doc\":2.5",
+                ",\"priority\":1000",
+                ",\"priority\":1.5",
+                ",\"relevant_spans\":{\"threshold\":0.5}",
+                ",\"relevant_spans\":{\"mode\":\"enabled\",\"threshold\":1.2}",
+                ",\"relevant_spans\":{\"mode\":\"enabled\",\"max_spans\":0}",
+                ",\"priority\":2,\"return_documents\":false",
                 ",\"return_documents\":1",
                 ",\"return_documents\":true",
                 ",\"return_documents\":true,\"max_tokens_per_doc\":512")) {
@@ -353,7 +391,18 @@ class OpenAiRerankContractTest {
                 ONE_RESULT.replace(
                         "\"usage\":{\"total_tokens\":21}",
                         "\"meta\":{\"billed_units\":{\"input_tokens\":13,\"search_units\":1}}")));
-        String cohereRequest = request.replace("}", ",\"max_tokens_per_doc\":512}");
+        primaryReply.set(
+                new Reply(
+                        200,
+                        primaryReply
+                                .get()
+                                .body()
+                                .replace(
+                                        "\"document\":",
+                                        "\"relevant_spans\":[{\"start\":0,\"end\":12,\"score\":0.91,\"internal\":\"private\"}],\"document\":")));
+        String cohereRequest = request.replace(
+                "}",
+                ",\"max_tokens_per_doc\":512,\"priority\":17,\"relevant_spans\":{\"mode\":\"enabled\",\"threshold\":0.1,\"max_spans\":1}}");
         var cohereResult = json(gateway.post(PATH, token, cohereRequest), 200);
         assertThat(cohereResult.path("model").asText()).isEqualTo("native-rank");
         assertThat(cohereResult.path("usage").path("prompt_tokens").asLong()).isEqualTo(13);
@@ -361,6 +410,12 @@ class OpenAiRerankContractTest {
         var cohereWire = observed.remove();
         assertWire(cohereWire, "/cohere/v2/rerank", "cohere-key", "rerank-v3.5", 1);
         assertThat(cohereWire.body().path("max_tokens_per_doc").asInt()).isEqualTo(512);
+        assertThat(cohereWire.body().path("priority").asInt()).isEqualTo(17);
+        assertThat(cohereWire.body().at("/relevant_spans/max_spans").intValue()).isOne();
+        assertThat(cohereResult.at("/results/0/relevant_spans/0").propertyNames())
+                .containsExactly("start", "end", "score");
+        assertThat(cohereResult.at("/results/0/relevant_spans/0/end").intValue())
+                .isEqualTo(12);
         assertThat(cohereWire.body().has("return_documents")).isFalse();
 
         registry.replaceFallbacks(
@@ -437,6 +492,10 @@ class OpenAiRerankContractTest {
         assertThat(totals.reported()).isEqualTo(5);
         assertThat(totals.input()).isEqualByComparingTo("97");
         assertThat(totals.output()).isEqualByComparingTo("0");
+
+        json(gateway.post(PATH, token, cohereRequest), 429);
+        assertWire(observed.remove(), "/cohere/v2/rerank", "cohere-key", "rerank-v3.5", 1);
+        assertThat(observed).isEmpty();
     }
 
     private static String nativeProvider(
