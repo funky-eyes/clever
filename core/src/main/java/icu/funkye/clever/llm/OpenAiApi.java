@@ -484,7 +484,8 @@ public final class OpenAiApi {
                     route -> route.responsesSurface()
                                     .supports(route.capability(), route.adapter(), route.providerModel())
                             && (route.responsesSurface() != LlmResponsesSurface.NATIVE
-                                    || responses.bridgeTools() == null),
+                                    || responses.bridgeTools() == null
+                                    || nativeLiteTarget(route.adapter(), route.baseUrl(), responses)),
                     "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
