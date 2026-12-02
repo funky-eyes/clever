@@ -257,7 +257,7 @@ public final class JdbcLlmJobStore implements LlmJobStore {
                 JOIN clever_api_token t ON t.jti=g.token_id
                 WHERE %s AND g.token_id=? AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
                   AND m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE) AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
-                  AND ((j.kind='video' AND p.adapter='zhipuai') OR (j.kind<>'video' AND p.adapter='openai'))
+                  AND ((j.kind='video' AND p.adapter IN ('zhipuai','runwayml')) OR (j.kind<>'video' AND p.adapter='openai'))
                   AND COALESCE(s.capability,m.capability)=j.kind AND
                 """
                         .formatted(scope)

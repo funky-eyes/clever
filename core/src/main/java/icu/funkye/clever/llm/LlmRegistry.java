@@ -155,8 +155,8 @@ public interface LlmRegistry {
     static boolean supports(String adapter, Capability capability) {
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
             return capability == Capability.RERANK;
-        if (capability == Capability.VIDEO || "zhipuai".equals(adapter))
-            return capability == Capability.VIDEO && "zhipuai".equals(adapter);
+        boolean videoAdapter = OpenAiVideoWire.ADAPTER.equals(adapter) || RunwayVideoWire.ADAPTER.equals(adapter);
+        if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);
         if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
@@ -176,7 +176,8 @@ public interface LlmRegistry {
             return providerModel != null && providerModel.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
         return switch (adapter) {
             case "bedrock" -> BedrockLlm.supportsModel(capability, providerModel);
-            case "zhipuai" -> "cogvideox-3".equals(providerModel);
+            case OpenAiVideoWire.ADAPTER -> "cogvideox-3".equals(providerModel);
+            case RunwayVideoWire.ADAPTER -> RunwayVideoWire.supportsModel(providerModel);
             case "vertex" ->
                 VertexLlm.supportsModel(
                         capability == Capability.GEMINI_GENERATE ? Capability.CHAT : capability, providerModel);

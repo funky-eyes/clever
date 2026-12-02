@@ -20,7 +20,8 @@ class OpenAiVideoJobsTest {
 
     @Test
     void submissionUsesOnlyTheConfiguredModelAndNarrowTextInputs() {
-        var request = OpenAiVideoWire.submit(request("{\"model\":\"video\",\"prompt\":\"梅花\",\"seconds\":10}"), 1024);
+        var request = OpenAiVideoWire.zhipu(
+                OpenAiVideoWire.submit(request("{\"model\":\"video\",\"prompt\":\"梅花\",\"seconds\":10}"), 1024));
         assertThat(request.alias()).isEqualTo("video");
         assertThat(request.upstream(MODEL, OpenAiVideoWire.requestId(ID)))
                 .isEqualTo(
@@ -36,7 +37,7 @@ class OpenAiVideoJobsTest {
                 "{\"model\":\"video\",\"prompt\":\"text\",\"size\":\"9999x9999\"}",
                 "{\"model\":\"video\",\"prompt\":\"text\",\"image_url\":\"https://example.net/file\"}",
                 "{\"model\":\"video\",\"model\":\"other\",\"prompt\":\"text\"}")) {
-            assertThatThrownBy(() -> OpenAiVideoWire.submit(request(invalid), 1024))
+            assertThatThrownBy(() -> OpenAiVideoWire.zhipu(OpenAiVideoWire.submit(request(invalid), 1024)))
                     .isInstanceOfSatisfying(
                             Failure.class, error -> assertThat(error.status).isEqualTo(400));
         }
@@ -47,7 +48,8 @@ class OpenAiVideoJobsTest {
         String modelPart = formPart("model", "video");
         String promptPart = formPart("prompt", "绘制花朵");
         String secondsPart = formPart("seconds", "5");
-        var request = OpenAiVideoWire.submit(multipart(modelPart + promptPart + secondsPart), 4096);
+        var request =
+                OpenAiVideoWire.zhipu(OpenAiVideoWire.submit(multipart(modelPart + promptPart + secondsPart), 4096));
         assertThat(request).isEqualTo(new OpenAiVideoWire.Submit("video", "绘制花朵", 5, "1280x720"));
 
         for (String body : List.of(

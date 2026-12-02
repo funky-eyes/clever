@@ -40,6 +40,7 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   assert.equal(supportsModelCapability('openai', 'video'), false);
   for (const capability of ['realtime', 'passthrough']) assert.ok(supportsModelCapability('openai', capability));
   assert.deepEqual(supported.filter(capability => supportsModelCapability('zhipuai', capability)), ['video']);
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('runwayml', capability)), ['video']);
   for (const adapter of ['cohere', 'jina']) {
     assert.ok(providerAdapters.includes(adapter));
     assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['rerank']);

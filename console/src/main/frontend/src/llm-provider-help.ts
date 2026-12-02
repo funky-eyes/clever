@@ -8,6 +8,7 @@ export const adapterLabels = {
   bedrock: 'llmAdapterBedrock',
   vertex: 'llmAdapterVertex',
   zhipuai: 'llmAdapterZhipuAi',
+  runwayml: 'llmAdapterRunway',
   cohere: 'llmAdapterCohere',
   jina: 'llmAdapterJina',
 } as const satisfies Record<ProviderAdapter, MessageKey>;
@@ -17,6 +18,7 @@ export const adapterEndpointHelp: Partial<Record<ProviderAdapter, MessageKey>> =
   bedrock: 'llmBedrockEndpointHelp',
   vertex: 'llmVertexEndpointHelp',
   zhipuai: 'llmZhipuAiEndpointHelp',
+  runwayml: 'llmRunwayEndpointHelp',
   cohere: 'llmCohereEndpointHelp',
   jina: 'llmJinaEndpointHelp',
 };

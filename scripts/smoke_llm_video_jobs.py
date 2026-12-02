@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the OpenAI video SDK against a disposable CogVideoX API and a separate TLS asset server."""
+"""Verify the OpenAI video SDK against a disposable video provider and separate TLS asset server."""
 
 import argparse
 import base64
@@ -8,6 +8,7 @@ from pathlib import Path
 import json
 import os
 import secrets
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -25,7 +26,7 @@ MP4 = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
 LIMIT = 65536
 MODEL = "cogvideox-3"
 API = "/api/paas/v4"
-AUTH_HEADERS = ("Authorization", "Cookie", "X-Caller-Private")
+AUTH_HEADERS = ("Authorization", "Cookie", "X-Caller-Private", "X-Runway-Version")
 
 
 class Provider(HttpFixture):
@@ -52,6 +53,33 @@ class Provider(HttpFixture):
         else:
             # The documented Z.AI status shape can omit the native ID.
             self.reply(200, {key: value for key, value in response.items() if key != "id"})
+
+
+class RunwayProvider(HttpFixture):
+    def versioned(self):
+        return self.authorized() and self.headers.get_all("X-Runway-Version") == ["2024-11-06"]
+
+    def do_POST(self):
+        if not self.versioned() or self.path != "/v1/text_to_video":
+            self.reply(403, {})
+            return
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert set(payload) == {"model", "promptText", "duration", "ratio"}
+        assert payload["model"] == "gen4.5" and payload["ratio"] == "1280:720"
+        key = "native-" + secrets.token_hex(12)
+        self.server.jobs[key] = {"id": key, "status": "RUNNING", "progress": 0.5}
+        self.server.submissions.append(payload)
+        self.reply(200, {"id": key})
+
+    def do_GET(self):
+        if not self.versioned() or not self.path.startswith("/v1/tasks/"):
+            self.reply(403, {})
+            return
+        task = self.server.jobs.get(self.path.rsplit("/", 1)[1])
+        if task is None:
+            self.reply(404, {})
+        else:
+            self.reply(200, task)
 
 
 class Asset(HttpFixture):
@@ -126,7 +154,8 @@ def expect_error(action, status, code=None):
     raise AssertionError(f"Expected HTTP {status}")
 
 
-def verify(jar, engine):
+def verify(jar, engine, adapter="zhipuai", installer=None):
+    runway = adapter == "runwayml"
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clever-video-")))
         cert, key, trust = cert_files(directory)
@@ -136,7 +165,7 @@ def verify(jar, engine):
         asset.socket = context.wrap_socket(asset.socket, server_side=True)
         asset.credentials_forwarded = False
         origin = f"https://127.0.0.1:{asset.server_port}"
-        upstream = start_provider(stack, Provider)
+        upstream = start_provider(stack, RunwayProvider if runway else Provider)
         upstream.submissions = []
         settings = {
             "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
@@ -156,8 +185,10 @@ def verify(jar, engine):
 
         def replica(lifetime=86400, stack=stack):
             root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+            if installer:
+                shutil.copytree(installer, root, dirs_exist_ok=True)
             return stack.enter_context(gateway(jar, root, dict(settings, CLEVER_LLM_VIDEO_JOB_TTL_SECONDS=str(lifetime)),
-                                               startup_timeout=150))
+                                               startup_timeout=150, installed=bool(installer)))
 
         with ExitStack() as peer:
             first, admin, _ = replica(60 if engine == "h2" else 86400)
@@ -175,13 +206,18 @@ def verify(jar, engine):
                 team = manage("POST", "/teams", {"name": "video-" + label + "-" + secrets.token_hex(5)})["id"]
                 root = "/teams/" + team + "/llm/"
                 provider = manage("POST", root + "providers", {
-                    "name": "cogvideo", "adapter": "zhipuai", "secret": upstream.key,
-                    "base_url": f"http://127.0.0.1:{upstream.server_port}{API}"})
+                    "name": adapter, "adapter": adapter, "secret": upstream.key,
+                    "base_url": f"http://127.0.0.1:{upstream.server_port}" + ("/v1" if runway else API)})
+                invalid_model = {"provider_id": provider["id"], "name": "invalid", "capability": "video",
+                                 "provider_model": MODEL if runway else "gen4.5"}
+                manage("POST", root + "models", invalid_model, expected=400)
+                invalid_model.update(capability="chat", provider_model="gen4.5" if runway else MODEL)
+                manage("POST", root + "models", invalid_model, expected=400)
                 aliases = {}
                 for name in ("clip", "limited"):
                     aliases[name] = manage("POST", root + "models", {
                         "provider_id": provider["id"], "name": name, "capability": "video",
-                        "provider_model": MODEL})["id"]
+                        "provider_model": "gen4.5" if runway else MODEL})["id"]
 
                 def issue(*names):
                     return manage("POST", "/tokens", {"name": "video-" + secrets.token_hex(5), "team_id": team,
@@ -204,14 +240,18 @@ def verify(jar, engine):
             assert {model.id for model in b.models.list()} == {"clip", "limited"}
             assert {model.id for model in no_grant.models.list()} == {"limited"}
 
-            expect_error(lambda: create(a, seconds="4"), 400)
+            expect_error(lambda: create(a, seconds="11" if runway else "4"), 400)
+            if runway:
+                expect_error(lambda: create(a, size="1920x1080", seconds="6"), 400)
             expect_error(lambda: create(a, input_reference=("image.png", b"x", "image/png")), 400)
             assert upstream.calls == []
-            queued = create(a, seconds="5")
+            seconds = "6" if runway else "5"
+            queued = create(a, seconds=seconds)
             assert queued.id.startswith("video_") and queued.status == "queued"
-            assert queued.size == "1280x720" and queued.model == "clip" and queued.seconds == "5"
-            assert upstream.submissions[-1]["duration"] == 5 and upstream.submissions[-1]["prompt"] == "一朵花在阳光下绽放。"
-            assert queued.id not in upstream.jobs and upstream.submissions[-1]["request_id"] != queued.id
+            assert queued.size == "1280x720" and queued.model == "clip" and queued.seconds == seconds
+            sent = upstream.submissions[-1]
+            assert sent["duration"] == int(seconds) and sent["promptText" if runway else "prompt"] == "一朵花在阳光下绽放。"
+            assert queued.id not in upstream.jobs and sent.get("request_id") != queued.id
             calls = len(upstream.calls)
             expect_error(lambda: foreign.videos.retrieve(queued.id), 404, "video_not_found")
             expect_error(lambda: foreign.videos.download_content(queued.id), 404, "video_not_found")
@@ -223,17 +263,24 @@ def verify(jar, engine):
             native = next(iter(upstream.jobs.values()))
             assert b.videos.retrieve(queued.id).status == "in_progress"
             expect_error(lambda: b.videos.download_content(queued.id), 409, "video_not_ready")
-            native["task_status"] = "SUCCESS"
+            if runway:
+                native["status"] = "SUCCEEDED"
+            else:
+                native["task_status"] = "SUCCESS"
 
-            def rendition(mode):
-                native["video_result"] = [{"url": origin + f"/{mode}/asset.mp4?sig=fixture-private",
-                                           "cover_image_url": origin + "/private-cover.png"}]
+            def rendition(mode, prefix=origin):
+                url = prefix + f"/{mode}/asset.mp4?sig=fixture-private"
+                if runway:
+                    native["output"] = [url]
+                else:
+                    native["video_result"] = [{"url": url, "cover_image_url": origin + "/private-cover.png"}]
 
             rendition("ok")
-            original = native["request_id"]
-            native["request_id"] = "wrong"
+            correlation = "id" if runway else "request_id"
+            original = native[correlation]
+            native[correlation] = "wrong"
             expect_error(lambda: b.videos.retrieve(queued.id), 502)
-            native["request_id"] = original
+            native[correlation] = original
             state = b.videos.retrieve(queued.id)
             assert state.status == "completed" and state.progress == 100
             assert "fixture-private" not in state.model_dump_json() and native["id"] not in state.model_dump_json()
@@ -255,7 +302,7 @@ def verify(jar, engine):
             else:
                 raise AssertionError("Oversized streamed video was delivered")
 
-            native["video_result"][0]["url"] = "http://127.0.0.1:" + str(asset.server_port) + "/ok/asset.mp4"
+            rendition("ok", f"http://127.0.0.1:{asset.server_port}")
             baseline = len(asset.calls)
             expect_error(lambda: b.videos.download_content(queued.id), 502)
             assert len(asset.calls) == baseline
@@ -288,7 +335,7 @@ def verify(jar, engine):
         calls = len(upstream.calls)
         expect_error(lambda: a.videos.retrieve(queued.id), 409, "video_provider_changed")
         assert len(upstream.calls) == calls
-        print(f"PASS {engine}: SDK video submit/status/content, quotas, foreign isolation, TLS, download cap/abort, "
+        print(f"PASS {engine} {adapter}: SDK video submit/status/content, quotas, foreign isolation, TLS, download cap/abort, "
               f"terminal binding and provider rotation" + (", expiry and replica restart" if engine != "h2" else ""))
 
 
@@ -296,8 +343,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
     parser.add_argument("engines", nargs="*")
+    parser.add_argument("--provider", choices=("zhipuai", "runwayml"), default="zhipuai")
+    parser.add_argument("--installer", type=Path)
     args = parser.parse_args()
     for engine in args.engines or ["h2"]:
         if engine not in {"h2", "postgres", "mysql"}:
             parser.error("Expected h2, postgres, or mysql")
-        verify(args.jar.resolve(strict=True), engine)
+        verify(args.jar.resolve(strict=True), engine, args.provider, args.installer)
