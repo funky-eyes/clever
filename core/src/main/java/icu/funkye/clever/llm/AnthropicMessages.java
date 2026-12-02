@@ -162,7 +162,7 @@ final class AnthropicMessages {
         for (var message : messages) {
             var role = message.path("role");
             boolean user = textEquals(role, "user");
-            boolean system = beta && textEquals(role, "system");
+            boolean system = textEquals(role, "system");
             if (!message.isObject()
                     || !Set.of("role", "content").containsAll(message.propertyNames())
                     || (!user && !system && !textEquals(role, "assistant"))

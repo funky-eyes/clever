@@ -5,6 +5,7 @@ import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -42,7 +43,7 @@ class OpenAiResponsesChatBridgeTest {
         var deadline = Duration.ofSeconds(5);
         try (var http = new ApacheLlmTransport(1, deadline);
                 var adapter = new OpenAiChatAdapter(http, deadline, 64 * 1024, 64 * 1024)) {
-            var alias = new LlmRegistry.Model("test-id", "team", "bridge", "provider", "private", true, 0);
+            var alias = new LlmRegistry.Model("test-id", "team", "bridge", "provider", "claude-opus-4-8", true, 0);
             URI base = URI.create("http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1");
             String body =
                     """
@@ -80,6 +81,22 @@ class OpenAiResponsesChatBridgeTest {
             assertThat(wire.at("/messages/2/content/2/text").asText()).contains("application instruction");
             assertThat(wire.at("/messages/2/content/3/text").asText()).isEqualTo("Use both results.");
             assertThat(wire.at("/messages/2/content/4/text").asText()).isEqualTo("Summarize.");
+
+            var official = URI.create("https://api.anthropic.com/v1/messages");
+            var terminal = OpenAiChatJson.requestObject(bytes(body));
+            var items = (ArrayNode) terminal.path("input");
+            items.remove(items.size() - 1);
+            var terminalChat = OpenAiResponsesChatBridge.request(
+                    OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(terminal)));
+            var nativeWire = AnthropicChat.request(terminalChat, alias.providerModel(), official);
+            assertThat(nativeWire.path("messages").size()).isEqualTo(4);
+            assertThat(nativeWire.at("/messages/2/content").size()).isEqualTo(2);
+            assertThat(nativeWire.at("/messages/2/content/0/tool_use_id").asText())
+                    .isEqualTo("call_b");
+            assertThat(nativeWire.at("/messages/2/content/1/tool_use_id").asText())
+                    .isEqualTo("call_a");
+            assertThat(nativeWire.at("/messages/3/role").asText()).isEqualTo("system");
+            assertThat(nativeWire.at("/messages/3/content/0/text").asText()).isEqualTo("Use both results.");
 
             var invalid = OpenAiResponses.request(bytes(body.replace("\"role\":\"developer\"", "\"role\":\"user\"")));
             assertThatThrownBy(() -> adapter.respondFromChat(

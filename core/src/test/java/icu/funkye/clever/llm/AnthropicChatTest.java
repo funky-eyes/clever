@@ -2,12 +2,15 @@ package icu.funkye.clever.llm;
 
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AnthropicChatTest {
+    private static final URI MESSAGES = URI.create("https://api.anthropic.com/v1/messages");
     private static final String TOOL =
             """
             {"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}
@@ -25,7 +28,7 @@ class AnthropicChatTest {
                    {"role":"tool","tool_call_id":"call_1","content":"result"}]}
                 """
                         .formatted(TOOL)));
-        var result = AnthropicChat.request(input, "private");
+        var result = AnthropicChat.request(input, "private", MESSAGES);
         assertThat(result.path("model").asText()).isEqualTo("private");
         assertThat(result.path("max_tokens").asInt()).isEqualTo(20);
         assertThat(result.path("system").path(0).path("text").asText()).isEqualTo("system");
@@ -53,7 +56,84 @@ class AnthropicChatTest {
                         .asText())
                 .isEqualTo("call_1");
         input.put("temperature", 1.5);
-        assertThatThrownBy(() -> AnthropicChat.request(input, "private")).isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> AnthropicChat.request(input, "private", MESSAGES))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void usesNativeInstructionsOnlyInValidPositions() {
+        var input = OpenAiChatJson.request(
+                bytes(
+                        """
+                {"model":"alias","messages":[
+                  {"role":"system","content":"opening rule"},
+                  {"role":"user","content":"first question"},
+                  {"role":"developer","content":"first update"},
+                  {"role":"system","content":[{"type":"text","text":""},{"type":"text","text":"second update"}]},
+                  {"role":"assistant","content":"earlier answer"},
+                  {"role":"system","content":"update after assistant"},
+                  {"role":"user","content":"second question"},
+                  {"role":"developer","content":"update before user"},
+                  {"role":"user","content":"third question"},
+                  {"role":"system","content":"final update"}
+                ]}
+                """));
+        var wire = AnthropicChat.request(input, "claude-opus-4-8", MESSAGES);
+        assertThat(wire.at("/system/0/text").asText()).isEqualTo("opening rule");
+        assertThat(wire.path("messages").size()).isEqualTo(6);
+        assertThat(wire.at("/messages/1/role").asText()).isEqualTo("system");
+        assertThat(wire.at("/messages/1/content/0/text").asText()).isEqualTo("first update");
+        assertThat(wire.at("/messages/2/role").asText()).isEqualTo("system");
+        assertThat(wire.at("/messages/2/content").size()).isEqualTo(1);
+        assertThat(wire.at("/messages/2/content/0/text").asText()).isEqualTo("second update");
+        assertThat(wire.at("/messages/3/role").asText()).isEqualTo("assistant");
+        assertThat(wire.at("/messages/4/role").asText()).isEqualTo("user");
+        assertThat(wire.at("/messages/4/content/0/text").asText()).contains("application instruction");
+        assertThat(wire.at("/messages/4/content/1/text").asText()).isEqualTo("update after assistant");
+        assertThat(wire.at("/messages/4/content/2/text").asText()).isEqualTo("second question");
+        assertThat(wire.at("/messages/4/content/3/text").asText()).contains("application instruction");
+        assertThat(wire.at("/messages/4/content/4/text").asText()).isEqualTo("update before user");
+        assertThat(wire.at("/messages/4/content/5/text").asText()).isEqualTo("third question");
+        assertThat(wire.at("/messages/5/role").asText()).isEqualTo("system");
+        assertThat(wire.at("/messages/5/content/0/text").asText()).isEqualTo("final update");
+    }
+
+    @Test
+    void selectsNativeMessagesByUpstreamModelAndActualEndpoint() {
+        var input = OpenAiChatJson.request(
+                bytes(
+                        """
+                {"model":"claude-opus-4-8","messages":[
+                  {"role":"user","content":"question"},
+                  {"role":"developer","content":"update"}
+                ]}
+                """));
+        for (String model : List.of(
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-5-5",
+                "claude-fable-5-1",
+                "claude-mythos-5-2",
+                "claude-sonnet-5-5-20260928",
+                "claude-haiku-5-5")) {
+            var wire = AnthropicChat.request(input, model, MESSAGES);
+            assertThat(wire.at("/messages/1/role").asText()).as(model).isEqualTo("system");
+        }
+        for (String model : List.of("claude-opus-4-7", "claude-sonnet-5", "claude-haiku-4-5", "unknown")) {
+            var wire = AnthropicChat.request(input, model, MESSAGES);
+            assertThat(wire.at("/messages/0/content/1/text").asText()).as(model).contains("application instruction");
+            assertThat(wire.at("/messages/0/content/2/text").asText()).isEqualTo("update");
+        }
+        for (String endpoint : List.of(
+                "https://compatible.example/v1/messages",
+                "http://api.anthropic.com/v1/messages",
+                "https://api.anthropic.com:8443/v1/messages",
+                "https://api.anthropic.com/compat/v1/messages",
+                "https://api.anthropic.com.example/v1/messages")) {
+            var wire = AnthropicChat.request(input, "claude-opus-4-8", URI.create(endpoint));
+            assertThat(wire.path("messages").size()).as(endpoint).isEqualTo(1);
+            assertThat(wire.at("/messages/0/content/1/text").asText()).contains("application instruction");
+        }
     }
 
     @Test

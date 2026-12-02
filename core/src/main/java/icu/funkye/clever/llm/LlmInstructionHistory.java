@@ -2,7 +2,9 @@ package icu.funkye.clever.llm;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
@@ -29,8 +31,7 @@ final class LlmInstructionHistory {
         var ordered = new ArrayList<JsonNode>(history.size());
         var reminders = new ArrayList<JsonNode>();
         for (var item : history) {
-            var role = item.path("role");
-            if (textEquals(role, "system") || textEquals(role, "developer")) {
+            if (isInstruction(item)) {
                 reminders.add(item);
                 continue;
             }
@@ -44,16 +45,55 @@ final class LlmInstructionHistory {
         return ordered;
     }
 
+    static boolean isInstruction(JsonNode message) {
+        var role = message.path("role");
+        return textEquals(role, "system") || textEquals(role, "developer");
+    }
+
+    static ObjectNode translatedChat(ObjectNode body, URI target) {
+        if ("https".equalsIgnoreCase(target.getScheme())
+                && "api.openai.com".equalsIgnoreCase(target.getHost())
+                && (target.getPort() == -1 || target.getPort() == 443)
+                && "/v1/chat/completions".equals(target.getRawPath())) return body;
+
+        var outbound = JSON.createObjectNode().setAll(body);
+        var messages = outbound.putArray("messages");
+        boolean leading = true;
+        for (var message : chatMessages(body.path("messages"))) {
+            if (!isInstruction(message)) {
+                messages.add(message);
+                leading = false;
+                continue;
+            }
+            String text = instructionText(message.path("content"));
+            if (leading) messages.addObject().put("role", "system").put("content", text);
+            else if (!text.isEmpty()) messages.addObject().put("role", "user").put("content", REMINDER + text);
+        }
+        return outbound;
+    }
+
+    // Both source adapters validate system and developer content as text-only.
+    private static String instructionText(JsonNode content) {
+        if (content.isTextual()) return content.textValue();
+        var text = new StringBuilder();
+        for (var part : content) text.append(part.path("text").textValue());
+        return text.toString();
+    }
+
     static ArrayNode reminder(JsonNode content) {
+        return instructionBlocks(content, true);
+    }
+
+    static ArrayNode instructionBlocks(JsonNode content, boolean annotate) {
         var parts = JSON.createArrayNode();
-        if (content.isTextual()) appendReminderText(parts, content);
-        else for (var part : content) appendReminderText(parts, part.path("text"));
+        if (content.isTextual()) appendText(parts, content, annotate);
+        else for (var part : content) appendText(parts, part.path("text"), annotate);
         return parts;
     }
 
-    private static void appendReminderText(ArrayNode parts, JsonNode text) {
+    private static void appendText(ArrayNode parts, JsonNode text, boolean annotate) {
         if (!text.isTextual() || text.textValue().isEmpty()) return;
-        if (parts.isEmpty()) parts.addObject().put("type", "text").put("text", REMINDER);
+        if (annotate && parts.isEmpty()) parts.addObject().put("type", "text").put("text", REMINDER);
         parts.addObject().put("type", "text").set("text", text);
     }
 }

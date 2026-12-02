@@ -92,9 +92,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             boolean anthropic)
             throws IOException, InterruptedException {
         var chat = OpenAiResponsesChatBridge.request(input);
+        var target = endpoint(base, anthropic ? "messages" : "chat/completions");
+        var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target);
         var request = upstreamRequest(
-                endpoint(base, anthropic ? "messages" : "chat/completions"),
-                chatPayload(chat, model, anthropic, input.stream() && !anthropic),
+                target,
+                chatPayload(outbound, model, target, anthropic, input.stream() && !anthropic),
                 secret,
                 input.stream(),
                 deadline,
@@ -726,9 +728,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             boolean messagesOutput)
             throws IOException, InterruptedException {
         boolean streaming = body.path("stream").asBoolean(false);
+        var target = endpoint(base, anthropic ? "messages" : "chat/completions");
+        var outbound = messagesOutput ? LlmInstructionHistory.translatedChat(body, target) : body;
         var request = upstreamRequest(
-                endpoint(base, anthropic ? "messages" : "chat/completions"),
-                chatPayload(body, model, anthropic, streaming && !anthropic),
+                target,
+                chatPayload(outbound, model, target, anthropic, streaming && !anthropic),
                 secret,
                 streaming,
                 deadline,
@@ -852,7 +856,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var target = AzureOpenAi.endpoint(
                 base, model.providerModel(), embeddings == null ? "chat/completions" : "embeddings");
         byte[] payload = embeddings == null
-                ? chatPayload(body, model, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
+                ? chatPayload(body, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
                 : payload(modelPayload(embeddings.body(), model));
         remaining(deadline);
         var usage = begin(key, credential, model, streaming);
@@ -877,9 +881,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return OpenAiChatJson.JSON.createObjectNode().setAll(body).put("model", model.providerModel());
     }
 
-    private byte[] chatPayload(ObjectNode body, LlmRegistry.Model model, boolean anthropic, boolean requestUsage) {
+    private byte[] chatPayload(
+            ObjectNode body, LlmRegistry.Model model, URI target, boolean anthropic, boolean requestUsage) {
         // Preserve the caller's response preferences across attempts.
-        var upstream = anthropic ? AnthropicChat.request(body, model.providerModel()) : modelPayload(body, model);
+        var upstream =
+                anthropic ? AnthropicChat.request(body, model.providerModel(), target) : modelPayload(body, model);
         if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
         else upstream.remove("stream_options");
         return payload(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream);

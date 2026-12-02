@@ -5,9 +5,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.nonempty;
@@ -15,9 +17,13 @@ import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
 final class AnthropicChat {
+    // Published Claude model families with positional system messages on the Messages API.
+    private static final Pattern MID_CONVERSATION_SYSTEM_MODEL = Pattern.compile(
+            "claude-(?:opus-(?:4-8|5(?:-5)?)|(?:fable|mythos)-5(?:-[12])?|(?:sonnet|haiku)-5-5)(?:-[0-9]{8})?");
+
     private AnthropicChat() {}
 
-    static ObjectNode request(ObjectNode input, String model) {
+    static ObjectNode request(ObjectNode input, String model, URI target) {
         for (String key : new String[] {"presence_penalty", "frequency_penalty"})
             if (input.path(key).asDouble(0) != 0) throw Failure.invalid(key, "Anthropic does not accept this penalty.");
         if (input.path("temperature").asDouble(0) > 1)
@@ -39,10 +45,13 @@ final class AnthropicChat {
         ArrayNode toolResults = null;
         ArrayNode reminderBlocks = null;
         HashSet<String> pending = null;
-        for (var message : LlmInstructionHistory.chatMessages(input.path("messages"))) {
+        boolean positionalSystem = supportsPositionalSystem(target, model);
+        var history = LlmInstructionHistory.chatMessages(input.path("messages"));
+        for (int index = 0; index < history.size(); index++) {
+            var message = history.get(index);
             String role = message.path("role").textValue();
             var content = message.path("content");
-            boolean instruction = "system".equals(role) || "developer".equals(role);
+            boolean instruction = LlmInstructionHistory.isInstruction(message);
             if (instruction && messages.isEmpty()) {
                 if (system == null) system = result.putArray("system");
                 appendContent(system, content);
@@ -63,14 +72,26 @@ final class AnthropicChat {
                 throw Failure.invalid("messages", "Anthropic requires all tool results before the next turn.");
             toolResults = null;
             if (instruction) {
-                var reminder = LlmInstructionHistory.reminder(content);
-                if (!reminder.isEmpty()) {
-                    var last = messages.get(messages.size() - 1);
-                    reminderBlocks = textEquals(last.path("role"), "user")
-                            ? (ArrayNode) last.get("content")
-                            : messages.addObject().put("role", "user").putArray("content");
-                    appendContent(reminderBlocks, reminder);
+                int end = index + 1;
+                while (end < history.size() && LlmInstructionHistory.isInstruction(history.get(end))) end++;
+                boolean nativeSystem = positionalSystem
+                        && textEquals(messages.get(messages.size() - 1).path("role"), "user")
+                        && (end == history.size() || textEquals(history.get(end).path("role"), "assistant"));
+                for (int instructionIndex = index; instructionIndex < end; instructionIndex++) {
+                    var source = history.get(instructionIndex).path("content");
+                    var blocks = LlmInstructionHistory.instructionBlocks(source, !nativeSystem);
+                    if (blocks.isEmpty()) continue;
+                    if (nativeSystem) {
+                        messages.addObject().put("role", "system").set("content", blocks);
+                    } else {
+                        var last = messages.get(messages.size() - 1);
+                        reminderBlocks = textEquals(last.path("role"), "user")
+                                ? (ArrayNode) last.get("content")
+                                : messages.addObject().put("role", "user").putArray("content");
+                        reminderBlocks.addAll(blocks);
+                    }
                 }
+                index = end - 1;
                 continue;
             }
             var blocks = "user".equals(role) && reminderBlocks != null
@@ -101,6 +122,14 @@ final class AnthropicChat {
             throw Failure.invalid("messages", "Expected dialogue with all requested tool results.");
         tools(input, result);
         return result;
+    }
+
+    private static boolean supportsPositionalSystem(URI target, String model) {
+        return "https".equalsIgnoreCase(target.getScheme())
+                && "api.anthropic.com".equalsIgnoreCase(target.getHost())
+                && (target.getPort() == -1 || target.getPort() == 443)
+                && "/v1/messages".equals(target.getRawPath())
+                && MID_CONVERSATION_SYSTEM_MODEL.matcher(model).matches();
     }
 
     private static void appendContent(ArrayNode output, JsonNode source) {
