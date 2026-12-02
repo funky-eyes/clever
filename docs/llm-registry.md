@@ -238,6 +238,31 @@ python3 scripts/measure_llm_tool_output.py /path/to/clever-core.jar --pairs 2
 
 Each CLI runs baseline and collapsed versions of the same synthetic build log, with the order reversed in alternating pairs. A separate control removes a required error line and must fail the fixture's evidence check. The JSON report includes CLI versions, UTF-8 bytes, wall time, tool calls, task outcomes and the matched route. The runner correlates the two inference responses in each arm with their settled Clever request and attempt records. The reported token counts come from the loopback mock. A null cache count means the fixture supplied no cache usage. Real-model success and provider token savings are tracked separately. [Tool-output experiment](https://github.com/funky-eyes/clever/issues/295)
 
+### Measure the same task with real models
+
+Use a disposable test environment with the installed Claude Code and Codex binaries. Choose an approved test team and alias for each CLI. Use the same provider route, model settings and budget for both arms of each within-CLI comparison. Pin the alias to a single provider account for an account-level cost comparison. Allocate the request and spend limits in Clever before running. Use a team administrator session without platform administrator privileges to issue one fresh, dedicated Clever API token per arm. Grant each token only `llm.invoke` and that CLI's selected alias. A separate management bearer needs `llm.manage` in the test team to read attempt records.
+
+Inject credentials through the test environment's secret manager. Issue a fresh set of caller tokens for each invocation so every arm starts with zero prior usage.
+
+| Environment variable | Credential |
+| --- | --- |
+| `CLEVER_EXPERIMENT_MANAGER_TOKEN` | Management bearer for the test team |
+| `CLEVER_EXPERIMENT_CLAUDE_BASELINE_TOKEN` | Claude Code baseline caller |
+| `CLEVER_EXPERIMENT_CLAUDE_COLLAPSED_TOKEN` | Claude Code collapsed caller |
+| `CLEVER_EXPERIMENT_CODEX_BASELINE_TOKEN` | Codex baseline caller |
+| `CLEVER_EXPERIMENT_CODEX_COLLAPSED_TOKEN` | Codex collapsed caller |
+
+This command sends inference requests to the selected Clever gateway. Use its HTTPS origin or an HTTP origin on `127.0.0.1`. Each arm caps gateway inference requests at four. Clever records upstream attempts and enforces the configured test budget.
+
+```sh
+python3 scripts/measure_llm_tool_output_gateway.py \
+  --gateway https://clever-test.example.com --team 11111111-1111-4111-8111-111111111111 \
+  --claude-alias test-messages --codex-alias test-responses --pairs 2 \
+  > comparison.json
+```
+
+The fixtures contain synthetic build logs. Claude Code runs with the Read tool and Codex uses its read-only sandbox. The runner checks that the clients read the fixture and grades the reported build error against the expected facts. The JSON report records the matched arms, outcomes, request IDs, attempt ordinals, provider model and settled usage. It reports cached input separately as the change in the dedicated caller's aggregate. Missing usage stays unavailable. Review task success and route consistency before interpreting token differences. [Real-model evaluation](https://github.com/funky-eyes/clever/issues/295)
+
 ## Authenticate an inference caller with OIDC
 
 Set `CLEVER_LLM_OIDC_ISSUERS` or `clever.llm.oidc.issuers` in the operator properties file to a JSON array. Use a single-line JSON value in a properties file. With the setting absent or empty, inference continues to use Clever API tokens. Set the same configuration on each serving replica.
