@@ -3,8 +3,10 @@ package icu.funkye.clever.ratelimit;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.BucketConfiguration;
+import io.github.bucket4j.ConsumptionProbe;
 import io.github.bucket4j.TimeMeter;
 import io.github.bucket4j.TokensInheritanceStrategy;
+import io.github.bucket4j.local.SynchronizationStrategy;
 
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,20 +40,22 @@ final class ReplicaTokenBucketStore {
         }
     }
 
+    // Access is serialized with bucket operations and exclusive configuration updates.
     private static final class Clock implements TimeMeter {
-        final AtomicLong nanos;
+        private long nanos;
 
         Clock(long millis) {
-            nanos = new AtomicLong(TimeUnit.MILLISECONDS.toNanos(millis));
+            nanos = TimeUnit.MILLISECONDS.toNanos(millis);
         }
 
-        void advance(long millis) {
-            nanos.accumulateAndGet(TimeUnit.MILLISECONDS.toNanos(millis), Math::max);
+        long advance(long millis) {
+            nanos = Math.max(nanos, TimeUnit.MILLISECONDS.toNanos(millis));
+            return nanos;
         }
 
         @Override
         public long currentTimeNanos() {
-            return nanos.get();
+            return nanos;
         }
 
         @Override
@@ -76,6 +80,7 @@ final class ReplicaTokenBucketStore {
                             .refillGreedy(config.limit(), Duration.ofMillis(config.period()))
                             .build())
                     .withCustomTimePrecision(clock)
+                    .withSynchronizationStrategy(SynchronizationStrategy.NONE)
                     .build();
         }
 
@@ -134,10 +139,15 @@ final class ReplicaTokenBucketStore {
             }
             try {
                 entry.expiresAt.accumulateAndGet(expires, Math::max);
-                entry.clock.advance(now);
-                var probe = entry.bucket.tryConsumeAndReturnRemaining(1);
+                ConsumptionProbe probe;
+                long effectiveMillis;
+                synchronized (entry) {
+                    // Keep the probe's refill state and clock sample in the same order.
+                    // Configuration updates already exclude active callers through users.
+                    effectiveMillis = TimeUnit.NANOSECONDS.toMillis(entry.clock.advance(now));
+                    probe = entry.bucket.tryConsumeAndReturnRemaining(1);
+                }
                 long wait = probe.isConsumed() ? probe.getNanosToWaitForReset() : probe.getNanosToWaitForRefill();
-                long effectiveMillis = TimeUnit.NANOSECONDS.toMillis(entry.clock.currentTimeNanos());
                 long waitMillis = TimeUnit.NANOSECONDS.toMillis(wait);
                 if (wait % 1_000_000 != 0) waitMillis = Math.addExact(waitMillis, 1);
                 long resetMillis = Math.addExact(effectiveMillis, waitMillis);

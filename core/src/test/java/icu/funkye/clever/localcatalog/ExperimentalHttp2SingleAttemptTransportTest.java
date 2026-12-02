@@ -6,6 +6,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import icu.funkye.clever.mcp.McpServiceException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLServerSocket;
@@ -281,13 +283,14 @@ class ExperimentalHttp2SingleAttemptTransportTest {
         }
     }
 
-    @Test
-    void incompatibleAlpnFailsWithoutSendingAnHttpRequest() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"http/1.1, H2 TLS handshake failed", "'', H2 ALPN did not negotiate h2"})
+    void incompatibleOrMissingAlpnFailsWithoutSendingAnHttpRequest(String protocol, String message) throws Exception {
         try (var certificates = new ExperimentalH2UpstreamFixture();
-                var h1 = new H1OnlyTlsFixture(certificates.serverContext())) {
+                var server = new TlsProtocolFixture(certificates.serverContext(), protocol)) {
             var origin = new ExperimentalOutboundExchange.Request(
-                    new InetSocketAddress(InetAddress.getLoopbackAddress(), h1.port()),
-                    "localhost:" + h1.port(),
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), server.port()),
+                    "localhost:" + server.port(),
                     "POST",
                     "/tool",
                     Map.of(),
@@ -300,21 +303,27 @@ class ExperimentalHttp2SingleAttemptTransportTest {
                     new ExperimentalHttp2SingleAttemptTransport(origin, certificates.trustedContext(), 2)) {
                 assertThatThrownBy(() -> transport.ready().get(4, TimeUnit.SECONDS))
                         .isInstanceOf(ExecutionException.class)
-                        .hasCauseInstanceOf(IOException.class);
-                assertThat(h1.done.await(2, TimeUnit.SECONDS)).isTrue();
-                assertThat(h1.httpBytes).hasValue(0);
+                        .hasCauseInstanceOf(IOException.class)
+                        .satisfies(error ->
+                                assertThat(error.getCause()).hasMessage(message).hasNoCause());
+                assertThat(server.done.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(server.httpBytes).hasValue(0);
             }
         }
     }
 
     @Test
-    void handshakeExceptionDetailsNeverReachTheNettyPipelineLog() throws Exception {
-        Logger logger = (Logger) LoggerFactory.getLogger(io.netty.channel.DefaultChannelPipeline.class);
-        Level prior = logger.getLevel();
+    void handshakeDiagnosticsReportOnlyExceptionTypesWithoutDispatching() throws Exception {
+        Logger pipeline = (Logger) LoggerFactory.getLogger(io.netty.channel.DefaultChannelPipeline.class);
+        Logger diagnostics = (Logger) LoggerFactory.getLogger("icu.funkye.clever.caught-exceptions");
+        Level priorPipeline = pipeline.getLevel();
+        Level priorDiagnostics = diagnostics.getLevel();
         var events = new ListAppender<ILoggingEvent>();
         events.start();
-        logger.addAppender(events);
-        logger.setLevel(Level.WARN);
+        pipeline.addAppender(events);
+        diagnostics.addAppender(events);
+        pipeline.setLevel(Level.WARN);
+        diagnostics.setLevel(Level.ERROR);
         try (var server = new ExperimentalH2UpstreamFixture()) {
             javax.net.ssl.X509TrustManager rejecting = new javax.net.ssl.X509TrustManager() {
                 @Override
@@ -338,12 +347,26 @@ class ExperimentalHttp2SingleAttemptTransportTest {
                 assertThatThrownBy(() -> transport.ready().get(5, TimeUnit.SECONDS))
                         .isInstanceOf(ExecutionException.class)
                         .hasCauseInstanceOf(IOException.class)
-                        .satisfies(error ->
-                                assertThat(error.getCause().getMessage()).doesNotContain("fixture-sensitive-marker"));
+                        .satisfies(error -> assertThat(error.getCause())
+                                .hasMessage("H2 TLS handshake failed")
+                                .hasNoCause());
             } finally {
                 transport.close();
                 assertThat(transport.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
             }
+            assertThat(events.list)
+                    .filteredOn(event -> event.getLoggerName().equals(diagnostics.getName()))
+                    .filteredOn(event ->
+                            event.getFormattedMessage().contains("catchSite=ExperimentalHttp2SingleAttemptTransport#"))
+                    .singleElement()
+                    .satisfies(event -> {
+                        assertThat(event.getFormattedMessage())
+                                .contains("catchSite=ExperimentalHttp2SingleAttemptTransport#tlsHandshake")
+                                .contains("category=tls")
+                                .contains(
+                                        "javax.net.ssl.SSLHandshakeException <- java.security.cert.CertificateException");
+                        assertThat(event.getThrowableProxy()).isNull();
+                    });
             for (var event : events.list) {
                 assertThat(event.getFormattedMessage()).doesNotContain("fixture-sensitive-marker");
                 for (var cause = event.getThrowableProxy(); cause != null; cause = cause.getCause()) {
@@ -351,10 +374,13 @@ class ExperimentalHttp2SingleAttemptTransportTest {
                         assertThat(cause.getMessage()).doesNotContain("fixture-sensitive-marker");
                 }
             }
+            assertThat(server.streams()).isZero();
             assertThat(server.requests()).isZero();
         } finally {
-            logger.detachAppender(events);
-            logger.setLevel(prior);
+            pipeline.detachAppender(events);
+            diagnostics.detachAppender(events);
+            pipeline.setLevel(priorPipeline);
+            diagnostics.setLevel(priorDiagnostics);
             events.stop();
         }
     }
@@ -448,25 +474,27 @@ class ExperimentalHttp2SingleAttemptTransportTest {
         }
     }
 
-    private static final class H1OnlyTlsFixture implements AutoCloseable {
+    private static final class TlsProtocolFixture implements AutoCloseable {
         private final SSLServerSocket server;
         private final CountDownLatch done = new CountDownLatch(1);
         private final AtomicInteger httpBytes = new AtomicInteger();
         private final Thread worker;
 
-        H1OnlyTlsFixture(javax.net.ssl.SSLContext context) throws IOException {
+        TlsProtocolFixture(javax.net.ssl.SSLContext context, String protocol) throws IOException {
             server = (SSLServerSocket)
                     context.getServerSocketFactory().createServerSocket(0, 4, InetAddress.getLoopbackAddress());
-            var parameters = server.getSSLParameters();
-            parameters.setApplicationProtocols(new String[] {"http/1.1"});
-            server.setSSLParameters(parameters);
+            if (!protocol.isEmpty()) {
+                var parameters = server.getSSLParameters();
+                parameters.setApplicationProtocols(new String[] {protocol});
+                server.setSSLParameters(parameters);
+            }
             worker = Thread.ofPlatform().start(() -> {
                 try (SSLSocket socket = (SSLSocket) server.accept()) {
                     socket.setSoTimeout(2000);
                     socket.startHandshake();
                     if (socket.getInputStream().read() >= 0) httpBytes.incrementAndGet();
                 } catch (IOException ignored) {
-                    // The expected incompatible ALPN or timeout closes the socket.
+                    // Incompatible ALPN or the fixture timeout closes the socket.
                 } finally {
                     done.countDown();
                 }
