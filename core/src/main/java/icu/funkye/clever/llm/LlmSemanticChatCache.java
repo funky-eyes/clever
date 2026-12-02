@@ -5,6 +5,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.exc.JsonNodeException;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -20,7 +22,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 public final class LlmSemanticChatCache {
     private static final double MIN_THRESHOLD = 0.95;
     private static final int MAX_TEXT_LENGTH = 1024;
-    private static final int MAX_DIMENSIONS = 3072;
+    static final int MAX_DIMENSIONS = 3072;
     private static final int MAX_ENTRIES = 256;
     private static final int MAX_ENTRIES_PER_NAMESPACE = 32;
     private static final Set<String> SETTINGS_FIELDS = Set.of("embedding_model_id", "threshold");
@@ -74,6 +76,16 @@ public final class LlmSemanticChatCache {
 
         private Vector(double[] coordinates) {
             this.coordinates = coordinates;
+        }
+
+        int dimensions() {
+            return coordinates.length;
+        }
+
+        byte[] redisBytes() {
+            var vector = ByteBuffer.allocate(MAX_DIMENSIONS * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            for (double coordinate : coordinates) vector.putFloat((float) coordinate);
+            return vector.array();
         }
 
         private double similarity(Vector other) {

@@ -37,6 +37,7 @@ public final class OpenAiApi {
     private final LlmHeadroom headroom;
     private final LlmExactChatCache chatCache;
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
+    private final LlmRedisSemanticCache sharedSemantic;
     private final LlmSemanticProbe semanticProbe;
     private final LlmSemanticRouting semanticRouting;
     private final LlmChatEnsemble ensemble = new LlmChatEnsemble();
@@ -134,6 +135,7 @@ public final class OpenAiApi {
             ApacheRemoteImageClient remoteImages) {
         this.chatCache = new LlmExactChatCache(redis);
         this.remoteImages = remoteImages;
+        this.sharedSemantic = redis == null ? null : new LlmRedisSemanticCache(redis);
         this.callers = callers;
         this.guardrails = guardrails;
         this.headroom = adapter.headroom(callers.targetPolicy());
@@ -717,23 +719,37 @@ public final class OpenAiApi {
                     guardRevision);
             if (hit != null) return projectGemini(gemini, hit);
         }
-        var semanticAttempt = cacheBackend == LlmRegistry.CacheBackend.MEMORY
+        var redisSemantic = cacheBackend == LlmRegistry.CacheBackend.REDIS ? sharedSemantic : null;
+        var semanticAttempt = (cacheBackend == LlmRegistry.CacheBackend.MEMORY || redisSemantic != null)
                         && cached == null
                         && cacheKey != null
                         && (cacheControl.read() || cacheControl.write())
                 ? semanticProbe.lookup(
-                        caller, cacheRoutes, chatPolicy, body, requestId, abort, deadline, guardRevision::run)
+                        caller,
+                        cacheRoutes,
+                        chatPolicy,
+                        body,
+                        requestId,
+                        abort,
+                        deadline,
+                        guardRevision::run,
+                        redisSemantic,
+                        cacheControl.read())
                 : null;
         var embedding = semanticAttempt == null ? null : semanticAttempt.result();
         if (embedding != null && cacheControl.read()) {
-            var similarKey = semanticCache.find(
-                    embedding.query(),
-                    embedding.vector(),
-                    chatPolicy.semanticCache().threshold());
+            var similarKey = redisSemantic == null
+                    ? semanticCache.find(
+                            embedding.query(),
+                            embedding.vector(),
+                            chatPolicy.semanticCache().threshold())
+                    : semanticAttempt.sharedMatch();
             if (similarKey != null) {
-                var similar = chatCache.read(similarKey);
-                if (similar == null) semanticCache.remove(similarKey);
-                else {
+                var local = redisSemantic == null ? chatCache.read(similarKey) : null;
+                var shared = redisSemantic == null ? null : chatCache.readShared(similarKey);
+                var candidate = local != null ? local.response() : shared == null ? null : shared.response();
+                if (candidate == null && redisSemantic == null) semanticCache.remove(similarKey);
+                if (candidate != null) {
                     var hit = serveChatCache(
                             caller,
                             chatRoute,
@@ -741,14 +757,18 @@ public final class OpenAiApi {
                             body,
                             requestedTags,
                             cacheKey,
-                            similar.response(),
+                            candidate,
                             "semantic-hit",
                             deadline,
                             abort,
                             guardRevision);
                     if (hit != null
                             && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort)) {
-                        if (cacheControl.write()) chatCache.promote(similarKey, cacheKey, similar);
+                        if (cacheControl.write()) {
+                            if (local != null) chatCache.promote(similarKey, cacheKey, local);
+                            else if (!abort.isAborted() && deadline - System.nanoTime() > 0)
+                                chatCache.promoteShared(similarKey, cacheKey, shared);
+                        }
                         return projectGemini(gemini, hit);
                     }
                 }
@@ -1384,6 +1404,13 @@ public final class OpenAiApi {
                         semanticCache.put(
                                 embedding.query(), embedding.vector(), cacheKey, chatPolicy.cacheTtlSeconds());
                     else if (!cacheControl.read()) semanticCache.remove(cacheKey);
+                }
+                if (cachedReply
+                        && redisSemantic != null
+                        && embedding != null
+                        && !abort.isAborted()
+                        && deadline - System.nanoTime() > 0) {
+                    redisSemantic.put(embedding.query(), embedding.vector(), cacheKey);
                 }
                 var result = inspected.response();
                 if (cacheKey != null && !cacheControl.read()) result = chatCacheStatus(result, "bypass");
