@@ -156,16 +156,16 @@ final class OpenAiResponses {
             throw Failure.invalid("include", "Unsupported Responses include option.");
 
         var reasoning = body.remove("reasoning");
-        if (reasoning == null) return;
+        if (reasoning == null || reasoning.isNull()) return;
         var summary = reasoning.path("summary");
         var effort = reasoning.path("effort");
+        boolean unset = absent(effort) || matches(effort, "");
         if (!fields(reasoning, REASONING_HINTS)
                 || !(summary.isMissingNode() || matches(summary, "auto") || matches(summary, "none"))
-                || !(effort.isMissingNode() || effort.isTextual() && REASONING_EFFORTS.contains(effort.textValue())))
+                || !(unset || effort.isTextual() && REASONING_EFFORTS.contains(effort.textValue())))
             throw Failure.invalid("reasoning", "Unsupported Responses reasoning option.");
         // The function-only client profile uses none as a local hint. MiniMax Flash rejects it on the wire.
-        if (effort.isTextual() && !matches(effort, "none"))
-            body.putObject("reasoning").set("effort", effort);
+        if (!unset && !matches(effort, "none")) body.putObject("reasoning").set("effort", effort);
     }
 
     static void configure(Request request, boolean stateful) {

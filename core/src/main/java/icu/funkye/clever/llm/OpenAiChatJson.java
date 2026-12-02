@@ -91,14 +91,14 @@ final class OpenAiChatJson {
             if (!message.isObject() || !validMessage(message))
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
+        var effort = body.path("reasoning_effort");
+        if (effort.isNull() || textEquals(effort, "")) body.remove("reasoning_effort");
+        else if (!effort.isMissingNode() && (!effort.isTextual() || !REASONING_EFFORTS.contains(effort.textValue())))
+            throw Failure.invalid("reasoning_effort", "Unsupported reasoning effort.");
         OpenAiChatAudio.validateRequest(body);
         OpenAiTools.validateOptions(body);
         validateResponseFormat(body.get("response_format"));
         OpenAiChatLogprobs.validate(body);
-        var effort = body.path("reasoning_effort");
-        if (effort.isNull()) body.remove("reasoning_effort");
-        else if (!effort.isMissingNode() && (!effort.isTextual() || !REASONING_EFFORTS.contains(effort.textValue())))
-            throw Failure.invalid("reasoning_effort", "Unsupported reasoning effort.");
         if (body.has("stream") && !body.get("stream").isBoolean())
             throw Failure.invalid("stream", "Expected a boolean.");
         if (body.has("stream_options")) {

@@ -944,7 +944,9 @@ public final class OpenAiApi {
             }
             HeadroomSend send = (preparedBody, dispatchKey) -> (credentialId, model, wire, base, secret) -> {
                 var effort = route.effortMapping();
-                var outboundBody = plainChat ? effort.chat(preparedBody) : preparedBody;
+                var outboundBody = plainChat && LlmRegistry.openAiChatWire(wire) && !audioInput && !audioOutput
+                        ? effort.chat(preparedBody)
+                        : preparedBody;
                 long attemptDeadline = LlmTargetTimeouts.currentDeadline(deadline);
                 if (chat || gemini != null || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
                 boolean bridge =
@@ -1116,7 +1118,8 @@ public final class OpenAiApi {
                         : effort.messages(
                                 outboundBody == body
                                         ? nativeInput
-                                        : headroomMessages(outboundBody, nativeInput.options()));
+                                        : headroomMessages(outboundBody, nativeInput.options()),
+                                model.providerModel());
                 if (outboundMessages != null && ("vertex".equals(wire) || "bedrock".equals(wire))) {
                     return adapter.messagesOnCloud(
                             outboundMessages,
@@ -1700,7 +1703,8 @@ public final class OpenAiApi {
         var budget = route.timeouts().budget(deadline, false);
         long attemptDeadline = budget.attemptDeadline();
         LlmCallerAccess.Dispatch<GatewayResponse> send = (credential, model, wire, endpoint, secret) -> {
-            var outbound = route.effortMapping().chat(body);
+            var outbound =
+                    LlmRegistry.openAiChatWire(wire) ? route.effortMapping().chat(body) : body;
             requireCurrentChatPolicy(route, policy);
             if (abort.isAborted() || Thread.currentThread().isInterrupted()) throw new IOException("Request aborted");
             adapter.remaining(attemptDeadline);
