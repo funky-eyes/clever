@@ -7,6 +7,7 @@ import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.StableKeyHash;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -14,6 +15,7 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
@@ -32,6 +34,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         return spend;
     }
 
+    private static final JsonMapper JSON =
+            JsonMapper.builderWithJackson2Defaults().build();
+    private static final int MAX_EXPLANATIONS_PER_PURGE = 1_000;
     private static final long DIAGNOSTICS_WINDOW_MILLIS = Duration.ofHours(24).toMillis();
     // The primary and two fallback targets can each run one attempt and two same-target retries.
     private static final int MAX_DIAGNOSTIC_ATTEMPTS = 9;
@@ -344,6 +349,98 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     private static boolean estimated(Counts counts) {
         return counts != null && counts.estimated();
+    }
+
+    @Override
+    public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
+            throws SQLException {
+        var metadata = JSON.createObjectNode();
+        var skips = metadata.putArray("skips");
+        for (var skip : explanation.skips()) {
+            skips.addObject().put("provider_id", skip.providerId()).put("reason", skip.reason());
+        }
+        var failures = metadata.putArray("attempt_failures");
+        for (var failure : explanation.attemptFailures()) {
+            failures.addObject().put("attempt", failure.ordinal()).put("reason", failure.reason());
+        }
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        INSERT INTO clever_llm_route_explanation (request_id,team_id,caller_id,identity_key,
+                          local_token,recorded_ms,alias_name,route_strategy,response_status,response_reason,decisions_json)
+                        SELECT ?,?,?,?,?,%s,?,?,?,?,? FROM clever_llm_scope WHERE id=?
+                        """
+                                .formatted(JdbcLlmQuotaStore.clockMillis(c)))) {
+            s.setString(1, requestId);
+            s.setString(2, owner.scope());
+            s.setString(3, owner.callerId());
+            s.setString(4, owner.identityKey());
+            s.setBoolean(5, owner.localToken());
+            s.setString(6, explanation.alias());
+            s.setString(7, explanation.strategy());
+            s.setInt(8, explanation.status());
+            s.setString(9, explanation.reason());
+            s.setString(10, metadata.toString());
+            s.setString(11, owner.scope());
+            s.executeUpdate();
+        }
+    }
+
+    @Override
+    public RouteExplanation explanation(String scope, String requestId, String identityKey, String sessionSubject)
+            throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        SELECT e.alias_name,e.route_strategy,e.response_status,e.response_reason,e.decisions_json,
+                          e.identity_key,t.subject
+                        FROM clever_llm_route_explanation e LEFT JOIN clever_api_token t
+                          ON e.local_token=TRUE AND e.caller_id=t.jti
+                        WHERE e.request_id=? AND e.team_id=? AND e.recorded_ms >= (%s)-%d
+                        """
+                                .formatted(JdbcLlmQuotaStore.clockMillis(c), DIAGNOSTICS_WINDOW_MILLIS))) {
+            s.setString(1, requestId);
+            s.setString(2, scope);
+            try (var r = s.executeQuery()) {
+                if (!r.next()
+                        || identityKey != null && !identityKey.equals(r.getString(6))
+                        || sessionSubject != null && !sessionSubject.equals(r.getString(7))) return null;
+                var metadata = JSON.readTree(r.getString(5));
+                var skips = new ArrayList<RouteSkip>();
+                for (var skip : metadata.path("skips")) {
+                    skips.add(new RouteSkip(
+                            skip.path("provider_id").textValue(),
+                            skip.path("reason").textValue()));
+                }
+                var failures = new ArrayList<RouteAttemptFailure>();
+                for (var failure : metadata.path("attempt_failures")) {
+                    failures.add(new RouteAttemptFailure(
+                            failure.path("attempt").intValue(),
+                            failure.path("reason").textValue()));
+                }
+                return new RouteExplanation(
+                        r.getString(1), r.getString(2), r.getInt(3), r.getString(4), skips, failures);
+            }
+        }
+    }
+
+    @Override
+    public int purgeExpiredExplanations() throws SQLException {
+        try (var c = db.getConnection()) {
+            var expired = "recorded_ms < (" + JdbcLlmQuotaStore.clockMillis(c) + ")-" + DIAGNOSTICS_WINDOW_MILLIS;
+            var ids = new ArrayList<String>();
+            try (var select = c.prepareStatement("SELECT request_id FROM clever_llm_route_explanation WHERE " + expired
+                            + " ORDER BY recorded_ms LIMIT " + MAX_EXPLANATIONS_PER_PURGE);
+                    var rows = select.executeQuery()) {
+                while (rows.next()) ids.add(rows.getString(1));
+            }
+            if (ids.isEmpty()) return 0;
+            try (var delete = c.prepareStatement("DELETE FROM clever_llm_route_explanation WHERE " + expired
+                    + " AND request_id IN (" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")")) {
+                for (int i = 0; i < ids.size(); i++) delete.setString(i + 1, ids.get(i));
+                return delete.executeUpdate();
+            }
+        }
     }
 
     @Override

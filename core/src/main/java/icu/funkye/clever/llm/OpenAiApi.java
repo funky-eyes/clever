@@ -124,6 +124,7 @@ public final class OpenAiApi {
             router.delete("/v1/files/{id}", correlated(guarded(files::delete)));
         }
         router.get("/v1/models", guarded(this::models));
+        if (adapter.usageStore() != null) router.get("/v1/request-explanations", guarded(this::ownExplanation));
         router.post("/v1/chat/completions", correlated(guarded(this::chat)));
         router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
         router.post("/v1/embeddings", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS))));
@@ -141,16 +142,30 @@ public final class OpenAiApi {
         router.post("/v1/systemone", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.DECISIONS, null, true))));
         router.post("/v1/rerank", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RERANK))));
         router.post("/v1/responses", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES))));
-        router.post("/v1/messages", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE))));
-        router.post("/v1/messages/count_tokens", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT))));
+        router.post(
+                "/v1/messages", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE)), "request-id"));
+        router.post(
+                "/v1/messages/count_tokens",
+                correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT)), "request-id"));
     }
 
-    private static GatewayHandler correlated(GatewayHandler handler) {
+    private GatewayHandler correlated(GatewayHandler handler) {
+        return correlated(handler, "x-request-id");
+    }
+
+    private GatewayHandler correlated(GatewayHandler handler, String protocolHeader) {
         return request -> {
             String requestId = UUID.randomUUID().toString();
-            GatewayResponse response = ScopedValue.where(REQUEST_ID, requestId).call(() -> handler.handle(request));
+            var trace = new LlmRequestExplanation(requestId);
+            var context = LlmRequestExplanation.bind(ScopedValue.where(REQUEST_ID, requestId), trace);
+            GatewayResponse response = context.call(() -> handler.handle(request));
+            trace.save(adapter.usageStore(), response);
             var headers = new HashMap<>(response.headers());
+            headers.keySet()
+                    .removeIf(
+                            name -> name.equalsIgnoreCase(REQUEST_ID_HEADER) || name.equalsIgnoreCase(protocolHeader));
             headers.put(REQUEST_ID_HEADER, requestId);
+            headers.put(protocolHeader, requestId);
             return response.withHeaders(headers);
         };
     }
@@ -176,6 +191,15 @@ public final class OpenAiApi {
         return json(200, result);
     }
 
+    private GatewayResponse ownExplanation(GatewayRequest request) throws Exception {
+        var caller = callers.verify(callerCredential(request));
+        String scope = LlmCallerAccess.team(caller.current());
+        String id = LlmManagementApi.requestId(request);
+        if (id == null) throw Failure.invalid("request_id", "Expected exactly one valid request_id.");
+        String identity = LlmRequestExplanation.identityKey(caller);
+        return LlmManagementApi.explain(adapter.usageStore(), scope, id, false, identity, null);
+    }
+
     private GatewayResponse chat(GatewayRequest request) throws Exception {
         return invoke(request, LlmRegistry.Capability.CHAT);
     }
@@ -185,18 +209,23 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse anthropic(GatewayRequest request, AnthropicAction action) throws Exception {
+        var normalized = callerCredential(request);
+        if (normalized != request && request.body().length > maxRequestBytes) throw Failure.tooLarge();
+        return invoke(normalized, LlmRegistry.Capability.CHAT, action, false);
+    }
+
+    private static GatewayRequest callerCredential(GatewayRequest request) throws AuthenticationException {
         var keys = request.headerValues("x-api-key");
-        if (keys.isEmpty()) return invoke(request, LlmRegistry.Capability.CHAT, action, false);
+        if (keys.isEmpty()) return request;
         if (keys.size() != 1
                 || !request.headerValues("authorization").isEmpty()
                 || keys.getFirst().isEmpty()
                 || !keys.getFirst().chars().allMatch(c -> c >= 33 && c <= 126))
             throw new AuthenticationException("Expected one caller credential");
-        if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
         var headers = new HashMap<>(request.headers());
         headers.remove("x-api-key");
         headers.put("authorization", List.of("Bearer " + keys.getFirst()));
-        return invoke(request.withHeaders(headers), LlmRegistry.Capability.CHAT, action, false);
+        return request.withHeaders(headers);
     }
 
     private GatewayResponse invoke(
@@ -204,6 +233,8 @@ public final class OpenAiApi {
             throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
+        var trace = LlmRequestExplanation.current();
+        trace.caller(caller);
         var audioOperation =
                 switch (capability) {
                     case AUDIO_TRANSCRIPTION -> OpenAiAudioUpload.Operation.TRANSCRIPTION;
@@ -257,8 +288,10 @@ public final class OpenAiApi {
                     default -> body.get("model").textValue();
                 };
         var routes = callers.candidates(caller, alias);
+        trace.alias(routes.getFirst().alias());
         var aliasCapability = routes.getFirst().capability();
         if (aliasCapability != capability && (aliasCapability.dedicatedEndpoint() || capability.dedicatedEndpoint())) {
+            trace.skipRemaining(routes, 0, "protocol_incompatible");
             caller.current();
             throw new LlmCallerAccess.Denied();
         }
@@ -277,7 +310,7 @@ public final class OpenAiApi {
                     "Stored Responses are temporarily unavailable.");
         var binding = previousId == null ? null : affinity.open(previousId, routes.getFirst(), caller.credentialId());
         if (binding != null) {
-            routes = routes.stream().filter(binding::matches).toList();
+            routes = trace.filter(routes, binding::matches, "session_target_mismatch");
             if (routes.isEmpty()) throw LlmResponsesAffinity.notFound();
         }
         boolean chat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
@@ -286,38 +319,41 @@ public final class OpenAiApi {
         boolean audioInput = chat && OpenAiChatContent.hasAudio(body.path("messages"));
         boolean audioOutput = chat && body.has("audio");
         if (audioOutput) {
-            routes = routes.stream()
-                    .filter(route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT
-                            && LlmRegistry.openAiChatWire(route.adapter()))
-                    .toList();
+            routes = trace.filter(
+                    routes,
+                    route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT
+                            && LlmRegistry.openAiChatWire(route.adapter()),
+                    "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid("modalities", "The model alias does not support Chat audio output.");
             }
         }
         if (audioInput) {
-            routes = routes.stream()
-                    .filter(route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT
-                            && LlmRegistry.openAiChatWire(route.adapter()))
-                    .toList();
+            routes = trace.filter(
+                    routes,
+                    route -> route.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT
+                            && LlmRegistry.openAiChatWire(route.adapter()),
+                    "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid("messages", "The model alias does not support chat audio input.");
             }
         }
         boolean openAiAvailable = anthropic == AnthropicAction.GENERATE
+                && !nativeInput.options().enabled()
                 && routes.stream().anyMatch(route -> LlmRegistry.openAiChatWire(route.adapter()));
         var translated = openAiAvailable ? OpenAiAnthropicBridge.request(nativeInput) : null;
         if (anthropic != null)
-            routes = routes.stream()
-                    .filter(route -> "anthropic".equals(route.adapter())
-                            || (translated != null && LlmRegistry.openAiChatWire(route.adapter())))
-                    .toList();
+            routes = trace.filter(
+                    routes,
+                    route -> "anthropic".equals(route.adapter())
+                            || (translated != null && LlmRegistry.openAiChatWire(route.adapter())),
+                    "protocol_incompatible");
         String openAiParameter = chat ? openAiChatParameter(body) : null;
         if (openAiParameter != null) {
-            routes = routes.stream()
-                    .filter(route -> LlmRegistry.openAiChatWire(route.adapter()))
-                    .toList();
+            routes =
+                    trace.filter(routes, route -> LlmRegistry.openAiChatWire(route.adapter()), "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 String option = "response_format".equals(openAiParameter) ? "structured output" : "reasoning controls";
@@ -326,9 +362,8 @@ public final class OpenAiApi {
         }
         if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
         if (chat || embeddings != null) {
-            routes = routes.stream()
-                    .filter(route -> supportsNativeRequest(route, body, embeddings))
-                    .toList();
+            routes = trace.filter(
+                    routes, route -> supportsNativeRequest(route, body, embeddings), "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid("model", "No configured provider supports this request.");
@@ -357,16 +392,22 @@ public final class OpenAiApi {
                 ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy.version())
                 : null;
         var cacheRoutes = routes;
-        routes = routes.stream()
-                .filter(route ->
-                        route.health() == null || !route.health().phase().blocked())
-                .toList();
+        routes = trace.filter(
+                routes,
+                route -> route.health() == null || route.health().phase() != LlmHealthStore.Phase.COOLDOWN,
+                "target_cooldown");
+        routes = trace.filter(
+                routes,
+                route -> route.health() == null || route.health().phase() != LlmHealthStore.Phase.RECOVERING,
+                "target_recovery_in_progress");
         if (routes.isEmpty() && chatPolicy.semanticRouting() == null) {
+            trace.strategy(cacheRoutes.getFirst().strategy().wireName());
             caller.current();
             throw upstreamUnavailable();
         }
         String requestId = REQUEST_ID.get();
         if (chatPolicy.ensemble() != null) {
+            trace.strategy("ensemble");
             var response = ensemble.run(
                     chatPolicy.ensemble(),
                     body,
@@ -408,7 +449,13 @@ public final class OpenAiApi {
                         abort,
                         deadline,
                         guardRevision::run);
-        if (routingDecision != null) routes = List.of(routingDecision.route());
+        if (routingDecision != null) {
+            trace.strategy("semantic");
+            for (var route : routes) {
+                if (!routingDecision.route().equals(route)) trace.skip(route, "semantic_other_target");
+            }
+            routes = List.of(routingDecision.route());
+        }
         var cached = chatCache.get(cacheKey);
         if (cached != null) {
             var hit = serveChatCache(
@@ -455,6 +502,16 @@ public final class OpenAiApi {
                     case COUNT, SPEECH, IMAGE_GENERATION, IMAGE_EDITING, TRANSCRIPTION, TRANSLATION -> false;
                     default -> true;
                 };
+        if (binding != null) trace.strategy("stateful_binding");
+        else if (routingDecision == null) {
+            var active = strategy;
+            if (strategy == LlmRegistry.RoutingStrategy.LEAST_COST && !tokenPriced)
+                active = LlmRegistry.RoutingStrategy.FAILOVER;
+            if (strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH
+                    && request.headerValues(LlmTargetSelection.SESSION_HEADER).isEmpty())
+                active = LlmRegistry.RoutingStrategy.ROUND_ROBIN;
+            trace.strategy(active.wireName());
+        }
         boolean costRanked = routingDecision == null
                 && binding == null
                 && strategy == LlmRegistry.RoutingStrategy.LEAST_COST
@@ -474,13 +531,18 @@ public final class OpenAiApi {
                         costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS && kind != LlmRoutingSignal.Kind.RERANK
                                 ? outputTokens(body)
                                 : 0;
+                var eligible = routes;
                 routes = targetSelection.order(
-                        routes,
+                        eligible,
                         caller.credentialId(),
                         request.headerValues(LlmTargetSelection.SESSION_HEADER),
                         signals,
                         estimatedInput,
                         estimatedOutput);
+                if (costRanked)
+                    for (var route : eligible) {
+                        if (!routes.contains(route)) trace.skip(route, "target_price_unavailable");
+                    }
             }
         } catch (Failure invalidSelection) {
             caller.current();
@@ -506,7 +568,11 @@ public final class OpenAiApi {
                 var store = callers.healthStore();
                 var permit = store.acquire(route.health().target(), remaining.toMillis() + 1000);
                 if (permit == null) {
-                    if (retryFailure != null && (last || fallbacksTried >= policy.maxFallbacks())) throw retryFailure;
+                    trace.skip(route, "target_health_unavailable");
+                    if (retryFailure != null && (last || fallbacksTried >= policy.maxFallbacks())) {
+                        trace.skipRemaining(routes, index + 1, "fallback_limit");
+                        throw retryFailure;
+                    }
                     if (last) {
                         caller.current();
                         throw upstreamUnavailable();
@@ -578,7 +644,7 @@ public final class OpenAiApi {
                     if (!"anthropic".equals(wire)) throw new LlmCallerAccess.Denied();
                     if (anthropic == AnthropicAction.COUNT)
                         return adapter.countTokens(
-                                nativeInput.body(),
+                                nativeInput,
                                 model,
                                 base,
                                 secret,
@@ -665,17 +731,36 @@ public final class OpenAiApi {
                                 ? callers.dispatch(caller, route, send)
                                 : healthAttempt.execute(() -> callers.dispatch(caller, route, send)));
             } catch (LlmQuotaStore.Exceeded e) {
-                if (!e.targetOnly() || last || fallbacksTried >= policy.maxFallbacks()) throw e;
+                trace.skip(route, e.targetOnly() ? "target_quota_exceeded" : "request_quota_exceeded");
+                if (!e.targetOnly() || last || fallbacksTried >= policy.maxFallbacks()) {
+                    trace.skipRemaining(
+                            routes, index + 1, e.targetOnly() ? "fallback_limit" : "request_quota_exceeded");
+                    throw e;
+                }
                 // No admission row or provider attempt was committed.
                 index++;
                 repeats = 0;
                 continue;
+            } catch (LlmSpendStore.Exceeded e) {
+                trace.skip(route, "budget_exceeded");
+                trace.skipRemaining(routes, index + 1, "budget_exceeded");
+                throw e;
             } catch (IOException | Failure e) {
-                if (binding != null || (stored && !refundableRejection(e)) || !policy.permits(e)) throw e;
+                trace.attemptFailure(key.attempt(), e);
+                if (binding != null || (stored && !refundableRejection(e)) || !policy.permits(e)) {
+                    trace.skipRemaining(routes, index + 1, "retry_not_permitted");
+                    throw e;
+                }
                 if (index > primaryIndex && repeats == 0) fallbacksTried++;
                 boolean sameTarget = repeats < policy.sameTargetRetries();
-                if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) throw e;
-                if (!policy.pause(e, adapter.remaining(deadline), request.requestAborted())) throw e;
+                if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) {
+                    trace.skipRemaining(routes, index + 1, "fallback_limit");
+                    throw e;
+                }
+                if (!policy.pause(e, adapter.remaining(deadline), request.requestAborted())) {
+                    trace.skipRemaining(routes, index + 1, "retry_window_exhausted");
+                    throw e;
+                }
                 retryFailure = e;
                 attempt++;
                 if (sameTarget) repeats++;
@@ -685,6 +770,7 @@ public final class OpenAiApi {
                 }
                 continue;
             }
+            trace.skipRemaining(routes, index + 1, "fallback_not_required");
             if (!chat) return response;
             try {
                 requireCurrentChatPolicy(route, chatPolicy);
@@ -949,13 +1035,8 @@ public final class OpenAiApi {
     }
 
     private static AnthropicMessages.Request anthropicBody(GatewayRequest request, AnthropicAction action) {
-        var versions = request.headerValues("anthropic-version");
-        if ((!versions.isEmpty() && !versions.equals(List.of(AnthropicMessages.VERSION)))
-                || !request.headerValues("anthropic-beta").isEmpty())
-            throw Failure.invalid(null, "Expected the stable Anthropic Messages protocol.");
-        return action == AnthropicAction.COUNT
-                ? AnthropicMessages.countRequest(request.body())
-                : AnthropicMessages.request(request.body());
+        return AnthropicMessages.parseRequest(
+                request.body(), action == AnthropicAction.COUNT, AnthropicRequestOptions.read(request));
     }
 
     // These failures can lead to another admission, so the current lease must settle synchronously.
@@ -995,7 +1076,11 @@ public final class OpenAiApi {
                 headers.put("retry-after", Long.toString(e.retryAfter()));
                 return response.withHeaders(headers);
             } catch (Failure e) {
-                return error(e.status, e.type, e.code, e.param, e.getMessage());
+                var response = error(e.status, e.type, e.code, e.param, e.getMessage());
+                if (e.upstreamStatus == 429) LlmRequestExplanation.failure("upstream_rate_limited");
+                else if (e.upstreamStatus == 503 || e.upstreamStatus == 529)
+                    LlmRequestExplanation.failure("upstream_overloaded");
+                return response;
             } catch (HttpTimeoutException e) {
                 return error(504, "server_error", "upstream_timeout", null, "The model provider timed out.");
             } catch (IOException | IllegalArgumentException e) {
@@ -1022,6 +1107,7 @@ public final class OpenAiApi {
     }
 
     private static GatewayResponse error(int status, String type, String code, String param, String message) {
+        LlmRequestExplanation.failure(code);
         ObjectNode body = OpenAiChatJson.JSON.createObjectNode();
         ObjectNode detail = body.putObject("error")
                 .put("message", message)

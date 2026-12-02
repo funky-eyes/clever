@@ -11,7 +11,7 @@ type Fields = TokenFields & { modelIds?: string[] };
 type Props = {
   api: Api;
   authenticated: boolean;
-  llm?: { team: string | null; models: Model[]; moreModels?: () => void; loadingMore: boolean };
+  llm?: { team: string | null; models: Model[]; preferredModelId?: string; moreModels?: () => void; loadingMore: boolean };
   t: (key: MessageKey) => string;
 };
 
@@ -170,7 +170,16 @@ export function TokensPage({ api, authenticated, t, llm }: Props) {
   for (const id of grants?.ids ?? []) {
     if (!modelOptions.has(id)) modelOptions.set(id, id);
   }
-  return <Card title={t(llm?'llmCallers':'tokensTitle')} extra={<Space><Button disabled={!authenticated || busy} onClick={() => setRevision(v => v + 1)}>{t('refreshView')}</Button><Button type="primary" disabled={!authenticated || !listVerified || busy || issueBlocked || (needsReview && !reviewed) || Boolean(secret)} onClick={() => { guard.reviewed(); setNeedsReview(false); setReviewed(false); setOpen(true); }}>{t('tokensCreate')}</Button></Space>}>
+  function openCreate() {
+    guard.reviewed();
+    setNeedsReview(false);
+    setReviewed(false);
+    const modelId = llm?.preferredModelId;
+    form.setFieldValue('modelIds', modelId && llm?.models.some(model => model.id === modelId && model.enabled)
+      ? [modelId] : undefined);
+    setOpen(true);
+  }
+  return <Card title={t(llm?'llmCallers':'tokensTitle')} extra={<Space><Button disabled={!authenticated || busy} onClick={() => setRevision(v => v + 1)}>{t('refreshView')}</Button><Button type="primary" disabled={!authenticated || !listVerified || busy || issueBlocked || (needsReview && !reviewed) || Boolean(secret)} onClick={openCreate}>{t('tokensCreate')}</Button></Space>}>
     <Typography.Paragraph>{t(llm?'llmCallerHint':'tokensDescription')}</Typography.Paragraph>
     {error && <Alert showIcon type="error" message={error} />}
     {needsReview && <Alert showIcon type="warning" message={t('workloadIssueUncertain')} />}

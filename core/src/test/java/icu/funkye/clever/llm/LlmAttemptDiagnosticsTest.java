@@ -7,6 +7,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.config.CleverConfig;
@@ -19,6 +20,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
@@ -132,6 +134,7 @@ class LlmAttemptDiagnosticsTest {
                     identities.createTeam("team", "", owner.id(), List.of()).id();
             String other =
                     identities.createTeam("other", "", outsider.id(), List.of()).id();
+            identities.addTeamMembers(team, List.of(new MemberSeed(outsider.id(), "developer")));
 
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var jwt = new LocalJwtService(Optional.of("test-only-diagnostics-signing-key-longer-than-thirty-two"));
@@ -169,11 +172,16 @@ class LlmAttemptDiagnosticsTest {
                     tokenRequest.putArray("allowed_model_ids").add(model.id());
                     var tokenReply = json(gateway.post("/tokens", session, tokenRequest.toString()), 201);
                     String token = tokenReply.path("access_token").asText();
+                    String callerId = tokenReply.path("token").path("id").asText();
+                    String otherCaller = json(gateway.post("/tokens", otherSession, tokenRequest.toString()), 201)
+                            .path("access_token")
+                            .asText();
                     var upstreamId = UUID.randomUUID().toString();
                     var response = gateway.post(CHAT, token, REQUEST, Map.of(CORRELATION_HEADER, List.of(upstreamId)));
                     assertThat(response.statusCode()).isEqualTo(200);
                     assertThat(response.body()).contains("private-output", "\"model\":\"chat\"", "[DONE]");
                     String requestId = correlation(response);
+                    assertThat(response.headers().allValues("x-request-id")).containsExactly(requestId);
                     assertThat(requestId).isNotEqualTo(upstreamId);
                     assertThat(correlation(gateway.post(CHAT, token, "{}"))).isNotEqualTo(requestId);
                     assertThat(exporterExceptions.get()).isEqualTo(1);
@@ -229,11 +237,176 @@ class LlmAttemptDiagnosticsTest {
                     assertNoStore(gateway.get(reportPath + lookup + "&request_id=" + requestId, session), 400);
 
                     assertTraces(collector, requestId, endpoint, token);
+
+                    String explainPath = "/teams/" + team + "/llm/usage/explain";
+                    String callerPath = "/v1/request-explanations";
+                    var explain =
+                            diagnostics(gateway, explainPath + lookup, session).path("explanation");
+                    assertThat(explain.path("strategy").asText()).isEqualTo("failover");
+                    assertThat(explain.path("reason").asText()).isEqualTo("stream_opened");
+                    assertThat(explain.path("selected_provider_id").asText()).isEqualTo(backup);
+                    assertThat(explain.path("attempts").path(0).path("reason").asText())
+                            .isEqualTo("upstream_rate_limited");
+                    assertThat(explain.path("attempt_outcome").asText()).isEqualTo("success");
+                    assertNoSensitiveData(explain.toString(), endpoint, token);
+                    var summary =
+                            diagnostics(gateway, callerPath + lookup, token).path("explanation");
+                    assertThat(summary.path("attempt_outcome").asText()).isEqualTo("success");
+                    assertThat(summary.has("attempts")).isFalse();
+                    assertThat(summary.has("selected_provider_id")).isFalse();
+                    assertThat(diagnostics(gateway, callerPath + lookup, otherCaller)
+                                    .path("explanation")
+                                    .isNull())
+                            .isTrue();
+                    assertThat(diagnostics(gateway, explainPath + lookup, otherSession)
+                                    .path("explanation")
+                                    .isNull())
+                            .isTrue();
+                    assertThat(diagnostics(gateway, explainPath.replace(team, other) + lookup, otherSession)
+                                    .path("explanation")
+                                    .isNull())
+                            .isTrue();
+                    assertNoStore(gateway.get(reportPath + lookup, otherSession), 403);
+                    assertNoStore(gateway.get(callerPath + lookup, null), 401);
+                    assertNoStore(gateway.get(callerPath + lookup + "&request_id=" + requestId, token), 400);
+
+                    var memberResponse = gateway.post(CHAT, otherCaller, REQUEST);
+                    assertThat(memberResponse.statusCode()).isEqualTo(200);
+                    String memberLookup = "?request_id=" + correlation(memberResponse);
+                    var ownSession = diagnostics(gateway, explainPath + memberLookup, otherSession)
+                            .path("explanation");
+                    assertThat(ownSession.path("alias").asText()).isEqualTo("chat");
+                    assertThat(ownSession.has("attempts")).isFalse();
+                    assertThat(ownSession.has("selected_provider_id")).isFalse();
+                    upstreamCalls.clear();
+
+                    var countResponse = gateway.post(
+                            "/v1/messages/count_tokens/",
+                            token,
+                            "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"private-prompt\"}]}");
+                    assertThat(countResponse.statusCode()).isEqualTo(403);
+                    String countId = correlation(countResponse);
+                    assertThat(countResponse.headers().allValues("request-id")).containsExactly(countId);
+                    assertThat(countResponse.headers().allValues("x-request-id"))
+                            .isEmpty();
+                    var protocolLookup = "?request_id=" + countId;
+                    var incompatible = diagnostics(gateway, explainPath + protocolLookup, session)
+                            .path("explanation");
+                    assertNoDispatch(incompatible, "protocol_incompatible");
+                    assertThat(incompatible.path("skips").size()).isEqualTo(2);
+                    assertThat(incompatible.path("reason").asText()).isEqualTo("model_access_denied");
+                    var incompatibilitySummary = diagnostics(gateway, callerPath + protocolLookup, token)
+                            .path("explanation");
+                    assertThat(incompatibilitySummary.path("skips").size()).isEqualTo(1);
+                    assertThat(incompatibilitySummary.path("skips").path(0).has("provider_id"))
+                            .isFalse();
+                    assertThat(upstreamCalls).isEmpty();
+
+                    var quotas = new JdbcLlmQuotaStore(db);
+                    quotas.replace(
+                            team,
+                            LlmQuotaStore.Scope.TARGET,
+                            primary,
+                            0,
+                            new LlmQuotaStore.Limits(1L, null, null, null));
+                    assertThat(gateway.post(CHAT, token, REQUEST).statusCode()).isEqualTo(200);
+                    upstreamCalls.clear();
+                    var limitedResponse = gateway.post(CHAT, token, REQUEST);
+                    assertThat(limitedResponse.statusCode()).isEqualTo(200);
+                    String limitedLookup = "?request_id=" + correlation(limitedResponse);
+                    var limited = diagnostics(gateway, explainPath + limitedLookup, session)
+                            .path("explanation");
+                    assertThat(limited.path("skips").size()).isEqualTo(1);
+                    assertThat(limited.path("skips").path(0).path("reason").asText())
+                            .isEqualTo("target_quota_exceeded");
+                    assertThat(limited.path("skips").path(0).path("provider_id").asText())
+                            .isEqualTo(primary);
+                    assertThat(limited.path("attempts").size()).isEqualTo(1);
+                    assertThat(limited.path("attempts")
+                                    .path(0)
+                                    .path("provider_id")
+                                    .asText())
+                            .isEqualTo(backup);
+                    assertThat(upstreamCalls).hasSize(1);
+                    upstreamCalls.clear();
+
+                    var health = new LlmHealthPolicy(1, 60_000);
+                    registry.replaceFallbacks(
+                            team,
+                            model.id(),
+                            new LlmRegistry.Fallbacks(
+                                    1,
+                                    List.of(new LlmRegistry.Target(backup, "backup-model")),
+                                    LlmRegistry.RoutingStrategy.FAILOVER,
+                                    1,
+                                    LlmRetryPolicy.DEFAULT,
+                                    health));
+                    var primaryTarget = registry.candidates(callerId, team, "chat")
+                            .getFirst()
+                            .health()
+                            .target();
+                    var healthStore = registry.healthStore();
+                    var permit = healthStore.acquire(primaryTarget, 3000);
+                    healthStore.observe(permit, LlmHealthStore.Outcome.FAILURE);
+                    var cooldownResponse = gateway.post(CHAT, token, REQUEST);
+                    assertThat(cooldownResponse.statusCode()).isEqualTo(200);
+                    var cooldown = diagnostics(
+                                    gateway, explainPath + "?request_id=" + correlation(cooldownResponse), session)
+                            .path("explanation");
+                    assertThat(cooldown.path("skips").path(0).path("reason").asText())
+                            .isEqualTo("target_cooldown");
+                    assertThat(cooldown.path("skips")
+                                    .path(0)
+                                    .path("provider_id")
+                                    .asText())
+                            .isEqualTo(primary);
+                    assertThat(cooldown.path("attempts").size()).isEqualTo(1);
+                    assertThat(upstreamCalls).hasSize(1);
+                    upstreamCalls.clear();
+                    var backupTarget = registry.candidates(callerId, team, "chat")
+                            .getLast()
+                            .health()
+                            .target();
+                    healthStore.observe(healthStore.acquire(backupTarget, 3000), LlmHealthStore.Outcome.FAILURE);
+                    var unavailableResponse = gateway.post(CHAT, token, REQUEST);
+                    assertThat(unavailableResponse.statusCode()).isEqualTo(503);
+                    var unavailable = diagnostics(
+                                    gateway, explainPath + "?request_id=" + correlation(unavailableResponse), session)
+                            .path("explanation");
+                    assertThat(unavailable.path("strategy").asText()).isEqualTo("failover");
+                    assertThat(unavailable.path("skips").size()).isEqualTo(2);
+                    assertNoDispatch(unavailable, "target_cooldown");
+                    assertThat(upstreamCalls).isEmpty();
+
+                    try (var connection = db.getConnection();
+                            var update = connection.prepareStatement(
+                                    "UPDATE clever_llm_route_explanation SET recorded_ms=0 WHERE request_id=?")) {
+                        update.setString(1, requestId);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    assertThat(diagnostics(gateway, callerPath + lookup, token)
+                                    .path("explanation")
+                                    .isNull())
+                            .isTrue();
+                    var historical =
+                            diagnostics(gateway, explainPath + lookup, session).path("explanation");
+                    assertThat(historical.path("reason").asText()).isEqualTo("historical_attempts_only");
+                    assertThat(historical.path("status").isNull()).isTrue();
+                    assertThat(historical.path("attempts").size()).isEqualTo(2);
+                    assertThat(usage.purgeExpiredExplanations()).isEqualTo(1);
+                    assertThat(usage.diagnostics(team, requestId)).hasSize(2);
                 }
             }
         } finally {
             server.stop(0);
         }
+    }
+
+    private static void assertNoDispatch(JsonNode explanation, String reason) {
+        assertThat(explanation.path("attempts").isEmpty()).isTrue();
+        assertThat(explanation.path("selected_provider_id").isNull()).isTrue();
+        for (var skip : explanation.path("skips"))
+            assertThat(skip.path("reason").asText()).isEqualTo(reason);
     }
 
     private static void assertAttempt(
