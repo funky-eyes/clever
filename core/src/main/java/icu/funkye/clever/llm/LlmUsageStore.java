@@ -95,6 +95,11 @@ public interface LlmUsageStore {
         return List.of();
     }
 
+    /** Includes a semantic lookup slot in addition to the bounded inference attempts. */
+    default List<Attempt> explanationAttempts(String scope, String requestId) throws SQLException {
+        return diagnostics(scope, requestId);
+    }
+
     record RouteSkip(String providerId, String reason) {}
 
     record RouteAttemptFailure(int ordinal, String reason) {}
