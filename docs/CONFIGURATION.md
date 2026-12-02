@@ -11,6 +11,12 @@ The Maven `validate` phase also checks formatting. The pinned Palantir Java
 formatter and import ordering follow the Seata approach; Native Image metadata
 JSON is formatted as well.
 
+The [Spotless Check workflow](../.github/workflows/spotless-check.yml) runs on
+pull requests and pushes to `main`. JVM CI uploads its JaCoCo report to Codecov
+for `codecov/patch` (changed lines) and `codecov/project` (overall JVM coverage).
+The Codecov GitHub App needs repository access, and Codecov needs a report from
+`main` as the baseline for pull requests targeting that branch.
+
 ```bash
 mvn clean test
 mvn clean package

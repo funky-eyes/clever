@@ -1,5 +1,9 @@
 # Clever
 
+[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
+[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
+[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+
 **언어:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
 Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. MCP 도구, 에이전트, LLM을 한곳에서 제공하며 접근 권한과 사용량을 통합 관리할 수 있습니다. 설정과 운영 데이터는 JDBC로 저장하며 런타임에 Redis가 필요하지 않습니다.
