@@ -1467,6 +1467,34 @@ public class LlmRegistryContractTest {
         assertThat(primaryCalls).hasValue(primaryBefore + 3);
         assertThat(backupCalls).hasValue(7);
 
+        fallback.put("version", 5).putArray("primary_tags");
+        fallback.putArray("primary_allowed_cidrs").add("192.0.2.0/24");
+        backupTarget.putArray("tags");
+        backupTarget.putArray("allowed_cidrs").add("127.0.0.0/8");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var targetNetworks = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(targetNetworks.at("/primary_allowed_cidrs/0").textValue()).isEqualTo("192.0.2.0/24");
+        assertThat(targetNetworks.at("/targets/0/allowed_cidrs/0").textValue()).isEqualTo("127.0.0.0/8");
+        assertThat(netty.post(path, token, chat).body()).contains("default-answer");
+        assertThat(primaryCalls).hasValue(primaryBefore + 3);
+        assertThat(backupCalls).hasValue(8);
+
+        fallback.put("version", 6).remove("primary_allowed_cidrs");
+        backupTarget.putArray("allowed_cidrs").add("198.51.100.0/24");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var blocked = netty.post(path, token, chat);
+        assertThat(blocked.statusCode()).isEqualTo(403);
+        assertThat(JSON.readTree(blocked.body()).at("/error/code").textValue()).isEqualTo("ip_restricted");
+        assertThat(primaryCalls).hasValue(primaryBefore + 3);
+        assertThat(backupCalls).hasValue(8);
+
+        fallback.put("version", 7).putArray("primary_allowed_cidrs");
+        backupTarget.putArray("allowed_cidrs");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var currentNetworks = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(currentNetworks.has("primary_allowed_cidrs")).isFalse();
+        assertThat(currentNetworks.at("/targets/0").has("allowed_cidrs")).isFalse();
+
         var googleProvider = JSON.createObjectNode()
                 .put("name", "semantic-google")
                 .put("adapter", "google")

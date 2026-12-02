@@ -938,9 +938,14 @@ public interface LlmRegistry {
             throw new IllegalArgumentException("Routing weight must be between 1 and 100");
     }
 
-    record Target(String providerId, String providerModel, int weight, int priorityTier) {
+    record Target(String providerId, String providerModel, int weight, int priorityTier, LlmModelNetworks networks) {
         public Target {
             requireWeight(weight);
+            java.util.Objects.requireNonNull(networks);
+        }
+
+        public Target(String providerId, String providerModel, int weight, int priorityTier) {
+            this(providerId, providerModel, weight, priorityTier, LlmModelNetworks.NONE);
         }
 
         public Target(String providerId, String providerModel, int weight) {
@@ -962,9 +967,11 @@ public interface LlmRegistry {
             int primaryPriorityTier,
             LlmRoutingTags routingTags,
             LlmTargetTimeouts.Policy timeouts,
-            LlmResponsesSurface.Policy responsesSurfaces) {
+            LlmResponsesSurface.Policy responsesSurfaces,
+            LlmModelNetworks primaryNetworks) {
         public Fallbacks {
             java.util.Objects.requireNonNull(responsesSurfaces);
+            java.util.Objects.requireNonNull(primaryNetworks);
             java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
@@ -993,7 +1000,8 @@ public interface LlmRegistry {
                     primaryPriorityTier,
                     routingTags,
                     timeouts,
-                    LlmResponsesSurface.Policy.DEFAULT);
+                    LlmResponsesSurface.Policy.DEFAULT,
+                    LlmModelNetworks.NONE);
         }
 
         public Fallbacks(
@@ -1087,7 +1095,8 @@ public interface LlmRegistry {
                         current.primaryPriorityTier(),
                         current.routingTags(),
                         current.timeouts().retain(targets),
-                        current.responsesSurfaces().retain(targets)));
+                        current.responsesSurfaces().retain(targets),
+                        current.primaryNetworks()));
     }
 
     Route resolve(String team, String alias) throws SQLException;

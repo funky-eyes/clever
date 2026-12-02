@@ -899,6 +899,8 @@ public final class LlmManagementApi {
                 current.routingTags().primary().forEach(result.putArray("primary_tags")::add);
             current.timeouts().primary().write(result, "primary_");
             current.responsesSurfaces().primary().write(result, "primary_responses_surface");
+            if (!current.primaryNetworks().configured().isEmpty())
+                current.primaryNetworks().configured().forEach(result.putArray("primary_allowed_cidrs")::add);
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -922,6 +924,8 @@ public final class LlmManagementApi {
                 if (tags != null) tags.forEach(item.putArray("tags")::add);
                 current.timeouts().get(t.providerId()).write(item, "");
                 current.responsesSurfaces().get(t.providerId()).write(item, "responses_surface");
+                if (!t.networks().configured().isEmpty())
+                    t.networks().configured().forEach(item.putArray("allowed_cidrs")::add);
             }
             return json(200, result);
         }));
@@ -1185,6 +1189,7 @@ public final class LlmManagementApi {
                 "primary_timeout_ms",
                 "primary_stream_timeout_ms",
                 "primary_responses_surface",
+                "primary_allowed_cidrs",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1219,6 +1224,7 @@ public final class LlmManagementApi {
         requirePrimaryOnlyRouting(
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
         var primaryTimeouts = targetTimeouts(b, "primary_", current.timeouts().primary());
+        var primaryNetworks = modelNetworks(b.get("primary_allowed_cidrs"), current.primaryNetworks());
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         var tagSets = new java.util.LinkedHashMap<String, List<String>>();
@@ -1240,7 +1246,8 @@ public final class LlmManagementApi {
                                     "tags",
                                     "timeout_ms",
                                     "stream_timeout_ms",
-                                    "responses_surface")
+                                    "responses_surface",
+                                    "allowed_cidrs")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1267,7 +1274,10 @@ public final class LlmManagementApi {
                     provider,
                     deployment,
                     routingWeight(o, "weight", previousWeight),
-                    routingPriority(o, "priority", previousPriority)));
+                    routingPriority(o, "priority", previousPriority),
+                    modelNetworks(
+                            o.get("allowed_cidrs"),
+                            existing.map(LlmRegistry.Target::networks).orElse(LlmModelNetworks.NONE))));
         }
         var tagPolicy = new LlmRoutingTags(primaryTags, tagSets);
         requireTagRouting(model.capability(), tagPolicy);
@@ -1287,7 +1297,8 @@ public final class LlmManagementApi {
                         primaryPriority,
                         tagPolicy,
                         timeoutPolicy,
-                        new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider)));
+                        new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider),
+                        primaryNetworks));
         return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 
@@ -1303,6 +1314,14 @@ public final class LlmManagementApi {
             LlmResponsesSurface surface, LlmRegistry.Capability capability, String adapter, String providerModel) {
         if (!surface.supports(capability, adapter, providerModel))
             throw new BadInput("The Responses surface is unsupported for this alias capability and provider");
+    }
+
+    private static LlmModelNetworks modelNetworks(JsonNode value, LlmModelNetworks current) {
+        try {
+            return value == null ? current : LlmModelNetworks.read(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
     }
 
     private static LlmTargetTimeouts targetTimeouts(ObjectNode value, String prefix, LlmTargetTimeouts current) {
@@ -1605,14 +1624,7 @@ public final class LlmManagementApi {
                 requireResponsesSurface(routing.responsesSurfaces().primary(), capability, selected.adapter(), probe);
             }
         }
-        LlmModelNetworks networks;
-        try {
-            networks = b.has("allowed_cidrs")
-                    ? LlmModelNetworks.read(b.get("allowed_cidrs"))
-                    : create ? LlmModelNetworks.NONE : old.networks();
-        } catch (IllegalArgumentException e) {
-            throw new BadInput(e.getMessage());
-        }
+        var networks = modelNetworks(b.get("allowed_cidrs"), create ? LlmModelNetworks.NONE : old.networks());
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),

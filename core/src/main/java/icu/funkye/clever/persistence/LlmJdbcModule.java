@@ -190,7 +190,11 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         39,
                         "LLM per-target Responses surfaces",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "responses_surfaces", "TEXT")));
+                                connection, "clever_llm_model", "responses_surfaces", "TEXT")),
+                new JdbcMigration(40, "LLM per-target caller IP restrictions", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "primary_allowed_cidrs", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_fallback", "allowed_cidrs", "TEXT");
+                }));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

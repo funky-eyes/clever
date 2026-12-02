@@ -84,6 +84,8 @@ An exact registration owns its name before Clever checks grants and enablement. 
 
 ## Configure routing and fallback targets
 
+Use `primary_allowed_cidrs` and each fallback target's `allowed_cidrs` on the versioned routing update to restrict the source addresses that can reach each target. The gateway applies these lists together with the alias and any linked catalog model restrictions. It removes disallowed candidates before choosing a target and returns `403 ip_restricted` if none remains. Omit a list to retain it for the same target. Send an empty list to clear it.
+
 In **LLM gateway → Model aliases**, open **Fallback targets** on the alias. By default, ordered failover starts with the primary. Add up to two different same-team providers, enter each provider’s native model ID, then order them and save. A caller continues using its existing alias and grant. To release a provider for deletion, remove every primary and fallback reference to it.
 
 For automation, read `GET /teams/{team}/llm/models/{id}/fallbacks` and send its current version with a `PUT` to the same URL. The following replacement configures weighted round robin across the primary and one alternate target. An empty array removes all fallbacks. Alias edits and target-list changes share a version. HTTP 409 requires reloading the alias and its policy.
