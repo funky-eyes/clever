@@ -87,7 +87,7 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
                 var function = call.putObject("function");
                 function.set("name", item.get("name"));
                 function.set("arguments", item.get("arguments"));
-            } else {
+            } else if (OpenAiResponses.matches(item.path("type"), "message")) {
                 for (var part : item.path("content")) {
                     if (part.path("text").isTextual())
                         text.append(part.path("text").stringValue(null));
@@ -158,7 +158,11 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
             }
         } else {
             if (wire == Wire.RESPONSES) {
-                for (var call : responseCalls(response)) rows.add(call);
+                for (var item : responseCalls(response)) {
+                    var type = item.path("type");
+                    if (OpenAiResponses.matches(type, "reasoning") || OpenAiResponses.matches(type, "function_call"))
+                        rows.add(item);
+                }
             } else {
                 var received = response.path("choices").path(0).path("message");
                 rows.addObject()

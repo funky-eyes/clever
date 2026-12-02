@@ -87,7 +87,7 @@ class OpenAiResponsesTest {
             "\"client_metadata\":[]", "\"client_metadata\":{\"session_id\":7}",
             "\"prompt_cache_key\":true", "\"prompt_cache_key\":\"\"",
             "\"include\":[\"file_search_call.results\"]", "\"include\":\"reasoning.encrypted_content\"",
-            "\"reasoning\":[]", "\"reasoning\":{\"effort\":\"high\"}",
+            "\"reasoning\":[]", "\"reasoning\":{\"effort\":\"unknown\"}",
             "\"reasoning\":{\"summary\":\"detailed\"}"
         }) {
             assertThatThrownBy(() -> request("\"input\":\"hello\"," + field)).isInstanceOf(OpenAiApi.Failure.class);

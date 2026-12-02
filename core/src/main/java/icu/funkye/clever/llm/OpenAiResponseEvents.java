@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 /** One Responses stream. Retains bounded item identities and tool arguments across chunks. */
 final class OpenAiResponseEvents {
     private static final int TOTAL_ARGUMENT_CHARS = 1024 * 1024;
+    private static final int TOTAL_REASONING_CHARS = 1024 * 1024;
 
     private final String alias;
     private final OpenAiResponses.Request request;
@@ -32,6 +34,7 @@ final class OpenAiResponseEvents {
     private long created;
     private int sequence = -1;
     private int argumentChars;
+    private int reasoningChars;
     private boolean progress;
     private LlmStreamOutcome terminal;
     volatile LlmUsageStore.Counts counts;
@@ -87,7 +90,9 @@ final class OpenAiResponseEvents {
             case "response.output_text.delta",
                     "response.output_text.done",
                     "response.refusal.delta",
-                    "response.refusal.done" -> text(source, result, event);
+                    "response.refusal.done",
+                    "response.reasoning_text.delta",
+                    "response.reasoning_text.done" -> text(source, result, event);
             case "response.function_call_arguments.delta", "response.function_call_arguments.done" ->
                 arguments(source, result, event);
             default -> throw Failure.provider();
@@ -132,7 +137,8 @@ final class OpenAiResponseEvents {
             if (!state.matches(item) || (completed && (!state.done || !state.completed))) throw Failure.provider();
             if (state.done
                     && ((state.function() && !item.path("arguments").textValue().equals(state.finalArguments))
-                            || (!state.function() && item.path("content").size() != state.parts)))
+                            || (!state.function() && item.path("content").size() != state.parts)
+                            || (state.reasoning() && !state.reasoningParts.equals(item.path("content")))))
                 throw Failure.provider();
         }
     }
@@ -166,7 +172,9 @@ final class OpenAiResponseEvents {
             if (state.completed && state.finalArguments == null) throw Failure.provider();
             if (state.finalArguments == null) completeArguments(state, args);
             if (!state.finalArguments.equals(args)) throw Failure.provider();
-        } else if (state.partType != null || state.parts != item.path("content").size()) {
+        } else if (state.partType != null
+                || state.parts != item.path("content").size()
+                || (state.reasoning() && !state.reasoningParts.equals(item.path("content")))) {
             throw Failure.provider();
         }
         state.done = true;
@@ -177,15 +185,21 @@ final class OpenAiResponseEvents {
         Item state = activeItem(src, dst);
         int index = index(src, "content_index");
         if (state.function() || index != state.parts || index >= OpenAiResponses.MAX_ITEMS) throw Failure.provider();
-        var part = OpenAiResponses.part(src.path("part"));
+        var part = state.reasoning()
+                ? OpenAiResponses.reasoningPart(src.path("part"))
+                : OpenAiResponses.part(src.path("part"));
         String type = part.path("type").textValue();
-        String value =
-                part.path("output_text".equals(type) ? "text" : "refusal").textValue();
+        String value = part.path("refusal".equals(type) ? "refusal" : "text").textValue();
         if ("response.content_part.added".equals(event)) {
             if (state.partType != null || !value.isEmpty()) throw Failure.provider();
             state.partType = type;
         } else {
             if (!type.equals(state.partType) || !state.valueDone) throw Failure.provider();
+            if (state.reasoning()) {
+                if (!matchesReasoningText(state, value)) throw Failure.provider();
+                state.reasoningParts.add(part);
+                state.reasoningText = null;
+            }
             state.partType = null;
             state.valueDone = false;
             state.parts++;
@@ -196,16 +210,36 @@ final class OpenAiResponseEvents {
     private void text(JsonNode src, ObjectNode dst, String event) {
         Item state = activeItem(src, dst);
         int index = index(src, "content_index");
-        String type = event.startsWith("response.output_text.") ? "output_text" : "refusal";
+        String type = event.substring("response.".length(), event.lastIndexOf('.'));
         if (!type.equals(state.partType) || index != state.parts || state.valueDone) throw Failure.provider();
         boolean delta = event.endsWith(".delta");
-        String key = delta ? "delta" : "output_text".equals(type) ? "text" : "refusal";
+        String key = delta ? "delta" : "refusal".equals(type) ? "refusal" : "text";
         var value = src.path(key);
         if (!value.isTextual()) throw Failure.provider();
-        if (usage != null && !value.textValue().isEmpty()) usage.content();
+        if (state.reasoning()) {
+            if (delta) appendReasoningText(state, value.textValue());
+            else if (!matchesReasoningText(state, value.textValue())) throw Failure.provider();
+        } else if (usage != null && !value.textValue().isEmpty()) {
+            usage.content();
+        }
         if (!delta) state.valueDone = true;
         dst.put("content_index", index).set(key, value);
         if ("output_text".equals(type)) dst.putArray("logprobs");
+    }
+
+    private void appendReasoningText(Item state, String value) {
+        int length = value.length();
+        if (length > OpenAiResponses.MAX_REASONING_CHARS - state.reasoningChars
+                || length > TOTAL_REASONING_CHARS - reasoningChars) throw Failure.provider();
+        if (value.isEmpty()) return;
+        if (state.reasoningText == null) state.reasoningText = new StringBuilder();
+        state.reasoningText.append(value);
+        state.reasoningChars += length;
+        reasoningChars += length;
+    }
+
+    private static boolean matchesReasoningText(Item state, String value) {
+        return state.reasoningText == null ? value.isEmpty() : value.contentEquals(state.reasoningText);
     }
 
     private void arguments(JsonNode src, ObjectNode dst, String event) {
@@ -288,8 +322,12 @@ final class OpenAiResponseEvents {
 
     private static final class Item {
         final String id;
+        final String type;
         final String name;
         final String callId;
+        final ArrayNode reasoningParts;
+        StringBuilder reasoningText;
+        int reasoningChars;
         boolean done;
         boolean completed;
         String partType;
@@ -300,6 +338,8 @@ final class OpenAiResponseEvents {
 
         Item(ObjectNode source) {
             id = source.path("id").textValue();
+            type = source.path("type").textValue();
+            reasoningParts = "reasoning".equals(type) ? JSON.createArrayNode() : null;
             name = source.has("name") ? source.path("name").textValue() : null;
             callId = source.has("call_id") ? source.path("call_id").textValue() : null;
         }
@@ -308,12 +348,16 @@ final class OpenAiResponseEvents {
             return callId != null;
         }
 
+        boolean reasoning() {
+            return reasoningParts != null;
+        }
+
         boolean matches(JsonNode item) {
             return OpenAiResponses.matches(item.path("id"), id)
-                    && (function()
-                            ? OpenAiResponses.matches(item.path("call_id"), callId)
-                                    && OpenAiResponses.matches(item.path("name"), name)
-                            : OpenAiResponses.matches(item.path("type"), "message"));
+                    && OpenAiResponses.matches(item.path("type"), type)
+                    && (!function()
+                            || OpenAiResponses.matches(item.path("call_id"), callId)
+                                    && OpenAiResponses.matches(item.path("name"), name));
         }
     }
 }
