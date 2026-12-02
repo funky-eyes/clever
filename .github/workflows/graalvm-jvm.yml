@@ -87,6 +87,36 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
           sh -n scripts/smoke-native.sh
+      - name: Prepare Redis Search for the JVM fixture
+        run: |
+          set -euo pipefail
+          redis_dir=$(mktemp -d "$RUNNER_TEMP/clever-redis-search.XXXXXX")
+          archive="$redis_dir/redis-server.deb"
+          # Redis Ltd. Ubuntu Noble amd64 package, pinned from its signed APT index.
+          # Extract only in runner temp. The JUnit fixture starts and stops its own TLS/ACL server.
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 90 \
+            --proto '=https' --proto-redir '=https' \
+            'https://packages.redis.io/deb/pool/noble/r/re/redis-server_8.12.0-1rl1~noble1_amd64.deb' \
+            --output "$archive"
+          printf '%s  %s\n' '4484ec06b282f5f3039ed1de97afc3c11f07babb46674d429b08d5c850f9dc40' "$archive" \
+            | sha256sum --check --strict
+          test "$(dpkg-deb --field "$archive" Architecture)" = amd64
+          dpkg-deb --extract "$archive" "$redis_dir"
+          server="$redis_dir/usr/bin/redis-server"
+          search="$redis_dir/usr/lib/redis/modules/redisearch.so"
+          test -x "$server"
+          test -r "$search"
+          for binary in "$server" "$search"; do
+            dependencies=$(ldd "$binary" 2>&1)
+            printf '%s\n' "$dependencies"
+            if grep -q 'not found' <<< "$dependencies"; then exit 1; fi
+          done
+          "$server" --version
+          {
+            printf 'CLEVER_TEST_REDIS_VECTOR_SERVER=%s\n' "$server"
+            printf 'CLEVER_TEST_REDIS_SEARCH_MODULE=%s\n' "$search"
+          } >> "$GITHUB_ENV"
+
       - name: Run full JVM suite on GraalVM 25
         run: mvn -B -ntp test -Pjvm-coverage
       - name: Summarize measured JVM coverage
@@ -95,6 +125,13 @@ jobs:
           from pathlib import Path
           import os
           import xml.etree.ElementTree as ET
+
+          fixture = Path('core/target/surefire-reports/TEST-icu.funkye.clever.llm.LlmChatExtensionsHttpTest.xml')
+          test = ET.parse(fixture).getroot().find(
+              "testcase[@name='sharesSemanticEntriesAcrossInstancesWithinTheCurrentPartitionAndExpiry(Path)']"
+          )
+          if test is None or any(test.find(kind) is not None for kind in ('skipped', 'failure', 'error')):
+              raise SystemExit('The Redis Search JVM fixture did not pass')
 
           report = Path('core/target/site/jacoco/jacoco.xml')
           if not report.is_file() or report.stat().st_size == 0:
