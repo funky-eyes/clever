@@ -321,6 +321,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 在同一提供方上为调用方授予批处理或微调别名，以及文件别名。上传数据集后，用公开文件 ID 创建任务，按任务 ID 查询最新状态。[批处理和微调](../../llm-registry.md#batch-and-fine-tuning-jobs)
 
+用已授权的智谱视频生成别名提交文本提示词、查询任务并下载 MP4。Gemini GenerateContent 别名支持 Gemini SDK 的文本生成和受支持的函数调用。[视频任务](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)
+
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
 
 将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)

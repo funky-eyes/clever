@@ -145,6 +145,11 @@ final class OpenAiStreams implements AutoCloseable {
         return dispatch(request, abort, deadline, new Attempt(null, null, expectedSize));
     }
 
+    GatewayResponse openVideo(ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, int maxBytes)
+            throws IOException, InterruptedException {
+        return dispatch(request, abort, deadline, new Attempt(null, null, -1, maxBytes));
+    }
+
     GatewayResponse openText(
             ApacheLlmTransport.Request request,
             String alias,
@@ -317,6 +322,7 @@ final class OpenAiStreams implements AutoCloseable {
         final AnthropicOutputEvents messages;
         final OpenAiSpeech.Format speechFormat;
         final long fileSize;
+        final int videoLimit;
         boolean binaryFixedLength;
         int binaryRemaining;
         final long firstDeadline = System.nanoTime() + firstNanos;
@@ -344,6 +350,7 @@ final class OpenAiStreams implements AutoCloseable {
             messages = null;
             speechFormat = null;
             fileSize = -1;
+            videoLimit = 0;
         }
 
         Attempt(OpenAiResponseEvents responses, OpenAiResponsesChatEvents bridge, LlmUsageAttempt usage) {
@@ -356,6 +363,7 @@ final class OpenAiStreams implements AutoCloseable {
             messages = null;
             speechFormat = null;
             fileSize = -1;
+            videoLimit = 0;
         }
 
         Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage) {
@@ -368,9 +376,15 @@ final class OpenAiStreams implements AutoCloseable {
             nativeFrames = null;
             speechFormat = null;
             fileSize = -1;
+            videoLimit = 0;
         }
 
         Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage, long fileSize) {
+            this(format, usage, fileSize, 0);
+        }
+
+        Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage, long fileSize, int videoLimit) {
+            this.videoLimit = videoLimit;
             this.fileSize = fileSize;
             this.usage = usage;
             speechFormat = format;
@@ -393,17 +407,22 @@ final class OpenAiStreams implements AutoCloseable {
             }
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
-            boolean binary = speechFormat != null || fileSize >= 0;
+            boolean video = videoLimit > 0;
+            boolean binary = video || speechFormat != null || fileSize >= 0;
             var response = input.headers(binary ? Math.min(firstDeadline, deadline) : firstDeadline);
             if (fileSize >= 0 && response.statusCode() == 404) throw OpenAiFiles.notFound();
+            if (video && (response.statusCode() == 403 || response.statusCode() == 404))
+                throw OpenAiVideoWire.assetNotFound();
             if (responses != null) responses.checkStatus(response.statusCode());
             OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
             if (binary) {
                 int length = fileSize >= 0
                         ? OpenAiFilesWire.contentLength(response.headers(), (int) fileSize)
-                        : OpenAiSpeech.length(response.headers(), speechFormat, responseLimit);
+                        : video
+                                ? OpenAiVideoWire.contentLength(response.headers(), videoLimit)
+                                : OpenAiSpeech.length(response.headers(), speechFormat, responseLimit);
                 binaryFixedLength = length >= 0;
-                binaryRemaining = binaryFixedLength ? length : responseLimit;
+                binaryRemaining = binaryFixedLength ? length : (video ? videoLimit : responseLimit);
                 byte[] first = nextBinary(Math.min(firstDeadline, deadline));
                 if (first == null) {
                     if (fileSize != 0) throw OpenAiApi.Failure.provider();
@@ -417,7 +436,9 @@ final class OpenAiStreams implements AutoCloseable {
                         200,
                         Map.of(
                                 "content-type",
-                                fileSize >= 0 ? "application/octet-stream" : speechFormat.mediaType(),
+                                video
+                                        ? "video/mp4"
+                                        : fileSize >= 0 ? "application/octet-stream" : speechFormat.mediaType(),
                                 "cache-control",
                                 "no-store",
                                 "pragma",
@@ -614,7 +635,7 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (speechFormat != null || fileSize >= 0) counts = null;
+                if (videoLimit > 0 || speechFormat != null || fileSize >= 0) counts = null;
                 else if (messages != null) counts = messages.counts();
                 else if (anthropic != null) counts = anthropic.counts();
                 else if (responses == null) counts = chunks.counts();

@@ -906,6 +906,33 @@ The two collections are `/v1/batches` and `/v1/fine_tuning/jobs`. Create with `P
 
 The job ledger (`clever_llm_job`) attributes the work to its creating credential, team, alias and provider. Terminal batch input/output tokens and fine-tuning trained tokens come from the provider. Missing values remain unknown. Repeated polls and cancellations preserve the first terminal accounting record. Use the provider invoice for monetary charges. Synchronous inference pricing, quota admission and spend reports do not cover these asynchronous jobs. Authorize their dedicated aliases accordingly. Fine-tuning success returns a job-scoped model handle. To serve that model, an operator registers the ledger's private `trained_model` on the owning provider as a separate inference alias and grants it to callers. Generated result files have public Files handles. When the provider has already removed a newly reported artifact, the terminal state and usage remain available with that artifact omitted. Listing, reading and deleting them require the original job and input file grants.
 
+## Gemini GenerateContent
+
+Create a `gemini_generate` model alias on a Vertex AI or OpenAI-compatible Chat provider and grant it to the caller. Send the Clever caller token as `x-goog-api-key` or as a Bearer credential. The Gemini SDK can use the gateway as its base URL. Use the public alias as the model name.
+
+```python
+from google import genai
+from google.genai import types
+
+client = genai.Client(
+    api_key=clever_token,
+    http_options=types.HttpOptions(base_url="https://clever.example", api_version="v1beta"),
+)
+reply = client.models.generate_content(model="gemini-support", contents="Summarize this document.")
+for chunk in client.models.generate_content_stream(model="gemini-support", contents="Write a short update."):
+    print(chunk.text or "", end="")
+```
+
+The gateway accepts `POST /v1beta/models/{alias}:generateContent` and `POST /v1beta/models/{alias}:streamGenerateContent?alt=sse`, with equivalent routes under `/v1`. The initial contract supports one candidate, text turns, system instructions, common sampling controls, stop sequences and declared custom functions with JSON object arguments and responses. Send the returned function ID with a function response to correlate the turn. The translation requires a unique matching call when a client omits the ID. It rejects media, built-in tools, thought signatures and unsupported generation options before provider dispatch. Vertex models that require thought signatures remain limited to text. The provider receives its configured model ID. Replies use Gemini response envelopes, errors and usage fields. Standard Chat quota, retry and usage accounting apply. [Gemini GenerateContent API](https://ai.google.dev/api/generate-content)
+
+## Asynchronous video generation
+
+Create a Zhipu AI provider with base URL `https://open.bigmodel.cn/api/paas/v4` and a bearer API key. Create a `video` alias with provider model `cogvideox-3` and grant it to the caller. Use `POST /v1/videos` with `model`, `prompt` and optional `size` and `seconds` in a multipart form or a JSON object. Prompts are limited to 512 characters. Video length is 5 or 10 seconds and defaults to 5. The default size is 1280x720. Poll `GET /v1/videos/{id}` for status, then download MP4 via `GET /v1/videos/{id}/content`. The initial interface accepts text prompts. [Zhipu AI video API](https://docs.bigmodel.cn/api-reference/模型-api/视频生成异步)
+
+The gateway records the original team, creator, alias and provider version. A caller needs the current job alias grant in that team. The handle works across replicas sharing the registry. Provider configuration changes invalidate earlier handles. `CLEVER_LLM_VIDEO_JOB_TTL_SECONDS` sets the handle lifetime from 1 through 86,400 seconds and defaults to 86,400. Provider retention can end sooner. Downloads enforce `CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES` (32 MiB by default and configurable up to 256 MiB) and close the upstream body when the client cancels. A submitted generation runs at the provider until the provider reports its final state. The gateway fetches results without the provider key from the approved HTTPS asset origin. `CLEVER_LLM_VIDEO_ASSET_ORIGINS` adds exact HTTPS origins for trusted deployments. The standard origin is `https://sfile.chatglm.cn`.
+
+Video creation consumes request and concurrency quota, and the usage ledger records the submitted attempt. The provider bills per video generation. Use the provider invoice to reconcile video charges. A lost submission acknowledgement may leave a billable job at the provider. Check the provider before resubmitting.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

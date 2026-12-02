@@ -15,7 +15,8 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
         IMAGE_EDITING,
         TRANSCRIPTION,
         TRANSLATION,
-        COMPLETIONS
+        COMPLETIONS,
+        VIDEO
     }
 
     public record Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion, Boolean fallback) {

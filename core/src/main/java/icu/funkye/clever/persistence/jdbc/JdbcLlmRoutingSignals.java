@@ -96,9 +96,10 @@ final class JdbcLlmRoutingSignals {
                     case IMAGE_EDITING -> " AND route_kind='IMAGE_EDITING'";
                     case TRANSCRIPTION -> " AND route_kind='TRANSCRIPTION'";
                     case TRANSLATION -> " AND route_kind='TRANSLATION'";
+                    case VIDEO -> " AND route_kind='VIDEO'";
                     default ->
                         " AND (route_kind IS NULL OR route_kind NOT IN "
-                                + "('DECISIONS','RERANK','SPEECH','IMAGE_GENERATION','IMAGE_EDITING','TRANSCRIPTION','TRANSLATION'))";
+                                + "('DECISIONS','RERANK','SPEECH','IMAGE_GENERATION','IMAGE_EDITING','TRANSCRIPTION','TRANSLATION','VIDEO'))";
                 };
         try (var s = c.prepareStatement(
                 "SELECT COUNT(*) " + TARGET + " AND outcome='pending' AND route_expires_at_ms>?" + operation)) {

@@ -827,7 +827,9 @@ public final class LlmManagementApi {
         String name = field(b, "name", 128, create ? null : old.name());
         String base = field(b, "base_url", 2048, create ? null : old.baseUrl());
         String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
-        if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)) throw new BadInput("Unsupported adapter");
+        if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO))
+            throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
         String secret = replace && !b.get("secret").isNull() ? field(b, "secret", 8192, null) : null;
@@ -909,8 +911,7 @@ public final class LlmManagementApi {
             capability = LlmRegistry.Capability.fromWireName(field(
                     b, "capability", 17, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
-            throw new BadInput(
-                    "Expected chat, chat_audio_input, chat_audio_output, embeddings, responses, responses_bridge, responses_state, rerank, speech, image_generation, image_editing, transcription, translation or completions model capability");
+            throw new BadInput("Unsupported model capability");
         }
         var selected = requireCompatible(team(r), provider, capability, upstream);
         var cache = b.has("anthropic_prompt_cache")

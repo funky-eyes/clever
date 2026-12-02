@@ -1,10 +1,12 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.llm.OpenAiApi.Failure;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -510,6 +512,30 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             finishFailure(usage, abort, e);
             throw e;
         }
+    }
+
+    int maxResponseBytes() {
+        return maxResponseBytes;
+    }
+
+    OpenAiVideoJobs videoJobs(
+            LlmCallerAccess callers,
+            LlmJobStore jobs,
+            int maxUploadBytes,
+            UpstreamTargetPolicy targets,
+            TelemetryTracer telemetry) {
+        return new OpenAiVideoJobs(
+                callers,
+                jobs,
+                http,
+                streams,
+                timeout,
+                maxUploadBytes,
+                maxResponseBytes,
+                usageStore,
+                metrics,
+                targets,
+                telemetry);
     }
 
     OpenAiJobs jobs(LlmCallerAccess callers, LlmFileStore files, LlmJobStore store, LlmRegistry.Capability capability) {

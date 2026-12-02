@@ -42,7 +42,7 @@ public interface LlmJobStore {
             Snapshot snapshot) {
         public Entry {
             inputs = Map.copyOf(inputs);
-            if (inputs.isEmpty()) throw new IllegalArgumentException("Job input is required");
+            if (inputs.isEmpty() && !"video".equals(kind)) throw new IllegalArgumentException("Job input is required");
         }
     }
 

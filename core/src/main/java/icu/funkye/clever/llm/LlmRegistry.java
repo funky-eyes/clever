@@ -23,6 +23,8 @@ public interface LlmRegistry {
 
     enum Capability {
         CHAT("chat"),
+        GEMINI_GENERATE("gemini_generate"),
+        VIDEO("video"),
         CHAT_AUDIO_INPUT("chat_audio_input"),
         CHAT_AUDIO_OUTPUT("chat_audio_output"),
         EMBEDDINGS("embeddings"),
@@ -54,6 +56,8 @@ public interface LlmRegistry {
         boolean dedicatedEndpoint() {
             return switch (this) {
                 case DECISIONS,
+                        GEMINI_GENERATE,
+                        VIDEO,
                         FILES,
                         BATCH,
                         FINE_TUNING,
@@ -70,6 +74,8 @@ public interface LlmRegistry {
         public static Capability fromWireName(String value) {
             return switch (value) {
                 case "chat" -> CHAT;
+                case "gemini_generate" -> GEMINI_GENERATE;
+                case "video" -> VIDEO;
                 case "chat_audio_input" -> CHAT_AUDIO_INPUT;
                 case "chat_audio_output" -> CHAT_AUDIO_OUTPUT;
                 case "embeddings" -> EMBEDDINGS;
@@ -141,6 +147,9 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (capability == Capability.VIDEO || "zhipuai".equals(adapter))
+            return capability == Capability.VIDEO && "zhipuai".equals(adapter);
+        if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
         return "openai".equals(adapter)
@@ -154,7 +163,10 @@ public interface LlmRegistry {
         if (!supports(adapter, capability)) return false;
         return switch (adapter) {
             case "bedrock" -> BedrockLlm.supportsModel(capability, providerModel);
-            case "vertex" -> VertexLlm.supportsModel(capability, providerModel);
+            case "zhipuai" -> "cogvideox-3".equals(providerModel);
+            case "vertex" ->
+                VertexLlm.supportsModel(
+                        capability == Capability.GEMINI_GENERATE ? Capability.CHAT : capability, providerModel);
             case AzureOpenAi.ADAPTER -> AzureOpenAi.deployment(providerModel);
             default -> true;
         };

@@ -534,7 +534,8 @@ final class ApplicationRoutes {
                     .register(
                             router,
                             stores.find(LlmFileStore.class).orElse(null),
-                            stores.find(LlmJobStore.class).orElse(null));
+                            stores.find(LlmJobStore.class).orElse(null),
+                            targets);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
