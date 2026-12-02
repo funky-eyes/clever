@@ -346,12 +346,174 @@ public class LlmRegistryContractTest {
                 exerciseChatAudio(router, netty, replica, usage, upstream, sent, base, team, token);
                 exerciseNativeCloud(router, db, replica, base, team, token);
                 exerciseTaggedFallback(router, netty, usage, upstream, base, team, token, viewerToken);
+                exerciseWildcardAliases(router, netty, replica, usage, upstream, base, team, token);
             } finally {
                 upstream.stop(0);
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exerciseWildcardAliases(
+            Router router,
+            NettyHttp1TestServer netty,
+            LlmRegistry replica,
+            LlmUsageStore usage,
+            HttpServer upstream,
+            String base,
+            String team,
+            String owner)
+            throws Exception {
+        var received = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        upstream.createContext("/wildcards/v1/chat/completions", exchange -> {
+            try (exchange) {
+                received.add(JSON.readTree(exchange.getRequestBody().readAllBytes())
+                        .path("model")
+                        .asText());
+                byte[] result =
+                        """
+                    {"id":"wild","object":"chat.completion","created":1,"model":"internal",
+                     "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                     "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}
+                    """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, result.length);
+                exchange.getResponseBody().write(result);
+            }
+        });
+        String root = "/teams/" + team + "/llm/";
+        String provider = call(
+                        router,
+                        "POST",
+                        root + "providers",
+                        owner,
+                        JSON.createObjectNode()
+                                .put("name", "wildcard")
+                                .put("base_url", base.replace("/v1", "/wildcards/v1"))
+                                .put("secret", "fixture")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        var alias = JSON.createObjectNode()
+                .put("name", "vendor/*")
+                .put("provider_id", provider)
+                .put("provider_model", "up-*");
+        call(
+                router,
+                "POST",
+                root + "models",
+                owner,
+                alias.deepCopy().put("name", "vendor/*/*").toString(),
+                400);
+        String wildcard = call(router, "POST", root + "models", owner, alias.toString(), 201)
+                .path("id")
+                .asText();
+        String specific = call(
+                        router,
+                        "POST",
+                        root + "models",
+                        owner,
+                        alias.deepCopy()
+                                .put("name", "vendor/alpha-*")
+                                .put("provider_model", "pinned")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        call(
+                router,
+                "PUT",
+                root + "models/" + wildcard + "/chat-policy",
+                owner,
+                "{\"version\":0,\"guardrails\":null,\"cache_ttl_seconds\":60}",
+                200);
+        String caller = wildcardToken(router, owner, team, "wildcard-only", wildcard);
+        String all = wildcardToken(router, owner, team, "wildcard-specific", wildcard, specific);
+
+        assertThat(call(router, "GET", "/v1/models", all, "", 200).path("data").size())
+                .isZero();
+        var request = JSON.createObjectNode().put("model", "vendor/beta");
+        request.putArray("messages").addObject().put("role", "user").put("content", "hello");
+        var beta = netty.post("/v1/chat/completions", caller, request.toString());
+        assertThat(beta.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(beta.body()).path("model").asText()).isEqualTo("vendor/beta");
+        var gamma = netty.post(
+                "/v1/chat/completions",
+                caller,
+                request.deepCopy().put("model", "vendor/gamma").toString());
+        assertThat(gamma.statusCode()).isEqualTo(200);
+        assertThat(netty.post("/v1/chat/completions", caller, request.toString())
+                        .headers()
+                        .firstValue("x-clever-cache"))
+                .contains("hit");
+        assertThat(received).containsExactly("up-beta", "up-gamma");
+        assertThat(usage.aggregate(team, null, wildcard).attempts()).isEqualTo(2);
+
+        String preferred = request.deepCopy().put("model", "vendor/alpha-4").toString();
+        assertThat(netty.post("/v1/chat/completions", caller, preferred).statusCode())
+                .isEqualTo(403);
+        assertThat(netty.post("/v1/chat/completions", all, preferred).statusCode())
+                .isEqualTo(200);
+        assertThat(received).containsExactly("up-beta", "up-gamma", "pinned");
+        assertThat(netty.post(
+                                "/v1/chat/completions",
+                                all,
+                                request.deepCopy()
+                                        .put("model", "wrong/vendor/beta")
+                                        .toString())
+                        .statusCode())
+                .isEqualTo(403);
+
+        var before = replica.resolve(team, "vendor/beta");
+        assertThat(before.modelId()).isEqualTo(wildcard);
+        String exact = call(
+                        router,
+                        "POST",
+                        root + "models",
+                        owner,
+                        alias.deepCopy()
+                                .put("name", "vendor/beta")
+                                .put("provider_model", "exact")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        assertThatThrownBy(() -> replica.dispatchCurrent(before, POLICY, (model, adapter, target, secret) -> {
+                    throw new AssertionError("shadowed wildcard dispatched");
+                }))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(netty.post("/v1/chat/completions", caller, request.toString())
+                        .statusCode())
+                .isEqualTo(403);
+        String exactCaller = wildcardToken(router, owner, team, "wildcard-and-exact", wildcard, exact);
+        assertThat(call(router, "GET", "/v1/models", exactCaller, "", 200)
+                        .path("data")
+                        .get(0)
+                        .path("id")
+                        .asText())
+                .isEqualTo("vendor/beta");
+        assertThat(netty.post("/v1/chat/completions", exactCaller, request.toString())
+                        .statusCode())
+                .isEqualTo(200);
+        call(router, "PUT", root + "models/" + exact, owner, "{\"version\":0,\"enabled\":false}", 200);
+        assertThat(netty.post("/v1/chat/completions", exactCaller, request.toString())
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(received).containsExactly("up-beta", "up-gamma", "pinned", "exact");
+    }
+
+    private static String wildcardToken(Router router, String owner, String team, String name, String... ids)
+            throws Exception {
+        var body = JSON.createObjectNode().put("name", name).put("team_id", team);
+        body.putArray("permissions").add("llm.invoke");
+        var grants = body.putArray("allowed_model_ids");
+        for (String id : ids) grants.add(id);
+        return call(router, "POST", "/tokens", owner, body.toString(), 201)
+                .path("access_token")
+                .asText();
     }
 
     private static void exerciseScopedBudgets(

@@ -481,12 +481,56 @@ public interface LlmRegistry {
             String providerModel,
             Capability capability,
             int priorityTier,
-            LlmRoutingTags routingTags) {
+            LlmRoutingTags routingTags,
+            String registrationAlias) {
         public Route {
             java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier,
+                LlmRoutingTags routingTags) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    alias);
+        }
+
+        public boolean wildcard() {
+            return !registrationAlias.equals(alias);
         }
 
         public Route(

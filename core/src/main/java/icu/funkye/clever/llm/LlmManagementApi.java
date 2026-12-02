@@ -1156,6 +1156,8 @@ public final class LlmManagementApi {
             throw new BadInput("Expected at most two ordered fallback targets");
         var model = registry.model(team(r), id(r)).orElseThrow();
         if (model.catalogModelId() != null || model.version() != version) throw new LlmRegistry.Conflict();
+        if (LlmWildcardAlias.wildcard(model.name()) && !input.isEmpty())
+            throw new BadInput("Wildcard model aliases require a direct provider target");
         var current = registry.fallbacks(team(r), id(r));
         if (current.version() != version) throw new LlmRegistry.Conflict();
         LlmRegistry.RoutingStrategy strategy;
@@ -1448,7 +1450,7 @@ public final class LlmManagementApi {
         long version = version(b, create);
         if (!create && (old.catalogModelId() != null || old.version() != version)) throw new LlmRegistry.Conflict();
         String name = field(b, "name", 128, create ? null : old.name());
-        if (!name.matches("[a-z0-9][a-z0-9._-]{0,127}") || (!create && !name.equals(old.name())))
+        if (!LlmWildcardAlias.registered(name) || (!create && !name.equals(old.name())))
             throw new BadInput("Expected a stable lowercase model alias");
         String provider = field(b, "provider_id", 36, create ? null : old.providerId());
         String upstream = field(b, "provider_model", 255, create ? null : old.providerModel());
@@ -1459,7 +1461,14 @@ public final class LlmManagementApi {
         } catch (IllegalArgumentException e) {
             throw new BadInput("Unsupported model capability");
         }
-        var selected = requireCompatible(team(r), provider, capability, upstream);
+        boolean wildcard = LlmWildcardAlias.wildcard(name);
+        if (wildcard
+                && (capability == LlmRegistry.Capability.PASSTHROUGH
+                        || upstream.indexOf('*') != upstream.lastIndexOf('*')))
+            throw new BadInput("Expected a direct provider model with at most one template wildcard");
+        String probe = wildcard ? LlmWildcardAlias.upstream(upstream, "model") : upstream;
+        if (probe == null) throw new BadInput("Invalid provider model template");
+        var selected = requireCompatible(team(r), provider, capability, probe);
         var cache = b.has("anthropic_prompt_cache")
                 ? promptCache(b.get("anthropic_prompt_cache"))
                 : create ? null : old.anthropicPromptCache();

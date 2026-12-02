@@ -72,9 +72,15 @@ Use `PUT /teams/{team}/llm/providers/{id}` or `PUT /teams/{team}/llm/models/{id}
 | Change the provider destination | `{"version":3,"base_url":"https://provider.example/v1","secret":"<new-key>"}` |
 | Repoint the same public alias | `{"version":0,"provider_id":"<same-team-provider-id>","provider_model":"new-model"}` |
 
-Provider names and public aliases are unique within each team. An alias starts with a lowercase ASCII letter or digit and can also contain dots, hyphens and underscores, up to 128 characters. The alias name and team are fixed for its lifetime. Providers with a cleared secret and disabled registrations are ineligible for routing. A destination change on a provider with a saved key requires an explicit replacement or clear.
+Provider names and public aliases are unique within each team. A literal alias starts with a lowercase ASCII letter or digit and can also contain dots, hyphens, underscores and slashes, up to 128 characters. The alias name and team are fixed for its lifetime. Providers with a cleared secret and disabled registrations are ineligible for routing. A destination change on a provider with a saved key requires an explicit replacement or clear.
 
 Delete a registration with `DELETE /teams/{team}/llm/{models|providers}/{id}?version={version}`. Move or remove a provider's aliases before deleting it.
+
+### Wildcard model aliases
+
+Register a direct model with one `*` in its alias to serve a family from the same provider. For example, `vendor/*` with upstream model `*` forwards `vendor/gpt-4o` as `gpt-4o`. A template such as `inference-*` adds a prefix to the captured portion. A fixed upstream model sends every matching name to the same model. Matching is case-sensitive and covers the whole requested name.
+
+An exact registration owns its name before Clever checks grants and enablement. Other matching names use the pattern with the most literal characters. Issue caller grants for the wildcard registration's model ID. Concrete names matched by that registration share its quota and policy, and usage records retain the concrete names, upstream models and common registration ID. `GET /v1/models` lists granted literal registrations.
 
 ## Configure routing and fallback targets
 

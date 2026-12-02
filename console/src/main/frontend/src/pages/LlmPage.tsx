@@ -738,7 +738,7 @@ function RegistryPanel({
           <Form.Item
             label={t('name')}
             name="name"
-            rules={[{ required: true }, ...(!isProvider ? [{ pattern: /^[a-z0-9][a-z0-9._-]{0,127}$/ }] : [])]}
+            rules={[{ required: true }, ...(!isProvider ? [{ pattern: /^(?=[a-z0-9*])[a-z0-9._/-]*\*?[a-z0-9._/-]*$/ }] : [])]}
           >
             <Input maxLength={128} disabled={!isProvider && editor !== 'new'} />
           </Form.Item>

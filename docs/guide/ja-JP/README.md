@@ -315,6 +315,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `max_tokens` または `max_completion_tokens`、`n`、`stop` | 正の32ビット整数を一つ、候補一つ、文字列一つまたは1–4個 |
 | `stream`、`stream_options.include_usage` | 真偽値。最終使用量はプロバイダーの報告に依存 |
 
+単一プロバイダーに直接接続する `vendor/*` のようなエイリアスを登録し、上流モデルに `*` を指定すると、モデル群を利用できます。呼び出し元にワイルドカードエイリアスを許可します。完全一致のエイリアスが優先され、同じワイルドカードに一致するモデルは上限を共有します。[ワイルドカードモデルエイリアス](../../llm-registry.md#wildcard-model-aliases)
+
 OpenAI 互換プロバイダーの決定モデルにエイリアスを設定し、呼び出し元に権限を付与すると、テキストの分類や段階評価ができます。`POST /v1/decisions` には質問の配列を、`POST /v1/systemone` には名前付きの質問を送信します。[決定モデル](../../llm-registry.md#decision-models)
 
 OpenAI 互換プロバイダーにファイル用のエイリアスを作成し、呼び出し元に権限を付与します。アップロード時に `X-Clever-Model` で指定し、返されたファイル ID でメタデータの取得、ダウンロード、削除を行います。[ファイル API](../../llm-registry.md#files)
