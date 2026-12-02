@@ -212,7 +212,9 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
           </Form.Item>}
         </>}
       </Space>
-      {manage && <Button type="primary" htmlType="submit" loading={saving}>{t('llmSaveBudget')}</Button>}
+      {manage && <Button type="primary" htmlType="submit" loading={saving} aria-label={t('llmSaveBudget')}>
+        {t('llmSaveBudget')}
+      </Button>}
     </Form>
     <Button onClick={refresh} disabled={saving}>{t('refreshView')}</Button>
   </Space>;
