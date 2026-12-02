@@ -315,6 +315,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `max_tokens` または `max_completion_tokens`、`n`、`stop` | 正の32ビット整数を一つ、候補一つ、文字列一つまたは1–4個 |
 | `stream`、`stream_options.include_usage` | 真偽値。最終使用量はプロバイダーの報告に依存 |
 
+OpenAI 互換プロバイダーにファイル用のエイリアスを作成し、呼び出し元に権限を付与します。アップロード時に `X-Clever-Model` で指定し、返されたファイル ID でメタデータの取得、ダウンロード、削除を行います。[ファイル API](../../llm-registry.md#files)
+
 埋め込みモデルのエイリアスを設定するときは、モデルの機能を **Embeddings** にし、呼び出しトークンにそのエイリアスを許可します。SDK では `client.embeddings.create(model="search-embedding", input=["文書1", "文書2"])` を使用できます。使用量はトークン、エイリアス、実際のプロバイダー別に集計されます。 [Embeddings API](../../llm-registry.md#embeddings)
 
 モデル機能を **Rerank** に設定し、互換性のある `/rerank` エンドポイントを提供するプロバイダーを選びます。呼び出しトークンにエイリアスを許可し、クエリ、テキスト文書の一覧、必要に応じて `top_n` を送信します。結果は並べ替え前の文書インデックスで示されます。 [Rerank API](../../llm-registry.md#rerank)

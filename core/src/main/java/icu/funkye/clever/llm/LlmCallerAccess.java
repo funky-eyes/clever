@@ -43,7 +43,11 @@ public final class LlmCallerAccess {
     }
 
     public List<LlmCallerStore.Alias> discover(GatewayRequest request) throws Exception {
-        var record = verify(request).current();
+        return discover(verify(request));
+    }
+
+    List<LlmCallerStore.Alias> discover(AuthService.ApiCaller caller) throws AuthenticationException, SQLException {
+        var record = caller.current();
         return store.discover(record.jti(), team(record));
     }
 
@@ -116,7 +120,7 @@ public final class LlmCallerAccess {
         if (!route.teamId().equals(team(caller.current()))) throw new Denied();
     }
 
-    private static String team(ApiTokenRecord token) {
+    static String team(ApiTokenRecord token) {
         if (!(token.permissions().contains("llm.invoke") || token.permissions().contains("*"))) throw new Denied();
         return singleTeam(token.teams());
     }

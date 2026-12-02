@@ -315,6 +315,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `max_tokens` or `max_completion_tokens`, `n`, `stop` | One positive 32-bit limit, one choice, one string or 1–4 strings |
 | `stream`, `stream_options.include_usage` | Boolean. Final counts depend on the provider |
 
+Use a Files alias on an OpenAI-compatible provider and grant it to the caller. Select it with `X-Clever-Model` on upload. Use the returned file ID to read metadata, download content or delete the file. [Files API](../../llm-registry.md#files)
+
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
 Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)

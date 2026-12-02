@@ -95,6 +95,18 @@ public final class OpenAiApi {
     }
 
     public void register(Router router) {
+        register(router, null);
+    }
+
+    public void register(Router router, LlmFileStore fileStore) {
+        if (fileStore != null) {
+            var files = adapter.files(callers, fileStore, maxUploadBytes);
+            router.post("/v1/files", correlated(guarded(files::upload)));
+            router.get("/v1/files", correlated(guarded(files::list)));
+            router.get("/v1/files/{id}", correlated(guarded(files::get)));
+            router.get("/v1/files/{id}/content", correlated(guarded(files::content)));
+            router.delete("/v1/files/{id}", correlated(guarded(files::delete)));
+        }
         router.get("/v1/models", guarded(this::models));
         router.post("/v1/chat/completions", correlated(guarded(this::chat)));
         router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
@@ -212,6 +224,7 @@ public final class OpenAiApi {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
+                    case FILES -> throw new IllegalStateException("Files use a dedicated route");
                 };
         String alias =
                 switch (capability) {
@@ -868,6 +881,7 @@ public final class OpenAiApi {
             case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
+            case FILES -> throw new IllegalStateException("Files use a dedicated route");
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case SPEECH -> LlmRoutingSignal.Kind.SPEECH;
             case IMAGE_GENERATION -> LlmRoutingSignal.Kind.IMAGE_GENERATION;

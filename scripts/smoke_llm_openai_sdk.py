@@ -158,6 +158,9 @@ def gateway(jar, root, settings, *, installed=False, startup_timeout=40):
     if installed:
         env.update(CLEVER_LOG_HOME=str(root / "logs" / "application"), CLEVER_JVM_XMS="128m", CLEVER_JVM_XMX="256m")
         command = [str(root / "bin" / "clever"), "run"]
+    elif env["CLEVER_DB_DIALECT"] == "mysql" and env.get("CLEVER_MYSQL_DRIVER_JAR"):
+        classpath = os.pathsep.join((str(jar), env["CLEVER_MYSQL_DRIVER_JAR"]))
+        command = [java, "-Xmx256m", "-cp", classpath, "icu.funkye.clever.CleverApplication"]
     else:
         command = [java, "-Xmx256m", "-jar", str(jar)]
     with (root / "server.log").open("wb") as log:

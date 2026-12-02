@@ -135,7 +135,14 @@ final class OpenAiStreams implements AutoCloseable {
             LlmUsageAttempt usage,
             long deadline)
             throws IOException, InterruptedException {
-        return dispatch(request, abort, deadline, new Attempt(format, usage));
+        return dispatch(request, abort, deadline, new Attempt(format, usage, -1));
+    }
+
+    GatewayResponse openFileContent(
+            ApacheLlmTransport.Request request, long expectedSize, RequestAbortSignal abort, long deadline)
+            throws IOException, InterruptedException {
+        if (expectedSize < 0 || expectedSize > responseLimit) throw OpenAiApi.Failure.provider();
+        return dispatch(request, abort, deadline, new Attempt(null, null, expectedSize));
     }
 
     GatewayResponse openText(
@@ -309,8 +316,9 @@ final class OpenAiStreams implements AutoCloseable {
         final NativeFrames nativeFrames;
         final AnthropicOutputEvents messages;
         final OpenAiSpeech.Format speechFormat;
-        boolean speechFixedLength;
-        int speechRemaining;
+        final long fileSize;
+        boolean binaryFixedLength;
+        int binaryRemaining;
         final long firstDeadline = System.nanoTime() + firstNanos;
         ByteBuffer batch;
         ScheduledFuture<?> timer;
@@ -335,6 +343,7 @@ final class OpenAiStreams implements AutoCloseable {
             this.anthropic = anthropic;
             messages = null;
             speechFormat = null;
+            fileSize = -1;
         }
 
         Attempt(OpenAiResponseEvents responses, OpenAiResponsesChatEvents bridge, LlmUsageAttempt usage) {
@@ -346,6 +355,7 @@ final class OpenAiStreams implements AutoCloseable {
             nativeFrames = null;
             messages = null;
             speechFormat = null;
+            fileSize = -1;
         }
 
         Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage) {
@@ -357,9 +367,11 @@ final class OpenAiStreams implements AutoCloseable {
             anthropic = null;
             nativeFrames = null;
             speechFormat = null;
+            fileSize = -1;
         }
 
-        Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage) {
+        Attempt(OpenAiSpeech.Format format, LlmUsageAttempt usage, long fileSize) {
+            this.fileSize = fileSize;
             this.usage = usage;
             speechFormat = format;
             responses = null;
@@ -381,29 +393,38 @@ final class OpenAiStreams implements AutoCloseable {
             }
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
-            var response = input.headers(speechFormat == null ? firstDeadline : Math.min(firstDeadline, deadline));
+            boolean binary = speechFormat != null || fileSize >= 0;
+            var response = input.headers(binary ? Math.min(firstDeadline, deadline) : firstDeadline);
+            if (fileSize >= 0 && response.statusCode() == 404) throw OpenAiFiles.notFound();
             if (responses != null) responses.checkStatus(response.statusCode());
             OpenAiChatAdapter.checkStatus(response.statusCode(), response.headers());
-            if (speechFormat != null) {
-                int length = OpenAiSpeech.length(response.headers(), speechFormat, responseLimit);
-                speechFixedLength = length >= 0;
-                speechRemaining = speechFixedLength ? length : responseLimit;
-                byte[] first = nextSpeech(Math.min(firstDeadline, deadline));
-                if (first == null) throw OpenAiApi.Failure.provider();
+            if (binary) {
+                int length = fileSize >= 0
+                        ? OpenAiFilesWire.contentLength(response.headers(), (int) fileSize)
+                        : OpenAiSpeech.length(response.headers(), speechFormat, responseLimit);
+                binaryFixedLength = length >= 0;
+                binaryRemaining = binaryFixedLength ? length : responseLimit;
+                byte[] first = nextBinary(Math.min(firstDeadline, deadline));
+                if (first == null) {
+                    if (fileSize != 0) throw OpenAiApi.Failure.provider();
+                    finish(SUCCESS);
+                    return GatewayResponse.of(200, "application/octet-stream", new byte[0])
+                            .withNoStore();
+                }
                 if (usage != null) usage.content();
                 handOff();
                 return GatewayResponse.stream(
                         200,
                         Map.of(
                                 "content-type",
-                                speechFormat.mediaType(),
+                                fileSize >= 0 ? "application/octet-stream" : speechFormat.mediaType(),
                                 "cache-control",
                                 "no-store",
                                 "pragma",
                                 "no-cache",
                                 "x-content-type-options",
                                 "nosniff"),
-                        sink -> produceSpeech(sink, first, deadline),
+                        sink -> produceBinary(sink, first, deadline),
                         () -> finish(CLIENT_CLOSED));
             }
             var types = response.headers().allValues("content-type");
@@ -424,28 +445,29 @@ final class OpenAiStreams implements AutoCloseable {
             }
         }
 
-        private byte[] nextSpeech(long deadline) throws IOException, InterruptedException {
+        private byte[] nextBinary(long deadline) throws IOException, InterruptedException {
             checkActive();
             var bytes = input.readOrEnd(deadline);
             if (bytes == null) {
-                if (speechFixedLength && speechRemaining != 0) throw new IOException("Provider audio is truncated");
+                if (binaryFixedLength && binaryRemaining != 0)
+                    throw new IOException("Provider binary response is truncated");
                 return null;
             }
             int count = bytes.remaining();
-            if (count > speechRemaining) throw new IOException("Provider audio exceeded the response limit");
-            speechRemaining -= count;
+            if (count > binaryRemaining) throw new IOException("Provider binary response exceeded the response limit");
+            binaryRemaining -= count;
             byte[] chunk = new byte[count];
             bytes.get(chunk);
             return chunk;
         }
 
-        private void produceSpeech(GatewayStreamSink sink, byte[] chunk, long deadline) throws Exception {
+        private void produceBinary(GatewayStreamSink sink, byte[] chunk, long deadline) throws Exception {
             try {
                 while (sink.isOpen()) {
                     write(sink, chunk, null);
                     if (!sink.isOpen()) return;
                     try {
-                        chunk = nextSpeech(Math.min(deadline, System.nanoTime() + idleNanos));
+                        chunk = nextBinary(Math.min(deadline, System.nanoTime() + idleNanos));
                     } catch (HttpTimeoutException e) {
                         finish(TIMEOUT);
                         throw e;
@@ -592,7 +614,7 @@ final class OpenAiStreams implements AutoCloseable {
                 input.cancel();
                 if (writing != null && writing != Thread.currentThread()) writing.interrupt();
                 timer.cancel(false);
-                if (speechFormat != null) counts = null;
+                if (speechFormat != null || fileSize >= 0) counts = null;
                 else if (messages != null) counts = messages.counts();
                 else if (anthropic != null) counts = anthropic.counts();
                 else if (responses == null) counts = chunks.counts();

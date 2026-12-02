@@ -46,6 +46,7 @@ import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
+import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
@@ -529,7 +530,7 @@ final class ApplicationRoutes {
                             secretCipher,
                             telemetry,
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)))
-                    .register(router);
+                    .register(router, stores.find(LlmFileStore.class).orElse(null));
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
