@@ -952,6 +952,8 @@ public final class LlmManagementApi {
 
     private GatewayResponse purgeChatCache(GatewayRequest request) throws SQLException {
         var model = requireChatModel(request);
+        if (model.capability() == LlmRegistry.Capability.RERANK)
+            throw new BadInput("Response caching is unavailable for rerank aliases");
         long expected = version(body(request, "version"), false);
         var current = registry.chatPolicy(model.teamId(), model.id());
         if (expected != current.version()) throw new LlmRegistry.Conflict();
@@ -1016,6 +1018,21 @@ public final class LlmManagementApi {
                         || policy.semanticRouting() != null
                         || policy.ensemble() != null))
             throw new BadInput("Only Headroom is supported for this model alias");
+        if (model.capability() == LlmRegistry.Capability.RERANK) {
+            if (policy.cacheTtlSeconds() != 0
+                    || policy.semanticCache() != null
+                    || policy.semanticRouting() != null
+                    || policy.ensemble() != null
+                    || policy.headroom() != null
+                    || policy.cacheBackend() != LlmRegistry.CacheBackend.MEMORY
+                    || policy.guardrails() != null
+                            && policy.guardrails().rules().stream()
+                                    .anyMatch(rule -> rule.direction() != LlmChatGuardrails.Direction.INPUT)
+                    || policy.externalGuardrails() != null
+                            && policy.externalGuardrails().direction() != LlmChatGuardrails.Direction.INPUT)
+                throw new BadInput("Only input guardrails are supported for this rerank alias");
+            return json(200, chatPolicyView(registry.replaceChatPolicy(model, policy)));
+        }
         var routing = semanticInput == null ? null : policy.semanticRouting();
         var ensemble = ensembleInput == null ? null : policy.ensemble();
         if (routing == null && ensemble == null)
@@ -1147,8 +1164,9 @@ public final class LlmManagementApi {
                 && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
                 && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT
                 && model.capability() != LlmRegistry.Capability.GEMINI_GENERATE
+                && model.capability() != LlmRegistry.Capability.RERANK
                 && !responsesPolicy(model.capability()))
-            throw new BadInput("This policy requires a Chat or stateless Responses model alias");
+            throw new BadInput("This policy requires a Chat, rerank or stateless Responses model alias");
         return model;
     }
 

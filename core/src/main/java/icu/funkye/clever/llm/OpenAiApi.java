@@ -604,6 +604,20 @@ public final class OpenAiApi {
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
         LlmExternalChatInspector.BeforeDispatch guardRevision = () -> recheckChatPolicy(caller, chatRoute, chatPolicy);
+        var rerankPolicy = rerank == null ? LlmRegistry.ChatPolicy.DISABLED : callers.chatPolicy(generationRoute);
+        if (rerankPolicy.guardrails() != null || rerankPolicy.externalGuardrails() != null) {
+            recheckChatPolicy(caller, generationRoute, rerankPolicy);
+            var view = OpenAiRerank.guardrailInput(rerank);
+            guardrails.inspectInput(
+                    rerankPolicy.guardrails(),
+                    rerankPolicy.externalGuardrails(),
+                    rerankPolicy.inspectorCredential(),
+                    view,
+                    deadline,
+                    abort,
+                    () -> recheckChatPolicy(caller, generationRoute, rerankPolicy));
+            OpenAiRerank.applyGuardrailInput(rerank, view);
+        }
         boolean inputMatched = guardrails.inspectInput(
                 chatPolicy.guardrails(),
                 chatPolicy.externalGuardrails(),
@@ -1010,6 +1024,16 @@ public final class OpenAiApi {
                     return adapter.generateImage(
                             image, model, provider, abort, dispatchKey, credentialId, attemptDeadline);
                 }
+                LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
+                        caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                            if (rerank != null) requireCurrentChatPolicy(route, rerankPolicy);
+                            else if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                            if (!wire.equals(freshWire)
+                                    || !secret.equals(freshSecret)
+                                    || !base.equals(freshBase)
+                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                            return null;
+                        });
                 if (AzureCohere.ADAPTER.equals(wire)) {
                     return adapter.invokeAzureCohere(
                             rerank,
@@ -1021,7 +1045,9 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             attemptDeadline,
-                            nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat));
+                            rerank == null
+                                    ? nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat)
+                                    : currentProvider);
                 }
                 if (rerank != null)
                     return adapter.rerank(
@@ -1033,16 +1059,8 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            attemptDeadline);
-                LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
-                        caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                            if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
-                            if (!wire.equals(freshWire)
-                                    || !secret.equals(freshSecret)
-                                    || !base.equals(freshBase)
-                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
-                            return null;
-                        });
+                            attemptDeadline,
+                            currentProvider);
                 if (responses != null && responses.media().remoteParts() > 0) {
                     var ids = responseIds(stored, binding, route, account, credentialId);
                     var verifyCurrentProvider = (LlmCallerStore.Recheck) () -> {

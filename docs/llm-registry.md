@@ -597,6 +597,9 @@ The usage ledger accepts consistent `usage.prompt_tokens`, `usage.input_tokens` 
 
 Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
 
+
+Rerank aliases support local input block and redaction rules and Presidio input inspection. Configure them with `PUT /teams/{team}/llm/models/{model}/chat-policy`. Set `cache_ttl_seconds` to `0` and use the `input` direction. Clever checks the query and every document before reserving provider quota, then forwards the redacted text in the original string or text-object shape. The policy version is rechecked before each provider attempt.
+
 ### Decision models
 
 Create an alias with capability `decisions`, select an OpenAI-compatible provider that serves `POST /decisions`, enter the provider model ID, and grant the alias to the caller. Both caller formats use the same bounded JSON request, model grants, target selection, quota, budget and usage handling as other non-streaming inference operations.

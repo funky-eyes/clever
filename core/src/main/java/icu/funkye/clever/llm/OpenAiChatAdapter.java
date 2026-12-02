@@ -204,7 +204,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 anthropic);
         if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
         var usage = begin(key, credential, model, input.stream());
-        verifyResponsesFiles(beforeSend, usage, abort);
+        verifyBeforeSend(beforeSend, usage, abort);
         return completeResponsesFromChat(input, chat, model, request, abort, deadline, anthropic, false, usage);
     }
 
@@ -294,7 +294,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline);
         if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
         var usage = begin(key, credential, model, input.stream());
-        verifyResponsesFiles(beforeSend, usage, abort);
+        verifyBeforeSend(beforeSend, usage, abort);
         if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
@@ -317,7 +317,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
-    private static void verifyResponsesFiles(
+    private static void verifyBeforeSend(
             LlmCallerStore.Recheck beforeSend, LlmUsageAttempt usage, RequestAbortSignal abort) throws Exception {
         if (beforeSend == null) return;
         try {
@@ -668,8 +668,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
-            long deadline)
-            throws IOException, InterruptedException {
+            long deadline,
+            LlmCallerStore.Recheck beforeSend)
+            throws Exception {
         if (!input.supportedBy(wire))
             throw Failure.invalid(input.nativeOption(), "The target does not support this rerank option.");
         var body = modelPayload(input.body(), model);
@@ -678,14 +679,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? bedrock.prepareRerank(input, model, base, secret, deadline, abort)
                 : upstreamRequest(OpenAiRerank.endpoint(base, wire), payload(body), secret, false, deadline);
         if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+        var usage = begin(key, credential, model, false);
+        verifyBeforeSend(beforeSend, usage, abort);
         return bufferedJsonResponse(
-                request,
-                bytes -> OpenAiRerank.response(bytes, model.name(), input),
-                model,
-                abort,
-                key,
-                credential,
-                deadline);
+                request, bytes -> OpenAiRerank.response(bytes, model.name(), input), abort, deadline, usage);
     }
 
     GatewayResponse decide(
@@ -1403,7 +1400,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         ApacheLlmTransport.Request request;
         try {
             var authorization = azure.authorizeCohere(secret, remaining(deadline), abort);
-            if (authorization.exchanged()) afterExchange.run();
+            if (authorization.exchanged() || rerank != null) afterExchange.run();
             remaining(deadline);
             if (abort.isAborted()) throw new IOException("Request aborted");
             var headers = new java.util.HashMap<>(authorization.headers());

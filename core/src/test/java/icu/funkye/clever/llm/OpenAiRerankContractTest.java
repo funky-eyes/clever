@@ -19,6 +19,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
@@ -36,6 +37,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -258,6 +260,8 @@ class OpenAiRerankContractTest {
                     json(gateway.post(PATH, token, REQUEST), 200);
                     assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
                     assertThat(observed).isEmpty();
+                    assertInputGuardrails(
+                            router, gateway, usage, modelPath, session, team, modelId, tokenId, token, observed);
                     assertRoutingSignals(
                             registry,
                             usage,
@@ -666,6 +670,66 @@ class OpenAiRerankContractTest {
         assertThat(response.path("adapter").asText()).isEqualTo(adapter);
         assertThat(response.toString()).doesNotContain(adapter + "-key");
         return response.path("id").asText();
+    }
+
+    private static void assertInputGuardrails(
+            Router router,
+            NettyHttp1TestServer gateway,
+            LlmUsageStore usage,
+            String modelPath,
+            String session,
+            String team,
+            String modelId,
+            String tokenId,
+            String token,
+            ConcurrentLinkedQueue<Wire> observed)
+            throws Exception {
+        String path = modelPath + "/" + modelId + "/chat-policy";
+        String policy =
+                """
+                {"version":0,"cache_ttl_seconds":0,"guardrails":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"BLOCK_DOCUMENT"},
+                  {"direction":"input","action":"redact","literal":"REDACT_DOCUMENT"}]}}
+                """;
+        var match = router.lookup("PUT", path);
+        var headers =
+                Map.of("authorization", List.of("Bearer " + session), "content-type", List.of("application/json"));
+        var invalid = new GatewayRequest(
+                "PUT",
+                path,
+                null,
+                headers,
+                policy.replaceFirst("input", "output").getBytes(StandardCharsets.UTF_8),
+                new InetSocketAddress("127.0.0.1", 0),
+                match.pathParams());
+        assertThat(match.handler().handle(invalid).status()).isEqualTo(400);
+        var update = new GatewayRequest(
+                "PUT",
+                path,
+                null,
+                headers,
+                policy.getBytes(StandardCharsets.UTF_8),
+                new InetSocketAddress("127.0.0.1", 0),
+                match.pathParams());
+        assertThat(match.handler().handle(update).status()).isEqualTo(200);
+        assertThat(json(gateway.get(path, session), 200).path("version").longValue())
+                .isOne();
+        long counted = usage.aggregate(team, tokenId, modelId).attempts();
+        var blocked = json(gateway.post(PATH, token, REQUEST.replace("keyword search", "BLOCK_DOCUMENT")), 422);
+        assertThat(blocked.at("/error/code").stringValue(null)).isEqualTo("guardrail_blocked");
+        assertThat(blocked.toString()).doesNotContain("BLOCK_DOCUMENT");
+        assertThat(observed).isEmpty();
+        assertThat(usage.aggregate(team, tokenId, modelId).attempts()).isEqualTo(counted);
+        json(
+                gateway.post(
+                        PATH,
+                        token,
+                        REQUEST.replace("keyword search", "REDACT_DOCUMENT").replace("向量检索", "REDACT_DOCUMENT")),
+                200);
+        var sent = observed.remove().body();
+        assertThat(sent.path("query").stringValue(null)).isEqualTo("[REDACTED]");
+        assertThat(sent.at("/documents/0").stringValue(null)).isEqualTo("[REDACTED]");
+        assertThat(observed).isEmpty();
     }
 
     private static void assertRoutingSignals(
