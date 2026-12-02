@@ -24,6 +24,18 @@ New inference requests prefer the primary account. A confirmed upstream 429 can 
 
 The alias, grants, pricing and team budget remain the same for both keys. The platform accounts panel shows admitted attempts and available upstream token counts from the last 24 hours. Account identity appears in the platform diagnostics view. Stateful Responses continuation IDs bind the original serving account and its credential version as well as the registered provider. Rotating or disabling a bound account, changing the provider registration, or finding the bound account unavailable prevents dispatch. Previously issued continuation IDs are eligible only for the original primary at the bound provider version. Provider-managed Files and jobs, auxiliary embedding probes, and panel or judge calls stay on the existing primary credential.
 
+## Qualify MiniMax M Plan quota signals
+
+With an authorized team test account, inject its M Plan key as `CLEVER_MINIMAX_M_PLAN_TEST_KEY` through your secret manager. Run the read-only probe with Python 3 and curl.
+
+```sh
+python3 scripts/probe_minimax_m_plan.py
+```
+
+The probe makes one HTTPS GET to the documented international MiniMax quota endpoint. It returns the observation time, HTTP and provider status, and allowlisted numeric fields for each quota row. It records the presence of known top-level balance fields and omits their contents. Keep samples alongside the matching usage-page observations for the 5-hour and weekly windows, including an exhausted window and a reset. Confirm the unit and interpretation of each field before using it. The provider CLI documents inconsistent meanings of the raw `*_usage_count` fields across responses. [MiniMax quota CLI source](https://github.com/MiniMax-AI/cli/blob/ae29aae57b05c2140c7ea6aba0a852763ffe7859/src/utils/quota.ts)
+
+Use `--anonymous` to capture the public error response. HTTP 200 can carry a provider authentication error. A zero exit status means the response contained a quota sample. Team eligibility, purchased Credit consumption, and charging controls require separate account evidence. [MiniMax usage rules](https://platform.minimax.io/docs/m-plan/usage-rules) · [Clever qualification issue](https://github.com/funky-eyes/clever/issues/285)
+
 ## Manage existing team-owned providers and aliases
 
 Use a management bearer credential with `llm.manage` for the target team. Team administrators receive this permission. Reads require `llm.read` on the same team. Configure the same `CLEVER_ENCRYPTION_KEY` on every replica before saving secrets.
