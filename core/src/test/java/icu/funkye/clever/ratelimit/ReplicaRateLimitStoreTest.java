@@ -3,6 +3,7 @@ package icu.funkye.clever.ratelimit;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -181,5 +182,39 @@ class ReplicaRateLimitStoreTest {
             for (var future : futures) if (future.get(10, TimeUnit.SECONDS)) allowed++;
             assertThat(allowed).isEqualTo(100);
         }
+    }
+
+    @Test
+    void concurrentDenialsShareTheAbsoluteResetTime() throws Exception {
+        try (var store = new ReplicaRateLimitStore();
+                var callers = Executors.newFixedThreadPool(2)) {
+            var scopes = new String[25_000];
+            for (int i = 0; i < scopes.length; i++) {
+                scopes[i] = "reset-" + i;
+                acquireSlowBucket(store, scopes[i], 1_000);
+            }
+            var start = new CyclicBarrier(2);
+            var expected = new RateLimitResult(false, 0, 61);
+            var early = callers.submit(() -> firstDenialMismatch(store, start, scopes, 2_000, expected));
+            var late = callers.submit(() -> firstDenialMismatch(store, start, scopes, 3_000, expected));
+            assertThat(early.get(15, TimeUnit.SECONDS)).isNull();
+            assertThat(late.get(15, TimeUnit.SECONDS)).isNull();
+        }
+    }
+
+    private static RateLimitResult firstDenialMismatch(
+            ReplicaRateLimitStore store, CyclicBarrier start, String[] scopes, long now, RateLimitResult expected)
+            throws Exception {
+        RateLimitResult firstMismatch = null;
+        for (String scope : scopes) {
+            start.await(5, TimeUnit.SECONDS);
+            var result = acquireSlowBucket(store, scope, now);
+            if (!result.equals(expected) && firstMismatch == null) firstMismatch = result;
+        }
+        return firstMismatch;
+    }
+
+    private static RateLimitResult acquireSlowBucket(ReplicaRateLimitStore store, String scope, long now) {
+        return store.acquire("p", scope, now, 1, 60_000, 1, RateLimitAlgorithm.TOKEN_BUCKET);
     }
 }

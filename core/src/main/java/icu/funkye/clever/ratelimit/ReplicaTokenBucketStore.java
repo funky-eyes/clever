@@ -135,9 +135,11 @@ final class ReplicaTokenBucketStore {
             try {
                 entry.expiresAt.accumulateAndGet(expires, Math::max);
                 entry.clock.advance(now);
-                var probe = entry.bucket.tryConsumeAndReturnRemaining(1);
+                var observation = entry.bucket.asVerbose().tryConsumeAndReturnRemaining(1);
+                var probe = observation.getValue();
                 long wait = probe.isConsumed() ? probe.getNanosToWaitForReset() : probe.getNanosToWaitForRefill();
-                long effectiveMillis = TimeUnit.NANOSECONDS.toMillis(entry.clock.currentTimeNanos());
+                // A concurrent caller can advance the shared clock after the wait was calculated.
+                long effectiveMillis = TimeUnit.NANOSECONDS.toMillis(observation.getOperationTimeNanos());
                 long waitMillis = TimeUnit.NANOSECONDS.toMillis(wait);
                 if (wait % 1_000_000 != 0) waitMillis = Math.addExact(waitMillis, 1);
                 long resetMillis = Math.addExact(effectiveMillis, waitMillis);
