@@ -33,6 +33,7 @@ public final class OpenAiApi {
     private final OpenAiChatAdapter adapter;
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
     private final LlmChatGuardrails guardrails;
+    private final LlmHeadroom headroom;
     private final LlmExactChatCache chatCache = new LlmExactChatCache();
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
     private final LlmSemanticProbe semanticProbe;
@@ -86,6 +87,7 @@ public final class OpenAiApi {
             LlmChatGuardrails guardrails) {
         this.callers = callers;
         this.guardrails = guardrails;
+        this.headroom = adapter.headroom(callers.targetPolicy());
         this.semanticProbe = new LlmSemanticProbe(callers, adapter, telemetry);
         this.semanticRouting = new LlmSemanticRouting(semanticProbe);
         this.adapter = adapter;
@@ -438,6 +440,7 @@ public final class OpenAiApi {
                         && !audioOutput
                         && chatPolicy.semanticRouting() == null
                         && chatPolicy.ensemble() == null
+                        && chatPolicy.headroom() == null
                         && !inputMatched
                         && request.headerValues(LlmTargetSelection.SESSION_HEADER)
                                 .isEmpty()
@@ -616,7 +619,7 @@ public final class OpenAiApi {
             var route = routes.get(index);
             boolean last = index + 1 == routes.size();
             var key = new LlmUsageStore.Key(requestId, attempt + embeddingOrdinal);
-            var remaining = adapter.remaining(deadline);
+            adapter.remaining(deadline);
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
             LlmProviderAccountStore.Plan accountPlan;
             try {
@@ -645,6 +648,32 @@ public final class OpenAiApi {
                 accountRefreshes = 0;
                 continue;
             }
+            var outboundBody = plainChat
+                            && !audioInput
+                            && !audioOutput
+                            && "openai".equals(route.adapter())
+                            && chatPolicy.headroom() != null
+                    ? headroom.compress(body, route.providerModel(), chatPolicy.headroom(), deadline, abort, () -> {
+                        try {
+                            callers.dispatchAccount(caller, route, account, (id, model, wire, base, secret) -> {
+                                requireCurrentChatPolicy(route, chatPolicy);
+                                return null;
+                            });
+                        } catch (LlmProviderAccountStore.Unavailable stale) {
+                            throw new LlmRegistry.Conflict();
+                        }
+                    })
+                    : body;
+            if (outboundBody != body)
+                guardrails.inspectInput(
+                        chatPolicy.guardrails(),
+                        chatPolicy.externalGuardrails(),
+                        chatPolicy.inspectorCredential(),
+                        outboundBody,
+                        deadline,
+                        abort,
+                        guardRevision);
+            var remaining = adapter.remaining(deadline);
             LlmHealthAttempt health = null;
             if (route.health() != null) {
                 var store = callers.healthStore();
@@ -792,7 +821,7 @@ public final class OpenAiApi {
                     return adapter.completeText(
                             completions, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 return adapter.complete(
-                        body,
+                        outboundBody,
                         model,
                         base,
                         secret,

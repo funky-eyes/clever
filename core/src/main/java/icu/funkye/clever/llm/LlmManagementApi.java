@@ -886,7 +886,8 @@ public final class LlmManagementApi {
                 "external_guardrails",
                 "semantic_cache",
                 "semantic_routing",
-                "ensemble");
+                "ensemble",
+                "headroom");
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
@@ -914,7 +915,8 @@ public final class LlmManagementApi {
                     external.credential(),
                     semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()),
                     semanticRouting,
-                    ensemble);
+                    ensemble,
+                    headroomPolicy(input.get("headroom"), current.headroom()));
         } catch (IllegalArgumentException invalid) {
             throw new BadInput("Invalid Chat policy");
         }
@@ -982,6 +984,31 @@ public final class LlmManagementApi {
                 config, credential == null ? current.inspectorCredential() : credential.textValue());
     }
 
+    private LlmHeadroom.Policy headroomPolicy(JsonNode input, LlmHeadroom.Policy current) {
+        if (input == null) return current;
+        if (input.isNull()) return null;
+        if (!(input instanceof ObjectNode object)) throw new BadInput("Invalid Headroom configuration");
+        var configJson = object.deepCopy();
+        var credential = configJson.remove("credential");
+        var config = LlmHeadroom.Config.parse(configJson);
+        boolean changedEndpoint =
+                current == null || !current.config().endpoint().equals(config.endpoint());
+        if (changedEndpoint) {
+            if (current != null && current.credential() != null && credential == null)
+                throw new BadInput(
+                        "Changing the Headroom endpoint requires a replacement credential or explicit clear");
+            try {
+                targets.validate(config.endpoint());
+            } catch (RuntimeException invalid) {
+                throw new BadInput("Invalid or disallowed Headroom endpoint");
+            }
+        }
+        if (credential != null && !credential.isNull() && !credential.isTextual())
+            throw new BadInput("Invalid Headroom credential");
+        String retained = current == null ? null : current.credential();
+        return new LlmHeadroom.Policy(config, credential == null ? retained : credential.textValue());
+    }
+
     private LlmSemanticChatCache.Settings semanticChatPolicy(
             JsonNode input, LlmRegistry.ChatPolicy current, String team, int ttl) throws SQLException {
         if (input == null) return ttl == 0 ? null : current.semanticCache();
@@ -1018,6 +1045,13 @@ public final class LlmManagementApi {
         var value = JSON.createObjectNode()
                 .put("version", policy.version())
                 .put("cache_ttl_seconds", policy.cacheTtlSeconds());
+        if (policy.headroom() != null)
+            value.set(
+                    "headroom",
+                    policy.headroom()
+                            .config()
+                            .toJson()
+                            .put("has_credential", policy.headroom().credential() != null));
         if (policy.guardrails() == null) value.putNull("guardrails");
         else value.set("guardrails", policy.guardrails().toJson());
         if (policy.externalGuardrails() != null)

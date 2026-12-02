@@ -76,6 +76,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.maxResponseBytes = maxResponseBytes;
     }
 
+    LlmHeadroom headroom(UpstreamTargetPolicy targets) {
+        return new LlmHeadroom(http, targets);
+    }
+
     LlmUsageStore usageStore() {
         return usageStore;
     }

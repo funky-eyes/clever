@@ -246,7 +246,8 @@ public interface LlmRegistry {
             String inspectorCredential,
             LlmSemanticChatCache.Settings semanticCache,
             LlmSemanticRouting.Settings semanticRouting,
-            LlmChatEnsemble.Settings ensemble) {
+            LlmChatEnsemble.Settings ensemble,
+            LlmHeadroom.Policy headroom) {
         public static final int MAX_CACHE_TTL_SECONDS = 3600;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
@@ -272,6 +273,27 @@ public interface LlmRegistry {
                     null);
         }
 
+        public ChatPolicy(
+                long version,
+                LlmChatGuardrails.Policy guardrails,
+                int cacheTtlSeconds,
+                LlmExternalChatInspector.Config externalGuardrails,
+                String inspectorCredential,
+                LlmSemanticChatCache.Settings semanticCache,
+                LlmSemanticRouting.Settings semanticRouting,
+                LlmChatEnsemble.Settings ensemble) {
+            this(
+                    version,
+                    guardrails,
+                    cacheTtlSeconds,
+                    externalGuardrails,
+                    inspectorCredential,
+                    semanticCache,
+                    semanticRouting,
+                    ensemble,
+                    null);
+        }
+
         public ChatPolicy {
             if (version < 0
                     || cacheTtlSeconds < 0
@@ -282,6 +304,8 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("External guardrail configuration is required");
             if (semanticRouting != null && ensemble != null)
                 throw new IllegalArgumentException("Select a single Chat routing mode");
+            if (ensemble != null && headroom != null)
+                throw new IllegalArgumentException("Headroom requires direct Chat routing.");
             LlmExternalChatInspector.validateCredential(inspectorCredential);
         }
 

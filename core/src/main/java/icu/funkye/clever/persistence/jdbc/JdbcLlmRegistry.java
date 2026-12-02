@@ -7,6 +7,7 @@ import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmChatEnsemble;
 import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
+import icu.funkye.clever.llm.LlmHeadroom;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
@@ -299,7 +300,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 """
                 SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds,
                        chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache,
-                       chat_semantic_routing,chat_ensemble
+                       chat_semantic_routing,chat_ensemble,chat_headroom,chat_headroom_secret_enc
                 FROM clever_llm_model WHERE team_id=? AND id=?
                 """,
                 row -> {
@@ -335,7 +336,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                         : LlmSemanticRouting.Settings.parse(CHAT_GUARDRAILS.readValue(routingJson)),
                                 ensembleJson == null
                                         ? null
-                                        : LlmChatEnsemble.Settings.parse(CHAT_GUARDRAILS.readValue(ensembleJson)));
+                                        : LlmChatEnsemble.Settings.parse(CHAT_GUARDRAILS.readValue(ensembleJson)),
+                                readHeadroom(team, modelId, row.getString(11), row.getString(12)));
                     } catch (RuntimeException invalid) {
                         throw new SQLException("Invalid stored Chat policy");
                     }
@@ -368,15 +370,21 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 policy.inspectorCredential(),
                 policy.semanticCache(),
                 policy.semanticRouting(),
-                policy.ensemble());
+                policy.ensemble(),
+                policy.headroom());
         String sealed = saved.inspectorCredential() == null
                 ? null
                 : cipher.seal(inspectorContext(team, modelId, saved.externalGuardrails()), saved.inspectorCredential());
+        String sealedHeadroom = saved.headroom() == null || saved.headroom().credential() == null
+                ? null
+                : cipher.seal(
+                        headroomContext(team, modelId, saved.headroom().config()),
+                        saved.headroom().credential());
         try (var connection = db.getConnection()) {
             connection.setAutoCommit(false);
             try {
                 if (expectedModel != null) lockChatRoutingVersion(connection, expectedModel);
-                updateChatPolicy(connection, team, modelId, policy.version(), saved, sealed);
+                updateChatPolicy(connection, team, modelId, policy.version(), saved, sealed, sealedHeadroom);
                 connection.commit();
             } catch (SQLException | RuntimeException failure) {
                 connection.rollback();
@@ -415,7 +423,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private static void updateChatPolicy(
-            Connection connection, String team, String modelId, long expectedVersion, ChatPolicy saved, String sealed)
+            Connection connection,
+            String team,
+            String modelId,
+            long expectedVersion,
+            ChatPolicy saved,
+            String sealed,
+            String sealedHeadroom)
             throws SQLException {
         try (var update = prepare(
                 connection,
@@ -423,7 +437,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 UPDATE clever_llm_model
                 SET chat_policy_version=?,chat_guardrails=?,chat_cache_ttl_seconds=?,
                     chat_external_guardrails=?,chat_inspector_secret_enc=?,chat_semantic_cache=?,
-                    chat_semantic_routing=?,chat_ensemble=?
+                    chat_semantic_routing=?,chat_ensemble=?,chat_headroom=?,chat_headroom_secret_enc=?
                 WHERE team_id=? AND id=? AND chat_policy_version=?
                 """,
                 saved.version(),
@@ -440,11 +454,33 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         ? null
                         : saved.semanticRouting().toJson().toString(),
                 saved.ensemble() == null ? null : saved.ensemble().toJson().toString(),
+                saved.headroom() == null
+                        ? null
+                        : saved.headroom().config().toJson().toString(),
+                sealedHeadroom,
                 team,
                 modelId,
                 expectedVersion)) {
             if (update.executeUpdate() != 1) throw new Conflict();
         }
+    }
+
+    private LlmHeadroom.Policy readHeadroom(String team, String modelId, String json, String sealed)
+            throws SQLException {
+        if (json == null) {
+            if (sealed != null) throw new SQLException("Invalid stored Headroom configuration");
+            return null;
+        }
+        var config = LlmHeadroom.Config.parse(CHAT_GUARDRAILS.readValue(json));
+        String credential = sealed == null
+                ? null
+                : cipher.open(headroomContext(team, modelId, config), sealed)
+                        .orElseThrow(() -> new SQLException("Invalid stored Headroom credential"));
+        return new LlmHeadroom.Policy(config, credential);
+    }
+
+    private static String headroomContext(String team, String modelId, LlmHeadroom.Config config) {
+        return "llm-chat-headroom:" + team + ":" + modelId + ":" + config.apiBase();
     }
 
     private static String inspectorContext(String team, String modelId, LlmExternalChatInspector.Config external) {

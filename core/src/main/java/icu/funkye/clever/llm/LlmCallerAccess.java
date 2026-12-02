@@ -54,6 +54,10 @@ public final class LlmCallerAccess {
         this.targets = targets;
     }
 
+    UpstreamTargetPolicy targetPolicy() {
+        return targets;
+    }
+
     public List<LlmCallerStore.Alias> discover(GatewayRequest request) throws Exception {
         return discover(verify(request));
     }

@@ -36,6 +36,7 @@ type External = {
   entities: string[];
   timeout_ms: number;
 };
+type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean };
 type Semantic = { embedding_model_id: string; threshold: number };
 type SemanticRouting = Semantic & {
   default_provider_id: string;
@@ -49,6 +50,7 @@ type Policy = {
   guardrails: { mode: keyof typeof modes; rules: GuardrailRule[] } | null;
   cache_ttl_seconds: number;
   external_guardrails?: (External & { has_credential: boolean }) | null;
+  headroom?: (Headroom & { has_credential: boolean }) | null;
   semantic_cache?: Semantic | null;
   semantic_routing?: SemanticRouting | null;
   ensemble?: Ensemble | null;
@@ -62,6 +64,10 @@ type Fields = {
   external: External;
   inspectorCredentialMode: keyof typeof credentialModes;
   inspectorCredential?: string;
+  headroomEnabled: boolean;
+  headroom: Headroom;
+  headroomCredentialMode: keyof typeof credentialModes;
+  headroomCredential?: string;
   semanticEnabled: boolean;
   semantic: Semantic;
   routingMode: keyof typeof routingModes;
@@ -102,6 +108,10 @@ function policyView(raw: unknown, invalid: string): Policy {
     || !Array.isArray(external.entities) || !validEntities(external.entities)
     || !Number.isInteger(external.timeout_ms) || external.timeout_ms < 50 || external.timeout_ms > 2000
     || typeof external.has_credential !== 'boolean')) throw new Error(invalid);
+  const headroom = value.headroom;
+  if (headroom != null && (typeof headroom.api_base !== 'string' || !headroom.api_base || headroom.api_base.length > 2048
+    || !Number.isInteger(headroom.timeout_ms) || headroom.timeout_ms < 1 || headroom.timeout_ms > 60000
+    || typeof headroom.fail_open !== 'boolean' || typeof headroom.has_credential !== 'boolean')) throw new Error(invalid);
   const semantic = value.semantic_cache;
   if (semantic != null && (typeof semantic.embedding_model_id !== 'string' || !semantic.embedding_model_id
     || !Number.isFinite(semantic.threshold) || semantic.threshold < minThreshold || semantic.threshold > 1
@@ -140,6 +150,8 @@ export function LlmChatPolicy({
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
   const externalEnabled = Form.useWatch('externalEnabled', form);
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
+  const headroomEnabled = Form.useWatch('headroomEnabled', form);
+  const headroomCredentialMode = Form.useWatch('headroomCredentialMode', form);
   const semanticEnabled = Form.useWatch('semanticEnabled', form);
   const ttl = Form.useWatch('cache_ttl_seconds', form);
   const routingMode = Form.useWatch('routingMode', form);
@@ -150,6 +162,7 @@ export function LlmChatPolicy({
   const saving = useRef(false);
   const [version, setVersion] = useState<number>();
   const [externalEndpointWithCredential, setExternalEndpointWithCredential] = useState<string>();
+  const [headroomBaseWithCredential, setHeadroomBaseWithCredential] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [fallbackIds, setFallbackIds] = useState<string[]>();
@@ -174,6 +187,7 @@ export function LlmChatPolicy({
     saving.current = false;
     setVersion(undefined);
     setExternalEndpointWithCredential(undefined);
+    setHeadroomBaseWithCredential(undefined);
     setBusy(false);
     setError('');
     void api(path, { signal: controller.signal, cache: 'no-store' }).then((raw) => {
@@ -181,6 +195,8 @@ export function LlmChatPolicy({
       const value = policyView(raw, t('llmInvalidResponse'));
       const external = value.external_guardrails;
       setExternalEndpointWithCredential(external?.has_credential ? external.endpoint : undefined);
+      const headroom = value.headroom;
+      setHeadroomBaseWithCredential(headroom?.has_credential ? headroom.api_base : undefined);
       form.setFieldsValue({
         guardrails_enabled: value.guardrails !== null,
         mode: value.guardrails?.mode ?? 'monitor',
@@ -193,6 +209,13 @@ export function LlmChatPolicy({
         } : { ...defaultExternal, entities: [] },
         inspectorCredentialMode: 'keep',
         inspectorCredential: undefined,
+        headroomEnabled: !!headroom,
+        headroom: {
+          api_base: headroom?.api_base ?? '', timeout_ms: headroom?.timeout_ms ?? 60000,
+          fail_open: headroom?.fail_open ?? false,
+        },
+        headroomCredentialMode: 'keep',
+        headroomCredential: undefined,
         semanticEnabled: !!value.semantic_cache,
         semantic: value.semantic_cache ?? { embedding_model_id: '', threshold: 0.98 },
         routingMode: value.semantic_routing ? 'semantic' : value.ensemble ? 'ensemble' : 'standard',
@@ -256,6 +279,15 @@ export function LlmChatPolicy({
       setError(t('llmExternalEndpointCredential'));
       return;
     }
+    if (values.headroomEnabled && values.routingMode === 'ensemble') {
+      setError(t('llmHeadroomEnsemble'));
+      return;
+    }
+    if (values.headroomEnabled && headroomBaseWithCredential
+      && values.headroom.api_base !== headroomBaseWithCredential && values.headroomCredentialMode === 'keep') {
+      setError(t('llmHeadroomEndpointCredential'));
+      return;
+    }
     saving.current = true;
     setBusy(true);
     setError('');
@@ -269,6 +301,11 @@ export function LlmChatPolicy({
       guardrails: values.guardrails_enabled ? { mode: values.mode, rules } : null,
       cache_ttl_seconds: values.cache_ttl_seconds,
       external_guardrails: external,
+      headroom: !values.headroomEnabled ? null : {
+        ...values.headroom,
+        ...(values.headroomCredentialMode === 'replace' ? { credential: values.headroomCredential } : {}),
+        ...(values.headroomCredentialMode === 'clear' ? { credential: null } : {}),
+      },
       semantic_cache: values.cache_ttl_seconds > 0 && values.semanticEnabled ? values.semantic : null,
       semantic_routing: values.routingMode === 'semantic' ? values.semanticRouting : null,
       ensemble: values.routingMode === 'ensemble' ? values.ensemble : null,
@@ -385,6 +422,32 @@ export function LlmChatPolicy({
         </Form.Item>
         {credentialMode === 'replace' &&
           <Form.Item name="inspectorCredential" label={t('llmPresidioReplacementCredential')} preserve={false}
+            rules={[{ required: true, whitespace: true }]}>
+            <Input.Password maxLength={8192} autoComplete="new-password" />
+          </Form.Item>}
+      </>}
+      <Form.Item name="headroomEnabled" label={t('llmHeadroomEnable')} valuePropName="checked"
+        extra={t('llmHeadroomEgress')}>
+        <Switch />
+      </Form.Item>
+      {headroomEnabled && <>
+        <Form.Item name={['headroom', 'api_base']} label={t('llmHeadroomBase')}
+          rules={[{ required: true, whitespace: true }]}>
+          <Input maxLength={2048} placeholder="https://headroom.example" />
+        </Form.Item>
+        <Form.Item name={['headroom', 'timeout_ms']} label={t('llmHeadroomTimeout')}
+          rules={[{ required: true, type: 'integer', min: 1, max: 60000 }]}>
+          <InputNumber min={1} max={60000} precision={0} />
+        </Form.Item>
+        <Form.Item name={['headroom', 'fail_open']} label={t('llmHeadroomFailOpen')} valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Form.Item name="headroomCredentialMode" label={t('llmHeadroomCredential')}
+          extra={headroomBaseWithCredential ? t('llmStored') : t('llmEmpty')}>
+          <Select options={options(credentialModes)} />
+        </Form.Item>
+        {headroomCredentialMode === 'replace' &&
+          <Form.Item name="headroomCredential" label={t('llmHeadroomReplacementCredential')} preserve={false}
             rules={[{ required: true, whitespace: true }]}>
             <Input.Password maxLength={8192} autoComplete="new-password" />
           </Form.Item>}

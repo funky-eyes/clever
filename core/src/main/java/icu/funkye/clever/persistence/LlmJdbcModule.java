@@ -134,7 +134,11 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods),
                 new JdbcMigration(27, "Conditional LLM spend budgets", LlmJdbcModule::createConditionalBudgets),
                 new JdbcMigration(
-                        28, "LLM provider resource tags and spend attribution", LlmJdbcModule::createProviderTags));
+                        28, "LLM provider resource tags and spend attribution", LlmJdbcModule::createProviderTags),
+                new JdbcMigration(29, "Headroom Chat compression policy", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_headroom", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "chat_headroom_secret_enc", "TEXT");
+                }));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
