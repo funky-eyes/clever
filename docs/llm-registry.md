@@ -153,7 +153,7 @@ Configure the same `CLEVER_LLM_BUDGET_WEBHOOK_URL` on every replica to deliver e
 
 ### Conditional spend budgets
 
-Use `/teams/{team}/llm/conditional-budgets` to cap spend for a subset of a team's requests. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`: `caller_id` (a managed LLM caller token), `model_id` (a team-visible model alias ID) and `provider_id` (an eligible provider ID). All supplied selectors must match. The provider selector follows the selected target, including fallback attempts.
+Open **Spend & budgets** and select **Add conditional budget** to cap spend for a subset of a team's requests. The same policies are available at `/teams/{team}/llm/conditional-budgets`. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`: `caller_id` (a managed LLM caller token), `model_id` (a team-visible model alias ID) and `provider_id` (an eligible provider ID). All supplied selectors must match. The provider selector follows the selected target, including fallback attempts.
 
 ```json
 {
