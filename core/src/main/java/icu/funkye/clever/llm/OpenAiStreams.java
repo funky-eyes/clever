@@ -668,6 +668,7 @@ final class OpenAiStreams implements AutoCloseable {
                         gemini.readBatch(batch);
                     } else {
                         batch = input.read(deadline);
+                    }
                     if (bedrockMessages != null) {
                         if (batch.remaining() > remainingBedrockBytes) throw OpenAiApi.Failure.provider();
                         remainingBedrockBytes -= batch.remaining();
