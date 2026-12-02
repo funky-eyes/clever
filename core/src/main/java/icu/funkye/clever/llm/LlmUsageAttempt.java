@@ -172,7 +172,7 @@ final class LlmUsageAttempt {
         return route.telemetry().startDetachedClientSpan(operation, dimensions);
     }
 
-    private static boolean traceModel(String value) {
+    static boolean traceModel(String value) {
         return value != null
                 && !value.contains("://")
                 && TRACE_MODEL.matcher(value).matches();

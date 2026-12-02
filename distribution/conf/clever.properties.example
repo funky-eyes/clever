@@ -476,6 +476,11 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.budget.webhook.url=
 # Optional bearer credential. Environment: CLEVER_LLM_BUDGET_WEBHOOK_BEARER.
 # clever.llm.budget.webhook.bearer=
+# Optional Datadog site for settled LLM usage metadata. Unset by default. Environment: CLEVER_LLM_DATADOG_SITE.
+# clever.llm.datadog.site=datadoghq.com
+# Service name on Datadog logs. Default: clever. Environment: CLEVER_LLM_DATADOG_SERVICE.
+# clever.llm.datadog.service=clever
+# Supply CLEVER_LLM_DATADOG_API_KEY from the deployment's secret source.
 # Legacy env-only MCP h2c switch: CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c. Prefer the hostname list below.
 # Direct cleartext HTTP/2 prior-knowledge MCP and Local Tool hostnames, comma separated. Environment: CLEVER_UPSTREAM_H2C_HOSTS.
 # clever.upstream.h2c.hosts=

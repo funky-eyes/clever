@@ -919,6 +919,14 @@ When valid provider usage is absent, Clever can estimate eligible text and funct
 
 The process-local `clever_llm_*` metrics count admitted requests, provider attempts, terminal outcomes and known tokens. Duration starts at dispatch preparation after accounting admission. First content is the first validated function-call delta, nonempty assistant text or refusal (the complete response for buffered JSON). Role-only events, heartbeats and usage frames do not count. Metrics use fixed dimensions. The usage table contains identifiers, timing, outcome and counts, with no message text or credential values.
 
+### Datadog Logs usage export
+
+For a deployment using JDBC usage accounting, set `CLEVER_LLM_DATADOG_SITE` to a supported Datadog site and supply `CLEVER_LLM_DATADOG_API_KEY` from the deployment's secret source. Sites include `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com` and `ddog-gov.com`. Set `CLEVER_LLM_DATADOG_SERVICE` to change the default service name, `clever`. Export is off when the site is unset.
+
+Each replica sends gzip-compressed JSON arrays to its site's fixed HTTPS endpoint at `/api/v2/logs`. Records include the operation and protocol when available, timing, outcome and provider-reported counts. Estimates and audio durations have separate fields. A configured upstream model is included only when it is a simple label and the registration contains no caller-supplied wildcard capture. The export excludes prompts, responses, tool content, HTTP headers, caller and tenant identities, request IDs and credentials. The Datadog key is used only in the intake authentication header. [Datadog Send logs API](https://docs.datadoghq.com/api/latest/logs/send-logs/)
+
+After an attempt's terminal write commits, the gateway adds it to a local queue of up to 1,024 events. The worker sends up to 64 records at a time. A full queue drops incoming events, and a failed delivery drops that batch. Shutdown gives the worker a short opportunity to drain. The export does not replay historical usage or provide durable delivery. Intake errors do not affect requests or accounting.
+
 ### Request and attempt diagnostics
 
 Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. The same ID is available as Anthropic `request-id` or OpenAI-style `x-request-id`. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.

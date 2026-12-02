@@ -18,12 +18,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 
 public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
     private final LlmSpendStore spend;
+    private volatile Consumer<Key> settledUsageObserver;
 
     public JdbcLlmUsageStore(DataSource db) {
         this.db = db;
@@ -33,6 +36,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     @Override
     public LlmSpendStore spend() {
         return spend;
+    }
+
+    public void observeSettledUsage(Consumer<Key> observer) {
+        settledUsageObserver = Objects.requireNonNull(observer);
     }
 
     private static final JsonMapper JSON =
@@ -396,6 +403,27 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long first,
             boolean refundable)
             throws SQLException {
+        boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable);
+        var observer = settledUsageObserver;
+        if (updated && observer != null) {
+            try {
+                observer.accept(key);
+            } catch (RuntimeException ignored) {
+                // Optional telemetry cannot change already-committed accounting.
+            }
+        }
+        return updated;
+    }
+
+    private boolean settle(
+            Key key,
+            LlmStreamOutcome outcome,
+            Counts counts,
+            Long audioDurationMillis,
+            long duration,
+            Long first,
+            boolean refundable)
+            throws SQLException {
         try (var c = db.getConnection()) {
             if (complete(c, FINISH_UNMETERED, key, outcome, counts, audioDurationMillis, duration, first)) return true;
             JdbcLlmQuotaStore.transaction(c);
@@ -412,6 +440,84 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;
+            }
+        }
+    }
+
+    /** The bounded metadata projection used by the asynchronous export worker. */
+    public record SettledUsage(
+            String operation,
+            String adapter,
+            String upstreamModel,
+            boolean streaming,
+            Boolean fallback,
+            long startedMillis,
+            String outcome,
+            String usageState,
+            long durationNanos,
+            Long firstContentNanos,
+            Long inputTokens,
+            Long outputTokens,
+            Long cachedTokens,
+            Long cacheCreationTokens,
+            Long audioDurationMillis) {}
+
+    public List<SettledUsage> settledUsage(List<Key> keys) throws SQLException {
+        if (keys.isEmpty()) return List.of();
+        if (keys.size() > 64) throw new IllegalArgumentException("Too many usage events");
+        String matching = String.join(" OR ", Collections.nCopies(keys.size(), "(u.request_id=? AND u.attempt_no=?)"));
+        String sql =
+                """
+                SELECT u.route_kind,p.adapter,
+                       CASE WHEN m.name=u.alias_name AND m.name NOT LIKE '%*%'
+                                 AND (m.catalog_model_id IS NULL OR s.name NOT LIKE '%*%') THEN
+                           CASE WHEN COALESCE(s.provider_id,m.provider_id)=u.provider_id
+                                     AND COALESCE(s.provider_model,m.provider_model)=u.provider_model
+                                THEN COALESCE(s.provider_model,m.provider_model)
+                                ELSE (SELECT MIN(f.provider_model) FROM clever_llm_fallback f
+                                      WHERE f.team_id=COALESCE(s.team_id,m.team_id)
+                                        AND f.model_id=COALESCE(s.id,m.id)
+                                        AND f.provider_id=u.provider_id
+                                        AND f.provider_model=u.provider_model) END
+                       END,
+                       u.streaming,u.route_fallback,COALESCE(u.route_started_ms,u.started_ms),u.outcome,
+                       u.usage_state,u.duration_ns,u.first_content_ns,u.input_tokens,u.output_tokens,
+                       u.cached_tokens,u.cache_creation_tokens,u.audio_duration_ms
+                FROM clever_llm_usage u LEFT JOIN clever_llm_provider p ON p.id=u.provider_id
+                LEFT JOIN clever_llm_model m ON m.id=u.model_id
+                LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
+                WHERE u.outcome<>'pending' AND (
+                """
+                        + matching + ")";
+        try (var connection = db.getConnection();
+                var statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(1);
+            int index = 1;
+            for (var key : keys) {
+                statement.setString(index++, key.requestId());
+                statement.setInt(index++, key.attempt());
+            }
+            try (var rows = statement.executeQuery()) {
+                var events = new ArrayList<SettledUsage>(keys.size());
+                while (rows.next()) {
+                    events.add(new SettledUsage(
+                            rows.getString(1),
+                            rows.getString(2),
+                            rows.getString(3),
+                            rows.getBoolean(4),
+                            rows.getObject(5, Boolean.class),
+                            rows.getLong(6),
+                            rows.getString(7),
+                            rows.getString(8),
+                            rows.getLong(9),
+                            rows.getObject(10, Long.class),
+                            rows.getObject(11, Long.class),
+                            rows.getObject(12, Long.class),
+                            rows.getObject(13, Long.class),
+                            rows.getObject(14, Long.class),
+                            rows.getObject(15, Long.class)));
+                }
+                return events;
             }
         }
     }

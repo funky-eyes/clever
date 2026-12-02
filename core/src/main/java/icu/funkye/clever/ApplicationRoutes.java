@@ -46,6 +46,7 @@ import icu.funkye.clever.llm.LlmBudgetNotifier;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmChatGuardrails;
+import icu.funkye.clever.llm.LlmDatadogUsageExporter;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJobStore;
@@ -87,6 +88,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcPluginSnapshotStoreDomain;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
@@ -520,6 +522,10 @@ final class ApplicationRoutes {
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
             var usage = stores.require(LlmUsageStore.class);
+            if (usage instanceof JdbcLlmUsageStore jdbcUsage) {
+                var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
+                if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
+            }
             explanationCleanup = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_EXPLANATION_CLEANUP, new LlmRequestExplanationCleanup(usage));
             budgetNotifier = LlmBudgetNotifier.fromSystem(usage.spend(), client, targets);
