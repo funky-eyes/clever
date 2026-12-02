@@ -286,7 +286,7 @@ public final class LlmManagementApi {
             }
             if (b.has("daily_limit")) {
                 var current = spend.budget(team(r)).budget();
-                requireLegacyDayVersion(budget.version(), current.version(), current.period());
+                requireLegacyDayVersion(budget.version(), current.version(), current.period(), current.timezone());
             }
             return json(200, budgetView(spend.replaceBudget(team(r), budget)));
         }));
@@ -311,7 +311,7 @@ public final class LlmManagementApi {
                 var budget = scopedBudget(input);
                 if (input.has("daily_limit")) {
                     var current = spend.scopedBudget(team(r), scope, subject).budget();
-                    requireLegacyDayVersion(budget.version(), current.version(), current.period());
+                    requireLegacyDayVersion(budget.version(), current.version(), current.period(), current.timezone());
                 }
                 return json(
                         200,
@@ -342,8 +342,9 @@ public final class LlmManagementApi {
 
     private record BudgetTerms(BigDecimal limit, LlmSpendStore.Period period, String timezone) {}
 
-    private static void requireLegacyDayVersion(long requested, long current, LlmSpendStore.Period period) {
-        if (requested != current || period != LlmSpendStore.Period.DAY) throw new LlmRegistry.Conflict();
+    private static void requireLegacyDayVersion(
+            long requested, long current, LlmSpendStore.Period period, String timezone) {
+        if (requested != current || !period.isUtcDay(timezone)) throw new LlmRegistry.Conflict();
     }
 
     private static BudgetTerms budgetTerms(ObjectNode input) {
@@ -544,7 +545,7 @@ public final class LlmManagementApi {
                 .put("resets_at_ms", resetsAt)
                 .putNull("daily_limit");
         if (limit == null) return result.putNull("limit").putNull("remaining").putNull("overrun");
-        if (period == LlmSpendStore.Period.DAY) result.put("daily_limit", moneyText(limit));
+        if (period.isUtcDay(timezone)) result.put("daily_limit", moneyText(limit));
         BigDecimal balance = limit.subtract(totals.charged());
         return result.put("limit", moneyText(limit))
                 .put("remaining", moneyText(balance.max(BigDecimal.ZERO)))

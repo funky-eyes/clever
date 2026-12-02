@@ -949,6 +949,40 @@ class LlmUsageContractTest {
         assertQuarterlyDenial(writer, caller, unpriced, "team", teamBudget.resetsAtMs());
         assertThat(reader.aggregate(team, caller, null).attempts()).isEqualTo(3);
         assertThat(peer.alerts(team, 100)).hasSize(5);
+        var daily = LlmSpendStore.Period.DAY;
+        String localZone = "America/New_York";
+        long localReset = daily.window(System.currentTimeMillis(), localZone).resetsAtMs();
+        var localDisabled = spend.replaceBudget(
+                team, new LlmSpendStore.Budget(teamBudget.budget().version() + 2, usd, null, daily, localZone));
+        var localCaller = peer.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        warnedCaller.budget().version() + 1, usd, BigDecimal.ZERO, block, List.of(), daily, localZone));
+        assertThat(spend.scopedBudget(team, callerScope, caller).budget()).isEqualTo(localCaller.budget());
+        assertSpendDenial(writer, caller, unpriced, "caller", daily, localReset);
+        peer.replaceScopedBudget(
+                team,
+                callerScope,
+                caller,
+                new LlmSpendStore.ScopedBudget(
+                        localCaller.budget().version(), usd, null, block, List.of(), daily, localZone));
+
+        var localProvider = spend.replaceScopedBudget(
+                team,
+                providerScope,
+                provider,
+                new LlmSpendStore.ScopedBudget(2, usd, BigDecimal.ZERO, block, List.of(), daily, localZone));
+        assertThat(peer.scopedBudget(team, providerScope, provider).budget()).isEqualTo(localProvider.budget());
+        assertSpendDenial(reader, caller, unpriced, "provider", daily, localReset);
+
+        var localTeam = peer.replaceBudget(
+                team,
+                new LlmSpendStore.Budget(localDisabled.budget().version(), usd, BigDecimal.ZERO, daily, localZone));
+        assertThat(spend.budget(team).budget()).isEqualTo(localTeam.budget());
+        assertSpendDenial(writer, caller, unpriced, "team", daily, localReset);
+        assertThat(reader.aggregate(team, caller, null).attempts()).isEqualTo(3);
     }
 
     private static String insertLegacyDailyAlert(HikariDataSource db, String team, String caller, long startsAt)
@@ -985,10 +1019,20 @@ class LlmUsageContractTest {
 
     private static void assertQuarterlyDenial(
             LlmUsageStore store, String caller, LlmRegistry.Model model, String scope, long resetsAt) {
+        assertSpendDenial(store, caller, model, scope, LlmSpendStore.Period.QUARTER, resetsAt);
+    }
+
+    private static void assertSpendDenial(
+            LlmUsageStore store,
+            String caller,
+            LlmRegistry.Model model,
+            String scope,
+            LlmSpendStore.Period period,
+            long resetsAt) {
         assertThatThrownBy(() -> store.begin(budgetAttempt(), caller, model, false, 0))
                 .isInstanceOfSatisfying(LlmSpendStore.Exceeded.class, exceeded -> {
                     assertThat(exceeded).hasMessageContaining(scope);
-                    assertThat(exceeded.period()).isEqualTo(LlmSpendStore.Period.QUARTER);
+                    assertThat(exceeded.period()).isEqualTo(period);
                     assertThat(exceeded.resetsAtMs()).isEqualTo(resetsAt);
                     assertThat(exceeded.retryAfter()).isPositive();
                     assertThat(resetsAt - exceeded.retryAfter() * 1_000)

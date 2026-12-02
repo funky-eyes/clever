@@ -424,7 +424,13 @@ public class LlmRegistryContractTest {
                 {"version":0,"currency":"USD","period":"quarter","timezone":"America/New_York","limit":"0"}
                 """;
         call(router, "PUT", teamBudget, owner, quarter.replace("America/New_York", "+08:00"), 400);
-        call(router, "PUT", teamBudget, owner, quarter.replace("\"quarter\"", "\"day\""), 400);
+        call(
+                router,
+                "PUT",
+                teamBudget,
+                owner,
+                quarter.replace("\"quarter\"", "\"day\"").replace("America/New_York", "UTC"),
+                400);
         call(router, "PUT", teamBudget, owner, quarter.replace("\"limit\"", "\"daily_limit\""), 400);
         var quarterly = call(router, "PUT", teamBudget, owner, quarter, 200);
         assertThat(quarterly.path("period").asText()).isEqualTo("quarter");
@@ -449,7 +455,7 @@ public class LlmRegistryContractTest {
         assertThat(refusal.headers().firstValueAsLong("retry-after").orElseThrow())
                 .isPositive();
         long version = quarterly.path("version").longValue();
-        for (String period : List.of("week", "month")) {
+        for (String period : List.of("day", "week", "month")) {
             var cap = JSON.createObjectNode()
                     .put("version", version)
                     .put("currency", "USD")
@@ -462,6 +468,20 @@ public class LlmRegistryContractTest {
             assertThat(updatedBudget.path("daily_limit").isNull()).isTrue();
             assertThat(call(router, "GET", teamBudget, owner, "", 200).path("resets_at_ms"))
                     .isEqualTo(updatedBudget.path("resets_at_ms"));
+            if ("day".equals(period)) {
+                var localReset = java.time.Instant.ofEpochMilli(
+                                updatedBudget.path("resets_at_ms").longValue())
+                        .atZone(java.time.ZoneId.of("Asia/Tokyo"));
+                assertThat(localReset.toLocalTime()).isEqualTo(java.time.LocalTime.MIDNIGHT);
+                call(
+                        router,
+                        "PUT",
+                        teamBudget,
+                        owner,
+                        "{\"version\":%d,\"currency\":\"USD\",\"daily_limit\":null}"
+                                .formatted(updatedBudget.path("version").longValue()),
+                        409);
+            }
             var denied = netty.post(
                     "/v1/chat/completions", issued.path("access_token").asText(), body.toString());
             assertThat(denied.statusCode()).isEqualTo(429);

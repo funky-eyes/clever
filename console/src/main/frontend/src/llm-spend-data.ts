@@ -43,10 +43,10 @@ export function readBudget(raw: unknown): Budget {
     || (value.period_start_ms !== undefined
       && (!timestamp(value.period_start_ms) || value.period_start_ms >= value.resets_at_ms)))
     throw new Error('invalid_llm_budget');
-  const terms = readBudgetTerms(value);
   const legacy = value.period === undefined && value.limit === undefined && value.timezone === undefined;
   const timezone = legacy ? 'UTC' : value.timezone;
-  if (!terms || !validBudgetTimezone(timezone) || (terms.period === 'day' && timezone !== 'UTC')
+  const terms = readBudgetTerms(value, timezone === 'UTC');
+  if (!terms || !validBudgetTimezone(timezone)
     || (!legacy && value.period_start_ms === undefined))
     throw new Error('invalid_llm_budget');
   return { ...value, ...terms, timezone };
@@ -93,14 +93,16 @@ export function readBudgetAlerts(raw: unknown): BudgetAlert[] {
   });
 }
 
-function readBudgetTerms(value: { period?: BudgetPeriod; limit?: string | null; daily_limit: string | null }) {
+function readBudgetTerms(
+  value: { period?: BudgetPeriod; limit?: string | null; daily_limit: string | null }, legacyDailyLimit = true,
+) {
   const legacy = value.period === undefined && value.limit === undefined;
   const period = legacy ? 'day' : value.period;
   const limit = legacy ? value.daily_limit : value.limit;
   if (period === undefined || !budgetPeriods.includes(period)
     || (limit !== null && (typeof limit !== 'string' || !monetary(limit))))
     return null;
-  if (period === 'day' ? value.daily_limit !== limit || isZeroBudgetLimit(limit) : value.daily_limit !== null)
+  if (period === 'day' && legacyDailyLimit ? value.daily_limit !== limit || isZeroBudgetLimit(limit) : value.daily_limit !== null)
     return null;
   return { period, limit };
 }

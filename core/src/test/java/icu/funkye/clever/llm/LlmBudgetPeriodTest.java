@@ -30,6 +30,23 @@ class LlmBudgetPeriodTest {
     }
 
     @Test
+    void daysFollowLocalMidnightAcrossBothDaylightSavingTransitions() {
+        String zone = "America/New_York";
+        assertThat(DAY.window(millis("2028-03-12T12:00:00Z"), zone))
+                .isEqualTo(new LlmSpendStore.Window(millis("2028-03-12T05:00:00Z"), millis("2028-03-13T04:00:00Z")));
+        assertThat(DAY.window(millis("2028-11-05T12:00:00Z"), zone))
+                .isEqualTo(new LlmSpendStore.Window(millis("2028-11-05T04:00:00Z"), millis("2028-11-06T05:00:00Z")));
+        assertThat(DAY.window(millis("2028-11-06T05:00:00Z"), zone).startsAtMs())
+                .isEqualTo(millis("2028-11-06T05:00:00Z"));
+        assertThat(DAY.window(millis("2011-12-30T09:59:59.999Z"), "Pacific/Apia")
+                        .resetsAtMs())
+                .isEqualTo(millis("2011-12-30T10:00:00Z"));
+        var local = new LlmSpendStore.Budget(0, USD, BigDecimal.ZERO, DAY, zone);
+        assertThat(local.dailyLimit()).isNull();
+        assertThat(local.limit()).isZero();
+    }
+
+    @Test
     void quartersAdvanceAtExclusiveCalendarBoundaries() {
         assertWindow("2027-12-31T23:59:59.999Z", "UTC", "2027-10-01T00:00:00Z", "2028-01-01T00:00:00Z");
         assertWindow("2028-01-01T00:00:00Z", "UTC", "2028-01-01T00:00:00Z", "2028-04-01T00:00:00Z");
@@ -64,7 +81,7 @@ class LlmBudgetPeriodTest {
     @Test
     void rejectsUnknownZonesAndNonBlockingZeroLimits() {
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> new LlmSpendStore.Budget(0, USD, BigDecimal.ONE, DAY, "Asia/Tokyo"));
+                .isThrownBy(() -> new LlmSpendStore.Budget(0, USD, BigDecimal.ONE, DAY, "+09:00"));
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new LlmSpendStore.Budget(0, USD, BigDecimal.ONE, QUARTER, "Unknown/Timezone"));
         assertThatIllegalArgumentException()

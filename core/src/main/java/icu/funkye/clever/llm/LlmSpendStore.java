@@ -46,16 +46,17 @@ public interface LlmSpendStore {
             };
         }
 
-        private void validateTimezone(String timezone) {
-            if (this == DAY
-                    ? !"UTC".equals(timezone)
-                    : timezone == null || timezone.length() > 64 || !TIMEZONES.contains(timezone))
-                throw new IllegalArgumentException(
-                        "Daily budgets use UTC and other calendar budgets require an IANA timezone");
+        public boolean isUtcDay(String timezone) {
+            return this == DAY && "UTC".equals(timezone);
+        }
+
+        private static void validateTimezone(String timezone) {
+            if (timezone == null || timezone.length() > 64 || !TIMEZONES.contains(timezone))
+                throw new IllegalArgumentException("Expected an IANA budget timezone");
         }
 
         public Window window(long instantMillis, String timezone) {
-            if (this == DAY) {
+            if (isUtcDay(timezone)) {
                 long start = Math.floorDiv(instantMillis, DAY_MILLIS) * DAY_MILLIS;
                 return new Window(start, start + DAY_MILLIS);
             }
@@ -63,7 +64,10 @@ public interface LlmSpendStore {
             LocalDate local = Instant.ofEpochMilli(instantMillis).atZone(zone).toLocalDate();
             LocalDate first;
             LocalDate reset;
-            if (this == WEEK) {
+            if (this == DAY) {
+                first = local;
+                reset = local.plusDays(1);
+            } else if (this == WEEK) {
                 first = local.minusDays(local.getDayOfWeek().getValue() - 1);
                 reset = first.plusWeeks(1);
             } else if (this == MONTH) {
@@ -114,19 +118,20 @@ public interface LlmSpendStore {
 
     record Pricing(long version, Price price) {}
 
-    private static BigDecimal budgetLimit(Period period, BigDecimal limit) {
+    private static BigDecimal budgetLimit(Period period, String timezone, BigDecimal limit) {
         if (limit == null) return null;
         limit = amount(limit);
-        if (period == Period.DAY && limit.signum() == 0)
-            throw new IllegalArgumentException("Daily limit must be positive");
+        if (period.isUtcDay(timezone) && limit.signum() == 0)
+            throw new IllegalArgumentException("UTC daily limit must be positive");
         return limit;
     }
 
     record Budget(long version, Currency currency, BigDecimal limit, Period period, String timezone) {
         public Budget {
             Objects.requireNonNull(currency);
-            Objects.requireNonNull(period).validateTimezone(timezone);
-            limit = budgetLimit(period, limit);
+            Objects.requireNonNull(period);
+            Period.validateTimezone(timezone);
+            limit = budgetLimit(period, timezone, limit);
         }
 
         public Budget(long version, Currency currency, BigDecimal dailyLimit) {
@@ -134,7 +139,7 @@ public interface LlmSpendStore {
         }
 
         public BigDecimal dailyLimit() {
-            return period == Period.DAY ? limit : null;
+            return period.isUtcDay(timezone) ? limit : null;
         }
     }
 
@@ -167,13 +172,14 @@ public interface LlmSpendStore {
         public ScopedBudget {
             Objects.requireNonNull(currency);
             Objects.requireNonNull(enforcement);
-            Objects.requireNonNull(period).validateTimezone(timezone);
+            Objects.requireNonNull(period);
+            Period.validateTimezone(timezone);
             if (version < 0 || thresholds == null || thresholds.size() > 20)
                 throw new IllegalArgumentException("Invalid scoped budget");
             if (thresholds.stream().anyMatch(value -> value == null || value < 1 || value > 200)
                     || new HashSet<>(thresholds).size() != thresholds.size())
                 throw new IllegalArgumentException("Thresholds must be distinct percentages from 1 through 200");
-            limit = budgetLimit(period, limit);
+            limit = budgetLimit(period, timezone, limit);
             if (limit != null && limit.signum() == 0 && enforcement != Enforcement.BLOCK)
                 throw new IllegalArgumentException("A zero limit requires blocking enforcement");
             if (!thresholds.isEmpty() && (limit == null || limit.signum() == 0))
@@ -191,7 +197,7 @@ public interface LlmSpendStore {
         }
 
         public BigDecimal dailyLimit() {
-            return period == Period.DAY ? limit : null;
+            return period.isUtcDay(timezone) ? limit : null;
         }
     }
 

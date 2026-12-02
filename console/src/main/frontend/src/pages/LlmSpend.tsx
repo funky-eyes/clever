@@ -130,8 +130,10 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
   }>();
   const enabled = Form.useWatch('enabled', form);
   const period = Form.useWatch('period', form) ?? 'day';
+  const timezone = Form.useWatch('timezone', form) ?? 'UTC';
+  const utcDay = period === 'day' && timezone === 'UTC';
   const limitValue = Form.useWatch('limit', form);
-  const hardStop = period !== 'day' && isZeroBudgetLimit(limitValue);
+  const hardStop = !utcDay && isZeroBudgetLimit(limitValue);
   useEffect(() => {
     if (record) {
       const scoped = scope ? record as ScopedBudget : undefined;
@@ -160,7 +162,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
         const limit = value.enabled ? value.limit : null;
         void save({
           version: record.version, currency: value.currency, limit, period: value.period,
-          timezone: value.period === 'day' ? 'UTC' : value.timezone,
+          timezone: value.timezone,
           ...(scope ? {
             enforcement: value.enforcement ?? (record as ScopedBudget).enforcement,
             thresholds_pct: limit !== null && !isZeroBudgetLimit(limit) ? parseBudgetThresholds(value.thresholds ?? '') : [],
@@ -174,24 +176,24 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
           <Select<BudgetPeriod> style={{ minWidth: 180 }}
             options={budgetPeriods.map(value => ({ value, label: t(periodLabel[value]) }))} />
         </Form.Item>
-        {period !== 'day' && <Form.Item name="timezone"
+        <Form.Item name="timezone"
           label={t(period === 'quarter' ? 'llmBudgetTimezone' : 'llmBudgetCalendarTimezone')}
           rules={[{ validator: async (_, raw) => {
             if (!validBudgetTimezone(raw)) throw new Error(t('llmBudgetTimezoneInvalid'));
           }}]}>
           <AutoComplete style={{ minWidth: 210 }} options={timezoneOptions} placeholder="America/New_York"
             filterOption={(search, option) => option?.value.toLowerCase().includes(search.toLowerCase()) ?? false} />
-        </Form.Item>}
+        </Form.Item>
         <Form.Item name="currency" label={t('llmCurrency')} rules={[{ required: true }]}>
           <Select options={currencyOptions} style={{ width: 120 }} />
         </Form.Item>
         {enabled && <Form.Item name="limit" label={t(limitLabel[period])}
-          extra={hardStop ? t('llmBudgetQuarterZero') : undefined} dependencies={['period', 'enforcement']}
+          extra={hardStop ? t('llmBudgetQuarterZero') : undefined} dependencies={['period', 'timezone', 'enforcement']}
           rules={[
             { required: true, pattern: configuredAmount, message: t('llmMoneyFormat') },
             { validator: async (_, raw) => {
               if (!isZeroBudgetLimit(raw)) return;
-              if (period === 'day') throw new Error(t('llmBudgetDailyPositive'));
+              if (utcDay) throw new Error(t('llmBudgetDailyPositive'));
               if (scope && form.getFieldValue('enforcement') === 'warn') throw new Error(t('llmBudgetZeroBlockOnly'));
             }},
           ]}>

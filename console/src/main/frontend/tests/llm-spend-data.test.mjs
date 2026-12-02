@@ -33,6 +33,12 @@ test('explicit budget windows retain authoritative boundaries and reject ambiguo
     period_start_ms: Date.parse('2026-01-01T05:00:00Z'), resets_at_ms: Date.parse('2026-04-01T04:00:00Z'),
   };
   assert.deepEqual(readBudget(day), day);
+  const localDay = {
+    ...day, daily_limit: null, limit: '0', timezone: 'America/New_York', remaining: '0',
+    period_start_ms: Date.parse('2028-03-12T05:00:00Z'), resets_at_ms: Date.parse('2028-03-13T04:00:00Z'),
+  };
+  assert.deepEqual(readBudget(localDay), localDay);
+  assert.throws(() => readBudget({ ...localDay, timezone: 'UTC' }));
   assert.deepEqual(readBudget(quarter), quarter);
   for (const period of ['week', 'month']) {
     const budget = { ...quarter, period };

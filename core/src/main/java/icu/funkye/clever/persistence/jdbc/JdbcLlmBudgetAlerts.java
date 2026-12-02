@@ -44,8 +44,8 @@ final class JdbcLlmBudgetAlerts {
             throws SQLException {
         var hundredTimesCharged = charged.movePointRight(2);
         String target = StableKeyHash.composite(team, StableKeyHash.composite(scope.name(), subject));
-        // Preserve the daily outbox keys already issued to webhook consumers.
-        String intervalKey = budget.period() == Period.DAY
+        // Preserve the UTC daily outbox keys already issued to webhook consumers.
+        String intervalKey = budget.period().isUtcDay(budget.timezone())
                 ? Long.toString(window.startsAtMs())
                 : budget.period().wireName() + ":" + window.startsAtMs() + ":" + window.resetsAtMs();
         for (int percent : budget.thresholds()) {
