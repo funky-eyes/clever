@@ -117,6 +117,8 @@ public final class OpenAiApi {
         router.put("/v1/passthrough/{alias}", passthrough);
         router.patch("/v1/passthrough/{alias}", passthrough);
         router.delete("/v1/passthrough/{alias}", passthrough);
+        router.fallback(correlated(guarded(
+                request -> nativeOperation.invokeMounted(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));
         router.get("/v1/realtime", guarded(request -> {
             throw new Failure(
                     426,
@@ -196,6 +198,7 @@ public final class OpenAiApi {
             var trace = new LlmRequestExplanation(requestId, adapter.usageStore());
             var context = LlmRequestExplanation.bind(ScopedValue.where(REQUEST_ID, requestId), trace);
             GatewayResponse response = context.call(() -> handler.handle(request));
+            if (response == null) return null;
             trace.save(response);
             var headers = new HashMap<>(response.headers());
             headers.keySet()

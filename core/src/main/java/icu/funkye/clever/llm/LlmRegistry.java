@@ -149,7 +149,8 @@ public interface LlmRegistry {
             String selectedAccountId,
             Map<String, String> selectedAccountTags,
             String selectedMemberId,
-            LlmModelNetworks networks) {
+            LlmModelNetworks networks,
+            LlmPassthroughMatch passthroughMatch) {
         public Model {
             java.util.Objects.requireNonNull(networks);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
@@ -186,7 +187,8 @@ public interface LlmRegistry {
                     selectedAccountId,
                     selectedAccountTags,
                     selectedMemberId,
-                    LlmModelNetworks.NONE);
+                    LlmModelNetworks.NONE,
+                    null);
         }
 
         public Model(
@@ -216,7 +218,8 @@ public interface LlmRegistry {
                     null,
                     Map.of(),
                     null,
-                    networks);
+                    networks,
+                    null);
         }
 
         public Model(

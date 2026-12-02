@@ -28,21 +28,13 @@ final class LlmPassthroughWire {
             int space = value.indexOf(' ');
             if (space < 0 || !METHODS.contains(value.substring(0, space))) return null;
             String path = value.substring(space + 1);
-            if (path.length() < 2 || path.charAt(0) != '/') return null;
-            String[] segments = path.substring(1).split("/", -1);
-            for (int index = 0; index < segments.length; index++) {
-                String segment = segments[index];
-                if (index > 0 && index + 1 == segments.length && segment.isEmpty()) continue;
-                if (segment.isEmpty()
-                        || segment.equals(".")
-                        || segment.equals("..")
-                        || !segment.chars().allMatch(Operation::pathCharacter)) return null;
-            }
+            if (path.length() < 2 || !LlmPassthroughMatch.canonicalPath(path, 255)) return null;
             return new Operation(value.substring(0, space), path.substring(1));
         }
 
-        private static boolean pathCharacter(int c) {
-            return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || ".-_~".indexOf(c) >= 0;
+        String mountedPath(String remainder) {
+            if (remainder.isEmpty()) return path;
+            return (path.endsWith("/") ? path.substring(0, path.length() - 1) : path) + remainder;
         }
     }
 

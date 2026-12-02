@@ -1490,7 +1490,8 @@ public final class LlmManagementApi {
                 "version",
                 "capability",
                 "anthropic_prompt_cache",
-                "allowed_cidrs");
+                "allowed_cidrs",
+                "passthrough_match");
         LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
         long version = version(b, create);
         if (!create && (old.catalogModelId() != null || old.version() != version)) throw new LlmRegistry.Conflict();
@@ -1519,6 +1520,17 @@ public final class LlmManagementApi {
                 : create ? null : old.anthropicPromptCache();
         if (cache != null && !AnthropicPromptCache.supportsModel(selected.adapter(), upstream))
             throw new BadInput("Anthropic prompt caching requires a native Claude primary model");
+        var matchInput = b.get("passthrough_match");
+        LlmPassthroughMatch match;
+        try {
+            match = matchInput == null
+                    ? !create && capability == LlmRegistry.Capability.PASSTHROUGH ? old.passthroughMatch() : null
+                    : matchInput.isNull() ? null : LlmPassthroughMatch.parse(matchInput);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+        if (match != null && capability != LlmRegistry.Capability.PASSTHROUGH)
+            throw new BadInput("A passthrough match requires a passthrough model capability");
         if (!create && old.capability() != capability) {
             var routing = registry.fallbacks(team(r), old.id());
             requireTagRouting(capability, routing.routingTags());
@@ -1552,7 +1564,12 @@ public final class LlmManagementApi {
                 capability,
                 null,
                 cache,
-                networks);
+                Map.of(),
+                null,
+                Map.of(),
+                null,
+                networks,
+                match);
         if (create) registry.createModel(m);
         else registry.updateModel(m);
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
@@ -1639,6 +1656,8 @@ public final class LlmManagementApi {
             view.putObject("anthropic_prompt_cache")
                     .put("ttl", cache.ttl())
                     .put("max_breakpoints", cache.maxBreakpoints());
+        if (m.passthroughMatch() != null)
+            view.set("passthrough_match", m.passthroughMatch().toJson());
         return m.catalogModelId() == null ? view : view.put("catalog_model_id", m.catalogModelId());
     }
 

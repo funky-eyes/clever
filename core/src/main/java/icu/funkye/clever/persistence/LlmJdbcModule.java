@@ -172,7 +172,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         36,
                         "LLM model caller IP restrictions",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "allowed_cidrs", "TEXT")));
+                                connection, "clever_llm_model", "allowed_cidrs", "TEXT")),
+                new JdbcMigration(
+                        37,
+                        "Governed LLM passthrough mounts",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "passthrough_match", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

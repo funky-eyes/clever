@@ -42,6 +42,7 @@ final class NettyRequestAdapter {
                 remoteAddress,
                 Map.of(),
                 null,
-                requestAborted);
+                requestAborted,
+                target.rawPath());
     }
 }

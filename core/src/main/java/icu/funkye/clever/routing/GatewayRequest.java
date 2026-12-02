@@ -22,7 +22,35 @@ public record GatewayRequest(
         Map<String, String> pathParams,
         Principal principal,
         RequestAbortSignal requestAborted,
-        List<String> transportForwardedFor) {
+        String rawPath,
+        List<String> transportForwardedFor,
+        List<String> transportHosts) {
+
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress,
+            Map<String, String> pathParams,
+            Principal principal,
+            RequestAbortSignal requestAborted,
+            String rawPath) {
+        this(
+                method,
+                path,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                pathParams,
+                principal,
+                requestAborted,
+                rawPath,
+                null,
+                null);
+    }
 
     public GatewayRequest(
             String method,
@@ -67,7 +95,19 @@ public record GatewayRequest(
             Map<String, String> pathParams,
             Principal principal,
             RequestAbortSignal requestAborted) {
-        this(method, path, query, headers, body, remoteAddress, pathParams, principal, requestAborted, null);
+        this(
+                method,
+                path,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                pathParams,
+                principal,
+                requestAborted,
+                path,
+                null,
+                null);
     }
 
     public GatewayRequest {
@@ -85,6 +125,8 @@ public record GatewayRequest(
         transportForwardedFor = transportForwardedFor == null
                 ? headers.getOrDefault("x-forwarded-for", List.of())
                 : List.copyOf(transportForwardedFor);
+        transportHosts = transportHosts == null ? headers.getOrDefault("host", List.of()) : List.copyOf(transportHosts);
+        rawPath = rawPath == null ? path : rawPath;
         body = body.clone();
         pathParams = Map.copyOf(pathParams);
         principal = principal == null ? Principal.anonymous() : principal;
@@ -102,7 +144,9 @@ public record GatewayRequest(
                 params,
                 principal,
                 requestAborted,
-                transportForwardedFor);
+                rawPath,
+                transportForwardedFor,
+                transportHosts);
     }
 
     public GatewayRequest withPrincipal(Principal value) {
@@ -116,7 +160,9 @@ public record GatewayRequest(
                 pathParams,
                 value,
                 requestAborted,
-                transportForwardedFor);
+                rawPath,
+                transportForwardedFor,
+                transportHosts);
     }
 
     public GatewayRequest withHeaders(Map<String, List<String>> value) {
@@ -130,7 +176,9 @@ public record GatewayRequest(
                 pathParams,
                 principal,
                 requestAborted,
-                transportForwardedFor);
+                rawPath,
+                transportForwardedFor,
+                transportHosts);
     }
 
     public String header(String name) {

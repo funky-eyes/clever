@@ -327,6 +327,8 @@ Use a granted Video generation alias on Zhipu AI to submit a text prompt, poll t
 
 Use a granted Realtime alias for text and audio WebSocket sessions. Use governed passthrough to grant a specific provider HTTP method and path. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [Governed passthrough](../../llm-registry.md#governed-passthrough)
 
+Set a path prefix, an inbound Host rule, or both in `passthrough_match` to mount a granted operation under a custom path. [Mount a provider operation](../../llm-registry.md#mount-a-provider-operation)
+
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
 Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)

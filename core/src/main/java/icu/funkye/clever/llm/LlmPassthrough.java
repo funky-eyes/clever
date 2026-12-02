@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -43,15 +44,49 @@ final class LlmPassthrough {
     }
 
     GatewayResponse invoke(GatewayRequest request, LlmUsageStore.Key key) throws Exception {
-        long deadline = System.nanoTime() + timeout.toNanos();
         var caller = callers.verify(request);
         LlmCallerAccess.team(caller.current());
         var route = callers.candidates(caller, request.pathParam("alias")).getFirst();
+        return invoke(request, key, caller, route, null, null, null);
+    }
+
+    GatewayResponse invokeMounted(GatewayRequest request, LlmUsageStore.Key key) throws Exception {
+        String path = request.rawPath();
+        if (!request.path().equals(path) || !LlmPassthroughMatch.acceptsPath(path)) return null;
+        LlmCallerAccess.Caller caller;
+        LlmCallerStore.PassthroughMount mount;
+        String host = LlmPassthroughMatch.requestHost(request.transportHosts());
+        try {
+            caller = callers.verify(request);
+            mount = callers.passthroughMount(caller, host, path);
+        } catch (AuthenticationException | LlmCallerAccess.Denied invalid) {
+            return null;
+        }
+        if (mount == null) return null;
+        var route = callers.candidates(caller, mount.alias()).getFirst();
+        if (!mount.id().equals(route.modelId()) || mount.version() != route.modelVersion())
+            throw new LlmRegistry.Conflict();
+        return invoke(request, key, caller, route, mount, host, path);
+    }
+
+    private GatewayResponse invoke(
+            GatewayRequest request,
+            LlmUsageStore.Key key,
+            LlmCallerAccess.Caller caller,
+            LlmRegistry.Route route,
+            LlmCallerStore.PassthroughMount mount,
+            String host,
+            String path)
+            throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
         if (route.priority() != 0
                 || route.capability() != LlmRegistry.Capability.PASSTHROUGH
                 || !"openai".equals(route.adapter())) throw new LlmCallerAccess.Denied();
         var operation = LlmPassthroughWire.Operation.parse(route.providerModel());
         if (operation == null) throw new LlmCallerAccess.Denied();
+        String upstreamPath = mount == null
+                ? operation.path()
+                : operation.mountedPath(mount.match().remainder(path));
         if (!operation.method().equals(request.method())) {
             return GatewayResponse.problem(
                             405,
@@ -79,6 +114,8 @@ final class LlmPassthrough {
                         upstream = callers.dispatch(caller, route, (fresh, current, wire, endpoint, providerSecret) -> {
                             if (!model.equals(current) || !base.equals(endpoint) || !secret.equals(providerSecret))
                                 throw new LlmRegistry.Conflict();
+                            if (mount != null && !mount.equals(callers.passthroughMount(caller, host, path)))
+                                throw new LlmRegistry.Conflict();
                             if (providerSecret.isEmpty()
                                     || !providerSecret.chars().allMatch(c -> c >= 33 && c <= 126))
                                 throw Failure.provider();
@@ -88,7 +125,7 @@ final class LlmPassthrough {
                             headers.put("Accept-Encoding", "identity");
                             if (type != null) headers.put("Content-Type", type.toString());
                             return new ApacheLlmTransport.Request(
-                                    OpenAiChatAdapter.endpoint(endpoint, operation.path()),
+                                    OpenAiChatAdapter.endpoint(endpoint, upstreamPath),
                                     headers,
                                     request.body(),
                                     type,

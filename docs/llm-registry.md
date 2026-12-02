@@ -1165,6 +1165,24 @@ curl -X POST https://clever.example/v1/passthrough/rank-native \
 
 Each registration allows exactly one operation. Choose GET, POST, PUT, PATCH or DELETE and a fixed path under the provider base URL. The gateway matches the incoming method and uses the alias’s provider with its registered credential. Caller cookies, authorization headers and proxy headers stay at the gateway. The gateway never follows upstream redirects. Requests can carry JSON, NDJSON, plain text or binary bodies where the selected method permits a body. Successful responses can also carry SSE. Streaming output shares the gateway response deadline and byte limit. The quota system records an attempt and concurrency without estimating vendor token usage. Realtime and passthrough aliases use a single provider with the default routing settings.
 
+### Mount a provider operation
+
+Add `passthrough_match` when creating or replacing a passthrough alias through the model management API. It accepts a `path_prefix`, up to eight `hosts`, or both.
+
+```json
+{
+  "name": "rank-native",
+  "provider_id": "<provider-id>",
+  "capability": "passthrough",
+  "provider_model": "POST /rerank",
+  "passthrough_match": {"path_prefix": "/native/rank", "hosts": ["*.apps.example.com"]}
+}
+```
+
+A request to `rank.apps.example.com/native/rank/jobs` forwards to `/rerank/jobs` under the registered provider base URL. A host-only match appends the entire incoming path under the registered operation. Host comparison ignores case and port. A leading `*.` matches one DNS label. Path prefixes match whole segments. When both selectors are configured, both must match.
+
+Clever checks its built-in routes and reserved namespaces first. Among mount matches in the caller's scope, a host-qualified match wins over a path-only match, then the longest prefix wins. The winning alias requires the same caller grant as the explicit `/v1/passthrough/{alias}` endpoint. The Host header selects a registration and the provider base fixes the destination. Mounted paths accept ASCII letters, digits, dots, hyphens, underscores, tildes and slash separators. They reject encoded paths, dot segments, repeated separators and queries. Send `passthrough_match: null` to remove the mount from an existing alias.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

@@ -149,6 +149,11 @@ public final class LlmCallerAccess {
         return allowed;
     }
 
+    LlmCallerStore.PassthroughMount passthroughMount(Caller caller, String host, String path)
+            throws AuthenticationException, SQLException {
+        return store.passthroughMount(team(caller.current()), host, path).orElse(null);
+    }
+
     LlmRegistry.ChatPolicy chatPolicy(LlmRegistry.Route route) throws SQLException {
         return registry == null
                 ? LlmRegistry.ChatPolicy.DISABLED
