@@ -37,3 +37,22 @@ See [AISIX endpoint index](https://docs.api7.ai/ai-gateway/endpoints/overview), 
 See [AISIX traffic controls](https://docs.api7.ai/ai-gateway/traffic-controls/overview), [claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings), [budget schema](https://github.com/api7/aisix/blob/a3fe40fb0a18d9c8d0c87513ad4a6dc3573883e0/schemas/resources/budget.schema.json), [Headroom implementation](https://github.com/api7/aisix/blob/a85886e236acc739f3c6ecdead7998e83be104f1/crates/aisix-proxy/src/headroom.rs) and [AISIX product editions](https://docs.api7.ai/ai-gateway/getting-started/products-and-deployment-options).
 
 A completed row requires compatible HTTP behavior and management configuration for the listed providers and policies. Fixture tests prove dispatch, failure handling and accounting under the reproduced wire contract. Live provider behavior requires provider credentials and an approved test account. Enterprise/Cloud-only semantics in this audit are limited to their publicly documented contracts.
+
+## Offline provider conformance
+
+The acceptance fixtures use synthetic credentials and loopback endpoints. The tests cover the documented request and response shapes for the supported adapters. They can run without vendor or Headroom accounts.
+
+| Integration | Relevant tests and cases |
+| --- | --- |
+| Alibaba Wan and Volcengine Seedance | `OpenAiVideoHttpTest` checks the asynchronous submit and poll paths, Bearer authentication, the Wan async header, queued and running observations, documented terminal failures, success without an asset, task ID correlation, and signed MP4 download without credentials. [Wan API reference](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference) · [Seedance create task](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) · [Seedance query task](https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh) |
+| Runway and Zhipu | `RunwayVideoWireTest`, `OpenAiVideoHttpTest` and `scripts/smoke_llm_video_jobs.py` exercise the job contract, per-request credentials, polling, tenant ownership, MP4 bounds, and asset-origin checks. [Runway API](https://docs.dev.runwayml.com/api/) · [Zhipu video API](https://docs.bigmodel.cn/api-reference/模型-api/视频生成异步) |
+| Cohere on Foundry and Bedrock | `OpenAiRerankContractTest`, `AzureOpenAiTest` and `BedrockLlmTest` check Foundry's Bearer credential, Entra exchange fencing, Bedrock InvokeModel and SigV4, embedding float and Base64 formats, response projection and token usage. [AISIX native cloud contract](https://github.com/api7/aisix/pull/1489) · [Cohere on Foundry](https://docs.cohere.com/v2/docs/cohere-on-microsoft-azure) · [Bedrock InvokeModel](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html) |
+| Headroom | `LlmHeadroomHttpTest` and `LlmHeadroomContinuationHttpTest` exercise JSON and SSE, a response without obligations, compression skipped, CCR re-drive and done receipts, expired or busy turns, round bounds, quota denial and per-attempt accounting. Clever advertises `can_relay_response: false` because it handles the response half only for an active CCR turn. Headroom returns `relay_usage` only when the caller opts in to general usage relay. [Headroom protocol at the fixture reference revision](https://github.com/headroomlabs-ai/headroom/blob/127a0732b77ff6bd6ec8ef88d4c16692f64848aa/wiki/proxy.md#post-v1compress) · [Upstream capability matrix](https://github.com/headroomlabs-ai/headroom/blob/127a0732b77ff6bd6ec8ef88d4c16692f64848aa/tests/gateway/test_contract_request_half.py) |
+
+Run the contract fixtures on GraalVM 25.4.
+
+```sh
+mvn -B -ntp -pl core -am \
+  -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,OpenAiVideoHttpTest,OpenAiVideoJobsTest,RunwayVideoWireTest,OpenAiRerankContractTest,AzureOpenAiTest,BedrockLlmTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```

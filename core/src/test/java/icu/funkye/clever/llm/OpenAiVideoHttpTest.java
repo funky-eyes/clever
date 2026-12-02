@@ -364,6 +364,10 @@ class OpenAiVideoHttpTest {
                                 .isEqualTo(409);
                         assertThat(asset.calls).hasValue(0);
                         provider.completed.set(true);
+                        provider.resultUrl.set(null);
+                        error(gateway.get(path, caller), 502, null);
+                        assertThat(asset.calls).hasValue(0);
+                        provider.resultUrl.set(asset.url());
                         provider.pollId.set("mismatched-native-id");
                         error(gateway.get(path, caller), 502, null);
                         provider.pollId.set(NATIVE_ID);
@@ -403,6 +407,29 @@ class OpenAiVideoHttpTest {
             }
         } finally {
             SSLContext.setDefault(previousTls);
+        }
+    }
+
+    @Test
+    void mapsDocumentedNativeVideoFailuresWithoutReturningProviderErrors() {
+        var prior = JSON.createObjectNode().put("id", id()).put("status", "queued");
+        for (String status : List.of("FAILED", "CANCELED", "UNKNOWN")) {
+            var response = JSON.createObjectNode();
+            response.putObject("output")
+                    .put("task_id", NATIVE_ID)
+                    .put("task_status", status)
+                    .put("code", "InvalidParameter")
+                    .put("message", "private upstream exception");
+            var result = WanVideoWire.project(response, prior, NATIVE_ID);
+            assertThat(result.path("status").stringValue(null)).isEqualTo("failed");
+            assertThat(result.toString()).doesNotContain("private upstream", "InvalidParameter", NATIVE_ID);
+        }
+        for (String status : List.of("failed", "cancelled", "expired")) {
+            var response = JSON.createObjectNode().put("id", NATIVE_ID).put("status", status);
+            response.putObject("error").put("code", "InvalidParameter").put("message", "private upstream exception");
+            var result = SeedanceVideoWire.project(response, prior, NATIVE_ID, false);
+            assertThat(result.path("status").stringValue(null)).isEqualTo("failed");
+            assertThat(result.toString()).doesNotContain("private upstream", "InvalidParameter", NATIVE_ID);
         }
     }
 

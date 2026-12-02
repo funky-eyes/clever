@@ -51,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class LlmHeadroomContinuationHttpTest {
     private static final String HASH = "d124ed96c0a9";
+    private static final String TURN = "9f5db45e547b4f93a159320d6d30fd6c";
     private static final String EXCERPT = "only the retrieved context";
     private static final String HISTORY = "A long original input to be compressed. ".repeat(25);
     private static final String SIDECAR = "headroom-fixture-credential";
@@ -77,11 +78,20 @@ class LlmHeadroomContinuationHttpTest {
             assertThat(mock.compression).singleElement().satisfies(request -> {
                 assertThat(request.at("/config/mode").stringValue(null)).isEqualTo("ccr");
                 assertThat(request.at("/gateway/can_redrive").booleanValue()).isTrue();
+                assertThat(request.at("/gateway/can_relay_response").booleanValue())
+                        .isFalse();
+                assertThat(request.at("/gateway/session_affinity").booleanValue())
+                        .isTrue();
                 assertThat(request.path("messages").isArray()).isTrue();
                 assertThat(request.toString()).doesNotContain(PROVIDER, SIDECAR);
             });
             assertThat(mock.relays).hasSize(2);
             assertThat(mock.relays.getFirst().path("round").intValue()).isZero();
+            assertThat(mock.relays).allSatisfy(relay -> {
+                assertThat(relay.path("turn_id").stringValue(null)).isEqualTo(TURN);
+                assertThat(relay.path("status").intValue()).isEqualTo(200);
+                assertThat(relay.path("latency_ms").longValue()).isNotNegative();
+            });
             assertThat(mock.relays.getFirst().path("response").toString()).contains(RETRIEVE, HASH);
             assertThat(mock.relays.getLast().path("round").intValue()).isOne();
             assertThat(mock.relays
@@ -96,7 +106,7 @@ class LlmHeadroomContinuationHttpTest {
                             .path(0)
                             .path("content")
                             .stringValue(null))
-                    .isEqualTo("brief " + HASH);
+                    .isEqualTo("brief <<ccr:" + HASH + ">>");
             assertThat(mock.sent
                             .getLast()
                             .path(surface.history)
@@ -172,6 +182,27 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(
+            value = Outcome.class,
+            names = {"NO_MARKERS", "COMPRESSION_SKIPPED"})
+    @Timeout(20)
+    void honorsOfficialNoObligationResponsesWithCcrEnabled(Outcome outcome) throws Exception {
+        try (var mock = new Mock(Surface.CHAT, outcome);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(mock.compression).singleElement().satisfies(request -> assertThat(
+                            request.at("/gateway/can_redrive").booleanValue())
+                    .isTrue());
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(request -> assertThat(
+                            request.at("/messages/0/content").stringValue(null))
+                    .isEqualTo(outcome == Outcome.COMPRESSION_SKIPPED ? HISTORY : "brief"));
+            assertThat(answer.body()).contains("final answer").doesNotContain(RETRIEVE, HASH, EXCERPT);
+        }
+    }
+
     @Test
     @Timeout(20)
     void rejectsContinuationAtQuotaWithoutAnotherDispatch() throws Exception {
@@ -192,7 +223,7 @@ class LlmHeadroomContinuationHttpTest {
     @ParameterizedTest
     @EnumSource(
             value = Outcome.class,
-            names = {"WRONG_TURN", "DUPLICATE_RESULT", "RELAY_OUTAGE", "ROUND_LIMIT"})
+            names = {"WRONG_TURN", "DUPLICATE_RESULT", "RELAY_OUTAGE", "EXPIRED_TURN", "BUSY_TURN", "ROUND_LIMIT"})
     @Timeout(20)
     void holdsInternalRepliesOnInvalidRelayOrAtTheRoundLimit(Outcome outcome) throws Exception {
         try (var mock = new Mock(Surface.CHAT, outcome);
@@ -212,9 +243,13 @@ class LlmHeadroomContinuationHttpTest {
 
     private enum Outcome {
         REDRIVE,
+        NO_MARKERS,
+        COMPRESSION_SKIPPED,
         WRONG_TURN,
         DUPLICATE_RESULT,
         RELAY_OUTAGE,
+        EXPIRED_TURN,
+        BUSY_TURN,
         ROUND_LIMIT
     }
 
@@ -383,25 +418,35 @@ class LlmHeadroomContinuationHttpTest {
                 var request = read(exchange);
                 compression.add(request);
                 sidecarCredentials.add(exchange.getRequestHeaders().getFirst("Authorization"));
-                boolean redrive = request.at("/gateway/can_redrive").booleanValue();
+                // Match Headroom's gateway capability matrix. relay_usage is returned
+                // only when the caller advertises can_relay_response.
+                boolean redrive = request.at("/gateway/can_redrive").booleanValue()
+                        && outcome != Outcome.NO_MARKERS
+                        && outcome != Outcome.COMPRESSION_SKIPPED;
                 String key = request.has("messages") ? "messages" : "input";
                 var history = request.path(key).deepCopy();
-                ((ObjectNode) history.path(0)).put("content", redrive ? "brief " + HASH : "brief");
+                if (outcome != Outcome.COMPRESSION_SKIPPED)
+                    ((ObjectNode) history.path(0)).put("content", redrive ? "brief <<ccr:" + HASH + ">>" : "brief");
                 ((ObjectNode) history.path(1)).put("content", "altered assistant");
                 ((ObjectNode) history.path(2)).put("content", "altered latest");
                 var answer = JSON.createObjectNode()
-                        .put("turn_id", "fixture-turn")
+                        .put("turn_id", TURN)
                         .put("tokens_before", 100)
-                        .put("tokens_after", 20)
+                        .put("tokens_after", outcome == Outcome.COMPRESSION_SKIPPED ? 100 : 20)
+                        .put("tokens_saved", outcome == Outcome.COMPRESSION_SKIPPED ? 0 : 80)
+                        .put("compression_skipped", outcome == Outcome.COMPRESSION_SKIPPED)
                         .put("wire_shape", "input".equals(key) ? "openai_responses" : "messages");
+                answer.set("gateway", request.get("gateway"));
                 var body = answer.putObject("body").put("model", "altered-model");
                 body.set(key, history);
                 var obligations = answer.putArray("obligations");
+                var hashes = answer.putArray("ccr_hashes");
                 if (redrive) {
                     obligations.add("redrive");
-                    answer.putArray("ccr_hashes").add(HASH);
+                    hashes.add(HASH);
                     body.putArray("tools").add(tool(RETRIEVE, surface == Surface.MESSAGES ? surface : Surface.CHAT));
                 }
+                if (request.at("/gateway/can_relay_response").booleanValue()) obligations.add("relay_usage");
                 write(exchange, 200, answer);
             }
         }
@@ -411,12 +456,28 @@ class LlmHeadroomContinuationHttpTest {
                 var request = read(exchange);
                 relays.add(request);
                 sidecarCredentials.add(exchange.getRequestHeaders().getFirst("Authorization"));
-                if (outcome == Outcome.RELAY_OUTAGE) {
-                    write(exchange, 503, JSON.createObjectNode());
+                if (outcome == Outcome.RELAY_OUTAGE
+                        || outcome == Outcome.EXPIRED_TURN
+                        || outcome == Outcome.BUSY_TURN) {
+                    var error = JSON.createObjectNode();
+                    int status =
+                            switch (outcome) {
+                                case EXPIRED_TURN -> 404;
+                                case BUSY_TURN -> 409;
+                                default -> 503;
+                            };
+                    error.putObject("error")
+                            .put(
+                                    "type",
+                                    switch (outcome) {
+                                        case EXPIRED_TURN -> "unknown_turn";
+                                        case BUSY_TURN -> "turn_busy";
+                                        default -> "compression_failed";
+                                    });
+                    write(exchange, status, error);
                     return;
                 }
-                var answer = JSON.createObjectNode()
-                        .put("turn_id", outcome == Outcome.WRONG_TURN ? "other" : "fixture-turn");
+                var answer = JSON.createObjectNode().put("turn_id", outcome == Outcome.WRONG_TURN ? "other" : TURN);
                 int round = request.path("round").intValue();
                 if (round == 0 || outcome == Outcome.ROUND_LIMIT) {
                     answer.put("action", "redrive").put("round", round + 1);
@@ -444,7 +505,15 @@ class LlmHeadroomContinuationHttpTest {
                     }
                     if (outcome == Outcome.DUPLICATE_RESULT) messages.add(result);
                 } else {
-                    answer.put("action", "done").putObject("response").put("body", "sidecar answer");
+                    answer.put("action", "done")
+                            .put("frozen_message_count", 0)
+                            .put("usage_applied", false)
+                            .put("rounds", round);
+                    answer.putObject("billed_usage").put("input_tokens", 45).put("output_tokens", 10);
+                    var replacement = ((ObjectNode) request.get("response")).deepCopy();
+                    replacement.put("fixture_advisory", "sidecar answer");
+                    if (replacement.get("usage") instanceof ObjectNode usage) usage.put(surface.outputTokens, 10);
+                    answer.set("response", replacement);
                 }
                 write(exchange, 200, answer);
             }
