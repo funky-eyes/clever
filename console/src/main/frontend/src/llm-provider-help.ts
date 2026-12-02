@@ -7,12 +7,14 @@ export const adapterLabels = {
   'azure-openai': 'llmAdapterAzure',
   bedrock: 'llmAdapterBedrock',
   vertex: 'llmAdapterVertex',
+  zhipuai: 'llmAdapterZhipuAi',
 } as const satisfies Record<ProviderAdapter, MessageKey>;
 
 export const adapterEndpointHelp: Partial<Record<ProviderAdapter, MessageKey>> = {
   'azure-openai': 'llmAzureEndpointHelp',
   bedrock: 'llmBedrockEndpointHelp',
   vertex: 'llmVertexEndpointHelp',
+  zhipuai: 'llmZhipuAiEndpointHelp',
 };
 
 export const adapterCredentialHelp: Partial<Record<ProviderAdapter, MessageKey>> = {

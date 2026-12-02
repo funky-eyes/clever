@@ -36,7 +36,7 @@ final class VertexGeminiWire {
 
     private VertexGeminiWire() {}
 
-    static ObjectNode request(ObjectNode input, boolean functions) {
+    static ObjectNode request(ObjectNode input, boolean functions, boolean structuredToolResults) {
         if (input == null) throw Failure.invalid("messages", "Expected a Vertex Chat request.");
         for (var field : Set.of("audio", "modalities", "reasoning_effort", "response_format")) {
             if (input.has(field)) throw Failure.invalid(field, "Unsupported Vertex Chat option.");
@@ -56,7 +56,7 @@ final class VertexGeminiWire {
             var content = message.path("content");
             if ("tool".equals(role)) {
                 if (!functions) throw invalidHistory();
-                toolResult(contents, pending, message);
+                toolResult(contents, pending, message, structuredToolResults);
                 continue;
             }
             if (!pending.isEmpty()) throw invalidHistory();
@@ -166,21 +166,26 @@ final class VertexGeminiWire {
         }
     }
 
-    private static void toolResult(ArrayNode contents, Map<String, Pending> pending, JsonNode message) {
+    private static void toolResult(
+            ArrayNode contents, Map<String, Pending> pending, JsonNode message, boolean structuredToolResults) {
         String id = message.path("tool_call_id").asText("");
         var match = pending.get(id);
         if (match == null || match.result() != null) throw invalidHistory();
         var result = JSON.createObjectNode().put("name", match.name());
-        var output = result.putObject("response");
         var value = message.path("content");
-        if (value.isTextual()) {
-            output.set("output", value);
+        if (structuredToolResults) {
+            if (!value.isTextual()) throw invalidHistory();
+            var data = OpenAiChatJson.requestObject(value.stringValue(null).getBytes(StandardCharsets.UTF_8));
+            if (data == null) throw invalidHistory();
+            result.set("response", data);
+        } else if (value.isTextual()) {
+            result.putObject("response").set("output", value);
         } else {
             var blocks = JSON.createArrayNode();
             addText(blocks, value);
             var text = new StringBuilder();
             for (var block : blocks) text.append(block.path("text").textValue());
-            output.put("output", text.toString());
+            result.putObject("response").put("output", text.toString());
         }
         pending.put(id, new Pending(match.name(), result));
         if (pending.values().stream().anyMatch(call -> call.result() == null)) return;

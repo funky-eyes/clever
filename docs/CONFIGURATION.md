@@ -219,6 +219,12 @@ Upstream target security validation does a separate DNS lookup.
 Clever retains its route-specific authorization checks before dispatch and its explicit OAuth
 and OTLP retry policies. The client bounds responses by deadline and size and disables automatic replay.
 
+Video generation uses `CLEVER_LLM_VIDEO_JOB_TTL_SECONDS` for public job handles
+(default 86,400 seconds). Set `CLEVER_LLM_VIDEO_ASSET_ORIGINS` to extend the exact
+HTTPS origins trusted for video downloads. The default origin is
+`https://sfile.chatglm.cn`. The outbound target policy and TLS verification also apply to these downloads.
+`CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES` limits the streamed MP4 independently of JSON responses. It defaults to 33,554,432 bytes and accepts 1 through 268,435,456 bytes.
+
 ## Configuration import/export
 
 `GET /export` and `POST /import` support an encrypted portable secret envelope. `POST /import` supports `dry_run`, `conflict_strategy=skip|update|rename|fail` and `rekey_secret`. Imported owner/team/visibility data must never become authorization without re-binding to the importing principal; the source environment's UUIDs are not an authorization grant. gRPC/A2A extensions live under versioned `clever_extensions`, with gRPC entries under `clever_extensions.grpc_services`.

@@ -69,7 +69,7 @@ final class VertexLlm implements NativeLlmProvider {
     @Override
     public boolean supportsRequest(ObjectNode chat, OpenAiEmbeddings.Request embeddings, String model) {
         try {
-            payload(chat, embeddings, model);
+            payload(chat, embeddings, model, false);
             return true;
         } catch (Failure unsupported) {
             return false;
@@ -88,7 +88,8 @@ final class VertexLlm implements NativeLlmProvider {
             RequestAbortSignal abort,
             LlmCallerStore.Recheck recheck)
             throws Exception {
-        var body = payload(chat, embeddings, model.providerModel());
+        var body = payload(
+                chat, embeddings, model.providerModel(), model.capability() == LlmRegistry.Capability.GEMINI_GENERATE);
         validateBase(base);
         boolean streaming = embeddings == null && chat.path("stream").asBoolean(false);
         String operation =
@@ -107,11 +108,12 @@ final class VertexLlm implements NativeLlmProvider {
                 JSON.writeValueAsBytes(body));
     }
 
-    private static ObjectNode payload(ObjectNode chat, OpenAiEmbeddings.Request embeddings, String model) {
+    private static ObjectNode payload(
+            ObjectNode chat, OpenAiEmbeddings.Request embeddings, String model, boolean structuredToolResults) {
         var capability = embeddings == null ? LlmRegistry.Capability.CHAT : LlmRegistry.Capability.EMBEDDINGS;
         if (!supportsModel(capability, model)) throw Failure.invalid("model", "Unsupported Vertex publisher model.");
         return embeddings == null
-                ? VertexGeminiWire.request(chat, !CURRENT_GEMINI.contains(model))
+                ? VertexGeminiWire.request(chat, !CURRENT_GEMINI.contains(model), structuredToolResults)
                 : embeddingRequest(embeddings, model);
     }
 
