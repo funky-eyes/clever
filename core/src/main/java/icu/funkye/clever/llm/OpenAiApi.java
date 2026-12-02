@@ -385,8 +385,10 @@ public final class OpenAiApi {
         }
         var generationRoute = routes.getFirst();
         boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
-        boolean headroomSurface =
-                plainChat || gemini != null || anthropic == AnthropicAction.GENERATE || responses != null && !stateful;
+        boolean headroomSurface = plainChat
+                || gemini != null
+                || anthropic == AnthropicAction.GENERATE
+                || responses != null && !stateful && !OpenAiResponses.hasImages(initial.path("input"));
         var generationPolicy = headroomSurface ? callers.chatPolicy(generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
         var geminiBridge = gemini == null ? null : geminiBridge(gemini, routes, generationPolicy);
         if (gemini != null) {

@@ -221,6 +221,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                     assertRequest(fixture.calls.remove(), model.name(), true);
                 }
                 verifyMixedResponses(gateway, bearer, route, fixture);
+                verifyInlineImages(gateway, bearer, route, fixture);
 
                 var rawChat = gateway.post(
                         "/v1/chat/completions",
@@ -285,6 +286,52 @@ class OpenAiResponsesCloudBridgeContractTest {
         var chat = fixture.calls.remove();
         assertThat(chat.path()).isEqualTo("/native/chat/completions");
         assertThat(chat.body().at("/tools/0/function/name").textValue()).isEqualTo("lookup");
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static void verifyInlineImages(NettyHttp1TestServer gateway, String bearer, String route, Fixture fixture)
+            throws Exception {
+        var data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==";
+        var image = "data:image/png;base64," + data;
+        var request =
+                """
+                {"model":"%s","input":[{"role":"user","content":[
+                  {"type":"input_text","text":"Describe this."},
+                  {"type":"input_image","image_url":"%s","detail":"low"}]}]}
+                """;
+        var nativeResult = gateway.post(route, bearer, request.formatted("mixed", image));
+        assertThat(nativeResult.statusCode()).as(nativeResult.body()).isEqualTo(200);
+        var nativeCall = fixture.calls.remove();
+        assertThat(nativeCall.path()).isEqualTo("/native/responses");
+        assertThat(nativeCall.body().at("/input/0/content/1/image_url").textValue())
+                .isEqualTo(image);
+
+        var azure = gateway.post(route, bearer, request.formatted("azure", image));
+        assertThat(azure.statusCode()).as(azure.body()).isEqualTo(200);
+        var upstream = fixture.calls.remove();
+        assertThat(upstream.path()).startsWith("/openai/deployments/");
+        assertThat(upstream.body().at("/messages/0/content/1/image_url/url").textValue())
+                .isEqualTo(image);
+        assertThat(upstream.body().at("/messages/0/content/1/image_url/detail").textValue())
+                .isEqualTo("low");
+
+        var bedrock = gateway.post(route, bearer, request.formatted("bedrock", image));
+        assertThat(bedrock.statusCode()).as(bedrock.body()).isEqualTo(200);
+        assertThat(fixture.calls
+                        .remove()
+                        .body()
+                        .at("/messages/0/content/1/image/source/bytes")
+                        .textValue())
+                .isEqualTo(data);
+
+        for (String invalid : List.of("data:image/png;base64,!!==", "https://localhost/private.png")) {
+            assertThat(gateway.post(route, bearer, request.formatted("azure", invalid))
+                            .statusCode())
+                    .isEqualTo(400);
+        }
+        assertThat(gateway.post(route, bearer, request.formatted("vertex-text", image))
+                        .statusCode())
+                .isEqualTo(400);
         assertThat(fixture.calls).isEmpty();
     }
 
@@ -400,7 +447,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                 var body = JSON.readTree(exchange.getRequestBody().readAllBytes());
                 calls.add(new Call(path, headers.getFirst("Authorization"), headers.getFirst("api-key"), body));
                 if (path.equals("/native/responses")) {
-                    if ("Rate limit primary.".equals(body.path("input").textValue())) {
+                    if ("Rate limit primary.".equals(body.path("input").stringValue(null))) {
                         exchange.sendResponseHeaders(429, -1);
                     } else {
                         respond(exchange, "application/json", bytes(NATIVE_REPLY));

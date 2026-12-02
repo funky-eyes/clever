@@ -78,15 +78,24 @@ final class OpenAiResponsesChatBridge {
                     if (content.isTextual()) message.set("content", content);
                     else {
                         var parts = message.putArray("content");
-                        for (var part : content)
-                            parts.addObject()
-                                    .put("type", "text")
-                                    .set(
-                                            "text",
-                                            part.get(
-                                                    OpenAiResponses.matches(part.path("type"), "refusal")
-                                                            ? "refusal"
-                                                            : "text"));
+                        for (var part : content) {
+                            if (OpenAiResponses.matches(part.path("type"), "input_image")) {
+                                var image = parts.addObject()
+                                        .put("type", "image_url")
+                                        .putObject("image_url");
+                                image.set("url", part.get("image_url"));
+                                copy(part, image, "detail");
+                            } else {
+                                parts.addObject()
+                                        .put("type", "text")
+                                        .set(
+                                                "text",
+                                                part.get(
+                                                        OpenAiResponses.matches(part.path("type"), "refusal")
+                                                                ? "refusal"
+                                                                : "text"));
+                            }
+                        }
                     }
                 }
             }
