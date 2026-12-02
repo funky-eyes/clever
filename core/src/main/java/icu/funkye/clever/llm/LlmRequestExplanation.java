@@ -1,0 +1,127 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.routing.GatewayResponse;
+import org.slf4j.LoggerFactory;
+
+import java.net.http.HttpTimeoutException;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Predicate;
+
+/** Bounded request-local routing observations, written once when the response headers are known. */
+final class LlmRequestExplanation {
+    private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(LlmRequestExplanation.class);
+    private static final int MAX_SKIPS = 12;
+    private static final ScopedValue<LlmRequestExplanation> CURRENT = ScopedValue.newInstance();
+
+    private final String requestId;
+    private final List<LlmUsageStore.RouteSkip> skips = new ArrayList<>();
+    private final List<LlmUsageStore.RouteAttemptFailure> attemptFailures = new ArrayList<>();
+    private LlmUsageStore.ExplanationOwner owner;
+    private String alias;
+    private String strategy;
+    private String reason;
+
+    LlmRequestExplanation(String requestId) {
+        this.requestId = requestId;
+    }
+
+    static ScopedValue.Carrier bind(ScopedValue.Carrier carrier, LlmRequestExplanation explanation) {
+        return carrier.where(CURRENT, explanation);
+    }
+
+    static LlmRequestExplanation current() {
+        return CURRENT.get();
+    }
+
+    void caller(AuthService.ApiCaller caller) {
+        String scope;
+        try {
+            scope = LlmCallerAccess.singleTeam(caller.teams());
+        } catch (LlmCallerAccess.Denied e) {
+            return;
+        }
+        var identity = caller.cacheIdentity();
+        owner = new LlmUsageStore.ExplanationOwner(
+                scope, caller.credentialId(), identityKey(caller), identity != null && identity.startsWith("local:"));
+    }
+
+    static String identityKey(AuthService.ApiCaller caller) {
+        String identity = caller.cacheIdentity();
+        return identity == null ? null : StableKeyHash.sha256(identity);
+    }
+
+    void alias(String name) {
+        alias = name;
+    }
+
+    void strategy(String value) {
+        strategy = value;
+    }
+
+    static void failure(String code) {
+        if (CURRENT.isBound()) current().reason = code;
+    }
+
+    void skip(LlmRegistry.Route route, String code) {
+        if (skips.size() >= MAX_SKIPS) return;
+        var skip = new LlmUsageStore.RouteSkip(route.providerId(), code);
+        if (!skips.contains(skip)) skips.add(skip);
+    }
+
+    List<LlmRegistry.Route> filter(List<LlmRegistry.Route> routes, Predicate<LlmRegistry.Route> eligible, String code) {
+        return routes.stream()
+                .filter(route -> {
+                    if (eligible.test(route)) return true;
+                    skip(route, code);
+                    return false;
+                })
+                .toList();
+    }
+
+    void attemptFailure(int ordinal, Exception failure) {
+        if (attemptFailures.size() >= MAX_SKIPS) return;
+        String code;
+        if (failure instanceof OpenAiApi.Failure upstream) {
+            code = switch (upstream.upstreamStatus) {
+                case 429 -> "upstream_rate_limited";
+                case 503, 529 -> "upstream_overloaded";
+                default -> "upstream_error";
+            };
+        } else if (LlmRetryPolicy.preDispatchFailure(failure)) code = "upstream_connect_failed";
+        else if (failure instanceof HttpTimeoutException) code = "upstream_timeout";
+        else code = "upstream_error";
+        attemptFailures.add(new LlmUsageStore.RouteAttemptFailure(ordinal, code));
+    }
+
+    void skipRemaining(List<LlmRegistry.Route> routes, int from, String code) {
+        routes.subList(from, routes.size()).forEach(route -> skip(route, code));
+    }
+
+    void save(LlmUsageStore store, GatewayResponse response) {
+        if (store == null || owner == null) return;
+        var cache = response.headers().get("x-clever-cache");
+        String statusReason =
+                switch (response.status()) {
+                    case 200 ->
+                        "hit".equals(cache)
+                                ? "cache_hit"
+                                : "semantic-hit".equals(cache)
+                                        ? "semantic_cache_hit"
+                                        : response.streaming() ? "stream_opened" : "completed";
+                    default -> reason == null ? "other_error" : reason;
+                };
+        try {
+            store.saveExplanation(
+                    requestId,
+                    owner,
+                    new LlmUsageStore.RouteExplanation(
+                            alias, strategy, response.status(), statusReason, skips, attemptFailures));
+        } catch (SQLException | RuntimeException e) {
+            LOG.warn("LLM routing explanation could not be stored");
+        }
+    }
+}

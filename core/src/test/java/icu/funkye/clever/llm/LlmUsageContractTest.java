@@ -157,11 +157,64 @@ class LlmUsageContractTest {
                     assertThat(r.getLong(5)).isEqualTo(30L);
                 }
             }
+            exerciseRouteExplanation(db, writer, reader, team, recent.requestId());
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
         }
+    }
+
+    private static void exerciseRouteExplanation(
+            HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, String team, String requestId)
+            throws Exception {
+        String callerId = UUID.randomUUID().toString();
+        String owner = UUID.randomUUID().toString();
+        long now = Instant.now().getEpochSecond();
+        new JdbcApiTokenStore(db)
+                .create(new ApiTokenRecord(
+                        callerId,
+                        owner,
+                        "llm-route-explanation",
+                        Set.of("llm.invoke"),
+                        Set.of(team),
+                        false,
+                        now,
+                        now + 3600,
+                        null));
+        String identityKey = "1".repeat(64);
+        var explanation = new LlmUsageStore.RouteExplanation(
+                "chat",
+                "failover",
+                200,
+                "completed",
+                List.of(new LlmUsageStore.RouteSkip("primary", "target_cooldown")),
+                List.of(new LlmUsageStore.RouteAttemptFailure(1, "upstream_rate_limited")));
+        writer.saveExplanation(
+                requestId, new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, true), explanation);
+        assertThat(reader.explanation(team, requestId, null, null)).isEqualTo(explanation);
+        assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+        assertThat(reader.explanation(team, requestId, null, owner)).isEqualTo(explanation);
+        assertThat(reader.explanation(team, requestId, "2".repeat(64), null)).isNull();
+        assertThat(reader.explanation(team, requestId, null, UUID.randomUUID().toString()))
+                .isNull();
+        assertThat(reader.explanation("other", requestId, identityKey, null)).isNull();
+        try (var c = db.getConnection();
+                var update = c.prepareStatement(
+                        "UPDATE clever_llm_route_explanation SET recorded_ms=0 WHERE request_id=?")) {
+            update.setString(1, requestId);
+            assertThat(update.executeUpdate()).isOne();
+        }
+        assertThat(reader.explanation(team, requestId, identityKey, null)).isNull();
+        assertThat(reader.purgeExpiredExplanations()).isGreaterThanOrEqualTo(1);
+        try (var c = db.getConnection();
+                var row = c.prepareStatement("SELECT 1 FROM clever_llm_route_explanation WHERE request_id=?")) {
+            row.setString(1, requestId);
+            try (var result = row.executeQuery()) {
+                assertThat(result.next()).isFalse();
+            }
+        }
+        assertThat(reader.diagnostics(team, requestId)).hasSize(1);
     }
 
     private static void exerciseEstimates(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, String team)

@@ -373,6 +373,8 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 Chat policy에서 의미 기반 모델 선택이나 제한된 패널과 평가 모델을 설정할 수 있습니다. [시맨틱 라우팅](../../llm-registry.md#semantic-model-routing) · [앙상블](../../llm-registry.md#multi-model-ensemble-and-judge)
 
-SDK 원시 응답의 `x-clever-request-id`로 24시간 이내의 추론 요청에 대한 공급자 시도를 조회할 수 있습니다. 팀 읽기 권한으로 해당 팀의 시도를 조회할 수 있습니다. [요청 및 시도 진단](../../llm-registry.md#request-and-attempt-diagnostics)
+팀 모델 별칭 화면에서 클라이언트 설정을 열어 Claude Code 또는 Codex 명령을 복사합니다. 해당 별칭이 허용된 Clever 호출자 토큰을 사용합니다. [CLI 설정](../../llm-registry.md#connect-claude-code-or-codex)
+
+24시간 이내에 SDK 응답의 `x-clever-request-id`를 라우팅 설명 화면에 붙여 넣습니다. 호출자는 자신의 요약을 볼 수 있고 해당 범위의 `llm.manage` 권한을 가진 운영자는 선택된 대상과 시도 타임라인을 볼 수 있습니다. [요청 및 시도 진단](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)

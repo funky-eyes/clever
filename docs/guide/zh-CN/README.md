@@ -373,6 +373,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在聊天策略中配置语义选模，或让有限数量的模型共同回答并由评审模型生成最终回复。 [语义路由](../../llm-registry.md#semantic-model-routing) · [多模型评审](../../llm-registry.md#multi-model-ensemble-and-judge)
 
-从 SDK 原始响应读取 `x-clever-request-id`，可在 24 小时内查询一次推理请求的各次上游尝试。团队读者可以查询本团队的尝试记录。[请求和尝试诊断](../../llm-registry.md#request-and-attempt-diagnostics)
+在团队的**模型别名**页打开**客户端配置**，复制 Claude Code 或 Codex 命令，并使用已获该别名授权的 Clever 调用令牌。[客户端接入](../../llm-registry.md#connect-claude-code-or-codex)
+
+在 24 小时内将 SDK 响应里的 `x-clever-request-id` 粘贴到**路由解释**。调用者可查看自己的摘要，具备相应范围 `llm.manage` 权限的运维可查看选中目标及尝试时间线。[请求和尝试诊断](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401** 检查令牌过期或撤销；**403** 检查团队、会话权限、模型授权和启用状态；**409** 刷新版本；**429** 查看错误码并遵循返回的 `Retry-After`；**502/504** 检查供应商配置及超时；**503** 检查依赖服务或数据库。SSE 开始后如收到错误或未见 `[DONE]` 即结束，此次响应不完整。[API 与租约规则](../../llm-registry.md)

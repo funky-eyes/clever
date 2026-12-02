@@ -373,6 +373,8 @@ The same editor can connect a Presidio Analyzer and enable semantic reuse throug
 
 Use the Chat policy editor to select one model by meaning or run a bounded panel and judge. [Semantic routing](../../llm-registry.md#semantic-model-routing) · [Ensemble](../../llm-registry.md#multi-model-ensemble-and-judge)
 
-Read `x-clever-request-id` from the SDK raw response to look up an inference request’s provider attempts within 24 hours. Team readers can look up attempts in their own team. [Request and attempt diagnostics](../../llm-registry.md#request-and-attempt-diagnostics)
+In the team’s **Model aliases** tab, open **Client setup** to copy commands for Claude Code or Codex. Use a Clever caller token granted to that alias. [CLI setup](../../llm-registry.md#connect-claude-code-or-codex)
+
+Open **Explain routing** and paste the SDK response’s `x-clever-request-id` within 24 hours. A caller can view their own summary. In the authorized scope, operators with `llm.manage` can inspect the selected target and attempt timeline. [Request and attempt diagnostics](../../llm-registry.md#request-and-attempt-diagnostics)
 
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)

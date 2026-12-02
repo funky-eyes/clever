@@ -76,6 +76,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.maxResponseBytes = maxResponseBytes;
     }
 
+    LlmUsageStore usageStore() {
+        return usageStore;
+    }
+
     GatewayResponse respondFromChat(
             OpenAiResponses.Request input,
             LlmRegistry.Model model,
@@ -442,18 +446,26 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
         var request = upstreamRequest(
-                endpoint(base, "messages"),
+                endpoint(base, input.options().endpoint("messages")),
                 payload(AnthropicPromptCache.apply(upstream, model)),
                 secret,
                 input.stream(),
                 deadline,
-                true);
+                true,
+                input.options().beta());
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
         if (input.stream())
-            return streams.openMessages(request, model.name(), input.outputTools(), abort, usage, deadline);
+            return streams.openMessages(
+                    request,
+                    model.name(),
+                    input.outputTools(),
+                    abort,
+                    usage,
+                    deadline,
+                    input.options().enabled());
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(response.statusCode(), response.headers());
@@ -464,6 +476,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             var toolIds = new java.util.HashSet<String>();
             boolean hasContent = false;
             for (var block : body.path("content")) {
+                if (input.options().enabled() && AnthropicRequestOptions.thinkingBlock(block)) continue;
                 if (!AnthropicMessages.responseBlock(block, input.outputTools())) throw Failure.provider();
                 if (OpenAiChatJson.textEquals(block.path("type"), "tool_use")) {
                     if (!toolIds.add(block.path("id").textValue())) throw Failure.provider();
@@ -485,7 +498,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     GatewayResponse countTokens(
-            ObjectNode body,
+            AnthropicMessages.Request input,
             LlmRegistry.Model model,
             URI base,
             String secret,
@@ -494,9 +507,16 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             String credential,
             long deadline)
             throws IOException, InterruptedException {
-        var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(body).put("model", model.providerModel());
+        var upstream =
+                OpenAiChatJson.JSON.createObjectNode().setAll(input.body()).put("model", model.providerModel());
         var request = upstreamRequest(
-                endpoint(base, "messages/count_tokens"), payload(upstream), secret, false, deadline, true);
+                endpoint(base, input.options().endpoint("messages/count_tokens")),
+                payload(upstream),
+                secret,
+                false,
+                deadline,
+                true,
+                input.options().beta());
         var usage = usageStore == null
                 ? null
                 : LlmUsageAttempt.beginCount(usageStore, key, credential, model, timeout.toMillis() + 1000L, metrics);
@@ -567,16 +587,23 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     private ApacheLlmTransport.Request upstreamRequest(
             URI target, byte[] payload, String secret, boolean streaming, long deadline, boolean anthropic)
             throws HttpTimeoutException {
+        return upstreamRequest(target, payload, secret, streaming, deadline, anthropic, null);
+    }
+
+    private ApacheLlmTransport.Request upstreamRequest(
+            URI target, byte[] payload, String secret, boolean streaming, long deadline, boolean anthropic, String beta)
+            throws HttpTimeoutException {
         if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
             throw Failure.provider();
         remaining(deadline);
         String accept = streaming ? "text/event-stream" : "application/json";
-        return new ApacheLlmTransport.Request(
-                target,
-                anthropic
-                        ? Map.of("Accept", accept, "x-api-key", secret, "anthropic-version", "2023-06-01")
-                        : Map.of("Accept", accept, "Authorization", "Bearer " + secret),
-                payload);
+        if (!anthropic)
+            return new ApacheLlmTransport.Request(
+                    target, Map.of("Accept", accept, "Authorization", "Bearer " + secret), payload);
+        var headers = new java.util.HashMap<>(
+                Map.of("Accept", accept, "x-api-key", secret, "anthropic-version", AnthropicMessages.VERSION));
+        if (beta != null) headers.put("anthropic-beta", beta);
+        return new ApacheLlmTransport.Request(target, headers, payload);
     }
 
     private ApacheLlmTransport.Response boundedResponse(

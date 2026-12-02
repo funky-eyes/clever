@@ -35,10 +35,13 @@ import {
   type RegistryRow,
 } from '../llm-data';
 import { adapterCredentialHelp, adapterEndpointHelp, adapterLabels, upstreamModelHelp } from '../llm-provider-help';
+import { clientForAlias } from '../llm-client-setup';
 import { TokensPage } from './TokensPage';
+import { LlmClientSetup } from './LlmClientSetup';
 import { LlmFallbacks } from './LlmFallbacks';
 import { LlmChatPolicy } from './LlmChatPolicy';
 import { LlmQuotaPanel, LlmUsagePanel } from './LlmReports';
+import { LlmRequestExplanation } from './LlmRequestExplanation';
 import { LlmSpendPanel } from './LlmSpend';
 
 export type LlmProps = { api: LlmApi; t: (key: MessageKey) => string };
@@ -232,7 +235,14 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
   const manage = pages?.providers.canManage === true;
   const hasLocalProviders = pages?.providers.hasOwnedProviders ?? providers.some((provider) => !provider.shared);
   const [tab, setTab] = useState<string>();
+  const [preferredCallerModelId, setPreferredCallerModelId] = useState<string>();
   const activeTab = tab ?? (team === null || hasLocalProviders ? 'providers' : 'models');
+
+  function openClientCallers(modelId: string) {
+    setPreferredCallerModelId(modelId);
+    setTab('callers');
+  }
+
   return (
     <Card
       title={team && <Typography.Text copyable={{ text: team }}>{teamName ?? team}</Typography.Text>}
@@ -247,7 +257,10 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
       {pages && (
         <Tabs
           activeKey={activeTab}
-          onChange={setTab}
+          onChange={(key) => {
+            setPreferredCallerModelId(undefined);
+            setTab(key);
+          }}
           destroyOnHidden
           items={[
             ...(['providers', 'models'] as const).map((kind) => ({
@@ -268,13 +281,19 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
                   more={() => void more(kind)}
                   loading={loadingMore}
                   refresh={refresh}
+                  openClientCallers={team !== null && kind === 'models' ? openClientCallers : undefined}
+                  moreProvidersAvailable={Boolean(pages.providers.next)}
                 />
               ),
             })),
             {
               key: 'callers',
               label: t('llmCallers'),
-              children: <TokensPage authenticated api={api} t={t} llm={{ team, models, loadingMore, moreModels: pages.models.next ? () => void more('models') : undefined }} />,
+              children: <TokensPage authenticated api={api} t={t} llm={{
+                team, models, loadingMore,
+                preferredModelId: preferredCallerModelId,
+                moreModels: pages.models.next ? () => void more('models') : undefined,
+              }} />,
             },
             {
               key: 'quotas',
@@ -292,6 +311,11 @@ function Workspace({ team, teamName, api, t }: LlmProps & { team: string | null;
               key: 'usage',
               label: t('llmUsage'),
               children: <LlmUsagePanel api={api} t={t} team={team} models={models} providers={providers} />,
+            },
+            {
+              key: 'request-explanation',
+              label: t('llmExplain'),
+              children: <LlmRequestExplanation api={api} teamId={team} t={t} />,
             },
           ]}
         />
@@ -312,6 +336,8 @@ type RegistryProps = LlmProps & {
   more: () => void;
   loading: boolean;
   refresh: (reason?: string) => void;
+  openClientCallers?: (modelId: string) => void;
+  moreProvidersAvailable: boolean;
 };
 
 function ModelTeamGrants({ api, t, model, close, accessDenied }: LlmProps & {
@@ -443,8 +469,10 @@ const capabilityLabels = {
 
 function RegistryPanel({
   api, t, root, kind, rows, providers, manage, allowCreate, platform, next, more, loading, refresh,
+  openClientCallers, moreProvidersAvailable,
 }: RegistryProps) {
   const [routing, setRouting] = useState<Model>();
+  const [clientModel, setClientModel] = useState<Model>();
   const [chatPolicy, setChatPolicy] = useState<Model>();
   const closeChatPolicy = useCallback(() => setChatPolicy(undefined), []);
   const [granting, setGranting] = useState<Model>();
@@ -579,8 +607,14 @@ function RegistryPanel({
           { title: t('llmEnabled'), render: (_, row) => t(row.enabled ? 'llmOn' : 'llmOff') },
           {
             title: t('actions'),
-            render: (_, row) => (
-              <Space wrap>
+            render: (_, row) => {
+              const model = 'provider_id' in row ? row : undefined;
+              const primary = model && providers.find(({ id }) => id === model.provider_id);
+              const canLookupPrimary = !primary && moreProvidersAvailable && model?.enabled && model.capability === 'chat';
+              return <Space wrap>
+                {model && openClientCallers && (clientForAlias(model, primary) || canLookupPrimary) && (
+                  <Button onClick={() => setClientModel(model)}>{t('llmClientSetup')}</Button>
+                )}
                 {'catalog_model_id' in row && row.catalog_model_id ? (
                   <Typography.Text type="secondary">{t('llmPlatformManaged')}</Typography.Text>
                 ) : 'provider_id' in row && (
@@ -602,11 +636,16 @@ function RegistryPanel({
                     </Popconfirm>
                   </>
                 )}
-              </Space>
-            ),
+              </Space>;
+            },
           },
         ]}
       />
+      {clientModel && openClientCallers && (
+        <LlmClientSetup key={clientModel.id} model={clientModel}
+          provider={providers.find(({ id }) => id === clientModel.provider_id)} api={api} root={root} t={t}
+          close={() => setClientModel(undefined)} openCallers={() => openClientCallers(clientModel.id)} />
+      )}
       {granting && (
         <ModelTeamGrants api={api} t={t} model={granting} close={() => setGranting(undefined)}
           accessDenied={handleGrantAccessDenied} />
