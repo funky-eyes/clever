@@ -751,9 +751,11 @@ In the encrypted `secret` string, provide a service-account JSON key with `clien
 | Capability | Supported upstream models and options |
 | --- | --- |
 | Chat Completions | Text Chat and SSE for selected Gemini Flash and Pro models. Current Gemini 3.x text coverage includes 3.1 Flash-Lite, 3.5 Flash and Flash-Lite, and 3.8 Flash. These aliases accept text-only calls. The native function-call contract is verified against Gemini 2.0 and 2.5 family fixtures. Check the provider lifecycle for availability of those model versions. |
+| Anthropic Messages | Native Claude Messages JSON and SSE via `rawPredict` and `streamRawPredict`. Select a Claude Model Garden deployment on a Chat alias. Supported requests preserve Claude thinking, tool use and tool results. Remote media sources are unsupported. |
+| Messages token counting | Uses the Vertex Claude Count Tokens route for eligible Claude targets. |
 | Embeddings | `text-embedding-005` and `text-multilingual-embedding-002` take up to five text inputs. `gemini-embedding-001` takes one text input. The gateway requests untruncated input and returns float or Base64 vectors. |
 
-Both adapters expose the granted gateway alias to callers and use the ordinary inference limits, usage reports, and retry policy. Native streams retain the selected provider after the response starts. Choose an available model and location from the provider’s model lifecycle. [Vertex inference API](https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/inference) · [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) · [Google service-account OAuth](https://developers.google.com/identity/protocols/oauth2/service-account)
+The adapters expose the granted gateway alias to callers and use the ordinary inference limits, usage reports, and retry policy. Native streams retain the selected provider after the response starts. Choose an available model and location from the provider’s model lifecycle. [Vertex inference API](https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/inference) · [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) · [Google service-account OAuth](https://developers.google.com/identity/protocols/oauth2/service-account)
 
 ### Anthropic Messages provider
 
@@ -810,6 +812,7 @@ JSON responses use the native Message envelope and SSE ends with `message_stop`.
 | Registered target | `POST /v1/messages` |
 | --- | --- |
 | Anthropic with a Chat alias | Native JSON and SSE |
+| Vertex AI Claude with a Chat alias | Native JSON and SSE |
 | OpenAI-compatible Chat alias | Translated JSON and SSE for the supported request subset |
 | Embeddings, Responses or Text Completions alias | Ineligible |
 
@@ -823,7 +826,7 @@ Run the [Anthropic adapter smoke](#anthropic-messages-provider) with `--native-s
 
 Use `POST /v1/messages/count_tokens` or `client.messages.count_tokens(model="claude-chat", messages=[{"role": "user", "content": "Hello"}])` to ask the provider for an input Token estimate. It accepts the same Chat alias, caller credential, Anthropic version, bounded beta options and supported message content as Messages. Optional `system`, custom `tools` and `tool_choice` are accepted. Generation options such as `max_tokens` and `stream` are outside this endpoint's contract.
 
-The upstream must implement Anthropic's native count endpoint. Eligible Anthropic targets follow the same ordered failover as Messages. OpenAI-compatible, Bedrock and Vertex counting surfaces are separate capabilities. The JSON response contains only the provider's nonnegative `input_tokens` estimate.
+The upstream can be a native Anthropic target or a Vertex Claude target with Count Tokens support. Eligible count targets follow the same ordered failover as Messages. The JSON response contains the provider's nonnegative `input_tokens` estimate.
 
 Count attempts share RPM and concurrency gates with inference at the caller, alias and provider levels. The estimate stays in the response. No inference Tokens are reserved or recorded for count attempts, so TPM and daily Token budgets apply only to inference. [Anthropic Token Count API](https://platform.claude.com/docs/en/api/messages/count_tokens)
 
@@ -1053,7 +1056,7 @@ Use `GET /v1/files/{id}` for current provider metadata. List pages use stored up
 
 ## Batch and fine-tuning jobs
 
-Create a `batch` or `fine_tuning` model alias on an OpenAI-compatible provider and set its provider model to the model that will perform the work. Grant the caller both the job alias and a `files` alias on the same provider. Upload each input file under that Files alias. Use purpose `batch` for batch input and `fine-tune` for training and validation datasets.
+Create a `batch` or `fine_tuning` model alias on an OpenAI-compatible or Azure OpenAI provider. Set its provider model to the model that will perform the work, using the deployment name for Azure. Grant the caller both the job alias and a `files` alias on the same provider. Upload each input file under that Files alias. Use purpose `batch` for batch input and `fine-tune` for training and validation datasets.
 
 ```python
 batch = client.batches.create(input_file_id=batch_file.id,
@@ -1068,7 +1071,7 @@ for event in client.fine_tuning.jobs.list_events(fine_tuning_job_id=job.id, limi
     print(event.created_at, event.level, event.message)
 ```
 
-Each UTF-8 JSONL file can contain up to 1,000 records and 1 MiB. Batch supports text Chat Completions and text Embeddings. Each row needs a unique `custom_id`, method `POST`, the selected endpoint in `url`, and the alias's configured **provider model** in `body.model`. The gateway checks every row against that target before submitting the file. Streaming, tools and remote media inputs are unsupported. The batch selector is optional for a caller with exactly one eligible batch alias. Fine-tuning supports supervised text chat. Each example ends with an assistant message. Optional validation files follow the same rules. Job-scoped event IDs and pagination cursors are stable across replicas sharing the database. Events expose levels, times, recognized lifecycle messages and numeric training metrics.
+Each UTF-8 JSONL file can contain up to 1,000 records and 1 MiB. Batch supports text Chat Completions. OpenAI-compatible providers can also use text Embeddings. For Azure Batch, use a supported Global Batch deployment and `/v1/chat/completions` in the public request. Clever sends `/chat/completions` to dated Azure APIs and `/v1/chat/completions` to Azure v1. Use a deployment and API version that support the chosen operation. [Azure Batch](https://learn.microsoft.com/azure/foundry/openai/how-to/batch) · [Azure fine-tuning jobs](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/fine-tuning-create-fine-tuning-job) Each row needs a unique `custom_id`, method `POST`, the selected endpoint in `url`, and the alias's configured **provider model** in `body.model`. The gateway checks every row against that target before submitting the file. Streaming, tools and remote media inputs are unsupported. The batch selector is optional for a caller with exactly one eligible batch alias. Fine-tuning supports supervised text chat. Each example ends with an assistant message. Optional validation files follow the same rules. Job-scoped event IDs and pagination cursors are stable across replicas sharing the database. Events expose levels, times, recognized lifecycle messages and numeric training metrics.
 
 The two collections are `/v1/batches` and `/v1/fine_tuning/jobs`. Create with `POST`, list with `GET`, retrieve with `GET /{id}`, and cancel with `POST /{id}/cancel`. Use `GET /{id}/events` on the fine-tuning collection. List pages accept `limit` from 1 through 100 and a public `after` cursor. The job list shows the last observed state. Retrieve a running job for a fresh provider observation. A terminal observation is stored once across replicas. The caller needs the original job and input file alias grants in the owning team, including for cached terminal reads. The public job stays bound to the original provider revision and provider model. A provider change invalidates the handle. Complete or cancel active jobs before rotating that provider. After an uncertain create, reconcile with the provider before submitting again.
 
@@ -1118,6 +1121,12 @@ Browser clients can offer the WebSocket subprotocols `realtime` and `openai-inse
 The gateway opens one upstream session for the alias’s provider and model. Text and audio use Realtime JSON events. Audio chunks carry Base64 in the protocol event. Session updates cannot switch models. The bridge allows up to 32 concurrent or pending sessions per JVM. It limits messages to 1 MiB, idle sessions to 5 minutes, and total session length to 60 minutes. It closes the peer on disconnect, revocation or provider change. Established sessions use one upstream connection for their lifetime.
 
 Session admission uses the caller, alias and provider quotas. The gateway aggregates provider-reported tokens from distinct completed responses and completed transcription items, and settles one usage record when the session closes. Duration-only transcription reports do not count as tokens. Sessions with a missing usage report on any terminal response are marked as having unavailable usage. [OpenAI Realtime WebSocket guide](https://developers.openai.com/api/docs/guides/realtime-websocket)
+
+## DashScope Fun-ASR WebSocket
+
+Configure a **DashScope Fun-ASR** provider and a `fun_asr` model alias. Use the HTTPS base URL corresponding to the provider's regional WebSocket host and store the provider API key in the credential field. Grant the alias to callers. Connect to `wss://clever.example/api-ws/v1/inference` with a Clever Bearer credential. In the DashScope `run-task` frame, set `payload.model` to the public alias. Send binary audio after the provider acknowledges the task and use `finish-task` to end it. A WebSocket can run successive tasks. Clever rechecks the caller, model grant and provider for each task and rewrites the public alias to its configured DashScope model. [DashScope Fun-ASR WebSocket](https://www.alibabacloud.com/help/en/model-studio/fun-asr-realtime-websocket-api)
+
+Each task uses the caller, alias and provider quotas. Usage records report provider-reported billed duration as `audio_duration_ms`. Audio duration is tracked separately from inference tokens. [DashScope usage events](https://www.alibabacloud.com/help/en/model-studio/fun-asr-server-events)
 
 ## Governed passthrough
 
