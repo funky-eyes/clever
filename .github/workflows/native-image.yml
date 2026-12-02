@@ -11,7 +11,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  spotless:
+    name: Spotless Check
+    uses: ./.github/workflows/spotless-check.yml
+
   native-image:
+    needs: spotless
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
